@@ -8,6 +8,7 @@
 pub mod cards;
 pub mod context_store;
 pub mod deliberate;
+pub mod delivery;
 pub mod planner;
 #[cfg(test)]
 pub(crate) mod test_support;

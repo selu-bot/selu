@@ -43,6 +43,29 @@ pub struct AppConfig {
     pub updater_shared_secret: String,
     /// Request timeout for updater sidecar calls.
     pub updater_request_timeout_secs: u64,
+    /// Push notification settings.
+    #[serde(default)]
+    pub push: PushConfig,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PushConfig {
+    /// Base URL of the push relay that forwards notifications to phones.
+    /// Set via `SELU__PUSH__RELAY_URL`.
+    #[serde(default = "default_push_relay_url")]
+    pub relay_url: String,
+}
+
+impl Default for PushConfig {
+    fn default() -> Self {
+        Self {
+            relay_url: default_push_relay_url(),
+        }
+    }
+}
+
+fn default_push_relay_url() -> String {
+    "https://selu.bot/api/relay".to_string()
 }
 
 fn default_max_chain_depth() -> i32 {

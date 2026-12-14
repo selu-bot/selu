@@ -225,7 +225,8 @@ pub async fn fire_due(db: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
                 context_store::query(db, &user_id, "event", now, now + Duration::hours(24), 1)
                     .await?;
             let held: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM cards WHERE user_id = ? AND decision = 'digest' AND status = 'pending'",
+                "SELECT COUNT(*) FROM cards WHERE user_id = ? AND decision = 'digest' AND status = 'pending'
+                   AND digest_card_id IS NULL AND kind <> 'briefing'",
             )
             .bind(&user_id)
             .fetch_one(db)

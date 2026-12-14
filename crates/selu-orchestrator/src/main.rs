@@ -14,6 +14,7 @@ mod devices;
 mod events;
 mod i18n;
 mod llm;
+mod notifications;
 mod permissions;
 mod persistence;
 mod pipes;
@@ -405,6 +406,17 @@ async fn main() -> Result<()> {
         loop {
             interval.tick().await;
             proactive::tick(&proactive_state).await;
+        }
+    });
+
+    // Notification outbox: retries what could not be sent at once.
+    let outbox_state = state.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            notifications::outbox::drain(&outbox_state).await;
         }
     });
 

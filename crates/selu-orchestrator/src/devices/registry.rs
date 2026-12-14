@@ -259,6 +259,41 @@ pub async fn revoke(db: &SqlitePool, user_id: &str, device_id: &str) -> Result<b
     Ok(result.rows_affected() > 0)
 }
 
+/// A device the server may push to: it has a token and the user has not
+/// refused notifications on it.
+#[derive(Debug, Clone)]
+pub struct PushTarget {
+    pub device_id: String,
+    pub push_token: String,
+}
+
+pub async fn push_targets(db: &SqlitePool, user_id: &str) -> Result<Vec<PushTarget>> {
+    let rows = sqlx::query(
+        "SELECT id, push_token, capabilities_json FROM devices
+         WHERE user_id = ? AND revoked_at IS NULL AND push_token IS NOT NULL AND push_token <> ''",
+    )
+    .bind(user_id)
+    .fetch_all(db)
+    .await?;
+    let mut targets = Vec::new();
+    for row in rows {
+        let capabilities: Value =
+            serde_json::from_str(&row.try_get::<String, _>("capabilities_json")?)
+                .unwrap_or(Value::Null);
+        let refused = capabilities
+            .get("notifications")
+            .and_then(Value::as_str)
+            .is_some_and(|value| matches!(value, "denied" | "off"));
+        if !refused {
+            targets.push(PushTarget {
+                device_id: row.try_get("id")?,
+                push_token: row.try_get("push_token")?,
+            });
+        }
+    }
+    Ok(targets)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -382,6 +417,42 @@ pub(crate) mod tests {
         input: DeviceUpdate,
     ) -> Option<Device> {
         update(db, user, device, input).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn refused_notifications_and_revoked_devices_are_not_push_targets() {
+        let db = test_db().await;
+        let user = seed_user(&db).await;
+        let credentials = test_credentials(&db);
+        let device = register(&db, &credentials, &user, phone()).await.unwrap();
+        let refused = DeviceUpdate {
+            push_token: Some("apns-token".into()),
+            capabilities: Some(
+                serde_json::json!({"notifications": "denied"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+            ..Default::default()
+        };
+        update_device(&db, &user, &device.device_id, refused).await;
+        assert!(push_targets(&db, &user).await.unwrap().is_empty());
+
+        let allowed = DeviceUpdate {
+            capabilities: Some(
+                serde_json::json!({"notifications": "authorized"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+            ..Default::default()
+        };
+        update_device(&db, &user, &device.device_id, allowed).await;
+        assert_eq!(push_targets(&db, &user).await.unwrap().len(), 1);
+
+        assert!(revoke(&db, &user, &device.device_id).await.unwrap());
+        assert!(push_targets(&db, &user).await.unwrap().is_empty());
+        assert!(get(&db, &user, &device.device_id).await.unwrap().is_none());
     }
 
     #[test]

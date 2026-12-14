@@ -141,6 +141,7 @@ pub async fn test_app() -> TestApp {
         updater_url: String::new(),
         updater_shared_secret: String::new(),
         updater_request_timeout_secs: 1,
+        push: Default::default(),
     };
     let docker_storage = DockerStorage::new(db.clone(), root.clone());
     let runner = CapabilityRunner::new(
@@ -200,6 +201,26 @@ pub async fn test_app() -> TestApp {
 /// Let the debounce pass for everything that is waiting.
 pub async fn age_signals(app: &TestApp) {
     sqlx::query("UPDATE signals SET received_at = '2000-01-01T00:00:00.000Z'")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+}
+
+/// Move the user to a time zone where it is `hour` o'clock right now, so a
+/// test meets the daytime or the quiet hours whenever it runs.
+pub async fn set_local_hour(app: &TestApp, hour: u32) {
+    use chrono::Timelike;
+    let utc_hour = chrono::Utc::now().hour() as i32;
+    let offset = (hour as i32 - utc_hour + 36) % 24 - 12;
+    // `Etc/GMT-3` is three hours ahead of UTC: the sign is the other way round.
+    let zone = match offset {
+        0 => "UTC".to_string(),
+        ahead if ahead > 0 => format!("Etc/GMT-{ahead}"),
+        behind => format!("Etc/GMT+{}", -behind),
+    };
+    sqlx::query("UPDATE users SET timezone = ? WHERE id = ?")
+        .bind(zone)
+        .bind(&app.user_id)
         .execute(&app.state.db)
         .await
         .unwrap();

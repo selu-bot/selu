@@ -3183,3 +3183,49 @@ entries:
       Everything a source reported is shown to the model between <provider_data> markers as data.
       A run that ends without propose_card or stay_quiet is asked once more and then recorded as
       "stayed quiet: no decision". The outcome is stored on each signal (status and reason).
+
+- id: 2026-12-14-card-delivery
+  date: 2026-12-14
+  pr:
+  area: proactive
+  type: added
+  audience: both
+  summary: "Cards are delivered by a fixed policy: notification to the phone, the Selu chat, and new cards endpoints (proactive Selu M1-S4)"
+  affected_files:
+    - crates/selu-orchestrator/src/proactive/delivery.rs
+    - crates/selu-orchestrator/src/proactive/cards.rs
+    - crates/selu-orchestrator/src/notifications/outbox.rs
+    - crates/selu-orchestrator/src/notifications/relay.rs
+    - crates/selu-orchestrator/src/api/cards.rs
+    - crates/selu-orchestrator/src/config/mod.rs
+    - .env.example
+  docs_sections:
+    - user-guide/agents/sessions
+    - user-guide/self-hosting/env-vars
+    - reference/api
+    - reference/env-vars
+  details: |
+    What the assistant proposes on its own becomes a card, and a fixed set of rules (not the model)
+    decides what happens to it: importance below 20 → no card; the same topic within 24 hours →
+    the earlier card is updated and nothing is announced again; questions and approvals are always
+    delivered; cards that can wait, importance below 65, quiet hours (22:00–07:00 in the user's
+    time zone) or more than 6 notifications that day → the card is held for the morning briefing;
+    importance 90 or more gets through quiet hours and the daily limit. These numbers are fixed for
+    now and become settings later.
+
+    Every card is added as an assistant message to the user's one "main" thread (messages.card_id)
+    and a conversation.changed event with payload { source: "card", card_id } is published. Cards
+    that notify are written to a notification outbox (text encrypted at rest) and sent to each
+    paired phone that allows notifications through the existing relay endpoint
+    POST {relay}/push-device with the card's real title and text, thread_id "card:<card id>" and
+    an extra card_id field. Failed sends are retried up to 5 times with growing pauses and dropped
+    after an hour. The relay address is the new optional setting SELU__PUSH__RELAY_URL (default
+    https://selu.bot/api/relay). Push must be switched on in system settings as before.
+
+    New endpoints (signed-in session):
+    - GET /api/v1/cards?status=open|all|<state>[,<state>] → { cards: [Card] }, newest first,
+      default open (pending, delivered, seen, opened).
+    - POST /api/v1/cards/{id}/state with { state: "seen" | "opened" | "dismissed" } → Card. A card
+      only moves forward; 404 card.not_found for someone else's card.
+    Card: { id, kind, title, body_md, why, importance, urgency, decision, status, actions,
+    created_at, delivered_at, seen_at }.

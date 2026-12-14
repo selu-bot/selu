@@ -16,13 +16,14 @@ use crate::agents::engine::{ChannelKind, TurnParams, noop_sender, run_turn};
 use crate::agents::thread as thread_mgr;
 use crate::proactive::cards::{self, Proposal};
 use crate::proactive::context_store::{self, local_time};
+use crate::proactive::delivery::{self, Route};
 use crate::proactive::tools::ProactiveTurn;
 use crate::proactive::{DEBOUNCE_SECONDS, MAX_RUNS_PER_DAY, MAX_SIGNALS_PER_RUN, user_time_zone};
 use crate::services::timestamps::to_rfc3339_utc;
 use crate::state::AppState;
 
 /// The agent every proactive run uses.
-const PROACTIVE_AGENT: &str = "default";
+pub const PROACTIVE_AGENT: &str = "default";
 
 /// Users whose passed-on signals have waited out the debounce and who have
 /// runs left today.
@@ -381,6 +382,7 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
             sqlx::query_as(
                 "SELECT title, body_md FROM cards
              WHERE user_id = ? AND decision = 'digest' AND status = 'pending'
+               AND digest_card_id IS NULL AND kind <> 'briefing'
              ORDER BY created_at DESC LIMIT 10",
             )
             .bind(user_id)
@@ -471,24 +473,70 @@ pub async fn accept_proposal(
     turn: &ProactiveTurn,
     proposal: &Proposal,
 ) -> Result<Accepted> {
-    // Until the delivery policy exists every card is held: stored, shown
-    // when the user looks, announced nowhere.
-    let note = "held: delivery is not switched on yet";
-    let card = cards::insert(
-        &state.db,
-        user_id,
-        proposal,
-        "digest",
-        Some(note),
-        &turn.run_id,
-        &turn.signal_ids,
-    )
-    .await?;
-    Ok(Accepted {
-        card_id: Some(card.id),
-        decision: "digest".to_string(),
-        note: note.to_string(),
-    })
+    accept_proposal_at(state, user_id, turn, proposal, Utc::now()).await
+}
+
+async fn accept_proposal_at(
+    state: &AppState,
+    user_id: &str,
+    turn: &ProactiveTurn,
+    proposal: &Proposal,
+    now: chrono::DateTime<Utc>,
+) -> Result<Accepted> {
+    let db = &state.db;
+    let tz = user_time_zone(db, user_id).await;
+    let moment =
+        delivery::load_state(db, user_id, &proposal.topic_key, tz, now, &delivery::POLICY).await?;
+    match delivery::route(proposal, &moment, &delivery::POLICY) {
+        Route::Drop { note } => Ok(Accepted {
+            card_id: None,
+            decision: "drop".to_string(),
+            note: note.to_string(),
+        }),
+        Route::Merge { card_id } => {
+            // Said already: the card is brought up to date and nobody is
+            // told a second time.
+            cards::merge(db, user_id, &card_id, proposal).await?;
+            Ok(Accepted {
+                card_id: Some(card_id),
+                decision: "merge".to_string(),
+                note: "already said: the earlier card was updated, nothing new was announced"
+                    .to_string(),
+            })
+        }
+        Route::Card { decision, note } => {
+            let card = cards::insert(
+                db,
+                user_id,
+                proposal,
+                decision.as_str(),
+                note,
+                &turn.run_id,
+                &turn.signal_ids,
+            )
+            .await?;
+            if card.kind == "briefing" {
+                // What was held back is now part of this briefing and is not
+                // brought up again tomorrow.
+                sqlx::query(
+                    "UPDATE cards SET digest_card_id = ?
+                     WHERE user_id = ? AND decision = 'digest' AND status = 'pending'
+                       AND digest_card_id IS NULL AND id <> ?",
+                )
+                .bind(&card.id)
+                .bind(user_id)
+                .bind(&card.id)
+                .execute(db)
+                .await?;
+            }
+            crate::notifications::outbox::announce(state, user_id, &card, decision).await;
+            Ok(Accepted {
+                card_id: Some(card.id),
+                decision: decision.as_str().to_string(),
+                note: note.unwrap_or("").to_string(),
+            })
+        }
+    }
 }
 
 #[cfg(test)]
@@ -508,8 +556,10 @@ mod tests {
     }
 
     use crate::llm::provider::LlmResponse;
+    use crate::notifications::outbox::tests::pair_phone;
+    use crate::notifications::relay::tests::RecordingRelay;
     use crate::proactive::context_store::tests::ingest;
-    use crate::proactive::test_support::{TestApp, age_signals, test_app};
+    use crate::proactive::test_support::{TestApp, age_signals, set_local_hour, test_app};
     use crate::proactive::tools::{CONTEXT_QUERY, PROPOSE_CARD, STAY_QUIET};
     use crate::proactive::triage;
     use crate::providers::contract::Origin;
@@ -523,12 +573,27 @@ mod tests {
     /// Two overlapping events tomorrow, reported through the real ingest and
     /// passed on by tier 0.
     async fn two_overlapping_events(app: &TestApp) {
+        let source = calendar_source(app).await;
+        report_events(app, &source, 25).await;
+    }
+
+    /// The dentist and a review that runs until `review_ends` hours from now.
+    async fn report_events(app: &TestApp, source: &registry::Source, review_ends: i64) {
+        let db = &app.state.db;
+        ingest(db, source, &phone_descriptor(), &[
+            json!({ "id": "1", "title": "Dentist", "start": hours_from_now(24), "end": hours_from_now(25) }),
+            json!({ "id": "2", "title": "Quarterly review", "start": hours_from_now(24), "end": hours_from_now(review_ends) }),
+        ]).await;
+        triage::run_tier0(db, Utc::now()).await.unwrap();
+    }
+
+    async fn calendar_source(app: &TestApp) -> registry::Source {
         let db = &app.state.db;
         let (provider_id, _) = registry::store_declaration(db, Origin::Device, &phone_descriptor())
             .await
             .unwrap()
             .unwrap();
-        let source = registry::ensure_declared_source(
+        registry::ensure_declared_source(
             db,
             &app.user_id,
             &provider_id,
@@ -537,12 +602,122 @@ mod tests {
             "Calendar",
         )
         .await
-        .unwrap();
-        ingest(db, &source, &phone_descriptor(), &[
-            json!({ "id": "1", "title": "Dentist", "start": hours_from_now(24), "end": hours_from_now(25) }),
-            json!({ "id": "2", "title": "Quarterly review", "start": hours_from_now(24), "end": hours_from_now(26) }),
-        ]).await;
-        triage::run_tier0(db, Utc::now()).await.unwrap();
+        .unwrap()
+    }
+
+    fn clash_card(urgency: &str) -> Value {
+        json!({
+            "title": "Two things at once tomorrow",
+            "body_md": "Dentist and Quarterly review overlap tomorrow.",
+            "why": "They cannot both happen.",
+            "topic_key": "concept:event:clash:dentist+quarterly review",
+            "importance": 80, "urgency": urgency
+        })
+    }
+
+    async fn card_rows(app: &TestApp) -> Vec<(String, String, Option<String>, String)> {
+        sqlx::query_as(
+            "SELECT decision, status, decision_note, body_md FROM cards ORDER BY created_at",
+        )
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap()
+    }
+
+    /// Acceptance 4: a card proposed inside quiet hours is held, not pushed.
+    #[tokio::test]
+    async fn a_card_proposed_in_quiet_hours_is_held_and_not_pushed() {
+        let mut app = test_app().await;
+        let relay = RecordingRelay::failing(0);
+        app.state.push_relay = relay.clone();
+        pair_phone(&app, "push-token").await;
+        set_local_hour(&app, 2).await;
+        two_overlapping_events(&app).await;
+        age_signals(&app).await;
+        app.model
+            .push_tool_call(PROPOSE_CARD, clash_card("now"))
+            .await;
+
+        run_for_user(&app.state, &app.user_id)
+            .await
+            .unwrap()
+            .unwrap();
+        crate::notifications::outbox::drain(&app.state).await;
+
+        let cards = card_rows(&app).await;
+        assert_eq!(cards.len(), 1);
+        assert_eq!(
+            (
+                cards[0].0.as_str(),
+                cards[0].1.as_str(),
+                cards[0].2.as_deref()
+            ),
+            ("digest", "pending", Some("held: quiet hours"))
+        );
+        assert!(relay.sent.lock().await.is_empty());
+        let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM notification_outbox")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+        assert_eq!(queued, 0);
+        // The model was told what became of its proposal.
+        let calls = app.model.calls().await;
+        assert!(calls.last().unwrap().text().contains("held: quiet hours"));
+    }
+
+    /// Acceptance 5: the same clash is not announced twice.
+    #[tokio::test]
+    async fn the_same_clash_is_announced_once() {
+        let mut app = test_app().await;
+        let relay = RecordingRelay::failing(0);
+        app.state.push_relay = relay.clone();
+        pair_phone(&app, "push-token").await;
+        set_local_hour(&app, 12).await;
+        let source = calendar_source(&app).await;
+        report_events(&app, &source, 25).await;
+        age_signals(&app).await;
+        app.model
+            .push_tool_call(PROPOSE_CARD, clash_card("now"))
+            .await;
+        run_for_user(&app.state, &app.user_id)
+            .await
+            .unwrap()
+            .unwrap();
+        crate::notifications::outbox::drain(&app.state).await;
+        assert_eq!(relay.sent.lock().await.len(), 1);
+        assert_eq!(
+            relay.sent.lock().await[0].title,
+            "Two things at once tomorrow"
+        );
+
+        // The review moves a little and still clashes: a new signal, a new
+        // run, the same topic.
+        report_events(&app, &source, 26).await;
+        age_signals(&app).await;
+        let mut again = clash_card("now");
+        again["body_md"] = json!("Dentist and Quarterly review still overlap tomorrow.");
+        app.model.push_tool_call(PROPOSE_CARD, again).await;
+        run_for_user(&app.state, &app.user_id)
+            .await
+            .unwrap()
+            .unwrap();
+        crate::notifications::outbox::drain(&app.state).await;
+
+        let cards = card_rows(&app).await;
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].0, "notify");
+        assert_eq!(cards[0].1, "delivered");
+        assert_eq!(
+            cards[0].3,
+            "Dentist and Quarterly review still overlap tomorrow."
+        );
+        assert_eq!(relay.sent.lock().await.len(), 1);
+        let in_chat: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE card_id IS NOT NULL")
+                .fetch_one(&app.state.db)
+                .await
+                .unwrap();
+        assert_eq!(in_chat, 1);
     }
 
     async fn signal_rows(app: &TestApp) -> Vec<(String, String, Option<String>)> {
@@ -664,13 +839,16 @@ mod tests {
             ("proactive", "signal", "completed")
         );
 
-        // The notebook thread is not a conversation on the list.
-        let kind: String = sqlx::query_scalar("SELECT thread_kind FROM threads WHERE user_id = ?")
-            .bind(&app.user_id)
-            .fetch_one(&app.state.db)
-            .await
-            .unwrap();
-        assert_eq!(kind, "notebook");
+        // Neither the notebook thread nor the Selu chat the card went into
+        // is a conversation on the list.
+        let kinds: Vec<String> = sqlx::query_scalar(
+            "SELECT thread_kind FROM threads WHERE user_id = ? ORDER BY thread_kind",
+        )
+        .bind(&app.user_id)
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap();
+        assert_eq!(kinds, vec!["main", "notebook"]);
         let listed = crate::services::conversations::list_conversations(
             &app.state.db,
             &app.user_id,

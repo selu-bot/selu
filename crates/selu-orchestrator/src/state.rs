@@ -85,6 +85,10 @@ pub struct AppState {
     pub artifacts: crate::agents::artifacts::ArtifactStore,
     /// Which users have a proactive run in flight.
     pub proactive: crate::proactive::ProactiveRuntime,
+    /// The push relay notifications for paired phones go through.
+    pub push_relay: Arc<dyn crate::notifications::relay::PushRelay>,
+    /// Serialises the notification sender, so a row is never sent twice.
+    pub outbox_lock: Arc<Mutex<()>>,
 }
 
 impl AppState {
@@ -99,6 +103,9 @@ impl AppState {
         events: EventBus,
     ) -> Self {
         let base_path = config.base_path().to_string();
+        let push_relay: Arc<dyn crate::notifications::relay::PushRelay> = Arc::new(
+            crate::notifications::relay::HttpRelay::new(&config.push.relay_url),
+        );
         // Wrap each AgentDefinition in Arc for cheap cloning
         let arc_agents: AgentMap = agents.into_iter().map(|(k, v)| (k, Arc::new(v))).collect();
         Self {
@@ -120,6 +127,8 @@ impl AppState {
             provider_cache: ProviderCache::new(),
             artifacts: crate::agents::artifacts::new_store(),
             proactive: crate::proactive::ProactiveRuntime::default(),
+            push_relay,
+            outbox_lock: Arc::new(Mutex::new(())),
         }
     }
 
