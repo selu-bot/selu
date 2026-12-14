@@ -83,26 +83,6 @@ where
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct ScopeForbidden;
-
-impl ApiPrincipal {
-    /// Resolve a caller-selected user scope without allowing a regular user to
-    /// cross the authenticated principal boundary. Administrators may select a
-    /// user explicitly; regular callers always resolve to their own identity.
-    pub fn user_scope(&self, requested_user_id: &str) -> Result<String, ScopeForbidden> {
-        if self.is_admin || requested_user_id == self.user_id {
-            Ok(if self.is_admin {
-                requested_user_id.to_string()
-            } else {
-                self.user_id.clone()
-            })
-        } else {
-            Err(ScopeForbidden)
-        }
-    }
-}
-
 #[derive(Debug, Serialize)]
 struct ErrorEnvelope {
     error: ErrorBody,
@@ -351,7 +331,7 @@ fn expired_session_cookie(base_path: &str, secure: bool) -> Cookie<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{Router, body::Body, extract::Path, routing::get};
+    use axum::{Router, body::Body, routing::get};
     use http_body_util::BodyExt;
     use sqlx::sqlite::SqlitePoolOptions;
     use tower::ServiceExt;
@@ -372,13 +352,6 @@ mod tests {
 
     async fn admin_handler(_admin: ApiAdmin) -> StatusCode {
         StatusCode::NO_CONTENT
-    }
-
-    async fn scoped_handler(principal: ApiPrincipal, Path(user_id): Path<String>) -> Response {
-        match principal.user_scope(&user_id) {
-            Ok(user_id) => Json(serde_json::json!({ "user_id": user_id })).into_response(),
-            Err(_) => forbidden(),
-        }
     }
 
     async fn response_json(response: Response) -> serde_json::Value {
@@ -410,7 +383,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn user_admin_and_cross_user_rules_are_enforced_over_http() {
+    async fn admin_only_rules_are_enforced_over_http() {
         let db = test_db().await;
         let SetupOutcome::Created(admin) =
             auth::setup_first_admin(&db, "admin", "Admin", "secret", "en")
@@ -436,7 +409,6 @@ mod tests {
 
         let app = Router::new()
             .route("/admin", get(admin_handler))
-            .route("/scope/{user_id}", get(scoped_handler))
             .with_state(db);
         let user_cookie = format!("{SESSION_COOKIE}={user_session}");
         let admin_cookie = format!("{SESSION_COOKIE}={}", admin.session_id);
@@ -458,48 +430,17 @@ mod tests {
             "forbidden"
         );
 
-        let cross_user_response = app
-            .clone()
+        let admin_response = app
             .oneshot(
                 axum::http::Request::builder()
-                    .uri(format!("/scope/{}", admin.user.user_id))
-                    .header("cookie", &user_cookie)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(cross_user_response.status(), StatusCode::FORBIDDEN);
-
-        let own_response = app
-            .clone()
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/scope/user-2")
-                    .header("cookie", &user_cookie)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(own_response.status(), StatusCode::OK);
-        assert_eq!(response_json(own_response).await["user_id"], "user-2");
-
-        let admin_cross_user_response = app
-            .oneshot(
-                axum::http::Request::builder()
-                    .uri("/scope/user-2")
+                    .uri("/admin")
                     .header("cookie", &admin_cookie)
                     .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(admin_cross_user_response.status(), StatusCode::OK);
-        assert_eq!(
-            response_json(admin_cross_user_response).await["user_id"],
-            "user-2"
-        );
+        assert_eq!(admin_response.status(), StatusCode::NO_CONTENT);
     }
 
     #[test]

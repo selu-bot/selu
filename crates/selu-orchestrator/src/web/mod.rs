@@ -1,9 +1,9 @@
 pub mod spa;
 
-use crate::{api::auth::ApiPrincipal, state::AppState};
+use crate::state::AppState;
 use axum::{
     Router,
-    extract::{FromRequestParts, Path},
+    extract::FromRequestParts,
     http::{Uri, request::Parts},
     response::Redirect,
     routing::get,
@@ -263,112 +263,20 @@ pub fn prefixed_redirect(base_path: &str, path: &str) -> Redirect {
     Redirect::to(&format!("{}{}", base_path, path))
 }
 
-// ── SPA and compatibility redirects ─────────────────────────────────────────
-
-async fn root_redirect(BasePath(base_path): BasePath) -> Redirect {
-    prefixed_redirect(&base_path, "/app/")
-}
+// ── SPA entry points ─────────────────────────────────────────────────────────
 
 async fn app_redirect(BasePath(base_path): BasePath) -> Redirect {
     prefixed_redirect(&base_path, "/app/")
 }
 
-async fn login_redirect(BasePath(base_path): BasePath) -> Redirect {
-    prefixed_redirect(&base_path, "/app/login")
-}
-
-async fn setup_redirect(BasePath(base_path): BasePath) -> Redirect {
-    prefixed_redirect(&base_path, "/app/setup")
-}
-
-async fn connectors_redirect(_principal: ApiPrincipal, BasePath(base_path): BasePath) -> Redirect {
-    prefixed_redirect(&base_path, "/app/connectors")
-}
-
-async fn agents_redirect(_principal: ApiPrincipal, BasePath(base_path): BasePath) -> Redirect {
-    prefixed_redirect(&base_path, "/app/agents")
-}
-
-async fn agent_redirect(
-    _principal: ApiPrincipal,
-    Path(agent_id): Path<String>,
-    BasePath(base_path): BasePath,
-) -> Redirect {
-    prefixed_redirect(&base_path, &format!("/app/agents/{agent_id}"))
-}
-
-async fn updates_redirect(_principal: ApiPrincipal, BasePath(base_path): BasePath) -> Redirect {
-    prefixed_redirect(&base_path, "/app/updates")
-}
-
-async fn settings_redirect(_principal: ApiPrincipal, BasePath(base_path): BasePath) -> Redirect {
-    prefixed_redirect(&base_path, "/app/settings")
-}
-
-async fn connections_redirect(_principal: ApiPrincipal, BasePath(base_path): BasePath) -> Redirect {
-    prefixed_redirect(&base_path, "/app/connections")
-}
-
-async fn automations_redirect(_principal: ApiPrincipal, BasePath(base_path): BasePath) -> Redirect {
-    prefixed_redirect(&base_path, "/app/automations")
-}
-
-async fn people_redirect(_principal: ApiPrincipal, BasePath(base_path): BasePath) -> Redirect {
-    prefixed_redirect(&base_path, "/app/people")
-}
-
-async fn about_redirect(_principal: ApiPrincipal, BasePath(base_path): BasePath) -> Redirect {
-    prefixed_redirect(&base_path, "/app/about-you")
-}
-
-async fn feedback_redirect(_principal: ApiPrincipal, BasePath(base_path): BasePath) -> Redirect {
-    prefixed_redirect(&base_path, "/app/feedback")
-}
-
-// The web layer serves only the React shell and backward-compatible GET
-// redirects. Every read and mutation is owned by a versioned JSON API.
+// The web layer serves only the React shell and its two entry points. Every
+// read and mutation is owned by a versioned JSON API.
 pub fn router(state: AppState) -> Router<AppState> {
     let ui_dir = spa::ui_dir();
     Router::new()
-        .route("/", get(root_redirect))
-        .route("/login", get(login_redirect))
-        .route("/setup", get(setup_redirect))
+        .route("/", get(app_redirect))
         .route("/app", get(app_redirect))
         .merge(spa::router(ui_dir))
-        .route("/pipes", get(connectors_redirect))
-        .route("/pipes/new", get(connectors_redirect))
-        .route("/pipes/new/{pipe_type}", get(connectors_redirect))
-        .route("/pipes/webhook/new", get(connectors_redirect))
-        .route("/pipes/web/new", get(connectors_redirect))
-        .route("/pipes/imessage/setup", get(connectors_redirect))
-        .route("/pipes/imessage/{config_id}", get(connectors_redirect))
-        .route("/pipes/telegram/setup", get(connectors_redirect))
-        .route("/pipes/telegram/{config_id}", get(connectors_redirect))
-        .route("/pipes/whatsapp/setup", get(connectors_redirect))
-        .route("/pipes/whatsapp/{config_id}", get(connectors_redirect))
-        .route("/agents", get(agents_redirect))
-        .route("/agents/{agent_id}", get(agent_redirect))
-        .route("/agents/{agent_id}/storage", get(agent_redirect))
-        .route("/agents/{agent_id}/memory", get(agent_redirect))
-        .route("/agents/{agent_id}/network", get(agent_redirect))
-        .route("/agents/{agent_id}/permissions", get(agent_redirect))
-        .route("/agents/{agent_id}/improvement", get(agent_redirect))
-        .route("/agents/{agent_id}/secrets", get(agent_redirect))
-        .route("/agents/{agent_id}/setup", get(agent_redirect))
-        .route("/subscriptions", get(agents_redirect))
-        .route("/system-updates", get(updates_redirect))
-        .route("/cache", get(settings_redirect))
-        .route("/credentials", get(settings_redirect))
-        .route("/mobile", get(settings_redirect))
-        .route("/providers", get(connections_redirect))
-        .route("/providers/new", get(connections_redirect))
-        .route("/providers/new/{provider_id}", get(connections_redirect))
-        .route("/schedules", get(automations_redirect))
-        .route("/users", get(people_redirect))
-        .route("/personality", get(about_redirect))
-        .route("/personality/{id}/edit", get(about_redirect))
-        .route("/personality/{id}/row", get(about_redirect))
-        .route("/feedback", get(feedback_redirect))
         .with_state(state)
 }
 

@@ -38,7 +38,7 @@ ENV SQLX_OFFLINE=true
 
 # ── Layer 1: dependency compilation (cached when Cargo.toml/lock unchanged) ──
 #
-# Copy only manifests, lockfile, build.rs, proto, .sqlx, and templates – then
+# Copy only manifests, lockfile, build.rs, proto, and .sqlx – then
 # create minimal stub source files so `cargo build` compiles every dependency
 # without seeing our real code. This layer is expensive but rarely changes.
 
@@ -53,7 +53,6 @@ COPY crates/selu-orchestrator/proto/ crates/selu-orchestrator/proto/
 RUN mkdir -p crates/selu-core/src && echo "pub fn _stub() {}" > crates/selu-core/src/lib.rs \
     && mkdir -p crates/selu-orchestrator/src && echo "fn main() {}" > crates/selu-orchestrator/src/main.rs \
     && mkdir -p crates/selu-orchestrator/migrations \
-    && mkdir -p crates/selu-orchestrator/templates \
     && mkdir -p agents/default && touch agents/default/agent.yaml agents/default/agent.md
 
 RUN cargo build --release --locked --bin selu-orchestrator 2>/dev/null || true
@@ -106,6 +105,5 @@ EXPOSE 3000
 ENV SELU__SERVER__HOST=0.0.0.0
 ENV SELU__SERVER__PORT=3000
 ENV SELU__DATABASE__URL=sqlite:///app/data/selu.db?mode=rwc
-ENV SELU__AGENTS_DIR=/app/agents
 
 ENTRYPOINT ["/app/selu-orchestrator"]

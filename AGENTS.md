@@ -57,7 +57,7 @@ Security is non-negotiable but must never get in the way of usability.
 
 - The SPA shell is public so React can render login, setup, and expired-session states; protected data and mutations live behind authenticated JSON APIs.
 - Use `ApiPrincipal` for authenticated `/api/v1` handlers and `ApiAdmin` for administrator-only handlers (see `api/auth.rs`).
-- Legacy management GET URLs may exist only as compatibility redirects to canonical `/app/*` routes and must use `ApiPrincipal`. Do not add legacy form mutations or HTML renderers.
+- Legacy management GET URLs and the unversioned management API are gone; `/app/*` and `/api/v1` are the only surfaces. Do not add compatibility redirects, legacy form mutations, or HTML renderers.
 - Sessions use HttpOnly cookies (`selu_session`) with a 7-day TTL, stored in the `web_sessions` SQLite table.
 - Passwords are hashed with Argon2id in `services/auth.rs`.
 
@@ -89,7 +89,7 @@ crates/
   selu-core/          — Shared types and errors
   selu-orchestrator/  — Main binary (all application logic)
     src/
-      web/            — React shell serving, base-path handling, compatibility GET redirects
+      web/            — React shell serving and base-path handling
       api/            — authenticated, versioned JSON API handlers
       services/       — reusable application operations behind API and runtime callers
       agents/         — Agent loading, routing, sessions, execution engine
@@ -164,7 +164,7 @@ External user-facing documentation lives at `docs.selu.bot` (source in `selu-sit
 
 Any change touching these directories is potentially docs-relevant:
 
-- `src/web/` — SPA shell, compatibility redirects, and deployment behavior
+- `src/web/` — SPA shell and deployment behavior
 - `ui/src/` — all browser pages, interactions, accessibility, and copy
 - `src/api/` — REST API endpoints developers call
 - `src/agents/` — Agent format, routing, sessions, execution

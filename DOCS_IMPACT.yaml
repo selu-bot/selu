@@ -3438,3 +3438,52 @@ entries:
     subscriptions page from the agents user guide, and SELU__MAX_CHAIN_DEPTH from the env var
     reference. Reacting to things that happen is now the job of signals and the proactivity
     engine (documented separately).
+- id: 2026-12-14-legacy-api-removed
+  date: 2026-12-14
+  pr:
+  area: api
+  type: removed
+  audience: developers
+  summary: "The legacy unversioned management API and the old management page redirects are removed; use /api/v1 and /app/*"
+  affected_files:
+    - crates/selu-orchestrator/src/api/mod.rs
+    - crates/selu-orchestrator/src/api/pipes.rs
+    - crates/selu-orchestrator/src/api/providers.rs
+    - crates/selu-orchestrator/src/api/credentials.rs
+    - crates/selu-orchestrator/src/api/tool_policies.rs
+    - crates/selu-orchestrator/src/web/mod.rs
+    - Dockerfile
+  docs_sections:
+    - reference/*
+  details: |
+    These unversioned endpoints no longer exist (requests now get 404). Use the
+    versioned replacements:
+
+    - GET/POST /api/pipes, DELETE /api/pipes/{pipe_id}
+      -> GET/POST /api/v1/connectors, DELETE /api/v1/connectors/{pipe_id}
+    - GET /api/providers, PUT /api/providers/{id}/key, PUT /api/providers/{id}/region
+      -> GET /api/v1/providers, GET /api/v1/providers/{id},
+         /api/v1/providers/{id}/configuration
+    - GET/PUT/DELETE /api/credentials/system/{capability_id}[/{name}]
+      -> /api/v1/secrets/system[/{capability_id}[/{name}]]
+    - GET/PUT/DELETE /api/credentials/user/{user_id}/{capability_id}[/{name}]
+      -> /api/v1/secrets/user[/{capability_id}[/{name}]] for the signed-in user,
+         /api/v1/admin/users/{user_id}/secrets/{capability_id}[/{name}] for
+         administrators
+    - GET/PUT/DELETE /api/tool-policies
+      -> /api/v1/agents/{agent_id}/permissions
+    - POST /api/approvals/{id}
+      -> POST /api/v1/approvals/{approval_id}/decision
+    - GET /api/approvals has no replacement; pending approvals reach clients
+      through the conversation they belong to
+
+    Unchanged: GET /api/health, everything under /api/v1,
+    GET /api/artifacts/{artifact_id}/download, /api/mobile/*, and the inbound
+    webhook POST /api/pipes/{pipe_id}/inbound used by external adapters.
+
+    The old management page URLs that redirected into the app are removed too:
+    /login, /setup, /pipes*, /agents*, /subscriptions, /system-updates, /cache,
+    /credentials, /mobile, /providers*, /schedules, /users, /personality* and
+    /feedback now return 404. Only / and /app still redirect to /app/.
+
+    The Docker image no longer sets the unused SELU__AGENTS_DIR variable.
