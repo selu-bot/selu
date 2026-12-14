@@ -3336,3 +3336,49 @@ entries:
 
     API: GET /api/v1/cards now also returns event_cursor (number) next to cards — open
     GET /api/v1/events?after=<event_cursor> to receive every later card.created / card.updated.
+
+  - id: 2026-12-14-animated-selu-web
+    date: 2026-12-14
+    pr:
+    area: ui
+    type: added
+    audience: users
+    summary: "Selu is now an animated character on the web that shows its mood and can wear a personal look"
+    affected_files:
+      - ui/src/components/SeluCharacter.tsx
+      - ui/src/components/seluCharacterModel.ts
+      - ui/src/components/selu-character.json
+      - ui/src/components/BrandMark.tsx
+      - ui/src/features/character/CharacterPreviewPage.tsx
+      - ui/src/app/router.tsx
+      - ui/src/style.css
+    docs_sections:
+      - user-guide/channels/web-chat
+      - user-guide/personality
+    details: |
+      The Selu face in the web app is now drawn by a new character component.
+      With no personal look it is the classic Selu, unchanged. It can show six
+      moods: resting, thinking (while Selu works on a reply), has something for
+      you (something is waiting for an answer), pleased (a short hop when
+      something is done), sorry (something went wrong) and asleep (the
+      connection is down, or quiet hours with nothing waiting). In this change
+      the moods and looks are only shown on a preview page at
+      /app/character-preview (not linked from the navigation); the pages of the
+      app still show the resting Selu until the Selu chat uses the moods.
+
+      A look is made of a body shape (round, squarer, taller, drop), ears
+      (round, pointed, floppy, none), colours (the presets Blush, Sunrise,
+      Lilac, Sky, Mint, or two colours of your own) and things to wear
+      (glasses, hat, beanie, bow, headphones, scarf, bow tie; one per place:
+      head, face, neck, ear). The eyes, blush and smile always stay the same.
+      Own colours that would make the face hard to see are adjusted
+      automatically. Parts a version does not know fall back to the classic
+      Selu.
+
+      Accessibility: with "reduce motion" switched on, Selu holds a still pose
+      per mood and changes with a gentle fade. Screen readers hear the name
+      and the mood ("Mira is thinking" / "Mira denkt nach"); "has something
+      for you" and "sorry" are announced once.
+
+      For developers: poses and parts are data in
+      ui/src/components/selu-character.json, shared with the iOS app.

@@ -52,6 +52,8 @@ const aboutRoute = createRoute({ getParentRoute: () => appRoute, path: 'about-yo
 const peopleRoute = createRoute({ getParentRoute: () => appRoute, path: 'people', component: lazyRouteComponent(() => import('../features/people/PeoplePage'), 'PeoplePage') })
 const settingsRoute = createRoute({ getParentRoute: () => appRoute, path: 'settings', component: lazyRouteComponent(() => import('../features/settings/SettingsPage'), 'SettingsPage') })
 const feedbackRoute = createRoute({ getParentRoute: () => appRoute, path: 'feedback', component: lazyRouteComponent(() => import('../features/feedback/FeedbackPage'), 'FeedbackPage') })
+// A test page for the animated Selu. It is reachable by address only and not linked from the navigation.
+const characterPreviewRoute = createRoute({ getParentRoute: () => appRoute, path: 'character-preview', component: lazyRouteComponent(() => import('../features/character/CharacterPreviewPage'), 'CharacterPreviewPage') })
 const conversationRoute = createRoute({
   getParentRoute: () => appRoute,
   path: 'conversations/$conversationId',
@@ -65,7 +67,7 @@ function ConversationRoute() {
 export const routeTree = rootRoute.addChildren([
   appRoute.addChildren([
     homeRoute, savedRoute, pastRoute, loginRoute, setupRoute, conversationsRoute, conversationRoute,
-    automationsRoute, agentsRoute, agentDetailRoute, connectorsRoute, updatesRoute, connectionsRoute, aboutRoute, peopleRoute, settingsRoute, feedbackRoute,
+    automationsRoute, agentsRoute, agentDetailRoute, connectorsRoute, updatesRoute, connectionsRoute, aboutRoute, peopleRoute, settingsRoute, feedbackRoute, characterPreviewRoute,
   ]),
 ])
 

@@ -1,0 +1,211 @@
+{
+  "version": 1,
+  "space": 64,
+  "defaults": { "name": "Selu", "body": "round", "ears": "round", "palette": "blush" },
+  "gradient": { "x1": 10, "y1": 8, "x2": 55, "y2": 58 },
+  "pivot": { "x": 32, "y": 59 },
+  "mutedTowards": "#a9a5ba",
+  "face": {
+    "ink": "#2d2b55",
+    "white": "#ffffff",
+    "blush": "#ff4070",
+    "blushOpacity": 0.2,
+    "eye": { "gap": 16, "rx": 4.6, "ry": 5.6, "pupil": 2.6, "highlight": 0.9, "highlightOffset": { "x": 1, "y": -1.2 } },
+    "cheek": { "gap": 28, "dy": 8, "rx": 4, "ry": 2 },
+    "smile": { "dy": 11.5, "halfWidth": 5, "stroke": 1.8 }
+  },
+  "contrast": { "minAgainstWhite": 1.8, "minAgainstInk": 3 },
+  "priority": ["asleep", "sorry", "listening", "speaking", "thinking", "has-something", "pleased", "resting"],
+  "states": {
+    "resting": {
+      "platforms": ["ios", "web"],
+      "pose": { "eyeX": 1.2, "eyeY": -1.2, "eyeOpen": 1, "smileCurve": 4.5, "smileWidth": 1, "smileOpen": 0, "earTilt": 0, "bodyX": 0, "bodyY": 0, "tilt": 0, "squash": 0, "cheek": 1, "muted": 0 },
+      "loop": "float",
+      "entry": null
+    },
+    "asleep": {
+      "platforms": ["ios", "web"],
+      "pose": { "eyeX": 0, "eyeY": 0.8, "eyeOpen": 0.05, "smileCurve": 2.4, "smileWidth": 0.8, "smileOpen": 0, "earTilt": -7, "bodyX": 0, "bodyY": 1.5, "tilt": 0, "squash": 0.04, "cheek": 0.8, "muted": 0.5 },
+      "loop": "breathe",
+      "entry": null
+    },
+    "sorry": {
+      "platforms": ["ios", "web"],
+      "pose": { "eyeX": -0.4, "eyeY": 2.3, "eyeOpen": 0.82, "smileCurve": 0.5, "smileWidth": 0.9, "smileOpen": 0, "earTilt": -11, "bodyX": 0, "bodyY": 2, "tilt": 0, "squash": 0.03, "cheek": 1.4, "muted": 0 },
+      "loop": null,
+      "entry": "dip",
+      "announce": true
+    },
+    "listening": {
+      "platforms": ["ios"],
+      "pose": { "eyeX": 0.4, "eyeY": -0.4, "eyeOpen": 1.14, "smileCurve": 3.6, "smileWidth": 1, "smileOpen": 0, "earTilt": 9, "bodyX": 0, "bodyY": -0.5, "tilt": 0, "squash": -0.02, "cheek": 1, "muted": 0 },
+      "loop": "level",
+      "entry": null
+    },
+    "speaking": {
+      "platforms": ["ios"],
+      "pose": { "eyeX": 0.8, "eyeY": -0.8, "eyeOpen": 1, "smileCurve": 4.8, "smileWidth": 1, "smileOpen": 0.6, "earTilt": 3, "bodyX": 0, "bodyY": 0, "tilt": 0, "squash": 0, "cheek": 1, "muted": 0 },
+      "loop": "talk",
+      "entry": null
+    },
+    "thinking": {
+      "platforms": ["ios", "web"],
+      "pose": { "eyeX": 1.9, "eyeY": -2.5, "eyeOpen": 1, "smileCurve": 3, "smileWidth": 0.9, "smileOpen": 0, "earTilt": 4, "bodyX": 0, "bodyY": 0, "tilt": 0, "squash": 0, "cheek": 1, "muted": 0 },
+      "loop": "bob",
+      "entry": null
+    },
+    "has-something": {
+      "platforms": ["ios", "web"],
+      "pose": { "eyeX": 1.9, "eyeY": 1.5, "eyeOpen": 1.08, "smileCurve": 5, "smileWidth": 1, "smileOpen": 0, "earTilt": 8, "bodyX": 3, "bodyY": 0, "tilt": 9, "squash": 0, "cheek": 1.2, "muted": 0 },
+      "loop": null,
+      "entry": "peek",
+      "announce": true
+    },
+    "pleased": {
+      "platforms": ["ios", "web"],
+      "pose": { "eyeX": 0.6, "eyeY": -0.6, "eyeOpen": 0.9, "smileCurve": 6.2, "smileWidth": 1.25, "smileOpen": 1, "earTilt": 10, "bodyX": 0, "bodyY": -1, "tilt": 0, "squash": -0.04, "cheek": 1.6, "muted": 0 },
+      "loop": null,
+      "entry": "hop",
+      "durationMs": 1400,
+      "returnsTo": "resting"
+    }
+  },
+  "palettes": [
+    { "id": "blush", "from": "#ff7eb3", "to": "#ff6b5a" },
+    { "id": "sunrise", "from": "#ff9f67", "to": "#ff6b5a" },
+    { "id": "lilac", "from": "#b08cff", "to": "#8566f2" },
+    { "id": "sky", "from": "#6cc4ff", "to": "#3d8bf0" },
+    { "id": "mint", "from": "#55cdaa", "to": "#2fa98a" }
+  ],
+  "bodies": [
+    {
+      "id": "round",
+      "path": "M8 35a24 24 0 1 0 48 0a24 24 0 1 0-48 0Z",
+      "anchors": {
+        "face": { "x": 32, "y": 31 },
+        "head": { "x": 32, "y": 13 },
+        "neck": { "x": 32, "y": 56 },
+        "earLeft": { "x": 21, "y": 14 },
+        "earRight": { "x": 43, "y": 14 },
+        "sideLeft": { "x": 8.5, "y": 34 },
+        "sideRight": { "x": 55.5, "y": 34 }
+      }
+    },
+    {
+      "id": "square",
+      "path": "M24 12h16a15 15 0 0 1 15 15v17a15 15 0 0 1-15 15H24A15 15 0 0 1 9 44V27A15 15 0 0 1 24 12Z",
+      "anchors": {
+        "face": { "x": 32, "y": 32 },
+        "head": { "x": 32, "y": 13.5 },
+        "neck": { "x": 32, "y": 56.5 },
+        "earLeft": { "x": 19, "y": 14.5 },
+        "earRight": { "x": 45, "y": 14.5 },
+        "sideLeft": { "x": 9.5, "y": 35 },
+        "sideRight": { "x": 54.5, "y": 35 }
+      }
+    },
+    {
+      "id": "tall",
+      "path": "M11 35a21 25 0 1 0 42 0a21 25 0 1 0-42 0Z",
+      "anchors": {
+        "face": { "x": 32, "y": 30 },
+        "head": { "x": 32, "y": 12 },
+        "neck": { "x": 32, "y": 57 },
+        "earLeft": { "x": 22, "y": 13 },
+        "earRight": { "x": 42, "y": 13 },
+        "sideLeft": { "x": 11.5, "y": 34 },
+        "sideRight": { "x": 52.5, "y": 34 }
+      }
+    },
+    {
+      "id": "drop",
+      "path": "M32 7C38 15 53 24 53 38a21 21 0 0 1-42 0C11 24 26 15 32 7Z",
+      "anchors": {
+        "face": { "x": 32, "y": 35 },
+        "head": { "x": 32, "y": 13 },
+        "neck": { "x": 32, "y": 56 },
+        "earLeft": { "x": 20.5, "y": 22 },
+        "earRight": { "x": 43.5, "y": 22 },
+        "sideLeft": { "x": 11.5, "y": 38 },
+        "sideRight": { "x": 52.5, "y": 38 }
+      }
+    }
+  ],
+  "ears": [
+    { "id": "round", "path": "M-8 0a8 8 0 1 0 16 0a8 8 0 1 0-16 0Z", "pivot": { "x": 3, "y": 7 }, "anchors": { "hat": { "dy": 0 } } },
+    { "id": "pointed", "path": "M-8 7L-4 -10Q-2.5 -13 0 -10.5L8 5Z", "pivot": { "x": 2, "y": 6 }, "anchors": { "hat": { "dy": 0 } } },
+    { "id": "floppy", "path": "M2 -4C-4 -8 -13 -3 -13 6C-13 13 -7 15 -4 10C-2 6 4 4 4 -1Z", "pivot": { "x": 2, "y": -1 }, "anchors": { "hat": { "dy": 0.5 } } },
+    { "id": "none", "path": "", "pivot": { "x": 0, "y": 0 }, "anchors": { "hat": { "dy": 1 } } }
+  ],
+  "accessories": [
+    {
+      "id": "glasses",
+      "slot": "face",
+      "follows": "body",
+      "shapes": [
+        { "at": "face", "d": "M-14.4 0a6.4 6.4 0 1 0 12.8 0a6.4 6.4 0 1 0-12.8 0Z", "fill": "none", "stroke": "#2d2b55", "strokeWidth": 1.3 },
+        { "at": "face", "d": "M1.6 0a6.4 6.4 0 1 0 12.8 0a6.4 6.4 0 1 0-12.8 0Z", "fill": "none", "stroke": "#2d2b55", "strokeWidth": 1.3 },
+        { "at": "face", "d": "M-1.6 -1Q0 -2.4 1.6 -1", "fill": "none", "stroke": "#2d2b55", "strokeWidth": 1.3 }
+      ]
+    },
+    {
+      "id": "hat",
+      "slot": "head",
+      "follows": "body",
+      "shapes": [
+        { "at": "head", "d": "M-7 -1.5v-8.5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v8.5Z", "fill": "#2d2b55" },
+        { "at": "head", "d": "M-7 -5.5h14v2.6h-14Z", "fill": "#ffd93d" },
+        { "at": "head", "d": "M-11 -1.5h22a1.5 1.5 0 0 1 0 3h-22a1.5 1.5 0 0 1 0-3Z", "fill": "#2d2b55" }
+      ]
+    },
+    {
+      "id": "beanie",
+      "slot": "head",
+      "follows": "body",
+      "shapes": [
+        { "at": "head", "d": "M-13 2C-13 -10 13 -10 13 2Z", "fill": "#3fb6a8" },
+        { "at": "head", "d": "M-14 0h28a2 2 0 0 1 0 4h-28a2 2 0 0 1 0-4Z", "fill": "#2b8f84" },
+        { "at": "head", "d": "M-2.6 -8.5a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0-5.2 0Z", "fill": "#ffffff" }
+      ]
+    },
+    {
+      "id": "bow",
+      "slot": "ear",
+      "follows": "ears",
+      "shapes": [
+        { "at": "earRight", "d": "M0 0L-6 -4.5L-6 4.5Z", "fill": "#ffd93d" },
+        { "at": "earRight", "d": "M0 0L6 -4.5L6 4.5Z", "fill": "#ffd93d" },
+        { "at": "earRight", "d": "M-1.9 0a1.9 1.9 0 1 0 3.8 0a1.9 1.9 0 1 0-3.8 0Z", "fill": "#f2b600" }
+      ]
+    },
+    {
+      "id": "headphones",
+      "slot": "ear",
+      "follows": "body",
+      "shapes": [
+        { "at": "head", "fit": "sides", "d": "M-23.5 21C-23.5 -9 23.5 -9 23.5 21", "fill": "none", "stroke": "#2d2b55", "strokeWidth": 2.6 },
+        { "at": "sideLeft", "d": "M-3.4 0a3.4 6.2 0 1 0 6.8 0a3.4 6.2 0 1 0-6.8 0Z", "fill": "#2d2b55" },
+        { "at": "sideRight", "d": "M-3.4 0a3.4 6.2 0 1 0 6.8 0a3.4 6.2 0 1 0-6.8 0Z", "fill": "#2d2b55" }
+      ]
+    },
+    {
+      "id": "scarf",
+      "slot": "neck",
+      "follows": "body",
+      "shapes": [
+        { "at": "neck", "d": "M7 1L12 10L7.5 11.5L4 2.5Z", "fill": "#2b8f84" },
+        { "at": "neck", "d": "M-17 -7Q0 4 17 -7L18.5 -3Q0 9 -18.5 -3Z", "fill": "#3fb6a8" }
+      ]
+    },
+    {
+      "id": "bowtie",
+      "slot": "neck",
+      "follows": "body",
+      "shapes": [
+        { "at": "neck", "d": "M0 -3L-7 -7L-7 1Z", "fill": "#2d2b55" },
+        { "at": "neck", "d": "M0 -3L7 -7L7 1Z", "fill": "#2d2b55" },
+        { "at": "neck", "d": "M-1.8 -3a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0Z", "fill": "#ffd93d" }
+      ]
+    }
+  ]
+}
