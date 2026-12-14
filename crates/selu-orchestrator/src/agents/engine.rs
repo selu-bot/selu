@@ -317,7 +317,7 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
 
     // Persist user message (fire-and-forget timing)
     // Skip for schedule-triggered turns — the prompt should not show as a
-    // user bubble; the executor persists a "status" note instead.
+    // user bubble.
     let user_persist_start = Instant::now();
     if !skip_user_persist {
         let msg_id = client_message_id.unwrap_or_else(|| Uuid::new_v4().to_string());

@@ -5,7 +5,6 @@
 /// prompt through the agent engine.  The agent's reply is then delivered
 /// to the pipe via the channel registry (iMessage, webhooks, etc.).
 use tracing::{debug, error, info, warn};
-use uuid::Uuid;
 
 use crate::agents::engine::{ChannelKind, TurnParams, noop_sender, run_turn};
 use crate::agents::thread as thread_mgr;
@@ -58,7 +57,6 @@ pub async fn tick(state: &AppState) {
             let schedule_id = schedule.id.clone();
             let schedule_name = schedule.name.clone();
             let prompt = schedule.prompt.clone();
-            let one_shot = schedule.one_shot;
 
             tokio::spawn(async move {
                 execute_on_pipe(
@@ -69,7 +67,6 @@ pub async fn tick(state: &AppState) {
                     &schedule_id,
                     &schedule_name,
                     &prompt,
-                    one_shot,
                 )
                 .await;
             });
@@ -79,8 +76,7 @@ pub async fn tick(state: &AppState) {
 
 /// Execute a schedule's prompt on a single pipe.
 ///
-/// Creates a new thread, persists a status note (not a user bubble),
-/// runs the prompt through the standard agent engine, and delivers
+/// Creates a new thread, runs the prompt through the standard agent engine, and delivers
 /// the reply via the channel registry (iMessage, webhook, etc.).
 async fn execute_on_pipe(
     state: &AppState,
@@ -90,7 +86,6 @@ async fn execute_on_pipe(
     schedule_id: &str,
     schedule_name: &str,
     prompt: &str,
-    one_shot: bool,
 ) {
     // Look up pipe's default agent
     let pipe_default_agent_id =
@@ -147,29 +142,11 @@ async fn execute_on_pipe(
         let _ = thread_mgr::set_title(&state.db, &thread_id, title).await;
     }
 
-    // Persist a "status" label so the chat UI shows this is a scheduled run.
-    // The actual prompt is still persisted as a normal "user" message by
-    // run_turn — the LLM requires the conversation to start with a user message.
-    let status_id = Uuid::new_v4().to_string();
-    let status_label = {
-        let lang = crate::i18n::user_language(&state.db, user_id).await;
-        let key = if one_shot {
-            "schedule.reminder_label"
-        } else {
-            "schedule.run_label"
-        };
-        crate::i18n::t(&lang, key).to_string()
-    };
-    let _ = sqlx::query!(
-        "INSERT INTO messages (id, pipe_id, session_id, thread_id, role, content) VALUES (?, ?, '', ?, 'status', ?)",
-        status_id,
-        pipe_id,
-        thread_id,
-        status_label,
-    )
-    .execute(&state.db)
-    .await;
-
+    // No label row is written for the run. One used to be inserted here with
+    // the role `status`, which `messages.role` has never allowed (CHECK), so
+    // the insert always failed and the error was discarded. The prompt is
+    // persisted as a normal "user" message by run_turn — the LLM requires
+    // the conversation to start with one.
     // Determine the channel kind: if a sender is registered for this pipe
     // (e.g. BlueBubbles/iMessage), use ThreadedNonInteractive so that
     // "Ask" tool policies trigger async approval prompts. Otherwise fall

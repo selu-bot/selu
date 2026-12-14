@@ -147,8 +147,6 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
             "cmd.schedule.delete_error",
             "Something went wrong while deleting the schedule.",
         );
-        en.insert("schedule.run_label", "Scheduled run");
-        en.insert("schedule.reminder_label", "Reminder");
 
         // ── Remind commands ──────────────────────────────────────
         en.insert(
@@ -319,8 +317,6 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
             "cmd.schedule.delete_error",
             "Beim L\u{00f6}schen des Zeitplans ist etwas schiefgelaufen.",
         );
-        de.insert("schedule.run_label", "Geplanter Lauf");
-        de.insert("schedule.reminder_label", "Erinnerung");
 
         // ── Remind commands ──────────────────────────────────────
         de.insert(
