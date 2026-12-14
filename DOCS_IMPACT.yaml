@@ -5829,3 +5829,48 @@ entries:
       `{ "provider_id": "…" }` chooses; `null` makes the Selu ask again.
       Errors: `destination.not_found` (404), `destination.option_invalid`
       (422).
+
+  - id: 2026-12-14-m5-risk-classes
+    date: 2026-12-14
+    pr:
+    area: permissions
+    type: changed
+    audience: both
+    summary: "What the Selu may do on its own now follows each tool's risk class and how independent the user set their Selu"
+    affected_files:
+      - crates/selu-orchestrator/src/permissions/tool_policy.rs
+      - crates/selu-orchestrator/src/capabilities/discovery.rs
+      - crates/selu-orchestrator/src/agents/engine.rs
+      - crates/selu-orchestrator/src/services/agents.rs
+    docs_sections:
+      - user-guide/security/tool-policies
+      - developer-guide/capabilities/manifests
+      - reference/manifest-yaml-schema
+    details: |
+      For users: "How independent" under Your Selu now decides what the Selu
+      does without asking, by the kind of action:
+
+        kind of action                       careful   balanced   trusted
+        reading                              does it   does it    does it
+        changing something of yours          asks      does it    does it
+        something others can see             asks      asks       does it
+        deleting, buying, unlocking          asks      asks       asks
+
+      Anything that secures the home (a lock, a garage door) and every
+      delete always asks. Looking up a person's number or address is done
+      without asking when you are there; a careful Selu asks before it does
+      so on its own. When the Selu acts on its own (nobody wrote to it), a
+      balanced Selu asks before changing something of yours until you have
+      said yes to that same action three times.
+
+      What you chose for one tool under a skill's Permissions still wins
+      over all of this. So does what an administrator chose for everyone,
+      and a tool that is blocked stays blocked. A policy that only follows
+      the skill's recommendation gives way to the risk class.
+
+      For skill developers: declare `risk: read | write | external |
+      destructive` on every tool. A skill with `tool_source: dynamic` may
+      now return `risk` for each tool in its discovery result, next to
+      `recommended_policy`. A tool without `risk` keeps the policy stored
+      when the skill was set up, exactly as before; a tool with neither is
+      blocked. Core's own tools are classified by core.

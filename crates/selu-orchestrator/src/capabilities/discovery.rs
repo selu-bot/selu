@@ -20,6 +20,18 @@ struct DiscoveryTool {
     input_schema: Value,
     #[serde(default)]
     recommended_policy: Option<String>,
+    /// `read`, `write`, `external` or `destructive`, as in a manifest.
+    /// Anything else is the same as none.
+    #[serde(default)]
+    risk: Option<Value>,
+}
+
+/// The risk class a discovered tool names, if it is one core knows.
+fn normalize_risk(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .map(|risk| risk.trim().to_ascii_lowercase())
+        .filter(|risk| crate::capabilities::manifest::RISK_CLASSES.contains(&risk.as_str()))
 }
 
 pub async fn load_discovered_tools(
@@ -28,7 +40,7 @@ pub async fn load_discovered_tools(
     capability_id: &str,
 ) -> Result<Vec<ToolDefinition>> {
     let rows = sqlx::query(
-        "SELECT tool_name, description, input_schema_json, recommended_policy \
+        "SELECT tool_name, description, input_schema_json, recommended_policy, risk \
          FROM discovered_tools \
          WHERE agent_id = ? AND capability_id = ? \
          ORDER BY tool_name ASC",
@@ -46,6 +58,7 @@ pub async fn load_discovered_tools(
         let description: String = row.get("description");
         let schema_json: String = row.get("input_schema_json");
         let recommended: Option<String> = row.get("recommended_policy");
+        let risk: Option<String> = row.get("risk");
 
         let input_schema: Value = match serde_json::from_str(&schema_json) {
             Ok(v) => v,
@@ -67,7 +80,7 @@ pub async fn load_discovered_tools(
             requires_confirmation: false,
             recommended_policy: recommended,
             terminal_on_success: false,
-            risk: None,
+            risk,
         });
     }
 
@@ -295,12 +308,13 @@ pub async fn sync_dynamic_tools_for_capability(
 
         sqlx::query(
             "INSERT INTO discovered_tools \
-               (agent_id, capability_id, tool_name, description, input_schema_json, recommended_policy, discovered_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, datetime('now'), datetime('now')) \
+               (agent_id, capability_id, tool_name, description, input_schema_json, recommended_policy, risk, discovered_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now')) \
              ON CONFLICT(agent_id, capability_id, tool_name) DO UPDATE SET \
                description = excluded.description, \
                input_schema_json = excluded.input_schema_json, \
                recommended_policy = excluded.recommended_policy, \
+               risk = excluded.risk, \
                updated_at = datetime('now')",
         )
         .bind(agent_id)
@@ -309,6 +323,7 @@ pub async fn sync_dynamic_tools_for_capability(
         .bind(&tool.description)
         .bind(schema_json)
         .bind(recommended)
+        .bind(normalize_risk(tool.risk.as_ref()))
         .execute(&mut *tx)
         .await?;
     }
@@ -527,6 +542,24 @@ mod tests {
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].name, "saveItem");
         assert_eq!(tools[0].recommended_policy.as_deref(), Some("ask"));
+        assert_eq!(super::normalize_risk(tools[0].risk.as_ref()), None);
+    }
+
+    #[test]
+    fn a_discovered_tool_may_say_its_risk_class_and_an_unknown_one_is_none() {
+        let payload = r#"
+        [
+          { "name": "a", "description": "A", "input_schema": {}, "risk": " Write " },
+          { "name": "b", "description": "B", "input_schema": {}, "risk": "harmless" },
+          { "name": "c", "description": "C", "input_schema": {}, "risk": 3 }
+        ]
+        "#;
+        let tools = parse_discovery_payload(payload).expect("payload should parse");
+        let risks: Vec<Option<String>> = tools
+            .iter()
+            .map(|tool| super::normalize_risk(tool.risk.as_ref()))
+            .collect();
+        assert_eq!(risks, vec![Some("write".to_string()), None, None]);
     }
 
     #[test]

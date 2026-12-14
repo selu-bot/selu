@@ -851,6 +851,8 @@ async fn dispatch_tool(
     // from what is stored, a skill's tool takes the place of this call, and
     // a device is handed a command — behind the same policy as any tool.
     let (mut name, mut args, mut invoke_args) = (name, args, invoke_args);
+    // What core insists on for this call, whatever its provider declared.
+    let mut floor = None;
     if offered {
         use crate::providers::tools::Resolved;
         match crate::providers::tools::resolve(
@@ -869,7 +871,9 @@ async fn dispatch_tool(
             Some(Ok(Resolved::SkillTool {
                 name: tool,
                 args: tool_args,
+                floor: at_least,
             })) => {
+                floor = at_least;
                 name = tool;
                 args = tool_args.clone();
                 invoke_args = tool_args;
@@ -894,7 +898,7 @@ async fn dispatch_tool(
                     &name,
                     &shown,
                     &channel,
-                    SELU_ID,
+                    tool_policy::Risk::with_floor(call.risk.as_deref(), call.floor),
                     approved,
                     user_confirmed_this_turn,
                     false,
@@ -953,7 +957,7 @@ async fn dispatch_tool(
             &name,
             &args,
             &channel,
-            SELU_ID,
+            None,
             approved,
             user_confirmed_this_turn,
             false,
@@ -1004,7 +1008,7 @@ async fn dispatch_tool(
             &name,
             &args,
             &channel,
-            SELU_ID,
+            None,
             approved,
             user_confirmed_this_turn,
             false,
@@ -1060,7 +1064,7 @@ async fn dispatch_tool(
             &name,
             &args,
             &channel,
-            SELU_ID,
+            None,
             approved,
             user_confirmed_this_turn,
             false,
@@ -1090,7 +1094,7 @@ async fn dispatch_tool(
             &name,
             &args,
             &channel,
-            SELU_ID,
+            None,
             approved,
             user_confirmed_this_turn,
             false,
@@ -1130,7 +1134,7 @@ async fn dispatch_tool(
             &name,
             &args,
             &channel,
-            SELU_ID,
+            None,
             approved,
             user_confirmed_this_turn,
             false,
@@ -1210,12 +1214,16 @@ async fn dispatch_tool(
     // Look up the tool's terminal_on_success flag from its
     // capability manifest so the tool loop exits immediately
     // after a successful invocation (e.g. PDF generation).
-    let terminal = toolbox
+    let declared_tool = toolbox
         .manifests
         .get(&cap_id)
-        .and_then(|m| m.tools.iter().find(|t| t.name == bare_tool))
+        .and_then(|m| m.tools.iter().find(|t| t.name == bare_tool));
+    let terminal = declared_tool
         .map(|t| t.terminal_on_success)
         .unwrap_or(false);
+    // The class the skill declared for the tool — in its manifest, or in
+    // what it answered when asked for its tools.
+    let declared_risk = declared_tool.and_then(|t| t.risk.clone());
 
     let result = check_policy_and_dispatch(
         &state,
@@ -1227,7 +1235,7 @@ async fn dispatch_tool(
         &name,
         &args,
         &channel,
-        &owner_id,
+        tool_policy::Risk::with_floor(declared_risk.as_deref(), floor),
         approved,
         user_confirmed_this_turn,
         terminal,
@@ -1749,7 +1757,7 @@ async fn check_policy_and_dispatch<F, Fut>(
     namespaced_name: &str,
     args: &serde_json::Value,
     channel: &ChannelKind,
-    _owner_id: &str,
+    risk: Option<tool_policy::Risk>,
     approved: bool,
     user_confirmed_this_turn: bool,
     terminal_on_success: bool,
@@ -1786,12 +1794,29 @@ where
         });
     }
 
-    let policy = tool_policy::get_effective_policy(&state.db, user_id, capability_id, tool_name)
-        .await
-        .unwrap_or_else(|e| {
-            warn!(tool = %namespaced_name, "Failed to look up tool policy (defaulting to blocked): {e}");
-            None
-        });
+    // Core classifies its own tools; everything else comes with the class
+    // its provider declared, floors applied.
+    let risk = if capability_id == BUILTIN_CAPABILITY_ID {
+        tool_policy::builtin_risk(tool_name)
+    } else {
+        risk
+    };
+    // Nobody is there to be asked in a run on a channel without an app.
+    let unattended = matches!(channel, ChannelKind::NonInteractive);
+    let policy = tool_policy::judge(
+        &state.db,
+        user_id,
+        capability_id,
+        tool_name,
+        risk,
+        unattended,
+    )
+    .await
+    .map(|judgement| judgement.policy)
+    .unwrap_or_else(|e| {
+        warn!(tool = %namespaced_name, "Failed to look up tool policy (defaulting to blocked): {e}");
+        None
+    });
 
     let fallback_tool_label = humanize_identifier(tool_name);
     let localized_tool_label = localization::localized_approval_label(
@@ -1924,6 +1949,9 @@ where
                         args,
                         &localized_tool_label,
                         &summary,
+                        // A tool that says nothing about itself is treated
+                        // as the gravest kind.
+                        risk.unwrap_or(tool_policy::Risk::Destructive).as_str(),
                     )
                     .await?;
 

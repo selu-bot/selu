@@ -23,7 +23,8 @@ fn connector() -> Value {
             { "verb": "event.create", "command": "almanac.create", "risk": "write" },
             { "verb": "event.update", "command": "almanac.update", "risk": "write" },
             { "verb": "event.delete", "command": "almanac.delete", "risk": "destructive" },
-            { "verb": "person.contact_details", "command": "almanac.look_up", "risk": "read" }
+            { "verb": "person.contact_details", "command": "almanac.look_up", "risk": "read" },
+            { "verb": "thing.set", "command": "almanac.switch", "risk": "write" }
         ],
         "tools": [ { "name": "bookmark", "description": "Put a bookmark on a day.",
                      "command": "almanac.bookmark", "risk": "write",
@@ -45,11 +46,12 @@ pub(crate) async fn app_with_phone() -> (TestApp, String) {
         .unwrap()
         .unwrap();
     let device_id = pair_phone(&app.state.db, &app.user_id, json!({ "almanac": "full" })).await;
-    let allowed: Vec<(String, String, ToolPolicy)> =
-        ["create", "update", "delete", "look_up", "bookmark"]
-            .iter()
-            .map(|verb| (PHONE.to_string(), verb.to_string(), ToolPolicy::Allow))
-            .collect();
+    let allowed: Vec<(String, String, ToolPolicy)> = [
+        "create", "update", "delete", "look_up", "bookmark", "switch",
+    ]
+    .iter()
+    .map(|verb| (PHONE.to_string(), verb.to_string(), ToolPolicy::Allow))
+    .collect();
     set_policies(&app.state.db, &app.user_id, &allowed)
         .await
         .unwrap();
@@ -248,6 +250,7 @@ async fn only_what_somebody_serves_is_offered() {
             "calendar_update_event",
             "calendar_delete_event",
             "person_contact_details",
+            "home_set",
             "almanac_bookmark"
         ]
     );
@@ -454,7 +457,7 @@ async fn a_change_goes_to_whoever_holds_the_item() {
         fixture.capability_id,
         fixture.text("/serves/1/tool")
     );
-    let Resolved::SkillTool { name, args } = resolved(
+    let Resolved::SkillTool { name, args, .. } = resolved(
         &app,
         false,
         "calendar_update_event",
@@ -524,6 +527,8 @@ async fn a_change_goes_to_whoever_holds_the_item() {
     assert_eq!(command.action, "almanac.delete");
     assert_eq!(command.args, json!({ "id": "p2" }));
     assert_eq!(command.risk.as_deref(), Some("destructive"));
+    // Taking something away is the gravest class, whatever was declared.
+    assert_eq!(command.floor, Some(Risk::Destructive));
 
     let unknown = said(
         &resolved(
@@ -663,6 +668,11 @@ async fn an_open_phone_does_it_at_once_and_a_silent_one_is_said_to_be_queued() {
         panic!("the phone's address book");
     };
     assert_eq!(look_up.action, "almanac.look_up");
+    // Declared `read`, but it moves another person's details.
+    assert_eq!(
+        Risk::with_floor(look_up.risk.as_deref(), look_up.floor),
+        Some(Risk::PersonalDetail)
+    );
     let queued: Value = serde_json::from_str(
         &run_command(&app.state, &app.user_id, None, &look_up)
             .await
@@ -705,4 +715,98 @@ async fn a_command_the_user_has_not_allowed_is_not_handed_to_the_phone() {
         .await
         .unwrap();
     assert_eq!(queued, 0);
+}
+
+/// A thing in the user's home, as a sync would have stored it.
+async fn home_thing(app: &TestApp, device_id: &str, id: &str, name: &str, secures: bool) {
+    let source = registry::ensure_declared_source(
+        &app.state.db,
+        &app.user_id,
+        PHONE,
+        "days",
+        "sync",
+        "Almanac",
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO context_items (user_id, source_id, concept, external_id, title, device_id,
+                                    data_json, content_hash, observed_at)
+         VALUES (?, ?, 'thing', ?, ?, ?, ?, 'h', ?)",
+    )
+    .bind(&app.user_id)
+    .bind(&source.id)
+    .bind(id)
+    .bind(name)
+    .bind(device_id)
+    .bind(json!({ "state": { "on": false }, "secures": secures }).to_string())
+    .bind(crate::services::timestamps::to_rfc3339_utc(
+        chrono::Utc::now(),
+    ))
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn anything_done_to_what_secures_the_home_is_the_gravest_class() {
+    let (app, device_id) = app_with_phone().await;
+    home_thing(&app, &device_id, "t1", "Desk lamp", false).await;
+    home_thing(&app, &device_id, "t2", "Front door", true).await;
+    let things = said(&resolved(&app, false, "home_list", json!({})).await);
+    let switch = |name: &'static str| {
+        let reference = things["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["title"] == name)
+            .unwrap()["ref"]
+            .clone();
+        let app = &app;
+        async move {
+            match resolved(
+                app,
+                false,
+                "home_set",
+                json!({ "id": reference, "state": { "on": true } }),
+            )
+            .await
+            {
+                Resolved::Command(command) => command,
+                other => panic!("the phone switches it: {other:?}"),
+            }
+        }
+    };
+    let lamp = switch("Desk lamp").await;
+    assert_eq!(lamp.action, "almanac.switch");
+    assert_eq!(lamp.args, json!({ "id": "t1", "state": { "on": true } }));
+    assert_eq!(
+        Risk::with_floor(lamp.risk.as_deref(), lamp.floor),
+        Some(Risk::Write)
+    );
+    // Declared `write` like the lamp — but opening it lets someone in.
+    let door = switch("Front door").await;
+    assert_eq!(
+        Risk::with_floor(door.risk.as_deref(), door.floor),
+        Some(Risk::Destructive)
+    );
+    // However independent the Selu is, it asks.
+    for level in ["careful", "balanced", "trusted"] {
+        crate::proactive::test_support::set_independence(&app, level).await;
+        sqlx::query("DELETE FROM tool_policies")
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        let judged = crate::permissions::tool_policy::judge(
+            &app.state.db,
+            &app.user_id,
+            &door.provider_id,
+            door.verb(),
+            Risk::with_floor(door.risk.as_deref(), door.floor),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(judged.policy, Some(ToolPolicy::Ask), "{level}");
+    }
 }

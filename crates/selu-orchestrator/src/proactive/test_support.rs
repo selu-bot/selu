@@ -296,6 +296,18 @@ pub async fn chat(app: &TestApp, message: &str) -> crate::agents::engine::TurnOu
     .unwrap()
 }
 
+/// Set how independent the user's Selu is: `careful`, `balanced` or `trusted`.
+pub async fn set_independence(app: &TestApp, level: &str) {
+    crate::persona::update(
+        &app.state.db,
+        &app.user_id,
+        &serde_json::json!({ "independence": level }),
+        crate::persona::Scope::Settings,
+    )
+    .await
+    .unwrap();
+}
+
 /// Let the debounce pass for everything that is waiting.
 pub async fn age_signals(app: &TestApp) {
     sqlx::query("UPDATE signals SET received_at = '2000-01-01T00:00:00.000Z'")

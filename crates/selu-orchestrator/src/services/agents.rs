@@ -195,6 +195,7 @@ pub async fn complete_setup(
     // Built-in tools belong to the assistant, not to this skill: their policies
     // exist once and are not something a skill's setup may change.
     let mut policies = Vec::new();
+    let mut chosen = Vec::new();
     for key in values
         .keys()
         .filter_map(|key| key.strip_prefix("policy_val_"))
@@ -212,13 +213,32 @@ pub async fn complete_setup(
                 tool_policy::ToolPolicy::from_str(value)
                     .map_err(|_| ServiceError::Validation("invalid tool policy"))
             })?;
-        if !definition.capability_manifests.contains_key(capability_id) {
+        let Some(manifest) = definition.capability_manifests.get(capability_id) else {
             continue;
+        };
+        // A policy that differs from what the package recommends is the
+        // admin's choice and stands; one that follows it is a default.
+        let recommended = manifest
+            .tools
+            .iter()
+            .find(|tool| &tool.name == tool_name)
+            .and_then(|tool| {
+                tool_policy::ToolPolicy::from_str(&tool.effective_recommended_policy()).ok()
+            });
+        let entry = (capability_id.clone(), tool_name.clone(), policy);
+        if recommended.is_some_and(|recommended| recommended != policy) {
+            chosen.push(entry);
+        } else {
+            policies.push(entry);
         }
-        policies.push((capability_id.clone(), tool_name.clone(), policy));
     }
     if !policies.is_empty() {
         tool_policy::set_global_policies(&state.db, &policies)
+            .await
+            .map_err(ServiceError::operation)?;
+    }
+    if !chosen.is_empty() {
+        tool_policy::choose_global_policies(&state.db, &chosen)
             .await
             .map_err(ServiceError::operation)?;
     }
@@ -326,7 +346,7 @@ pub async fn set_permission(
         .map_err(|_| ServiceError::Validation("invalid tool policy"))?;
     let entry = [(capability_id.to_string(), tool_name.to_string(), policy)];
     match scope {
-        "global" => tool_policy::set_global_policies(&state.db, &entry)
+        "global" => tool_policy::choose_global_policies(&state.db, &entry)
             .await
             .map_err(ServiceError::operation),
         "user" => tool_policy::set_policies(&state.db, user_id, &entry)

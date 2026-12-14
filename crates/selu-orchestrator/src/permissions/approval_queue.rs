@@ -27,6 +27,7 @@ pub async fn create_pending(
     args: &serde_json::Value,
     tool_label: &str,
     summary: &str,
+    risk: &str,
 ) -> Result<String> {
     let approval = approvals::create(
         db,
@@ -42,7 +43,7 @@ pub async fn create_pending(
             args,
             tool_label,
             summary,
-            risk: "destructive",
+            risk,
         },
         chrono::Utc::now(),
     )

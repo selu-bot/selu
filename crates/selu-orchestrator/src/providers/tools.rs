@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 
 use crate::devices::commands::{self, Delivery, NewCommand};
 use crate::llm::provider::ToolSpec;
+use crate::permissions::tool_policy::Risk;
 use crate::providers::concepts::{self, Concept, FieldKind};
 use crate::providers::declared::render_args;
 use crate::providers::routing::{self, Route, Search, Server};
@@ -334,6 +335,8 @@ pub struct CommandCall {
     pub args: Value,
     /// The risk class the connector declared for it.
     pub risk: Option<String>,
+    /// The least risk class core accepts for the call.
+    pub floor: Option<Risk>,
     /// One plain sentence in the user's language: what it does.
     pub summary: String,
     /// The device that holds the item, when the call is about one.
@@ -359,7 +362,12 @@ pub enum Resolved {
     /// The answer is known: a read, a question back, or why it cannot be done.
     Answer(String),
     /// One of a skill's tools carries it out: `<capability>__<tool>`.
-    SkillTool { name: String, args: Value },
+    /// `floor` is the least risk class core accepts for the call.
+    SkillTool {
+        name: String,
+        args: Value,
+        floor: Option<Risk>,
+    },
     /// A device carries it out.
     Command(CommandCall),
 }
@@ -438,6 +446,20 @@ fn with_times(concept: &Concept, args: &Value, tz: chrono_tz::Tz) -> Map<String,
     out
 }
 
+/// Core's floors: what a call is at least, whatever was declared for it.
+/// Taking something away cannot be taken back; anything done to a thing
+/// that secures the home lets someone in; a person's details are another
+/// person's.
+fn floor_of(tool: &VerbTool, item: Option<&routing::Item>) -> Option<Risk> {
+    if tool.verb == "delete" || item.is_some_and(|item| item.row.flag("secures")) {
+        Some(Risk::Destructive)
+    } else if tool.concept == "person" && tool.verb == "contact_details" {
+        Some(Risk::PersonalDetail)
+    } else {
+        None
+    }
+}
+
 fn text_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key)
         .and_then(Value::as_str)
@@ -451,6 +473,7 @@ fn call(
     scope: Map<String, Value>,
     item: Option<&routing::Item>,
     summary: String,
+    floor: Option<Risk>,
 ) -> Resolved {
     match &server.how {
         How::Tool { tool, args } => {
@@ -469,6 +492,7 @@ fn call(
             Resolved::SkillTool {
                 name: format!("{}__{tool}", routing::provider_key(&server.provider_id)),
                 args: rendered,
+                floor,
             }
         }
         How::Command { command, risk } => Resolved::Command(CommandCall {
@@ -476,6 +500,7 @@ fn call(
             action: command.clone(),
             args: Value::Object(scope),
             risk: risk.clone(),
+            floor,
             summary,
             device_id: item.and_then(|item| item.device_id.clone()),
             known: None,
@@ -507,6 +532,7 @@ pub async fn resolve(
         action: offered.tool.command.clone(),
         args: args.clone(),
         risk: offered.tool.risk.clone(),
+        floor: None,
         summary: format!("{label}: {what}"),
         device_id: None,
         known: None,
@@ -587,7 +613,7 @@ async fn resolve_verb(
                 .await?
             {
                 Route::To(server) => {
-                    let mut resolved = call(&server, scope, None, summary);
+                    let mut resolved = call(&server, scope, None, summary, floor_of(tool, None));
                     if tool.concept == "person" {
                         resolved = with_known_person(state, user_id, resolved, title).await?;
                     }
@@ -636,7 +662,8 @@ async fn resolve_verb(
             let mut scope = with_times(concept, args, tz);
             scope.insert("id".into(), json!(item.external_id));
             let summary = summary(language, tool.concept, tool.verb, &item.row.title);
-            Ok(call(&server, scope, Some(&item), summary))
+            let floor = floor_of(tool, Some(&item));
+            Ok(call(&server, scope, Some(&item), summary, floor))
         }
     }
 }

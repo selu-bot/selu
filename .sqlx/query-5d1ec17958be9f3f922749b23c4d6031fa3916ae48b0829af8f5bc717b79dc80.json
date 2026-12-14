@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO global_tool_policies (id, capability_id, tool_name, policy, chosen)\n             VALUES (?, ?, ?, ?, ?)\n             ON CONFLICT(capability_id, tool_name)\n             DO UPDATE SET policy = excluded.policy, chosen = excluded.chosen,\n                           updated_at = datetime('now')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "5d1ec17958be9f3f922749b23c4d6031fa3916ae48b0829af8f5bc717b79dc80"
+}
