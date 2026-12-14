@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE devices SET first_look_at = ?\n         WHERE id = ? AND user_id = ? AND first_look_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "1e8ec457f04d121e714ec90fa89e976d28c6b5808587fe8c8b568eaeb300e858"
+}

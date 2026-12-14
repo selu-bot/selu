@@ -36,6 +36,9 @@ pub const KIND_RECHECK: &str = "recheck";
 /// Nothing made the Selu look for a while.
 pub const KIND_LOOK_AROUND: &str = "look_around";
 
+/// A phone was connected and has sent what it shares for the first time.
+pub const KIND_FIRST_LOOK: &str = "first_look";
+
 /// Hours of waking time without a look after which the Selu looks around.
 /// `None`: never.
 pub fn look_around_after_hours(proactivity: &str) -> Option<i64> {
@@ -395,12 +398,13 @@ pub async fn plan_look_around(
         r#"SELECT (SELECT COUNT(*) FROM conversation_runs
                     WHERE user_id = ? AND mode = 'proactive' AND created_at >= ?)
                 + (SELECT COUNT(*) FROM wakeups
-                    WHERE user_id = ? AND kind = ? AND status IN ('pending', 'fired') AND due_at >= ?)
+                    WHERE user_id = ? AND kind IN (?, ?) AND status IN ('pending', 'fired') AND due_at >= ?)
                   as "looked!: i64""#,
         user_id,
         since,
         user_id,
         KIND_LOOK_AROUND,
+        KIND_FIRST_LOOK,
         since
     )
     .fetch_one(db)
@@ -424,6 +428,49 @@ pub async fn plan_look_around(
             due: now,
             reason: "Looking around",
             kind: KIND_LOOK_AROUND,
+            recurrence: None,
+            created_by: "planner",
+            loop_id: None,
+            detail: None,
+        },
+    )
+    .await?;
+    Ok(true)
+}
+
+/// Plan the first look after a phone was connected: once per device, when
+/// it has sent what it shares in full for the first time. The look takes the
+/// normal path — it is a wake-up like any other, and whether the user is
+/// told anything is decided as always. Returns whether one was planned.
+pub async fn plan_first_look(
+    db: &SqlitePool,
+    user_id: &str,
+    device_id: &str,
+    now: DateTime<Utc>,
+) -> Result<bool> {
+    let now_text = to_rfc3339_utc(now);
+    let first = sqlx::query!(
+        "UPDATE devices SET first_look_at = ?
+         WHERE id = ? AND user_id = ? AND first_look_at IS NULL",
+        now_text,
+        device_id,
+        user_id
+    )
+    .execute(db)
+    .await?
+    .rows_affected()
+        == 1;
+    if !first {
+        return Ok(false);
+    }
+    let language = crate::i18n::user_language(db, user_id).await;
+    schedule(
+        db,
+        user_id,
+        &NewWakeup {
+            due: now,
+            reason: crate::i18n::t(&language, crate::i18n::wakeup::FIRST_LOOK),
+            kind: KIND_FIRST_LOOK,
             recurrence: None,
             created_by: "planner",
             loop_id: None,

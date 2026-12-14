@@ -5340,3 +5340,32 @@ entries:
         that thing. Confirmed notes stay. Without `source_id` (or with an
         empty one) it answers 422 with the usual error envelope, code
         `memory.source_missing`.
+
+  - id: 2026-12-14-first-look-after-pairing
+    date: 2026-12-14
+    pr:
+    area: devices
+    type: added
+    audience: both
+    summary: "After a newly connected phone has shared its data for the first time, Selu takes one first look"
+    affected_files:
+      - crates/selu-orchestrator/migrations/0091_first_look.sql
+      - crates/selu-orchestrator/src/devices/sync.rs
+      - crates/selu-orchestrator/src/proactive/wakeups.rs
+      - crates/selu-orchestrator/src/proactive/deliberate.rs
+    docs_sections:
+      - getting-started/first-conversation
+      - user-guide/channels/web-chat
+    details: |
+      The phone's onboarding ends with "If there is something worth telling
+      you, it will be waiting". The server now makes that true: the first
+      time a newly paired device uploads a block in full (`mode: "full"`) in
+      `POST /api/v1/devices/{id}/sync`, the server plans one look for right
+      away. It is a look like any other — it is shown what the next 24 hours
+      hold and what is pending, and either tells the user with an ordinary
+      card (never a briefing card) or stays quiet; quiet hours, Focus and the
+      user's temperament apply as usual. It shows in Activity as a look.
+
+      Once per device (`devices.first_look_at`); phones that had already
+      shared something before this change do not get one. Nothing changes in
+      the sync request or response; the phone does nothing for it.

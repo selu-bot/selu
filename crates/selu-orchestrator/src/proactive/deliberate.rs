@@ -138,6 +138,10 @@ async fn people_lines(db: &SqlitePool, user_id: &str, people_json: &str) -> Resu
     )
 }
 
+/// Signals that only say "look at what there is": the run is shown what
+/// lies ahead and what is pending, and cannot make a briefing of it.
+const LOOKS: &[&str] = &["time.look_around", "time.first_look"];
+
 pub(crate) const FENCE_OPEN: &str = "<provider_data>";
 pub(crate) const FENCE_CLOSE: &str = "</provider_data>";
 
@@ -247,6 +251,12 @@ pub fn build_prompt(signals: &[SignalView], briefing: Option<&Briefing>, tz: Tz)
         defuse(&data),
     );
     match briefing {
+        Some(briefing) if briefing.moment == "first_look" => prompt.push_str(
+            "The user has just connected their phone, and this is your first look at what \
+             it shares. Go over what lies ahead and what is pending: if something there is \
+             worth telling the user now, tell them; plan a later look where one is needed; \
+             if nothing is worth telling, stay quiet.\n",
+        ),
         Some(briefing) if briefing.moment == "look_around" => prompt.push_str(
             "Nothing new made you look for a while. Go over what is pending and what lies \
              ahead: if something needs the user's attention now, or a look at a later \
@@ -477,10 +487,13 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
         // ahead and what is pending. It cannot make a briefing of it.
         None if signals
             .iter()
-            .any(|signal| signal.kind == "time.look_around") =>
+            .any(|signal| LOOKS.contains(&signal.kind.as_str())) =>
         {
+            let first = signals
+                .iter()
+                .any(|signal| signal.kind == "time.first_look");
             Some(Briefing {
-                moment: "look_around".to_string(),
+                moment: if first { "first_look" } else { "look_around" }.to_string(),
                 always: false,
                 material: digest::surroundings(db, user_id, tz, now).await?,
             })
@@ -489,7 +502,7 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
     };
     let is_digest = briefing
         .as_ref()
-        .is_some_and(|briefing| briefing.moment != "look_around");
+        .is_some_and(|briefing| !matches!(briefing.moment.as_str(), "look_around" | "first_look"));
     // One run, however many turns it takes. Nobody is watching: nothing is
     // journaled for the hidden notebook, and a tool that would ask is blocked.
     let run = runs::open_run(

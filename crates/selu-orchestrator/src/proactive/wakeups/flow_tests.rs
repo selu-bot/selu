@@ -498,3 +498,151 @@ async fn a_look_around_is_shown_what_is_pending_and_cannot_make_a_briefing() {
             .unwrap();
     assert_eq!(trigger, "wakeup");
 }
+
+/// The onboarding on the phone ends with "if there is something worth
+/// telling you, it will be waiting": the server takes one look when a newly
+/// connected phone has shown what it shares, and decides as always.
+#[tokio::test]
+async fn a_newly_connected_phone_gets_one_first_look_through_the_normal_path() {
+    use crate::devices::sync::{self, SyncRequest};
+    use crate::providers::contract::tests::phone_descriptor;
+
+    let app = test_app().await;
+    set_local_hour(&app, 12).await;
+    let db = app.state.db.clone();
+    let device = pair_phone(&app, "push-token").await;
+    let upload = |value: Value| serde_json::from_value::<SyncRequest>(value).unwrap();
+    let first_looks = || async {
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM wakeups WHERE kind = ?")
+            .bind(KIND_FIRST_LOOK)
+            .fetch_one(&db)
+            .await
+            .unwrap()
+    };
+
+    // Saying what it can share is not sharing anything yet.
+    sync::handle(
+        &db,
+        &app.user_id,
+        &device,
+        upload(json!({ "seq": 1, "connectors_hash": "h1", "descriptors": [phone_descriptor()] })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(first_looks().await, 0);
+
+    // The first upload with everything in it plans the look — once.
+    let start = Utc::now() + Duration::hours(5);
+    let calendar = |seq: i64| {
+        upload(json!({
+            "seq": seq, "connectors_hash": "h1",
+            "context": { "calendar": { "mode": "full", "upsert": [ {
+                "id": "a", "title": "Dinner with Anna",
+                "start": to_rfc3339_utc(start), "end": to_rfc3339_utc(start + Duration::hours(2))
+            } ] } }
+        }))
+    };
+    sync::handle(&db, &app.user_id, &device, calendar(2))
+        .await
+        .unwrap();
+    sync::handle(&db, &app.user_id, &device, calendar(3))
+        .await
+        .unwrap();
+    assert_eq!(first_looks().await, 1);
+    let (reason, created_by): (String, String) =
+        sqlx::query_as("SELECT reason, created_by FROM wakeups WHERE kind = ?")
+            .bind(KIND_FIRST_LOOK)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(created_by, "planner");
+    assert_eq!(
+        reason,
+        crate::i18n::t(
+            &crate::i18n::user_language(&db, &app.user_id).await,
+            crate::i18n::wakeup::FIRST_LOOK
+        )
+    );
+    // It counts as a look: the floor does not add one on top.
+    let tz = user_time_zone(&db, &app.user_id).await;
+    assert!(
+        !plan_look_around(&db, &app.user_id, tz, Utc::now())
+            .await
+            .unwrap()
+    );
+
+    // The normal path: a wake-up becomes a signal, the signal a look, and
+    // the look tells or stays quiet. Here it tells — an ordinary card.
+    planner::fire_due(&db, Utc::now()).await.unwrap();
+    triage::run_tier0(&db, Utc::now()).await.unwrap();
+    age_signals(&app).await;
+    app.model
+        .push_tool_call(
+            PROPOSE_CARD,
+            json!({
+                "title": "Dinner with Anna tonight",
+                "body_md": "It is the one thing in your calendar today.",
+                "why": "You just connected your phone.",
+                "topic_key": "event:dinner-anna",
+                "importance": 50, "urgency": "today"
+            }),
+        )
+        .await;
+    let run_id = run_for_user(&app.state, &app.user_id)
+        .await
+        .unwrap()
+        .expect("the first look");
+    let prompt = app.model.calls().await[0].text();
+    assert!(prompt.contains("just connected their phone"), "{prompt}");
+    assert!(prompt.contains("Dinner with Anna"), "{prompt}");
+    assert!(!prompt.contains("`briefing`"), "{prompt}");
+    let (kind, card_run): (String, String) = sqlx::query_as("SELECT kind, run_id FROM cards")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(card_run, run_id);
+    assert_ne!(kind, "briefing");
+
+    // A second phone gets its own look; the first never gets another.
+    let second = pair_phone(&app, "push-token-2").await;
+    sync::handle(&db, &app.user_id, &second, calendar(1))
+        .await
+        .unwrap();
+    sync::handle(&db, &app.user_id, &device, calendar(9))
+        .await
+        .unwrap();
+    assert_eq!(first_looks().await, 2);
+}
+
+#[tokio::test]
+async fn a_first_look_with_nothing_worth_telling_stays_quiet() {
+    let app = test_app().await;
+    set_local_hour(&app, 12).await;
+    let db = app.state.db.clone();
+    let device = pair_phone(&app, "push-token").await;
+    assert!(
+        plan_first_look(&db, &app.user_id, &device, Utc::now())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !plan_first_look(&db, &app.user_id, &device, Utc::now())
+            .await
+            .unwrap()
+    );
+    planner::fire_due(&db, Utc::now()).await.unwrap();
+    triage::run_tier0(&db, Utc::now()).await.unwrap();
+    age_signals(&app).await;
+    app.model
+        .push_tool_call(STAY_QUIET, json!({ "reason": "nothing in the next days" }))
+        .await;
+    run_for_user(&app.state, &app.user_id)
+        .await
+        .unwrap()
+        .expect("the first look");
+    let cards: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cards")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(cards, 0);
+}

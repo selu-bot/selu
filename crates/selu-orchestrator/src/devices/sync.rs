@@ -334,6 +334,8 @@ pub async fn handle(
         .await?;
     }
 
+    // Whether this upload holds everything the device shares of something.
+    let mut shared_in_full = false;
     for (key, block) in &request.context {
         if PLAIN_BLOCKS.contains(&key.as_str()) {
             continue;
@@ -378,6 +380,7 @@ pub async fn handle(
                     },
                 )
                 .await?;
+                shared_in_full |= block.full;
                 tracing::debug!(
                     provider = %provider.id,
                     added = report.added,
@@ -415,6 +418,16 @@ pub async fn handle(
                 tracing::info!(provider = %provider.id, removed, "Forgot disconnected device context");
             }
         }
+    }
+
+    // A phone that was just connected has now shown what it shares: the
+    // server takes a first look, the way it looks at anything else. Whether
+    // there is something to tell is decided there, not here and not by the
+    // phone.
+    if shared_in_full
+        && crate::proactive::wakeups::plan_first_look(db, user_id, device_id, Utc::now()).await?
+    {
+        tracing::info!(device = %device_id, "Planned a first look after a phone was connected");
     }
 
     // What the server wants next, computed per concept — never by the phone

@@ -10,6 +10,11 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+/// Keys of the words core gives the looks it plans on its own.
+pub mod wakeup {
+    pub const FIRST_LOOK: &str = "wakeup.first_look";
+}
+
 /// All server-side translations. Add new keys here.
 ///
 /// Convention: same dot-separated keys as the web UI where possible,
@@ -85,6 +90,10 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
 
         // ── Schedule list extras ─────────────────────────────────
 
+        en.insert(
+            "wakeup.first_look",
+            "A first look at what your phone shares",
+        );
         m.insert("en", en);
 
         // ── German ───────────────────────────────────────────────────────
@@ -163,6 +172,10 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
 
         // ── Schedule list extras ─────────────────────────────────
 
+        de.insert(
+            "wakeup.first_look",
+            "Ein erster Blick auf das, was dein Handy teilt",
+        );
         m.insert("de", de);
 
         m
