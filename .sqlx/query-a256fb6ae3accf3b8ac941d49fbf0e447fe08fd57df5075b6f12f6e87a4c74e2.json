@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT user_id as \"user_id!\" FROM signals\n           WHERE status = 'new' AND tier = 0\n           GROUP BY user_id\n           HAVING MIN(received_at) <= ? OR MAX(hint_urgency = 'now') = 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "user_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "a256fb6ae3accf3b8ac941d49fbf0e447fe08fd57df5075b6f12f6e87a4c74e2"
+}

@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id as \"id!\", kind, title, hint_importance, hint_urgency, people_json, recall_json\n               FROM signals WHERE user_id = ? AND status = 'new' AND tier = 0\n               ORDER BY (hint_urgency = 'now') DESC, received_at LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "kind",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "title",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "hint_importance",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "hint_importance"
+          }
+        }
+      },
+      {
+        "name": "hint_urgency",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "hint_urgency"
+          }
+        }
+      },
+      {
+        "name": "people_json",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "people_json"
+          }
+        }
+      },
+      {
+        "name": "recall_json",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "recall_json"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "1190fe8731db915c47e892c92d113106c0cc7e2749539d17b7aae480b3301666"
+}

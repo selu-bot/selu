@@ -30,9 +30,12 @@ const DECL_ID: &str = "door";
 
 /// A user can open this many doors.
 pub const MAX_DOORS_PER_USER: i64 = 20;
-/// Every signal that passes the rule tier is looked at by the main model
-/// until the cheap tier exists, so a door only lets this many in per hour.
-pub const MAX_SIGNALS_PER_HOUR: usize = 30;
+/// A flood guard, not a product limit: a door takes this many posts per hour
+/// (ten a minute on average). It protects against a sender that misbehaves —
+/// a script in a loop — and is far above what a person's own things send.
+/// What gets through is judged by the rule tier and the cheap model like
+/// everything else.
+pub const MAX_SIGNALS_PER_HOUR: usize = 600;
 const WINDOW: Duration = Duration::from_secs(3600);
 
 const MAX_NAME_CHARS: usize = 60;

@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT effect, rule_text, topic_key, cel_filter FROM attention_rules\n         WHERE user_id = ? AND active = 1 ORDER BY created_at LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "effect",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attention_rules",
+            "name": "effect"
+          }
+        }
+      },
+      {
+        "name": "rule_text",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attention_rules",
+            "name": "rule_text"
+          }
+        }
+      },
+      {
+        "name": "topic_key",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attention_rules",
+            "name": "topic_key"
+          }
+        }
+      },
+      {
+        "name": "cel_filter",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attention_rules",
+            "name": "cel_filter"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "9be3af65dbaf3cd3c2d26a5777f4d41fb976db22d726da73f154d3efd0411e2a"
+}

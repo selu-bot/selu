@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT fact_text FROM user_profile WHERE user_id = ? AND category = 'interests'\n         ORDER BY updated_at DESC LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "fact_text",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "user_profile",
+            "name": "fact_text"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3fae875e1b038a1d2c06cf72fc61da9f5d0389d30ad05a1af84b57a7d5535e4c"
+}

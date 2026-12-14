@@ -4323,3 +4323,50 @@ entries:
       containers. Containers started by an older version have no label and
       are not removed automatically after the update; remove them once by
       hand (`docker ps -a --filter name=selu-cap-`) if any are left.
+
+  - id: 2026-12-14-triage-tiers
+    date: 2026-12-14
+    pr:
+    area: proactive
+    type: added
+    audience: both
+    summary: "New things are sorted in two cheap steps before the Selu looks at them"
+    affected_files:
+      - crates/selu-orchestrator/src/proactive/triage.rs
+      - crates/selu-orchestrator/src/proactive/rules_cel.rs
+      - crates/selu-orchestrator/src/proactive/mod.rs
+      - crates/selu-orchestrator/src/providers/inbound.rs
+      - crates/selu-orchestrator/migrations/0078_engine.sql
+    docs_sections:
+      - user-guide/agents/subscriptions
+      - user-guide/llm-providers/anthropic
+      - developer-guide/capabilities/manifests
+      - reference/api
+    details: |
+      Everything a skill, a phone or an inbound address reports now passes two
+      cheap steps before the Selu itself looks at it.
+
+      Step one uses fixed rules and no AI: things from something that is no
+      longer watched, things that are already over and items their source
+      marked `importance: low` (per item) are dropped; the user's own rules
+      (`always_tell`, `never_tell`, `digest_only`, matched by topic or by a
+      filter expression over `kind`, `provider`, `title` and `payload`, e.g.
+      `payload.amount > 500.0`) are applied; a kind declared `may_interrupt`,
+      a firm link to something the user is waiting for, and a person of the
+      highest importance matched by a confirmed identifier go straight to the
+      Selu.
+
+      Step two asks the "utility" model (the main model while none is chosen —
+      choosing a small, inexpensive utility model is recommended) about up to
+      30 things at once. It decides drop / keep for the next briefing / look
+      now and may name the open loop a thing belongs to. It is told about each
+      kind only what the kind's declaration says (`label`, `description`,
+      `importance`, `urgency`), so a skill's description of its signal kinds
+      directly shapes how well its signals are judged. If the model's answer
+      is cut off the batch is split and asked again; whatever stays unanswered
+      is kept for the briefing, never dropped. While the AI service cannot be
+      reached the things wait.
+
+      Inbound addresses accept up to 600 posts per hour each (was 30); beyond
+      that they answer 429 with Retry-After. Model calls of step two appear
+      in usage under the purpose `triage`.

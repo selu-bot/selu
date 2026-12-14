@@ -30,6 +30,8 @@ pub mod purpose {
     pub const CHAT: &str = "chat";
     /// A proactive run: the Selu looking around on its own.
     pub const DELIBERATE: &str = "deliberate";
+    /// The cheap tier judging a batch of signals.
+    pub const TRIAGE: &str = "triage";
     /// Naming a new conversation.
     pub const TITLE: &str = "title";
     /// Extracting profile facts after a turn.

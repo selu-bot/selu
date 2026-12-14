@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT language FROM users WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "language",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "language"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4f46d869fe650afb597caa137e452bfc2ca49fe4101b2f5bb5c96eb3eefe7ff1"
+}

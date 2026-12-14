@@ -1,45 +1,52 @@
-/// CEL (Common Expression Language) filter evaluation for the rule tier.
-///
-/// A rule may carry an optional filter — a CEL expression that must
-/// evaluate to `true` for the rule to fire.
-///
-/// Variables available in every filter:
-///   `event_type`  — string, e.g. `"calendar.reminder"`
-///   `event`       — map, the full event payload
-///
-/// Examples:
-///   `event_type == "calendar.reminder"`
-///   `event_type.startsWith("home.") && event.severity == "high"`
-///   `event.temperature > 25`
+//! CEL (Common Expression Language) filters for the rule tier.
+//!
+//! A rule the user stated ("tell me about any debit over 500") may carry a
+//! filter: a CEL expression over the signal's envelope and payload that must
+//! evaluate to `true` for the rule to apply. Filters are data the Selu writes;
+//! they work for any provider because they only ever see the envelope.
+//!
+//! Variables available in every filter:
+//!   `kind`      — string, the signal's kind
+//!   `provider`  — string, the provider id
+//!   `title`     — string, the signal's one-line title
+//!   `payload`   — map, the item as the provider gave it
+//!
+//! Examples:
+//!   `payload.amount > 500`
+//!   `kind.endsWith(".booking") && payload.amount > 500`
 use anyhow::{Result, anyhow};
 use cel_interpreter::{Context, Program, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use selu_core::types::AgentEvent;
+/// What a filter can look at.
+#[derive(Debug, Clone, Copy)]
+pub struct CelSignal<'a> {
+    pub kind: &'a str,
+    pub provider: &'a str,
+    pub title: &'a str,
+    pub payload: &'a serde_json::Value,
+}
 
-/// Returns `true` if the event passes the CEL `expression`, or if
-/// `expression` is `None` / empty (no filter = always pass).
-pub fn matches(expression: Option<&str>, event: &AgentEvent) -> Result<bool> {
-    let expr = match expression {
-        None | Some("") => return Ok(true),
-        Some(e) => e,
-    };
-
-    let program = Program::compile(expr)
-        .map_err(|e| anyhow!("CEL compile error in filter {:?}: {}", expr, e))?;
+/// Returns `true` if the signal passes the CEL `expression`. A filter that
+/// does not compile, fails (a field the payload does not have) or does not
+/// return a boolean is an error; callers treat that as "does not apply".
+pub fn matches(expression: &str, signal: &CelSignal<'_>) -> Result<bool> {
+    let program = Program::compile(expression)
+        .map_err(|e| anyhow!("CEL compile error in filter {:?}: {}", expression, e))?;
 
     let mut context = Context::default();
-
+    for (name, value) in [
+        ("kind", signal.kind),
+        ("provider", signal.provider),
+        ("title", signal.title),
+    ] {
+        context
+            .add_variable(name, Value::String(Arc::new(value.to_string())))
+            .map_err(|e| anyhow!("CEL context error: {}", e))?;
+    }
     context
-        .add_variable(
-            "event_type",
-            Value::String(Arc::new(event.event_type.clone())),
-        )
-        .map_err(|e| anyhow!("CEL context error: {}", e))?;
-
-    context
-        .add_variable("event", json_to_cel(&event.payload))
+        .add_variable("payload", json_to_cel(signal.payload))
         .map_err(|e| anyhow!("CEL context error: {}", e))?;
 
     let result = program
@@ -86,50 +93,41 @@ fn json_to_cel(v: &serde_json::Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use uuid::Uuid;
+    use serde_json::json;
 
-    fn make_event(event_type: &str, payload: serde_json::Value) -> AgentEvent {
-        AgentEvent {
-            id: Uuid::new_v4(),
-            source_agent_id: "test".into(),
-            event_type: event_type.to_string(),
+    fn signal<'a>(kind: &'a str, payload: &'a serde_json::Value) -> CelSignal<'a> {
+        CelSignal {
+            kind,
+            provider: "skill:ledger",
+            title: "Card payment",
             payload,
-            chain_depth: 0,
-            emitted_at: chrono::Utc::now(),
-            processed_at: None,
         }
     }
 
     #[test]
-    fn no_filter_always_passes() {
-        let event = make_event("foo", serde_json::json!({}));
-        assert!(matches(None, &event).unwrap());
-        assert!(matches(Some(""), &event).unwrap());
+    fn a_filter_reads_the_envelope_and_the_payload() {
+        let payload = json!({ "amount": 730, "booked": true });
+        let booking = signal("skill:ledger.booking", &payload);
+        assert!(matches("payload.amount > 500", &booking).unwrap());
+        assert!(!matches("payload.amount > 1000", &booking).unwrap());
+        assert!(matches("payload.booked", &booking).unwrap());
+        assert!(
+            matches(
+                r#"kind.endsWith(".booking") && payload.amount > 500"#,
+                &booking
+            )
+            .unwrap()
+        );
+        assert!(matches(r#"provider == "skill:ledger""#, &booking).unwrap());
+        assert!(!matches(r#"title.contains("Refund")"#, &booking).unwrap());
     }
 
     #[test]
-    fn event_type_filter() {
-        let event = make_event("calendar.reminder", serde_json::json!({}));
-        assert!(matches(Some(r#"event_type == "calendar.reminder""#), &event).unwrap());
-        assert!(!matches(Some(r#"event_type == "home.alert""#), &event).unwrap());
-    }
-
-    #[test]
-    fn payload_field_filter() {
-        let event = make_event("sensor", serde_json::json!({"temperature": 30}));
-        assert!(matches(Some("event.temperature > 25"), &event).unwrap());
-        assert!(!matches(Some("event.temperature < 25"), &event).unwrap());
-    }
-
-    #[test]
-    fn boolean_payload_field() {
-        let event = make_event("alert", serde_json::json!({"critical": true}));
-        assert!(matches(Some("event.critical"), &event).unwrap());
-    }
-
-    #[test]
-    fn non_bool_result_is_error() {
-        let event = make_event("x", serde_json::json!({}));
-        assert!(matches(Some("42"), &event).is_err());
+    fn a_broken_filter_is_an_error_not_a_match() {
+        let payload = json!({});
+        let empty = signal("x", &payload);
+        assert!(matches("42", &empty).is_err());
+        assert!(matches("payload.amount > 500", &empty).is_err());
+        assert!(matches("this is not cel (", &empty).is_err());
     }
 }

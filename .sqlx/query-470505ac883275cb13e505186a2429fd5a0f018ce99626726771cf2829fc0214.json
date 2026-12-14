@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT g.id as \"id!\", g.kind, g.title, g.provider_id, g.payload_json, s.name AS \"source_name?\"\n           FROM signals g LEFT JOIN sources s ON s.id = g.source_id\n           WHERE g.user_id = ? AND g.status = 'escalated' AND g.run_id IS NULL\n           ORDER BY g.received_at LIMIT ?",
+  "query": "SELECT id as \"id!\", kind, title, people_json, created_at FROM open_loops\n           WHERE user_id = ? AND status = 'open' ORDER BY created_at DESC LIMIT ?",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "signals",
+            "table": "open_loops",
             "name": "id"
           }
         }
@@ -20,7 +20,7 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "signals",
+            "table": "open_loops",
             "name": "kind"
           }
         }
@@ -31,41 +31,30 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "signals",
+            "table": "open_loops",
             "name": "title"
           }
         }
       },
       {
-        "name": "provider_id",
+        "name": "people_json",
         "ordinal": 3,
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "signals",
-            "name": "provider_id"
+            "table": "open_loops",
+            "name": "people_json"
           }
         }
       },
       {
-        "name": "payload_json",
+        "name": "created_at",
         "ordinal": 4,
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "signals",
-            "name": "payload_json"
-          }
-        }
-      },
-      {
-        "name": "source_name?",
-        "ordinal": 5,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "sources",
-            "name": "name"
+            "table": "open_loops",
+            "name": "created_at"
           }
         }
       }
@@ -78,9 +67,8 @@
       false,
       false,
       false,
-      false,
-      true
+      false
     ]
   },
-  "hash": "06e57ebb7d8537952f44760bf30b3c5c7f9321876bd4eed25fc79d64652282f0"
+  "hash": "470505ac883275cb13e505186a2429fd5a0f018ce99626726771cf2829fc0214"
 }

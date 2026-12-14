@@ -76,9 +76,7 @@ async fn something_to_look_at(app: &TestApp, title: &str) {
     .await
     .unwrap()
     .unwrap();
-    crate::proactive::triage::run_tier0(db, chrono::Utc::now())
-        .await
-        .unwrap();
+    crate::proactive::test_support::pass_on_signals(app).await;
     age_signals(app).await;
 }
 

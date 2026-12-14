@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE signals SET status = ?, tier = 0, reason = ? WHERE id = ? AND status = 'new' AND tier IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "ad8577fbb7f4b51ba8f23dec8c4bf85677e3d72516e45d560263ebae916daef6"
+}

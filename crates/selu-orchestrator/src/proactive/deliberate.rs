@@ -53,6 +53,10 @@ pub struct SignalView {
     pub payload: Value,
     /// Other things at the same time, found by core by concept.
     pub at_the_same_time: Vec<String>,
+    /// Why the cheaper tiers passed it on, in a few words.
+    pub passed_on_because: Option<String>,
+    /// What it relates to: one line per thing recall or the cheap model found.
+    pub relates_to: Vec<String>,
 }
 
 const FENCE_OPEN: &str = "<provider_data>";
@@ -125,6 +129,12 @@ pub fn build_prompt(signals: &[SignalView], held_cards: &[(String, String)], tz:
         for other in &signal.at_the_same_time {
             data.push_str(&format!("    at the same time: {other}\n"));
         }
+        for line in &signal.relates_to {
+            data.push_str(&format!("    relates to: {line}\n"));
+        }
+        if let Some(reason) = &signal.passed_on_because {
+            data.push_str(&format!("    passed on because: {reason}\n"));
+        }
     }
     if !held_cards.is_empty() {
         data.push_str("\nCards that were held back and not yet announced:\n");
@@ -183,7 +193,8 @@ async fn load_signals(
     .await?;
 
     let rows = sqlx::query!(
-        r#"SELECT g.id as "id!", g.kind, g.title, g.provider_id, g.payload_json, s.name AS "source_name?"
+        r#"SELECT g.id as "id!", g.kind, g.title, g.provider_id, g.payload_json, g.reason, g.recall_json,
+                  s.name AS "source_name?"
            FROM signals g LEFT JOIN sources s ON s.id = g.source_id
            WHERE g.user_id = ? AND g.status = 'escalated' AND g.run_id IS NULL
            ORDER BY g.received_at LIMIT ?"#,
@@ -202,6 +213,8 @@ async fn load_signals(
             reported_by: row.source_name.unwrap_or(row.provider_id),
             payload,
             at_the_same_time: Vec::new(),
+            passed_on_because: row.reason,
+            relates_to: crate::proactive::triage::recall_lines(row.recall_json.as_deref()),
         };
         // Signals that carry an item of a shared concept with a time span get
         // the other things at that time — by concept, whoever reported them.
@@ -520,6 +533,8 @@ mod tests {
             reported_by: "Calendar".into(),
             payload,
             at_the_same_time: vec!["\"Stand-up\" (Tue 15 Dec 2026 10:30 – Tue 15 Dec 2026 10:45, reported by Calendar)".into()],
+            passed_on_because: None,
+            relates_to: Vec::new(),
         }
     }
 
@@ -527,9 +542,10 @@ mod tests {
     use crate::notifications::outbox::tests::{card_events, connect_messenger, pair_phone};
     use crate::notifications::relay::tests::RecordingRelay;
     use crate::proactive::context_store::tests::ingest;
-    use crate::proactive::test_support::{TestApp, age_signals, set_local_hour, test_app};
+    use crate::proactive::test_support::{
+        TestApp, age_signals, pass_on_signals, set_local_hour, test_app,
+    };
     use crate::proactive::tools::{CONTEXT_QUERY, PROPOSE_CARD, STAY_QUIET};
-    use crate::proactive::triage;
     use crate::providers::contract::Origin;
     use crate::providers::contract::tests::phone_descriptor;
     use crate::providers::registry;
@@ -552,7 +568,7 @@ mod tests {
             json!({ "id": "1", "title": "Dentist", "start": hours_from_now(24), "end": hours_from_now(25) }),
             json!({ "id": "2", "title": "Quarterly review", "start": hours_from_now(24), "end": hours_from_now(review_ends) }),
         ]).await;
-        triage::run_tier0(db, Utc::now()).await.unwrap();
+        pass_on_signals(app).await;
     }
 
     async fn calendar_source(app: &TestApp) -> registry::Source {
@@ -703,7 +719,7 @@ mod tests {
         assert!(matches!(posted, Ok(Outcome::Accepted { .. })));
 
         // The same engine steps the 30-second tick takes.
-        triage::run_tier0(db, Utc::now()).await.unwrap();
+        pass_on_signals(&app).await;
         age_signals(&app).await;
         app.model
             .push_tool_call(

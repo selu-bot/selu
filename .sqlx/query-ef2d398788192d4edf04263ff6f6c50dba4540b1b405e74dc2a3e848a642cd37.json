@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE signals SET status = ?, tier = 1, score = ?, reason = ?,\n                        recall_json = COALESCE(?, recall_json)\n                 WHERE id = ? AND status = 'new' AND tier = 0",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "ef2d398788192d4edf04263ff6f6c50dba4540b1b405e74dc2a3e848a642cd37"
+}

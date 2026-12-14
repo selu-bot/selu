@@ -278,3 +278,17 @@ pub async fn set_local_hour(app: &TestApp, hour: u32) {
         .await
         .unwrap();
 }
+
+/// Run the rule tier and pass on whatever it leaves for the cheap model, as
+/// that model would when it finds everything worth a look.
+pub async fn pass_on_signals(app: &TestApp) {
+    crate::proactive::triage::run_tier0(&app.state.db, chrono::Utc::now())
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE signals SET status = 'escalated', tier = 1 WHERE status = 'new' AND tier = 0",
+    )
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+}

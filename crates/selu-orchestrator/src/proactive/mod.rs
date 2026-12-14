@@ -2,26 +2,26 @@
 //!
 //! Signals in, decisions out — on the server, with or without a phone. One
 //! cheap loop (`tick`) fires due wake-ups, runs the rule tier over new
-//! signals and, after a short debounce, starts one deliberation run per user.
-//! The tick itself never calls a model.
+//! signals, hands what the rules have no opinion on to the cheap model in
+//! batches and, after a short debounce, starts one deliberation run per user
+//! over what was passed on. The tick itself never calls a model: the cheap
+//! tier and the runs are started from it and work in the background.
 
 pub mod cards;
 pub mod context_store;
 pub mod deliberate;
 pub mod delivery;
 pub mod planner;
-// Used by the rule tier from M3.
-#[allow(dead_code)]
 pub mod rules_cel;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod tools;
 pub mod triage;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use sqlx::SqlitePool;
 use tokio::sync::Mutex;
@@ -38,9 +38,52 @@ pub const MAX_SIGNALS_PER_RUN: i64 = 40;
 #[derive(Clone, Default)]
 pub struct ProactiveRuntime {
     running: Arc<Mutex<HashSet<String>>>,
+    /// Users whose signals the cheap model is judging right now.
+    triaging: Arc<Mutex<HashSet<String>>>,
+    /// Users for whom the cheap model could not be reached: when to try
+    /// again, and how long the pause was.
+    triage_pause: Arc<Mutex<HashMap<String, (DateTime<Utc>, i64)>>>,
 }
 
+/// The first pause after the cheap model could not be reached; every further
+/// failure doubles it up to [`TRIAGE_PAUSE_MAX_SECONDS`].
+const TRIAGE_PAUSE_SECONDS: i64 = 60;
+const TRIAGE_PAUSE_MAX_SECONDS: i64 = 15 * 60;
+
 impl ProactiveRuntime {
+    async fn try_begin_triage(&self, user_id: &str, now: DateTime<Utc>) -> bool {
+        if self
+            .triage_pause
+            .lock()
+            .await
+            .get(user_id)
+            .is_some_and(|(until, _)| *until > now)
+        {
+            return false;
+        }
+        self.triaging.lock().await.insert(user_id.to_string())
+    }
+
+    /// The cheap tier finished for a user. A failure pauses it for a while,
+    /// so an AI service that is down is not asked every 30 seconds; the
+    /// signals keep waiting and nothing is dropped.
+    async fn finish_triage(&self, user_id: &str, reached: bool, now: DateTime<Utc>) {
+        self.triaging.lock().await.remove(user_id);
+        let mut pauses = self.triage_pause.lock().await;
+        if reached {
+            pauses.remove(user_id);
+        } else {
+            let seconds = pauses
+                .get(user_id)
+                .map(|(_, last)| (last * 2).min(TRIAGE_PAUSE_MAX_SECONDS))
+                .unwrap_or(TRIAGE_PAUSE_SECONDS);
+            pauses.insert(
+                user_id.to_string(),
+                (now + chrono::Duration::seconds(seconds), seconds),
+            );
+        }
+    }
+
     async fn try_begin(&self, user_id: &str) -> bool {
         self.running.lock().await.insert(user_id.to_string())
     }
@@ -90,6 +133,45 @@ pub async fn tick(state: &AppState) {
     }
     if let Err(error) = triage::run_tier0(&state.db, now).await {
         tracing::error!("Signal triage failed: {error:#}");
+    }
+
+    // The cheap tier: one background pass per user whose signals have waited
+    // out the debounce (or include something urgent).
+    match triage::users_ready_for_tier1(&state.db, now).await {
+        Ok(users) => {
+            for user_id in users {
+                if !state.proactive.try_begin_triage(&user_id, now).await {
+                    continue;
+                }
+                let state = state.clone();
+                tokio::spawn(async move {
+                    let result = triage::run_tier1_for_user(&state, &user_id, Utc::now()).await;
+                    match &result {
+                        Ok(report) => tracing::info!(
+                            user_id,
+                            dropped = report.dropped,
+                            held = report.held,
+                            escalated = report.escalated,
+                            unanswered = report.unanswered,
+                            "Cheap tier judged waiting signals"
+                        ),
+                        Err(error) => {
+                            tracing::warn!(
+                                user_id,
+                                "Cheap tier could not run; signals wait: {error:#}"
+                            )
+                        }
+                    }
+                    state
+                        .proactive
+                        .finish_triage(&user_id, result.is_ok(), Utc::now())
+                        .await;
+                });
+            }
+        }
+        Err(error) => {
+            tracing::error!("Could not find signals waiting for the cheap tier: {error:#}")
+        }
     }
 
     let ready = match deliberate::users_ready(&state.db, now).await {
