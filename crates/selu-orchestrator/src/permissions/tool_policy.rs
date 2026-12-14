@@ -124,6 +124,11 @@ impl Risk {
         }
     }
 
+    /// The call changes nothing and reaches nobody.
+    pub fn only_reads(self) -> bool {
+        matches!(self, Self::Own | Self::Read | Self::PersonalDetail)
+    }
+
     /// The class of a call: what was declared, never below core's floor.
     pub fn with_floor(declared: Option<&str>, floor: Option<Risk>) -> Option<Risk> {
         let declared = declared.and_then(Self::from_declared);

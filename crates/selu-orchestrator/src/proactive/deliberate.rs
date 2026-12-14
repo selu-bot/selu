@@ -466,6 +466,9 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
     let from_results = signals
         .iter()
         .all(|signal| crate::devices::commands::is_result_kind(&signal.kind));
+    let from_approvals = signals
+        .iter()
+        .all(|signal| crate::services::approvals::is_result_kind(&signal.kind));
     // A digest moment among the signals makes this a digest run: it is also
     // shown what was held back, and may compose a briefing.
     let briefing = match signals
@@ -507,7 +510,8 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
         .as_ref()
         .is_some_and(|briefing| !matches!(briefing.moment.as_str(), "look_around" | "first_look"));
     // One run, however many turns it takes. Nobody is watching: nothing is
-    // journaled for the hidden notebook, and a tool that would ask is blocked.
+    // journaled for the hidden notebook, and a tool that would ask puts its
+    // question on a card instead of waiting.
     let run = runs::open_run(
         state,
         &RunRequest {
@@ -516,6 +520,8 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
             pipe_id,
             trigger: if is_digest {
                 RunTrigger::Digest
+            } else if from_approvals {
+                RunTrigger::Approval
             } else if from_results {
                 RunTrigger::DeviceResult
             } else if from_wakeups {
@@ -566,16 +572,23 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
             result = one_turn(state, &run, prompt).await;
         }
     }
+    // What the run wanted to do and may not do alone is on a card that
+    // asks the user: that is a decision too.
+    let asked = asked_by_run(db, user_id, &run_id).await?;
     // The run must end with a card or with `stay_quiet`: ask once more, then
     // record the silence ourselves.
-    if result.is_ok() && !turn.outcome.lock().await.decided() {
+    if result.is_ok() && asked.is_empty() && !turn.outcome.lock().await.decided() {
         result = one_turn(state, &run, REPROMPT.to_string()).await;
     }
+    let asked = match asked.is_empty() {
+        true => asked_by_run(db, user_id, &run_id).await?,
+        false => asked,
+    };
 
     let outcome = turn.outcome.lock().await.clone();
     let (signal_status, reason, run_status, error_code) = match &result {
         // What was decided before something broke stands.
-        Err(error) if !outcome.decided() => {
+        Err(error) if !outcome.decided() && asked.is_empty() => {
             tracing::error!(user_id, run_id, "Proactive turn failed twice: {error:#}");
             (
                 "held",
@@ -587,6 +600,12 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
         _ if !outcome.cards.is_empty() => (
             "handled",
             format!("told you: {}", outcome.cards.join("; ")),
+            RunStatus::Completed,
+            None,
+        ),
+        _ if !asked.is_empty() => (
+            "handled",
+            format!("asked you: {}", asked.join("; ")),
             RunStatus::Completed,
             None,
         ),
@@ -610,7 +629,7 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
     // and proposals that were turned down wrote their own entries.
     if let (Some(quiet), true, true) = (
         &outcome.quiet_reason,
-        outcome.cards.is_empty(),
+        outcome.cards.is_empty() && asked.is_empty(),
         outcome.declined.is_empty(),
     ) {
         let looked_at: Vec<String> = signals
@@ -637,6 +656,17 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
     run.set_status(state, run_status, error_code).await?;
     tracing::info!(user_id, run_id, signals = signal_ids.len(), outcome = %reason, "Proactive run finished");
     Ok(Some(run_id))
+}
+
+/// What a run asked the user to allow, in their words.
+async fn asked_by_run(db: &SqlitePool, user_id: &str, run_id: &str) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar!(
+        "SELECT summary FROM approvals WHERE user_id = ? AND run_id = ? ORDER BY created_at, id",
+        user_id,
+        run_id
+    )
+    .fetch_all(db)
+    .await?)
 }
 
 /// What became of a proposal.

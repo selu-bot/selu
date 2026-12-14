@@ -49,9 +49,18 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
         en.insert("approval.with_args", " with:");
         en.insert(
             "approval.reply_to_approve",
-            "If this looks right, reply to this message.",
+            "Reply \"yes\" and I'll do it, or \"no\" and I won't.",
         );
-        en.insert("approval.approved_processing", "Approved. Processing...");
+        en.insert("approval.channel_allowed", "Okay, I'll do that:");
+        en.insert("approval.channel_denied", "Okay, I won't do that:");
+        en.insert("approval.card_title", "May I do this?");
+        en.insert("approval.card_title_several", "May I do these?");
+        en.insert(
+            "approval.card_why",
+            "This changes something, so I ask you first.",
+        );
+        en.insert("approval.card_allow", "Allow");
+        en.insert("approval.card_deny", "Not now");
         en.insert(
             "error.agent_turn_failed",
             "Something went wrong — please try again.",
@@ -133,12 +142,18 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
         de.insert("approval.with_args", " mit:");
         de.insert(
             "approval.reply_to_approve",
-            "Wenn das passt, antworte einfach auf diese Nachricht.",
+            "Antworte mit „ja“, dann mache ich das – oder mit „nein“, dann lasse ich es.",
         );
+        de.insert("approval.channel_allowed", "Alles klar, das mache ich:");
+        de.insert("approval.channel_denied", "Alles klar, das lasse ich:");
+        de.insert("approval.card_title", "Darf ich das machen?");
+        de.insert("approval.card_title_several", "Darf ich das alles machen?");
         de.insert(
-            "approval.approved_processing",
-            "Bestätigt. Wird verarbeitet...",
+            "approval.card_why",
+            "Das ändert etwas, deshalb frage ich dich vorher.",
         );
+        de.insert("approval.card_allow", "Erlauben");
+        de.insert("approval.card_deny", "Jetzt nicht");
         de.insert(
             "error.agent_turn_failed",
             "Da ist leider etwas schiefgelaufen — versuch es bitte nochmal.",

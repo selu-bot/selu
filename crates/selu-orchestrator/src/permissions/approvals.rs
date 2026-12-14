@@ -4,9 +4,8 @@
 //! approval lives only in memory, so the answer can come hours later, from
 //! any of the user's clients, and after a restart.
 
-// The store arrives with the table; what asks, answers and runs through it
-// arrives with M5-S4, which removes this line.
-#![allow(dead_code)]
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Utc};
@@ -25,6 +24,103 @@ pub const PENDING: &str = "pending";
 pub const APPROVED: &str = "approved";
 pub const DENIED: &str = "denied";
 pub const EXPIRED: &str = "expired";
+
+/// The runs that are waiting for an answer right now. This is all of an
+/// approval that lives in memory: a run that is still there is told the
+/// answer and goes on; when none is, the stored call is carried out.
+#[derive(Clone, Default)]
+pub struct ApprovalHub {
+    waiters: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
+}
+
+impl ApprovalHub {
+    /// Wait for the answer to an approval.
+    pub fn wait_for(&self, approval_id: &str) -> tokio::sync::oneshot::Receiver<bool> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        self.waiters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(approval_id.to_string(), sender);
+        receiver
+    }
+
+    /// Tell the run that waits. `false` when none does any more.
+    pub fn answer(&self, approval_id: &str, approved: bool) -> bool {
+        self.waiters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(approval_id)
+            .is_some_and(|waiter| waiter.send(approved).is_ok())
+    }
+
+    /// A run stopped waiting.
+    pub fn forget(&self, approval_id: &str) {
+        self.waiters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(approval_id);
+    }
+}
+
+/// What a message on a messaging channel says to a question that is open:
+/// yes, no, or nothing — then it is a message like any other. Only a
+/// message that is one of these words, and nothing else, is an answer.
+pub fn answer_in(text: &str) -> Option<bool> {
+    const YES: &[&str] = &[
+        "yes",
+        "y",
+        "ok",
+        "okay",
+        "allow",
+        "approve",
+        "approved",
+        "do it",
+        "go ahead",
+        "ja",
+        "j",
+        "jo",
+        "klar",
+        "mach",
+        "mach das",
+        "erlauben",
+        "erlaubt",
+        "einverstanden",
+        "in ordnung",
+        "👍",
+        "✅",
+    ];
+    const NO: &[&str] = &[
+        "no",
+        "n",
+        "nope",
+        "don't",
+        "dont",
+        "deny",
+        "denied",
+        "stop",
+        "cancel",
+        "not now",
+        "nein",
+        "nee",
+        "nö",
+        "nicht",
+        "lass",
+        "lass das",
+        "abbrechen",
+        "ablehnen",
+        "jetzt nicht",
+        "👎",
+        "❌",
+    ];
+    let said = text.trim().trim_end_matches(['.', '!', ' ']).to_lowercase();
+    if YES.contains(&said.as_str()) {
+        Some(true)
+    } else if NO.contains(&said.as_str()) {
+        Some(false)
+    } else {
+        None
+    }
+}
 
 /// Where an answer came from.
 pub const VIA: &[&str] = &["app", "notification", "web", "channel"];

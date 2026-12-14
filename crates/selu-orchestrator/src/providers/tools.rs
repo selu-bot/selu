@@ -276,21 +276,19 @@ fn own_tool_name(provider_id: &str, tool: &str) -> String {
     )
 }
 
-/// The tools of this kind a turn is offered. `acting` is whether the turn
-/// may be offered tools that change something; reads are always offered.
-pub async fn tool_specs(state: &AppState, user_id: &str, acting: bool) -> Vec<ToolSpec> {
+/// The tools of this kind a turn is offered: reads of what is stored, and
+/// what somebody who is there declared they do. Whether a call may run is
+/// the tool policy's business, not this list's.
+pub async fn tool_specs(state: &AppState, user_id: &str) -> Vec<ToolSpec> {
     let mut specs: Vec<ToolSpec> = Vec::new();
     for tool in VERB_TOOLS {
         let offered = match tool.shape {
             Shape::Read => routing::is_filled(&state.db, user_id, tool.concept)
                 .await
                 .unwrap_or(false),
-            Shape::New | Shape::Change => {
-                acting
-                    && routing::servers(state, user_id, tool.concept, tool.verb)
-                        .await
-                        .is_ok_and(|servers| !servers.is_empty())
-            }
+            Shape::New | Shape::Change => routing::servers(state, user_id, tool.concept, tool.verb)
+                .await
+                .is_ok_and(|servers| !servers.is_empty()),
         };
         if offered {
             specs.push(ToolSpec {
@@ -308,19 +306,17 @@ pub async fn tool_specs(state: &AppState, user_id: &str, acting: bool) -> Vec<To
             });
         }
     }
-    if acting {
-        for offered in routing::own_tools(state, user_id).await.unwrap_or_default() {
-            let name = own_tool_name(&offered.provider_id, &offered.tool.name);
-            // A name that is taken stays with whoever had it first.
-            if specs.iter().any(|spec| spec.name == name) {
-                continue;
-            }
-            specs.push(ToolSpec {
-                name,
-                description: offered.tool.description,
-                parameters: offered.tool.input_schema,
-            });
+    for offered in routing::own_tools(state, user_id).await.unwrap_or_default() {
+        let name = own_tool_name(&offered.provider_id, &offered.tool.name);
+        // A name that is taken stays with whoever had it first.
+        if specs.iter().any(|spec| spec.name == name) {
+            continue;
         }
+        specs.push(ToolSpec {
+            name,
+            description: offered.tool.description,
+            parameters: offered.tool.input_schema,
+        });
     }
     specs
 }

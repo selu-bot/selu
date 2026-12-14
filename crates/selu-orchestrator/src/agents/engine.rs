@@ -9,7 +9,7 @@ use sqlx::Row;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
@@ -26,7 +26,7 @@ use crate::llm::provider::{
 use crate::llm::tool_loop::{
     LoopEvent, LoopOutput, LoopSender, ToolDispatchResult, run_loop as run_tool_loop,
 };
-use crate::permissions::approval_queue;
+use crate::permissions::approvals;
 use crate::permissions::tool_policy::{
     self, BUILTIN_CAPABILITY_ID, BUILTIN_IMAGE_EDIT, BUILTIN_IMAGE_GENERATE, BUILTIN_MEMORY_FORGET,
     BUILTIN_MEMORY_LIST, BUILTIN_MEMORY_REMEMBER, BUILTIN_MEMORY_SEARCH, BUILTIN_STORE_DELETE,
@@ -165,8 +165,6 @@ struct Turn {
     /// The message as it was written, before attachment notes were added.
     user_text: String,
     user_language: String,
-    /// The user's message is itself a clear "yes, do it".
-    explicit_confirmation: bool,
     selu: Arc<SkillDefinition>,
     toolbox: Arc<Toolbox>,
     /// Artifacts the thread had before this turn, and the ones the user sent
@@ -249,14 +247,12 @@ async fn prepare(
         run_id,
         trail,
     } = params;
-    let explicit_turn_confirmation = is_explicit_confirmation_message(&message);
     info!(
         turn_id = %turn_id,
         pipe_id = %pipe_id,
         user_id = %user_id,
         thread_id = %thread_id,
         streaming = enable_streaming,
-        explicit_turn_confirmation,
         "Turn started"
     );
 
@@ -291,7 +287,6 @@ async fn prepare(
         trail,
         user_text: message,
         user_language,
-        explicit_confirmation: explicit_turn_confirmation,
         selu,
         toolbox,
         artifacts_before: HashSet::new(),
@@ -572,10 +567,11 @@ async fn build_model_input(
 async fn offered_tool_specs(state: &AppState, turn: &Turn) -> Vec<ToolSpec> {
     let is_proactive = turn.proactive.is_some();
     let mut tool_specs = if is_proactive {
-        // A proactive turn reads and decides: of a skill's tools it gets
-        // the ones declared read-only, so it can read in full what it was
-        // told about. Nothing may act on source content without the user.
-        crate::capabilities::build_read_only_tool_specs(&turn.toolbox.manifests)
+        // A proactive turn gets the tools whose skill said what kind of
+        // thing they do: it reads in full what it was told about, and what
+        // changes something goes through the risk classes — once it has read
+        // source content, nothing acts without the user's yes.
+        crate::capabilities::build_classified_tool_specs(&turn.toolbox.manifests)
     } else {
         build_tool_specs(&turn.toolbox.manifests)
     };
@@ -613,10 +609,8 @@ async fn offered_tool_specs(state: &AppState, turn: &Turn) -> Vec<ToolSpec> {
     tool_specs.extend(crate::proactive::loop_tools::tool_specs(is_proactive));
     // Reading what is known about a shared concept, whoever supplied it.
     tool_specs.extend(crate::proactive::concept_tools::tool_specs());
-    // What can be done with one, by whoever declared that they do it. A look
-    // the Selu takes on its own is offered the reads.
-    tool_specs
-        .extend(crate::providers::tools::tool_specs(state, &turn.user_id, !is_proactive).await);
+    // What can be done with one, by whoever declared that they do it.
+    tool_specs.extend(crate::providers::tools::tool_specs(state, &turn.user_id).await);
     tool_specs.push(crate::agents::noticed::tool_spec(is_proactive));
     let tool_names: Vec<String> = tool_specs.iter().map(|t| t.name.clone()).collect();
     info!(
@@ -649,7 +643,7 @@ async fn run_loop(
         messages,
         tool_specs,
     } = call;
-    let loop_approval_ids = Arc::new(Mutex::new(Vec::<String>::new()));
+    let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let dispatch = ToolDispatch {
         state: state.clone(),
         toolbox: turn.toolbox.clone(),
@@ -658,8 +652,8 @@ async fn run_loop(
         user_id: turn.user_id.clone(),
         channel: turn.channel_kind.clone(),
         language: turn.user_language.clone(),
-        approval_ids: loop_approval_ids.clone(),
-        user_confirmed: turn.explicit_confirmation,
+        pipe_id: turn.pipe_id.clone(),
+        asked: asked.clone(),
         proactive: turn.proactive.clone(),
         trail: turn.trail.clone(),
         offered: Arc::new(tool_specs.iter().map(|t| t.name.clone()).collect()),
@@ -733,16 +727,10 @@ async fn run_loop(
     )
     .await;
 
-    // Clean up any pending approvals created during this tool loop run,
-    // regardless of whether the loop succeeded or failed (fixes #5).
-    {
-        let ids = loop_approval_ids.lock().await;
-        if !ids.is_empty() {
-            let mut pending = state.pending_approvals.lock().await;
-            for id in ids.iter() {
-                pending.remove(id);
-            }
-        }
+    // The loop is over: nothing waits for an answer in it any more. A
+    // question it left open stays in the table and is carried out from there.
+    for id in asked.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        state.approvals.forget(id);
     }
 
     let output = loop_output?;
@@ -768,9 +756,9 @@ struct ToolDispatch {
     user_id: String,
     channel: ChannelKind,
     language: String,
-    /// Approvals queued during this loop, so they can be cleared afterwards.
-    approval_ids: Arc<Mutex<Vec<String>>>,
-    user_confirmed: bool,
+    pipe_id: String,
+    /// The questions this loop waits on, so they can be let go afterwards.
+    asked: Arc<std::sync::Mutex<Vec<String>>>,
     proactive: Option<crate::proactive::tools::ProactiveTurn>,
     trail: crate::agents::noticed::RunTrail,
     /// The names of the tools the model was offered this turn.
@@ -793,15 +781,20 @@ async fn dispatch_tool(
         user_id: user,
         channel,
         language: preferred_language,
-        approval_ids,
-        user_confirmed: user_confirmed_this_turn,
+        pipe_id,
+        asked,
         proactive: proactive_turn,
         trail,
         offered,
     } = turn;
     let engine = state.capabilities.clone();
     let store = state.credentials.clone();
-    let loop_approval_tracker = Some(approval_ids);
+    let asking = Asking {
+        thread_id: thread.clone(),
+        pipe_id,
+        trail: trail.clone(),
+        asked,
+    };
     let offered = offered.contains(&name);
 
     let invoke_args = strip_internal_tool_args(&args);
@@ -887,6 +880,9 @@ async fn dispatch_tool(
                         INTERNAL_APPROVAL_MESSAGE_KEY.to_string(),
                         serde_json::Value::String(call.summary.clone()),
                     );
+                    // Kept with the call when it has to wait for a yes, so
+                    // that what runs then is this command and no other.
+                    object.insert(INTERNAL_COMMAND_KEY.to_string(), stored_command(&call));
                 }
                 return check_policy_and_dispatch(
                     &state,
@@ -900,9 +896,8 @@ async fn dispatch_tool(
                     &channel,
                     tool_policy::Risk::with_floor(call.risk.as_deref(), call.floor),
                     approved,
-                    user_confirmed_this_turn,
                     false,
-                    loop_approval_tracker.clone(),
+                    &asking,
                     || {
                         let state = state.clone();
                         let user = user.clone();
@@ -959,9 +954,8 @@ async fn dispatch_tool(
             &channel,
             None,
             approved,
-            user_confirmed_this_turn,
             false,
-            loop_approval_tracker.clone(),
+            &asking,
             || {
                 let db = state.db.clone();
                 let user = user.clone();
@@ -1010,9 +1004,8 @@ async fn dispatch_tool(
             &channel,
             None,
             approved,
-            user_confirmed_this_turn,
             false,
-            loop_approval_tracker.clone(),
+            &asking,
             || {
                 let db = state.db.clone();
                 let user = user.clone();
@@ -1066,9 +1059,8 @@ async fn dispatch_tool(
             &channel,
             None,
             approved,
-            user_confirmed_this_turn,
             false,
-            loop_approval_tracker.clone(),
+            &asking,
             || {
                 let db = state.db.clone();
                 let user = user.clone();
@@ -1096,9 +1088,8 @@ async fn dispatch_tool(
             &channel,
             None,
             approved,
-            user_confirmed_this_turn,
             false,
-            loop_approval_tracker.clone(),
+            &asking,
             || {
                 let marketplace_url = state.config.marketplace_url.clone();
                 let db = state.db.clone();
@@ -1136,9 +1127,8 @@ async fn dispatch_tool(
             &channel,
             None,
             approved,
-            user_confirmed_this_turn,
             false,
-            loop_approval_tracker.clone(),
+            &asking,
             || {
                 let db = state.db.clone();
                 let credentials = state.credentials.clone();
@@ -1237,9 +1227,8 @@ async fn dispatch_tool(
         &channel,
         tool_policy::Risk::with_floor(declared_risk.as_deref(), floor),
         approved,
-        user_confirmed_this_turn,
         terminal,
-        loop_approval_tracker.clone(),
+        &asking,
         || {
             let engine = engine.clone();
             let toolbox = toolbox.clone();
@@ -1759,9 +1748,8 @@ async fn check_policy_and_dispatch<F, Fut>(
     channel: &ChannelKind,
     risk: Option<tool_policy::Risk>,
     approved: bool,
-    user_confirmed_this_turn: bool,
     terminal_on_success: bool,
-    loop_approval_tracker: Option<Arc<Mutex<Vec<String>>>>,
+    asking: &Asking,
     invoke_fn: F,
 ) -> Result<ToolDispatchResult>
 where
@@ -1817,6 +1805,20 @@ where
         warn!(tool = %namespaced_name, "Failed to look up tool policy (defaulting to blocked): {e}");
         None
     });
+    // What a source wrote must not be able to make the Selu act. A look it
+    // takes on its own that has read source content changes nothing and
+    // reaches nobody without the user's yes — whatever its independence, and
+    // whatever the user allowed this tool in general.
+    let policy = match policy {
+        Some(ToolPolicy::Allow)
+            if asking.trail.is_proactive()
+                && asking.trail.has_read_source_content()
+                && !risk.is_some_and(tool_policy::Risk::only_reads) =>
+        {
+            Some(ToolPolicy::Ask)
+        }
+        other => other,
+    };
 
     let fallback_tool_label = humanize_identifier(tool_name);
     let localized_tool_label = localization::localized_approval_label(
@@ -1885,77 +1887,89 @@ where
         }
 
         Some(ToolPolicy::Ask) => {
+            // The call is stored exactly as it will run. Whoever answers,
+            // from wherever and whenever, answers this row.
+            let summary = approval_message.clone().unwrap_or_else(|| {
+                crate::i18n::t_with_tool(user_language, "approval.action", &localized_tool_label)
+            });
+            let (mode, thread_id, pipe_id) = match channel {
+                ChannelKind::Interactive => (
+                    approvals::Mode::Chat,
+                    asking.thread_id.as_str(),
+                    asking.pipe_id.as_str(),
+                ),
+                ChannelKind::ThreadedNonInteractive { pipe_id, thread_id } => {
+                    (approvals::Mode::Chat, thread_id.as_str(), pipe_id.as_str())
+                }
+                ChannelKind::NonInteractive => (
+                    approvals::Mode::Proactive,
+                    asking.thread_id.as_str(),
+                    asking.pipe_id.as_str(),
+                ),
+            };
+            let approval = approvals::create(
+                &state.db,
+                &approvals::NewApproval {
+                    user_id,
+                    run_id: asking.trail.run_id(),
+                    thread_id: Some(thread_id),
+                    pipe_id: Some(pipe_id),
+                    mode,
+                    capability_id,
+                    tool_name,
+                    call_name: namespaced_name,
+                    args,
+                    tool_label: &localized_tool_label,
+                    summary: &summary,
+                    // A tool that says nothing about itself is treated as
+                    // the gravest kind.
+                    risk: risk.unwrap_or(tool_policy::Risk::Destructive).as_str(),
+                },
+                state.proactive.now(),
+            )
+            .await?;
+            info!(
+                tool = %namespaced_name,
+                policy = "ask",
+                mode = mode.as_str(),
+                approval_id = %approval.id,
+                "Tool dispatch timing"
+            );
+
             match channel {
+                // Nobody is watching this run, so it does not wait. The
+                // question goes on a card; the stored call is carried out
+                // when the user says yes.
+                ChannelKind::NonInteractive => Ok(ToolDispatchResult::Done(
+                    serde_json::json!({
+                        "status": "needs_approval",
+                        "say": "This was NOT done. It needs the user's yes, and they are being \
+                                asked: it is on a card for them now, and it is carried out when \
+                                they allow it. Do not retry it and do not propose a card for \
+                                the same thing; finish what else there is to do.",
+                    })
+                    .to_string(),
+                )),
                 ChannelKind::Interactive => {
-                    info!(
-                        tool = %namespaced_name,
-                        policy = "ask_interactive",
-                        "Tool dispatch timing"
-                    );
-                    // The tool loop will prompt via SSE
-                    Ok(ToolDispatchResult::NeedsConfirmation {
+                    let receiver = state.approvals.wait_for(&approval.id);
+                    asking.waits_on(&approval.id);
+                    Ok(ToolDispatchResult::Queued {
+                        approval_id: approval.id,
+                        receiver,
                         tool_display_name: localized_tool_label,
                         approval_message,
                     })
                 }
-
                 ChannelKind::ThreadedNonInteractive {
                     pipe_id: chan_pipe,
                     thread_id: chan_thread,
                 } => {
-                    if user_confirmed_this_turn {
-                        let invoke_start = Instant::now();
-                        let result = invoke_fn().await?;
-                        let invoke_ms = invoke_start.elapsed().as_millis();
-                        info!(
-                            tool = %namespaced_name,
-                            policy = "ask_threaded_user_turn_confirmed",
-                            invoke_ms,
-                            terminal_on_success,
-                            "Tool dispatch timing"
-                        );
-                        return Ok(if terminal_on_success {
-                            ToolDispatchResult::DoneAndReturn(result)
-                        } else {
-                            ToolDispatchResult::Done(result)
-                        });
-                    }
-
-                    let queue_start = Instant::now();
-                    // Queue an async approval
-                    // Build a human-readable approval prompt
                     let prompt_text = build_approval_prompt(
                         user_language,
                         &localized_tool_label,
                         approval_message.clone(),
                         args,
                     );
-                    let summary = approval_message.clone().unwrap_or_else(|| {
-                        crate::i18n::t_with_tool(
-                            user_language,
-                            "approval.action",
-                            &localized_tool_label,
-                        )
-                    });
-
-                    let approval_id = approval_queue::create_pending(
-                        &state.db,
-                        user_id,
-                        chan_thread,
-                        chan_pipe,
-                        capability_id,
-                        tool_name,
-                        namespaced_name,
-                        args,
-                        &localized_tool_label,
-                        &summary,
-                        // A tool that says nothing about itself is treated
-                        // as the gravest kind.
-                        risk.unwrap_or(tool_policy::Risk::Destructive).as_str(),
-                    )
-                    .await?;
-
-                    // Send the approval prompt via the channel
                     // Look up the thread's origin_message_ref for reply-to
                     let reply_to = sqlx::query(
                         "SELECT origin_message_ref, last_reply_guid FROM threads WHERE id = ?",
@@ -2003,55 +2017,121 @@ where
                                 pipe_id = %chan_pipe,
                                 "Failed to send approval prompt via channel: {e}"
                             );
-                            // Fall back to blocking the tool
-                            return Ok(ToolDispatchResult::Blocked(format!(
-                                "Could not send approval prompt to user: {}. \
-                                 The tool call was not executed.",
-                                e
-                            )));
+                            // The user never saw the question on this
+                            // channel; it still waits in their app.
                         }
                     }
 
-                    // Store the oneshot in AppState for the interception handler
-                    let (otx, orx) = tokio::sync::oneshot::channel::<bool>();
-                    {
-                        let mut pending = state.pending_approvals.lock().await;
-                        pending.insert(approval_id.clone(), otx);
-                    }
-                    if let Some(ref tracker) = loop_approval_tracker {
-                        tracker.lock().await.push(approval_id.clone());
-                    }
-                    info!(
-                        tool = %namespaced_name,
-                        policy = "ask_threaded_queued",
-                        queue_ms = queue_start.elapsed().as_millis(),
-                        approval_id = %approval_id,
-                        "Tool dispatch timing"
-                    );
-
+                    let receiver = state.approvals.wait_for(&approval.id);
+                    asking.waits_on(&approval.id);
                     Ok(ToolDispatchResult::Queued {
-                        approval_id,
-                        receiver: orx,
+                        approval_id: approval.id,
+                        receiver,
                         tool_display_name: localized_tool_label,
                         approval_message,
                     })
                 }
-
-                ChannelKind::NonInteractive => {
-                    info!(
-                        tool = %namespaced_name,
-                        policy = "ask_non_interactive_blocked",
-                        "Tool dispatch timing"
-                    );
-                    // No user to ask — treat as block
-                    Ok(ToolDispatchResult::Blocked(format!(
-                        "The tool '{}' requires user approval but this is a non-interactive \
-                         channel. The tool call was not executed. Do NOT retry.",
-                        namespaced_name
-                    )))
-                }
             }
         }
+    }
+}
+
+/// Carry out a call the user has said yes to, exactly as it was stored: the
+/// same tool, the same arguments, and for something a device does the same
+/// command. No policy is asked again — the yes was the answer.
+pub async fn run_stored_call(state: &AppState, approval: &approvals::Approval) -> Result<String> {
+    let user_id = approval.user_id.clone();
+    if let Some(command) = approval.args.get(INTERNAL_COMMAND_KEY) {
+        let text = |key: &str| {
+            command
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        };
+        let call = crate::providers::tools::CommandCall {
+            provider_id: approval.capability_id.clone(),
+            action: text("action")
+                .ok_or_else(|| anyhow::anyhow!("the stored command has no action"))?,
+            args: approvals::public_args(&approval.args),
+            risk: text("risk"),
+            floor: None,
+            summary: approval.summary.clone(),
+            device_id: text("device_id"),
+            known: command
+                .get("known")
+                .filter(|known| !known.is_null())
+                .cloned(),
+        };
+        return crate::providers::tools::run_command(
+            state,
+            &user_id,
+            approval.run_id.as_deref(),
+            &call,
+        )
+        .await;
+    }
+
+    let (selu, mut toolbox) = {
+        let installed = state.skills.load();
+        let selu = installed
+            .get(SELU_ID)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("The assistant's own definition is missing"))?;
+        (selu, Toolbox::assemble(&installed))
+    };
+    toolbox.load_discovered_tools(&state.db).await;
+    let run_id = approval
+        .run_id
+        .clone()
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let dispatch = ToolDispatch {
+        state: state.clone(),
+        toolbox: Arc::new(toolbox),
+        selu,
+        thread_id: approval.thread_id.clone().unwrap_or_default(),
+        user_id: user_id.clone(),
+        channel: ChannelKind::NonInteractive,
+        language: crate::i18n::user_language(&state.db, &user_id).await,
+        pipe_id: approval.pipe_id.clone().unwrap_or_default(),
+        asked: Arc::default(),
+        proactive: None,
+        trail: crate::agents::noticed::RunTrail::chat(run_id),
+        // The name that was stored is the tool itself; nothing is resolved
+        // a second time.
+        offered: Arc::new(HashSet::new()),
+    };
+    match dispatch_tool(
+        dispatch,
+        approval.call_name.clone(),
+        approval.args.clone(),
+        true,
+    )
+    .await?
+    {
+        ToolDispatchResult::Done(result) | ToolDispatchResult::DoneAndReturn(result) => Ok(result),
+        ToolDispatchResult::Blocked(why) => Err(anyhow::anyhow!(why)),
+        ToolDispatchResult::Queued { approval_id, .. } => {
+            state.approvals.forget(&approval_id);
+            Err(anyhow::anyhow!("the stored call asked a second time"))
+        }
+    }
+}
+
+/// What a call needs to know about its turn when it has to ask the user.
+struct Asking {
+    thread_id: String,
+    pipe_id: String,
+    trail: crate::agents::noticed::RunTrail,
+    /// The questions this turn's loop waits on.
+    asked: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Asking {
+    fn waits_on(&self, approval_id: &str) {
+        self.asked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(approval_id.to_string());
     }
 }
 
@@ -2064,7 +2144,7 @@ fn build_approval_prompt(
     approval_message: Option<String>,
     args: &serde_json::Value,
 ) -> String {
-    let public_args = strip_internal_tool_args(args);
+    let public_args = approvals::public_args(args);
 
     let mut prompt = String::new();
     prompt.push_str(crate::i18n::t(lang, "approval.confirm_header"));
@@ -2112,12 +2192,25 @@ fn build_approval_prompt(
 
 const INTERNAL_APPROVAL_MESSAGE_KEY: &str = "_approval_message";
 const INTERNAL_APPROVAL_MESSAGE_I18N_KEY: &str = "_approval_message_i18n";
+/// A device command as it was resolved, kept beside a stored call.
+const INTERNAL_COMMAND_KEY: &str = "_command";
+
+/// What is kept of a device command that waits for a yes.
+fn stored_command(call: &crate::providers::tools::CommandCall) -> serde_json::Value {
+    serde_json::json!({
+        "action": call.action,
+        "device_id": call.device_id,
+        "risk": call.risk,
+        "known": call.known,
+    })
+}
 
 fn strip_internal_tool_args(args: &serde_json::Value) -> serde_json::Value {
     let mut sanitized = args.clone();
     if let Some(obj) = sanitized.as_object_mut() {
         obj.remove(INTERNAL_APPROVAL_MESSAGE_KEY);
         obj.remove(INTERNAL_APPROVAL_MESSAGE_I18N_KEY);
+        obj.remove(INTERNAL_COMMAND_KEY);
     }
     sanitized
 }
@@ -2284,100 +2377,6 @@ fn suppress_reply_tool_spec() -> ToolSpec {
             "required": []
         }),
     }
-}
-
-fn is_explicit_confirmation_message(text: &str) -> bool {
-    let normalized = text.trim().to_lowercase();
-    if normalized.is_empty() {
-        return false;
-    }
-    let collapsed = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
-    let word_count = collapsed.split_whitespace().count();
-
-    // Bare confirmations — only match when the message is very short (≤3 words)
-    // to avoid false positives when the user says "ok" at the start of a longer
-    // message that is actually a new instruction, not a confirmation.
-    if word_count <= 3 {
-        let explicit_yes = [
-            "yes",
-            "yeah",
-            "yep",
-            "ok",
-            "okay",
-            "ja",
-            "j",
-            "klar",
-            "mach das",
-            "mach es",
-            "sende es",
-            "bitte senden",
-            "send it",
-            "send now",
-            "go ahead",
-        ];
-        if explicit_yes.contains(&collapsed.as_str()) {
-            return true;
-        }
-    }
-
-    // Compound send-intent checks — these are specific enough to allow on
-    // longer messages too.  Before matching, check for negation: if the
-    // first ~5 words contain a negation token the user is declining, not
-    // confirming.
-    let has_email = collapsed.contains("email") || collapsed.contains("e-mail");
-    let has_send_verb = [
-        "send",
-        "sende",
-        "senden",
-        "absenden",
-        "verschick",
-        "verschicken",
-    ]
-    .iter()
-    .any(|k| collapsed.contains(k));
-    let has_delivery_object = ["pdf", "anhang", "attachment", "dokument", "datei", "file"]
-        .iter()
-        .any(|k| collapsed.contains(k));
-
-    // Negation awareness: if the message starts with a negation word the
-    // user is declining, not confirming — return false early.
-    // Uses word-boundary matching to avoid false positives like "now" matching "no".
-    if has_send_verb {
-        let single_word_negations: &[&str] = &[
-            "don't",
-            "dont",
-            "not",
-            "no",
-            "never",
-            "stop",
-            "cancel",
-            "wait",
-            "nicht",
-            "kein",
-            "keine",
-            "keinen",
-            "nein",
-            "stopp",
-            "abbrechen",
-            "warte",
-        ];
-        let multi_word_negations: &[&str] = &["do not"];
-        let words: Vec<&str> = collapsed.split_whitespace().collect();
-        let prefix_len = words.len().min(5);
-        let prefix_words = &words[..prefix_len];
-        let prefix_str = prefix_words.join(" ");
-        if single_word_negations
-            .iter()
-            .any(|neg| prefix_words.contains(neg))
-            || multi_word_negations
-                .iter()
-                .any(|neg| prefix_str.contains(neg))
-        {
-            return false;
-        }
-    }
-
-    (has_send_verb && has_email) || (has_send_verb && has_delivery_object)
 }
 
 fn normalize_user_text_for_inbound_attachments(
@@ -2825,31 +2824,5 @@ mod tests {
             extract_approval_message(&args, "de").as_deref(),
             Some("Ich moechte den Artikel loeschen.")
         );
-    }
-
-    #[test]
-    fn explicit_confirmation_detects_short_yes() {
-        assert!(is_explicit_confirmation_message("Ja"));
-        assert!(is_explicit_confirmation_message("send it"));
-    }
-
-    #[test]
-    fn explicit_confirmation_detects_send_requests() {
-        assert!(is_explicit_confirmation_message(
-            "Die PDF bitte per email an jan@example.com senden"
-        ));
-        assert!(is_explicit_confirmation_message("Please send this PDF now"));
-        // Negated send-intent should NOT match as confirmation
-        assert!(!is_explicit_confirmation_message("Don't send the email"));
-        assert!(!is_explicit_confirmation_message("Nicht die PDF senden"));
-        assert!(!is_explicit_confirmation_message("No, do not send this"));
-        assert!(!is_explicit_confirmation_message("Cancel sending the PDF"));
-        assert!(!is_explicit_confirmation_message("Stop, nicht senden"));
-        assert!(!is_explicit_confirmation_message(
-            "Wait, don't send the attachment"
-        ));
-        assert!(!is_explicit_confirmation_message(
-            "Kannst du eine PDF erstellen?"
-        ));
     }
 }

@@ -12,7 +12,6 @@ use uuid::Uuid;
 use crate::agents::engine::ChannelKind;
 use crate::agents::thread as thread_mgr;
 use crate::channels::WebhookSender;
-use crate::permissions::approval_queue;
 use crate::services::runs::{RunInput, RunMode, RunRequest, RunTrigger, RunWatch, start_run};
 use crate::state::AppState;
 
@@ -273,18 +272,45 @@ async fn handle_inbound(
 
         let thread_id = thread.id.to_string();
 
-        // ── Approval interception ─────────────────────────────────────────────
-        // If this thread has a pending tool approval, the user's reply resolves
-        // it instead of starting a new agent turn.
-        if approval_queue::try_resolve_pending(&state, &thread_id).await
-            || approval_queue::try_resolve_pending_for_user_pipe(
-                &state,
-                &resolved_user_id,
-                &pipe_id_str,
-            )
-            .await
+        // ── An answer to an open question ─────────────────────────────────────
+        // A plain yes or no to a question that is open here is its answer;
+        // anything else is a message like any other.
+        let answer = match crate::services::approvals::answer_from_channel(
+            &state,
+            &resolved_user_id,
+            &pipe_id_str,
+            &envelope.text,
+        )
+        .await
         {
-            info!(thread_id = %thread_id, "Message consumed as tool approval response (webhook)");
+            Ok(answer) => answer,
+            Err(e) => {
+                error!("Could not look for an open question: {e:#}");
+                None
+            }
+        };
+        if let Some(answer) = answer {
+            info!(thread_id = %thread_id, "Message taken as the answer to an open question (webhook)");
+            if !outbound_url.is_empty() {
+                let outbound = selu_core::types::OutboundEnvelope {
+                    recipient_ref: recipient_ref.clone(),
+                    text: answer.reply,
+                    thread_id: Some(thread_id.clone()),
+                    reply_to_message_ref: if whole_chat_reply_mode {
+                        None
+                    } else {
+                        thread.origin_message_ref.clone()
+                    },
+                    attachments: None,
+                    metadata: None,
+                };
+                if let Err(e) = crate::pipes::outbound::OutboundSender::new()
+                    .send(&outbound_url, outbound_auth.as_deref(), &outbound)
+                    .await
+                {
+                    error!("Outbound send of the answer's acknowledgement failed: {e}");
+                }
+            }
             return;
         }
 

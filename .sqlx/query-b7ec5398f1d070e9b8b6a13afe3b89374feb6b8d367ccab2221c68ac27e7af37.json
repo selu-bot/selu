@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT summary FROM approvals WHERE user_id = ? AND run_id = ? ORDER BY created_at, id",
+  "describe": {
+    "columns": [
+      {
+        "name": "summary",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approvals",
+            "name": "summary"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "b7ec5398f1d070e9b8b6a13afe3b89374feb6b8d367ccab2221c68ac27e7af37"
+}

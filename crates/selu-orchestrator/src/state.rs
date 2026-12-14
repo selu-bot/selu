@@ -3,7 +3,7 @@ use sqlx::SqlitePool;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::Mutex;
 
 use crate::agents::loader::SkillDefinition;
 use crate::capabilities::CapabilityEngine;
@@ -51,17 +51,10 @@ pub struct AppState {
     /// mutex, no allocation, no `.await`. Writers (rare: marketplace
     /// install/uninstall) use `skills.store()` or `rcu()`.
     pub skills: Arc<ArcSwap<SkillMap>>,
-    /// Pending tool-call confirmations keyed by confirmation_id.
-    /// The oneshot sender is resolved when the user approves or denies.
-    pub pending_confirmations: Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
-    /// Owner for interactive confirmations created by the v1 conversation API.
-    /// Kept alongside the one-shot sender so another signed-in user cannot
-    /// resolve an approval merely by knowing its UUID.
-    pub conversation_confirmation_owners: Arc<Mutex<HashMap<String, (String, String, String)>>>,
-    /// Pending asynchronous tool-call approvals keyed by approval_id.
-    /// Used for non-interactive channels (iMessage, webhooks) where the
-    /// user approves by replying to a thread rather than clicking a button.
-    pub pending_approvals: Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
+    /// The runs that are waiting for the user's yes or no right now. The
+    /// questions themselves are rows in `approvals`; this only wakes a run
+    /// that is still there when its answer comes.
+    pub approvals: crate::permissions::approvals::ApprovalHub,
     /// In-flight and recent agent update jobs keyed by update job id.
     pub agent_update_jobs: Arc<Mutex<HashMap<String, AgentUpdateJob>>>,
     /// Durable managed-image registry and shared Docker maintenance leases.
@@ -115,9 +108,7 @@ impl AppState {
             public_origin_override: Arc::new(ArcSwapOption::from(None)),
             base_path,
             skills: Arc::new(ArcSwap::from_pointee(skills)),
-            pending_confirmations: Arc::new(Mutex::new(HashMap::new())),
-            conversation_confirmation_owners: Arc::new(Mutex::new(HashMap::new())),
-            pending_approvals: Arc::new(Mutex::new(HashMap::new())),
+            approvals: crate::permissions::approvals::ApprovalHub::default(),
             agent_update_jobs: Arc::new(Mutex::new(HashMap::new())),
             docker_storage,
             capabilities,

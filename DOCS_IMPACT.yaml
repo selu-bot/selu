@@ -5874,3 +5874,75 @@ entries:
       `recommended_policy`. A tool without `risk` keeps the policy stored
       when the skill was set up, exactly as before; a tool with neither is
       blocked. Core's own tools are classified by core.
+  - id: 2026-12-15-m5-durable-approvals
+    date: 2026-12-15
+    pr: null
+    area: permissions
+    type: changed
+    audience: both
+    summary: "Questions the Selu asks before acting are stored, survive a restart, and can be answered from the web, the phone or a messenger with a plain yes or no"
+    affected_files:
+      - crates/selu-orchestrator/src/services/approvals.rs
+      - crates/selu-orchestrator/src/permissions/approvals.rs
+      - crates/selu-orchestrator/src/agents/engine.rs
+      - crates/selu-orchestrator/src/llm/tool_loop.rs
+      - crates/selu-orchestrator/src/services/runs.rs
+      - crates/selu-orchestrator/src/services/cards.rs
+      - crates/selu-orchestrator/src/api/conversations.rs
+      - crates/selu-orchestrator/src/telegram/adapter.rs
+      - crates/selu-orchestrator/src/bluebubbles/adapter.rs
+      - crates/selu-orchestrator/src/pipes/inbound.rs
+      - crates/selu-orchestrator/src/proactive/deliberate.rs
+    docs_sections:
+      - user-guide/security/tool-policies
+      - user-guide/channels/telegram
+      - user-guide/channels/imessage
+      - reference/api
+    details: |
+      For users: when the Selu has to ask before it does something, the
+      question no longer gets lost. It is still there after the server was
+      restarted, and it can be answered wherever you are: in the chat, on
+      the card under "For you", or on Telegram, iMessage or WhatsApp.
+
+      On a messenger only a plain "yes" or "no" answers the question
+      (yes, ok, okay, ja, klar, 👍 … / no, nein, not now, 👎 …). Anything
+      else — "what?", or a yes with more words — is a normal message and
+      the question stays open. Before this change any reply counted as a
+      yes; that is gone, and so is the guess that a message like "send it"
+      was a yes to whatever came next. The Selu answers with what it will
+      now do, or leave. Once you have written something else on that
+      messenger, a later "yes" there no longer answers the old question;
+      answer it in the app instead.
+
+      When the Selu notices something on its own and wants to act on it
+      (move an event, set a reminder), it does not act: it puts the
+      question on one card with "Allow" and "Not now" — one card even
+      when it wants to do several things. After "Allow" it does exactly
+      what the card said and then tells you how it went. A look the Selu
+      takes on its own after reading something from one of your sources
+      never changes anything and never reaches other people without your
+      yes, however independent you set it and whatever you allowed that
+      tool in general. Reading stays possible. A question that nobody
+      answers closes after seven days.
+
+      For developers:
+      - `POST /api/v1/approvals/{id}/decision` with
+        `{"approved": true|false, "via": "app"|"notification"|"web"}`
+        (`via` optional) answers one question; 204, or 404
+        `conversation.approval_expired` when it was already answered or
+        has run out. It works with no run waiting: the stored call is then
+        carried out by the server.
+      - An approval card has `kind: "approval"` and two actions,
+        `{"id":"a1","kind":"approve"}` and `{"id":"a2","kind":"deny"}`;
+        `POST /api/v1/cards/{id}/actions/a1` answers every question on
+        the card. `GET /api/v1/approvals` lists the questions with their
+        `card_id`.
+      - The conversation snapshot's `pending_approval` is read from the
+        stored questions. Events: `approval.requested` as before (now for
+        every kind of tool), and the new `approval.decided` with
+        `{approval_id, status, card_id}`; `approval.queued` is gone.
+      - Runs have the new trigger `approval`: the short look that follows
+        up after something the user allowed was carried out.
+      - A look the Selu takes on its own is now offered every skill tool
+        that declares a `risk`, not only the `read` ones; what is not
+        `read` goes through the question above.

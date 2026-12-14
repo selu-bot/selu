@@ -600,6 +600,22 @@ impl CommandHub {
     }
 }
 
+/// Core's own provider for what became of things the Selu set in motion:
+/// the signals about them come from it.
+pub(crate) async fn hands_provider(db: &SqlitePool) -> Result<String> {
+    let declaration = json!({
+        "contract": 1,
+        "id": PROVIDER_NAME,
+        "label": { "en": "What your Selu did", "de": "Was dein Selu getan hat" },
+        "context": [],
+    });
+    let (provider_id, _) =
+        crate::providers::registry::store_declaration(db, Origin::Core, &declaration)
+            .await?
+            .context("the provider for results could not be declared")?;
+    Ok(provider_id)
+}
+
 /// What became of a command, as the Selu is told when nobody waited.
 async fn write_result_signal(
     db: &SqlitePool,
@@ -612,16 +628,7 @@ async fn write_result_signal(
         EXPIRED => KIND_EXPIRED,
         _ => return Ok(()),
     };
-    let declaration = json!({
-        "contract": 1,
-        "id": PROVIDER_NAME,
-        "label": { "en": "What your Selu did", "de": "Was dein Selu getan hat" },
-        "context": [],
-    });
-    let (provider_id, _) =
-        crate::providers::registry::store_declaration(db, Origin::Core, &declaration)
-            .await?
-            .context("the provider for command results could not be declared")?;
+    let provider_id = hands_provider(db).await?;
     let outcome = match kind {
         KIND_DONE => "It was done on the device.",
         KIND_FAILED => "The device could not do it.",

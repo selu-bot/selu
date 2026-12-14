@@ -60,7 +60,7 @@ pub(crate) async fn app_with_phone() -> (TestApp, String) {
 
 /// The phone's app, open: it does what it is handed and says so. Returns
 /// what it was handed. Dropping what is returned first closes the app.
-struct OpenPhone {
+pub(crate) struct OpenPhone {
     _listening: Listening,
     app: tokio::task::JoinHandle<()>,
 }
@@ -71,7 +71,7 @@ impl Drop for OpenPhone {
     }
 }
 
-fn open_phone(app: &TestApp, device_id: &str) -> (OpenPhone, Arc<Mutex<Vec<Value>>>) {
+pub(crate) fn open_phone(app: &TestApp, device_id: &str) -> (OpenPhone, Arc<Mutex<Vec<Value>>>) {
     let state = app.state.clone();
     let listening = state.commands.listen(device_id);
     let handed = Arc::new(Mutex::new(Vec::new()));
@@ -202,8 +202,8 @@ fn said(resolved: &Resolved) -> Value {
     }
 }
 
-async fn offered(app: &TestApp, acting: bool) -> Vec<String> {
-    tool_specs(&app.state, &app.user_id, acting)
+async fn offered(app: &TestApp) -> Vec<String> {
+    tool_specs(&app.state, &app.user_id)
         .await
         .into_iter()
         .map(|spec| spec.name)
@@ -218,33 +218,30 @@ fn soon(hours: i64) -> String {
 async fn only_what_somebody_serves_is_offered() {
     // Rule 5. Nobody there: nothing of this kind is offered.
     let app = test_app().await;
-    assert!(offered(&app, true).await.is_empty());
+    assert!(offered(&app).await.is_empty());
 
     // A skill that fills the calendar and serves two of its verbs.
     let fixture = install_diary(&app, json!([])).await;
     assert_eq!(
-        offered(&app, true).await,
+        offered(&app).await,
         ["calendar_create_event", "calendar_update_event"]
     );
     let entries = json!([entry(&fixture, "e1", "Dentist", &soon(2), &soon(3))]);
     let app = test_app().await;
     install_diary(&app, entries).await;
     assert_eq!(
-        offered(&app, true).await,
+        offered(&app).await,
         [
             "calendar_find",
             "calendar_create_event",
             "calendar_update_event"
         ]
     );
-    // A look the Selu takes on its own reads, and no more.
-    assert_eq!(offered(&app, false).await, ["calendar_find"]);
-
     // A phone that offers a connector adds what that declared — its own
     // tool included, under the connector's name.
     let (app, _) = app_with_phone().await;
     assert_eq!(
-        offered(&app, true).await,
+        offered(&app).await,
         [
             "calendar_create_event",
             "calendar_update_event",
@@ -259,7 +256,7 @@ async fn only_what_somebody_serves_is_offered() {
         .execute(&app.state.db)
         .await
         .unwrap();
-    assert!(offered(&app, true).await.is_empty());
+    assert!(offered(&app).await.is_empty());
 }
 
 #[tokio::test]
@@ -695,6 +692,8 @@ async fn an_open_phone_does_it_at_once_and_a_silent_one_is_said_to_be_queued() {
 async fn a_command_the_user_has_not_allowed_is_not_handed_to_the_phone() {
     let (app, device_id) = app_with_phone().await;
     let (_listening, handed) = open_phone(&app, &device_id);
+    // The user is asked, and says no.
+    let _user = crate::proactive::test_support::answering(&app, false);
     sqlx::query("DELETE FROM tool_policies")
         .execute(&app.state.db)
         .await
@@ -710,6 +709,7 @@ async fn a_command_the_user_has_not_allowed_is_not_handed_to_the_phone() {
         .await;
     chat(&app, "Put the dentist in my calendar").await;
     assert!(handed.lock().await.is_empty());
+    assert!(app.model.calls().await[1].text().contains("denied"));
     let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM device_commands")
         .fetch_one(&app.state.db)
         .await

@@ -1,5 +1,6 @@
 pub mod accounts;
 pub mod agents;
+pub mod approvals;
 pub mod auth;
 pub mod cache_admin;
 pub mod cards;

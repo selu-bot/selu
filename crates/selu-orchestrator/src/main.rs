@@ -304,6 +304,12 @@ async fn main() -> Result<()> {
             {
                 tracing::error!("Device command expiry error: {e:#}");
             }
+            // Questions nobody answered in time are closed in the same round.
+            if let Err(e) =
+                services::approvals::expire_due(&commands_state, chrono::Utc::now()).await
+            {
+                tracing::error!("Approval expiry error: {e:#}");
+            }
         }
     });
 

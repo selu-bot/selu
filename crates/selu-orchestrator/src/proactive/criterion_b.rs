@@ -194,13 +194,14 @@ async fn a_skill_core_has_never_heard_of_is_noticed_matched_acted_on_and_remembe
             "missing `{expected}` in:\n{shown}"
         );
     }
-    // Of the skill's tools it was offered the ones that only read.
+    // Of the skill's tools it was offered the ones whose kind it declared:
+    // what a tool of an unknown kind does cannot be judged with nobody there.
     let offered = &calls[0].tool_names;
     for tool in &skill.declared_tools {
         let name = format!("{}__{}", skill.capability_id, tool.0);
         assert_eq!(
             offered.contains(&name),
-            tool.1.as_deref() == Some("read"),
+            tool.1.is_some(),
             "{name} offered: {offered:?}"
         );
     }

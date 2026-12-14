@@ -29,7 +29,6 @@ use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
 
 use crate::agents::{engine::ChannelKind, thread as thread_mgr};
-use crate::permissions::approval_queue;
 use crate::services::runs::{RunInput, RunMode, RunRequest, RunTrigger, RunWatch, start_run};
 use crate::state::AppState;
 
@@ -1236,16 +1235,30 @@ async fn dispatch_message(
 
     let thread_id = thread.id.to_string();
 
-    // Approval interception
-    if approval_queue::try_resolve_pending(&state, &thread_id).await
-        || approval_queue::try_resolve_pending_for_user_pipe(&state, &user_id, &pipe_id).await
+    // A plain yes or no to a question that is open here is its answer;
+    // anything else is a message like any other.
+    match crate::services::approvals::answer_from_channel(
+        &state,
+        &user_id,
+        &pipe_id,
+        &inbound_envelope.text,
+    )
+    .await
     {
-        info!(thread_id = %thread_id, "Message consumed as tool approval response (Telegram)");
-        let lang = crate::i18n::user_language(&state.db, &user_id).await;
-        let ack_text = crate::i18n::t(&lang, "approval.approved_processing");
-        let _ = send_telegram_message(&http, &bot_token, &chat_id, ack_text, Some(message_id_ref))
+        Ok(Some(answer)) => {
+            info!(thread_id = %thread_id, "Message taken as the answer to an open question (Telegram)");
+            let _ = send_telegram_message(
+                &http,
+                &bot_token,
+                &chat_id,
+                &answer.reply,
+                Some(message_id_ref),
+            )
             .await;
-        return;
+            return;
+        }
+        Ok(None) => {}
+        Err(e) => error!("Could not look for an open question: {e:#}"),
     }
 
     // Slash commands are answered directly, without an agent turn.

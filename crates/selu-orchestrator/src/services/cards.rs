@@ -174,7 +174,8 @@ pub struct ActionDone {
 /// the user's name and with exactly the words on the button, so the user's
 /// permissions apply as for anything they type — a tool that has to ask
 /// first still asks. `reply`: nothing is done here; the client takes the
-/// user to the chat and the card counts as opened.
+/// user to the chat and the card counts as opened. `approve` / `deny`: the
+/// answer to what the card asks (see `services::approvals`).
 pub async fn perform_action(
     state: &AppState,
     user_id: &str,
@@ -205,6 +206,27 @@ pub async fn perform_action(
         .unwrap_or("");
     if kind == "reply" {
         let card = set_state(state, user_id, card_id, UserState::Opened).await?;
+        return Ok(ActionDone {
+            card,
+            conversation_id: thread_id,
+            run: None,
+        });
+    }
+    // The card asks a question: the button is the answer to everything
+    // that waits on it. A yes carries out the calls exactly as stored.
+    if kind == crate::services::approvals::ACTION_APPROVE
+        || kind == crate::services::approvals::ACTION_DENY
+    {
+        let approved = kind == crate::services::approvals::ACTION_APPROVE;
+        let decided =
+            crate::services::approvals::decide_card(state, user_id, card_id, approved, "app")
+                .await?;
+        if !decided.is_settled() {
+            return Err(CardError::NotOpen);
+        }
+        let card = cards::get(db, user_id, card_id)
+            .await?
+            .ok_or(CardError::NotFound)?;
         return Ok(ActionDone {
             card,
             conversation_id: thread_id,

@@ -47,6 +47,9 @@ pub enum RunTrigger {
     /// A device reported what became of something it was asked to do after
     /// the run that asked had ended.
     DeviceResult,
+    /// The user allowed something after the run that asked had ended; it
+    /// was carried out, and this run follows up on what became of it.
+    Approval,
 }
 
 impl RunTrigger {
@@ -58,6 +61,7 @@ impl RunTrigger {
             Self::Digest => "digest",
             Self::CardAction => "card_action",
             Self::DeviceResult => "device_result",
+            Self::Approval => "approval",
         }
     }
 }
@@ -502,7 +506,9 @@ impl Run {
             trail: self.trail.clone(),
         };
         if self.watch != RunWatch::Live {
-            return run_turn(state, params, noop_sender()).await;
+            let output = run_turn(state, params, noop_sender()).await;
+            self.ask_on_a_card(state).await;
+            return output;
         }
 
         let (sender, mut receiver) = mpsc::channel::<LoopEvent>(128);
@@ -529,6 +535,24 @@ impl Run {
             Some(result) => result,
             // The stream can only close once the turn has dropped its sender.
             None => turn.await,
+        }
+    }
+
+    /// A run nobody watches does not wait for an answer: what its turn
+    /// stored for the user's yes goes on one card.
+    async fn ask_on_a_card(&self, state: &AppState) {
+        if !matches!(self.channel_kind, ChannelKind::NonInteractive) {
+            return;
+        }
+        let signal_ids: &[String] = self
+            .proactive
+            .as_ref()
+            .map_or(&[], |turn| turn.signal_ids.as_slice());
+        if let Err(error) =
+            crate::services::approvals::card_for_run(state, &self.user_id, &self.id, signal_ids)
+                .await
+        {
+            tracing::error!(run_id = %self.id, "Could not ask on a card: {error:#}");
         }
     }
 
@@ -584,21 +608,14 @@ impl Run {
                     serde_json::json!({ "code": AGENT_FAILED }),
                 )
             }
-            LoopEvent::ConfirmationRequired(request) => {
-                let approval_id = Uuid::new_v4().to_string();
-                state
-                    .pending_confirmations
-                    .lock()
-                    .await
-                    .insert(approval_id.clone(), request.reply);
-                state.conversation_confirmation_owners.lock().await.insert(
-                    approval_id.clone(),
-                    (
-                        self.user_id.clone(),
-                        self.thread_id.clone(),
-                        run_id.to_owned(),
-                    ),
-                );
+            // The question is a row in `approvals`; this tells whoever
+            // is watching that it is there.
+            LoopEvent::ApprovalQueued {
+                tool_display_name,
+                approval_message,
+                approval_id,
+                arguments,
+            } => {
                 let _ = self
                     .set_status(state, RunStatus::WaitingForApproval, None)
                     .await;
@@ -607,25 +624,12 @@ impl Run {
                     run_id.to_owned(),
                     serde_json::json!({
                         "approval_id": approval_id,
-                        "tool_name": request.tool_display_name,
-                        "message": request.approval_message,
-                        "arguments": request.arguments,
+                        "tool_name": tool_display_name,
+                        "message": approval_message,
+                        "arguments": arguments,
                     }),
                 )
             }
-            LoopEvent::ApprovalQueued {
-                tool_display_name,
-                approval_message,
-                approval_id,
-            } => (
-                "approval.queued",
-                run_id.to_owned(),
-                serde_json::json!({
-                    "approval_id": approval_id,
-                    "tool_name": tool_display_name,
-                    "message": approval_message,
-                }),
-            ),
             LoopEvent::ToolMessage(_) => (
                 "conversation.changed",
                 run_id.to_owned(),

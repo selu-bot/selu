@@ -296,6 +296,42 @@ pub async fn chat(app: &TestApp, message: &str) -> crate::agents::engine::TurnOu
     .unwrap()
 }
 
+/// Somebody at the app who answers every question the Selu puts to them
+/// the same way, as soon as it is asked. Stops when dropped.
+pub struct Answering(tokio::task::JoinHandle<()>);
+
+impl Drop for Answering {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+pub fn answering(app: &TestApp, approved: bool) -> Answering {
+    let (state, user_id) = (app.state.clone(), app.user_id.clone());
+    Answering(tokio::spawn(async move {
+        loop {
+            let waiting = crate::permissions::approvals::list(
+                &state.db,
+                &user_id,
+                &[crate::permissions::approvals::PENDING],
+            )
+            .await
+            .unwrap_or_default();
+            for approval in waiting {
+                let _ = crate::services::approvals::decide(
+                    &state,
+                    &user_id,
+                    &approval.id,
+                    approved,
+                    "app",
+                )
+                .await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }))
+}
+
 /// Set how independent the user's Selu is: `careful`, `balanced` or `trusted`.
 pub async fn set_independence(app: &TestApp, level: &str) {
     crate::persona::update(
