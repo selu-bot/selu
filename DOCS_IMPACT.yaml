@@ -4235,3 +4235,28 @@ entries:
       Personal settings (pair a phone, change password, your own private
       details) moved to Your Selu. System → Settings keeps the public web
       address, private details shared by everyone, and stored files.
+
+  - id: 2026-12-14-no-daily-caps
+    date: 2026-12-14
+    pr:
+    area: proactive
+    type: removed
+    audience: both
+    summary: "No fixed number of notifications or background looks per day any more"
+    affected_files:
+      - crates/selu-orchestrator/src/proactive/delivery.rs
+      - crates/selu-orchestrator/src/proactive/deliberate.rs
+      - crates/selu-orchestrator/src/proactive/mod.rs
+    docs_sections:
+      - user-guide/agents/sessions
+      - user-guide/personality
+    details: |
+      The delivery rules no longer count notifications per day (it was 3, 6 or
+      12 depending on how readily the Selu speaks up), and the server no longer
+      stops after 24 background looks in 24 hours. How much a Selu says depends
+      on what is going on: importance, urgency, quiet hours, the 24-hour
+      "already said" rule and the chosen temperament (quiet, balanced, eager)
+      still decide. The note "held: budget" on a card no longer occurs.
+      Unchanged: quiet hours, and the guard on "let things in from outside"
+      (an address accepts a limited number of posts per hour and answers 429
+      with Retry-After beyond that).

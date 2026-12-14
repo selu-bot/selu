@@ -32,9 +32,6 @@ use crate::state::AppState;
 pub const DEBOUNCE_SECONDS: i64 = 60;
 /// A run looks at this many signals at most; the rest wait for the next.
 pub const MAX_SIGNALS_PER_RUN: i64 = 40;
-/// Every run is a call to the main model until the cheap tier exists, so the
-/// number of runs per user and day is capped.
-pub const MAX_RUNS_PER_DAY: i64 = 24;
 
 /// Users that have a deliberation run in flight, so the tick never starts a
 /// second one beside it.

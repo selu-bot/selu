@@ -17,43 +17,27 @@ use crate::proactive::cards::{self, Proposal};
 use crate::proactive::context_store::{self, local_time};
 use crate::proactive::delivery::{self, Route};
 use crate::proactive::tools::ProactiveTurn;
-use crate::proactive::{DEBOUNCE_SECONDS, MAX_RUNS_PER_DAY, MAX_SIGNALS_PER_RUN, user_time_zone};
+use crate::proactive::{DEBOUNCE_SECONDS, MAX_SIGNALS_PER_RUN, user_time_zone};
 use crate::services::runs::{
     self, Run, RunInput, RunMode, RunRequest, RunStatus, RunTrigger, RunWatch,
 };
 use crate::services::timestamps::to_rfc3339_utc;
 use crate::state::AppState;
 
-/// Users whose passed-on signals have waited out the debounce and who have
-/// runs left today.
+/// Users whose passed-on signals have waited out the debounce. How many runs
+/// a day that makes is not counted: it depends on what is going on.
 pub async fn users_ready(db: &SqlitePool, now: DateTime<Utc>) -> Result<Vec<String>> {
-    let day_ago = to_rfc3339_utc(now - Duration::hours(24));
     let settled_before = to_rfc3339_utc(now - Duration::seconds(DEBOUNCE_SECONDS));
-    let rows = sqlx::query!(
-        r#"SELECT g.user_id as "user_id!",
-                  (SELECT COUNT(*) FROM conversation_runs r
-                   WHERE r.user_id = g.user_id AND r.mode = 'proactive' AND r.created_at > ?) AS "runs_today!: i64"
+    let ready = sqlx::query_scalar!(
+        r#"SELECT g.user_id as "user_id!"
            FROM signals g
            WHERE g.status = 'escalated' AND g.run_id IS NULL
            GROUP BY g.user_id
            HAVING MIN(g.received_at) <= ?"#,
-        day_ago,
         settled_before
     )
     .fetch_all(db)
     .await?;
-    let mut ready = Vec::new();
-    for row in rows {
-        let user_id = row.user_id;
-        if row.runs_today < MAX_RUNS_PER_DAY {
-            ready.push(user_id);
-        } else {
-            tracing::debug!(
-                user_id,
-                "Daily limit of proactive runs reached; signals wait"
-            );
-        }
-    }
     Ok(ready)
 }
 

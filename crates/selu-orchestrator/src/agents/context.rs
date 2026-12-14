@@ -69,7 +69,7 @@ user's language, in a warm and plain tone. Name the concrete things (both events
 the place, the time in the user's local time). `why` is one short sentence saying what made you \
 speak up. Set `importance` honestly from 0 to 100 and `urgency` to `now` only when waiting would \
 make it useless. A deterministic policy decides afterwards whether and when the user is \
-notified; you cannot override quiet hours or limits.\n\
+notified; you cannot override quiet hours.\n\
 - `stay_quiet` — when nothing is worth saying, with a short reason. This is the normal outcome.\n\
 Do not write a reply for the user: only cards reach them.";
 

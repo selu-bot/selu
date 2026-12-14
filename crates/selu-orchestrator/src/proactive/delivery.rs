@@ -1,10 +1,12 @@
 //! Notify now, hold, ask, or drop.
 //!
 //! The model proposes; a deterministic policy disposes. Nothing a model says
-//! can get past quiet hours or the daily budget.
+//! can get past quiet hours. There is no count of how much may be said in a
+//! day: how much the Selu says depends on what is going on, judged by the
+//! engine and by how readily this Selu speaks up.
 
 use anyhow::Result;
-use chrono::{DateTime, Duration, NaiveTime, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Duration, NaiveTime, Timelike, Utc};
 use chrono_tz::Tz;
 use sqlx::SqlitePool;
 
@@ -18,11 +20,8 @@ pub struct ProactivityLevel {
     pub proactivity: &'static str,
     /// From this importance an urgent card notifies.
     pub notify_from: i64,
-    /// From this importance an urgent card notifies even in quiet hours and
-    /// over budget.
+    /// From this importance an urgent card notifies even in quiet hours.
     pub critical_from: i64,
-    /// Notifications per local day.
-    pub daily_budget: i64,
 }
 
 /// The one table of the delivery policy's numbers, so they can be tuned in
@@ -32,19 +31,16 @@ pub const PROACTIVITY_LEVELS: [ProactivityLevel; 3] = [
         proactivity: "quiet",
         notify_from: 80,
         critical_from: 95,
-        daily_budget: 3,
     },
     ProactivityLevel {
         proactivity: "balanced",
         notify_from: 65,
         critical_from: 90,
-        daily_budget: 6,
     },
     ProactivityLevel {
         proactivity: "eager",
         notify_from: 50,
         critical_from: 85,
-        daily_budget: 12,
     },
 ];
 /// The row used when a stored value is not one of the three.
@@ -63,11 +59,8 @@ pub struct Policy {
     pub drop_below: i64,
     /// From this importance an urgent card notifies.
     pub notify_from: i64,
-    /// From this importance an urgent card notifies even in quiet hours and
-    /// over budget.
+    /// From this importance an urgent card notifies even in quiet hours.
     pub critical_from: i64,
-    /// Notifications per local day.
-    pub daily_budget: i64,
     /// Quiet hours in the user's local time, as minutes of the day:
     /// `[start, end)`, across midnight when the start is later than the end.
     /// The same start and end means there are no quiet hours.
@@ -92,7 +85,6 @@ impl Policy {
             drop_below: DROP_BELOW,
             notify_from: level.notify_from,
             critical_from: level.critical_from,
-            daily_budget: level.daily_budget,
             quiet_start_minute: minute_of_day(persona.quiet_start()),
             quiet_end_minute: minute_of_day(persona.quiet_end()),
             topic_dedup_hours: TOPIC_DEDUP_HOURS,
@@ -121,8 +113,6 @@ impl Policy {
 pub struct DeliveryState {
     /// The minute of the day where the user is (0..1440).
     pub local_minute: u32,
-    /// Notifications already sent on the user's local day.
-    pub notified_today: i64,
     /// A card about the same topic from the last 24 hours, if there is one.
     pub same_topic_card: Option<String>,
 }
@@ -178,8 +168,7 @@ pub fn route(proposal: &Proposal, state: &DeliveryState, policy: &Policy) -> Rou
     }
     let card = |decision, note| Route::Card { decision, note };
     match proposal.kind.as_str() {
-        // Something the Selu needs from the user is always delivered and
-        // never counted against the budget.
+        // Something the Selu needs from the user is always delivered.
         "approval" | "question" => return card(Decision::Ask, None),
         // An action already taken is shown, not announced.
         "done" => return card(Decision::Silent, None),
@@ -201,19 +190,7 @@ pub fn route(proposal: &Proposal, state: &DeliveryState, policy: &Policy) -> Rou
     if policy.in_quiet_hours(state.local_minute) && !critical {
         return card(Decision::Digest, Some("held: quiet hours"));
     }
-    if state.notified_today >= policy.daily_budget && !critical {
-        return card(Decision::Digest, Some("held: budget"));
-    }
     card(Decision::Notify, None)
-}
-
-/// The start of the user's local day.
-fn local_midnight(now: DateTime<Utc>, tz: Tz) -> DateTime<Utc> {
-    let local_date = now.with_timezone(&tz).date_naive();
-    tz.from_local_datetime(&local_date.and_time(NaiveTime::MIN))
-        .earliest()
-        .map(|midnight| midnight.with_timezone(&Utc))
-        .unwrap_or(now - Duration::hours(24))
 }
 
 /// Read the moment the policy decides in.
@@ -225,14 +202,6 @@ pub async fn load_state(
     now: DateTime<Utc>,
     policy: &Policy,
 ) -> Result<DeliveryState> {
-    let day_start = to_rfc3339_utc(local_midnight(now, tz));
-    let notified_today: i64 = sqlx::query_scalar!(
-        r#"SELECT COUNT(*) as "count!: i64" FROM cards WHERE user_id = ? AND decision = 'notify' AND created_at >= ?"#,
-        user_id,
-        day_start
-    )
-    .fetch_one(db)
-    .await?;
     let topic_since = to_rfc3339_utc(now - Duration::hours(policy.topic_dedup_hours));
     let same_topic_card: Option<String> = sqlx::query_scalar!(
         r#"SELECT id as "id!" FROM cards
@@ -246,7 +215,6 @@ pub async fn load_state(
     .await?;
     Ok(DeliveryState {
         local_minute: minute_of_day(now.with_timezone(&tz).time()),
-        notified_today,
         same_topic_card,
     })
 }
@@ -267,10 +235,9 @@ mod tests {
         }
     }
 
-    fn at(hour: u32, notified_today: i64) -> DeliveryState {
+    fn at(hour: u32) -> DeliveryState {
         DeliveryState {
             local_minute: hour * 60,
-            notified_today,
             same_topic_card: None,
         }
     }
@@ -291,7 +258,6 @@ mod tests {
     fn at_time(hour: u32, minute: u32) -> DeliveryState {
         DeliveryState {
             local_minute: hour * 60 + minute,
-            notified_today: 0,
             same_topic_card: None,
         }
     }
@@ -308,7 +274,7 @@ mod tests {
         assert_eq!(
             decision(route(
                 &proposal("heads_up", 80, "now"),
-                &at(14, 0),
+                &at(14),
                 &balanced()
             )),
             (Decision::Notify, None)
@@ -321,7 +287,7 @@ mod tests {
             assert_eq!(
                 decision(route(
                     &proposal("heads_up", 80, "now"),
-                    &at(hour, 0),
+                    &at(hour),
                     &balanced()
                 )),
                 (Decision::Digest, Some("held: quiet hours")),
@@ -332,7 +298,7 @@ mod tests {
             assert_eq!(
                 decision(route(
                     &proposal("heads_up", 80, "now"),
-                    &at(hour, 0),
+                    &at(hour),
                     &balanced()
                 ))
                 .0,
@@ -342,36 +308,26 @@ mod tests {
         }
         // Only what is critical gets through the night.
         assert_eq!(
-            decision(route(
-                &proposal("heads_up", 95, "now"),
-                &at(3, 0),
-                &balanced()
-            ))
-            .0,
+            decision(route(&proposal("heads_up", 95, "now"), &at(3), &balanced())).0,
             Decision::Notify
         );
     }
 
+    /// Decision 45: no count of notifications. However many cards notified
+    /// already, the next one that is urgent and important still does — the
+    /// policy does not even know the number.
     #[test]
-    fn the_daily_budget_holds_everything_but_the_critical() {
-        let spent = at(14, balanced().daily_budget);
-        assert_eq!(
-            decision(route(&proposal("heads_up", 80, "now"), &spent, &balanced())),
-            (Decision::Digest, Some("held: budget"))
-        );
-        assert_eq!(
-            decision(route(&proposal("heads_up", 92, "now"), &spent, &balanced())).0,
-            Decision::Notify
-        );
-        assert_eq!(
-            decision(route(
-                &proposal("heads_up", 80, "now"),
-                &at(14, balanced().daily_budget - 1),
-                &balanced()
-            ))
-            .0,
-            Decision::Notify
-        );
+    fn there_is_no_cap_on_how_often_the_selu_speaks_up() {
+        for _ in 0..200 {
+            assert_eq!(
+                decision(route(
+                    &proposal("heads_up", 80, "now"),
+                    &at(14),
+                    &balanced()
+                )),
+                (Decision::Notify, None)
+            );
+        }
     }
 
     #[test]
@@ -379,7 +335,7 @@ mod tests {
         assert_eq!(
             decision(route(
                 &proposal("heads_up", 95, "today"),
-                &at(14, 0),
+                &at(14),
                 &balanced()
             ))
             .0,
@@ -388,7 +344,7 @@ mod tests {
         assert_eq!(
             decision(route(
                 &proposal("heads_up", 95, "whenever"),
-                &at(14, 0),
+                &at(14),
                 &balanced()
             ))
             .0,
@@ -397,7 +353,7 @@ mod tests {
         assert_eq!(
             decision(route(
                 &proposal("heads_up", 50, "now"),
-                &at(14, 0),
+                &at(14),
                 &balanced()
             )),
             (
@@ -406,7 +362,7 @@ mod tests {
             )
         );
         assert_eq!(
-            route(&proposal("heads_up", 10, "now"), &at(14, 0), &balanced()),
+            route(&proposal("heads_up", 10, "now"), &at(14), &balanced()),
             Route::Drop {
                 note: "not important enough to mention"
             }
@@ -415,7 +371,7 @@ mod tests {
 
     #[test]
     fn the_same_topic_within_a_day_merges_instead_of_repeating() {
-        let mut state = at(14, 0);
+        let mut state = at(14);
         state.same_topic_card = Some("card-1".into());
         assert_eq!(
             route(&proposal("heads_up", 99, "now"), &state, &balanced()),
@@ -427,11 +383,11 @@ mod tests {
 
     #[test]
     fn questions_always_ask_and_finished_actions_stay_silent() {
-        let night_over_budget = at(3, 99);
+        let night = at(3);
         assert_eq!(
             decision(route(
                 &proposal("question", 30, "whenever"),
-                &night_over_budget,
+                &night,
                 &balanced()
             ))
             .0,
@@ -440,45 +396,28 @@ mod tests {
         assert_eq!(
             decision(route(
                 &proposal("approval", 30, "today"),
-                &night_over_budget,
+                &night,
                 &balanced()
             ))
             .0,
             Decision::Ask
         );
         assert_eq!(
-            decision(route(&proposal("done", 99, "now"), &at(14, 0), &balanced())).0,
+            decision(route(&proposal("done", 99, "now"), &at(14), &balanced())).0,
             Decision::Silent
         );
     }
 
     #[test]
-    fn the_local_day_starts_at_local_midnight() {
-        let berlin: Tz = "Europe/Berlin".parse().unwrap();
-        let now = Utc.with_ymd_and_hms(2030, 5, 6, 0, 30, 0).unwrap();
-        // 00:30 UTC is 02:30 in Berlin: the day began at 22:00 UTC.
-        assert_eq!(
-            local_midnight(now, berlin).to_rfc3339(),
-            "2030-05-05T22:00:00+00:00"
-        );
-    }
-
-    #[test]
-    fn each_proactivity_level_has_its_own_thresholds_and_budget() {
-        // The plan's table: notify threshold, critical threshold, daily budget.
-        for (proactivity, notify_from, critical_from, daily_budget) in [
-            ("quiet", 80, 95, 3),
-            ("balanced", 65, 90, 6),
-            ("eager", 50, 85, 12),
-        ] {
+    fn each_proactivity_level_has_its_own_thresholds() {
+        // The plan's table: notify threshold and critical threshold.
+        for (proactivity, notify_from, critical_from) in
+            [("quiet", 80, 95), ("balanced", 65, 90), ("eager", 50, 85)]
+        {
             let policy = with(proactivity, "22:00", "07:00");
             assert_eq!(
-                (
-                    policy.notify_from,
-                    policy.critical_from,
-                    policy.daily_budget
-                ),
-                (notify_from, critical_from, daily_budget),
+                (policy.notify_from, policy.critical_from),
+                (notify_from, critical_from),
                 "{proactivity}"
             );
             // The rest is the same for everybody.
@@ -487,7 +426,7 @@ mod tests {
             let urgent = |importance| proposal("heads_up", importance, "now");
             // Just under the notify threshold it is held, at the threshold it notifies.
             assert_eq!(
-                decision(route(&urgent(notify_from - 1), &at(14, 0), &policy)),
+                decision(route(&urgent(notify_from - 1), &at(14), &policy)),
                 (
                     Decision::Digest,
                     Some("held: not important enough to interrupt")
@@ -495,38 +434,18 @@ mod tests {
                 "{proactivity}"
             );
             assert_eq!(
-                decision(route(&urgent(notify_from), &at(14, 0), &policy)).0,
+                decision(route(&urgent(notify_from), &at(14), &policy)).0,
                 Decision::Notify,
                 "{proactivity}"
             );
-            // The budget holds what is under the critical threshold.
+            // Only the critical gets through the night.
             assert_eq!(
-                decision(route(
-                    &urgent(critical_from - 1),
-                    &at(14, daily_budget),
-                    &policy
-                )),
-                (Decision::Digest, Some("held: budget")),
-                "{proactivity}"
-            );
-            assert_eq!(
-                decision(route(
-                    &urgent(notify_from),
-                    &at(14, daily_budget - 1),
-                    &policy
-                ))
-                .0,
-                Decision::Notify,
-                "{proactivity}"
-            );
-            // Only the critical gets through the night and past the budget.
-            assert_eq!(
-                decision(route(&urgent(critical_from - 1), &at(3, 0), &policy)),
+                decision(route(&urgent(critical_from - 1), &at(3), &policy)),
                 (Decision::Digest, Some("held: quiet hours")),
                 "{proactivity}"
             );
             assert_eq!(
-                decision(route(&urgent(critical_from), &at(3, daily_budget), &policy)).0,
+                decision(route(&urgent(critical_from), &at(3), &policy)).0,
                 Decision::Notify,
                 "{proactivity}"
             );
@@ -534,11 +453,11 @@ mod tests {
         // The same card is told by an eager Selu and held by a quiet one.
         let card = proposal("heads_up", 60, "now");
         assert_eq!(
-            decision(route(&card, &at(14, 0), &with("eager", "22:00", "07:00"))).0,
+            decision(route(&card, &at(14), &with("eager", "22:00", "07:00"))).0,
             Decision::Notify
         );
         assert_eq!(
-            decision(route(&card, &at(14, 0), &with("quiet", "22:00", "07:00"))).0,
+            decision(route(&card, &at(14), &with("quiet", "22:00", "07:00"))).0,
             Decision::Digest
         );
         // A value nobody knows is treated as balanced.

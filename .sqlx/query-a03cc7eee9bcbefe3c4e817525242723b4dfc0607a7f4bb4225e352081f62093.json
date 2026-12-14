@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT g.user_id as \"user_id!\"\n           FROM signals g\n           WHERE g.status = 'escalated' AND g.run_id IS NULL\n           GROUP BY g.user_id\n           HAVING MIN(g.received_at) <= ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "user_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "a03cc7eee9bcbefe3c4e817525242723b4dfc0607a7f4bb4225e352081f62093"
+}
