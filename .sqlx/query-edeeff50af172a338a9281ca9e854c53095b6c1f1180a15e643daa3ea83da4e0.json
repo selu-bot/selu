@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE cards SET status = 'snoozed', deliver_after = ?,\n                          seen_at = COALESCE(seen_at, strftime('%Y-%m-%dT%H:%M:%fZ','now'))\n         WHERE id = ? AND user_id = ? AND status IN (SELECT value FROM json_each(?))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "edeeff50af172a338a9281ca9e854c53095b6c1f1180a15e643daa3ea83da4e0"
+}

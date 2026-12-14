@@ -27,6 +27,7 @@ async fn hold_card(app: &TestApp, title: &str) -> String {
         topic_key: title.to_lowercase(),
         importance: 50,
         urgency: "today".into(),
+        actions: Vec::new(),
     };
     cards::insert(
         &app.state.db,

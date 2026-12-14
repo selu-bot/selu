@@ -7,6 +7,7 @@
 //! over what was passed on. The tick itself never calls a model: the cheap
 //! tier and the runs are started from it and work in the background.
 
+pub mod attention;
 pub mod cards;
 pub mod context_store;
 pub mod deliberate;
@@ -138,6 +139,10 @@ pub async fn tick(state: &AppState) {
         if let Err(error) = wakeups::plan_look_around(&state.db, user_id, tz, now).await {
             tracing::error!(user_id, "Planning a look around failed: {error:#}");
         }
+    }
+    // Cards that were put away come back at the time the user chose.
+    if let Err(error) = crate::services::cards::wake_snoozed(state, now).await {
+        tracing::error!("Bringing back snoozed cards failed: {error:#}");
     }
     // What the user asked to be reminded of is told by core, on time.
     if let Err(error) = wakeups::deliver_due_reminders(state, now).await {

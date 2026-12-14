@@ -27,6 +27,73 @@ pub struct Proposal {
     pub topic_key: String,
     pub importance: i64,
     pub urgency: String,
+    /// Up to three things the user can do about it with one tap.
+    pub actions: Vec<ProposedAction>,
+}
+
+/// What a card offers to do. `tool`: the Selu does what the label says, in
+/// the Selu chat, with the user's permissions. `reply`: the user answers in
+/// the chat. What the user reads on the button is exactly what happens —
+/// there is no hidden instruction behind a label.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProposedAction {
+    pub kind: String,
+    pub label: String,
+}
+
+pub const ACTION_KINDS: &[&str] = &["tool", "reply"];
+pub const MAX_ACTIONS: usize = 3;
+const MAX_ACTION_LABEL_CHARS: usize = 60;
+
+fn read_actions(args: &Value) -> Result<Vec<ProposedAction>, String> {
+    let Some(raw) = args.get("actions").filter(|raw| !raw.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let list = raw.as_array().ok_or("`actions` must be a list")?;
+    if list.len() > MAX_ACTIONS {
+        return Err(format!("a card has at most {MAX_ACTIONS} actions"));
+    }
+    list.iter()
+        .map(|action| {
+            let label = action
+                .get("label")
+                .and_then(Value::as_str)
+                .map(|label| label.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|label| !label.is_empty())
+                .ok_or("every action needs a `label`")?;
+            if label.chars().count() > MAX_ACTION_LABEL_CHARS {
+                return Err(format!(
+                    "an action's `label` has at most {MAX_ACTION_LABEL_CHARS} characters"
+                ));
+            }
+            let kind = action
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("tool")
+                .to_string();
+            if !ACTION_KINDS.contains(&kind.as_str()) {
+                return Err(format!(
+                    "an action's `kind` must be one of {}",
+                    ACTION_KINDS.join(", ")
+                ));
+            }
+            Ok(ProposedAction { kind, label })
+        })
+        .collect()
+}
+
+/// The actions as they are stored and sent to clients. Core numbers them.
+fn actions_json(actions: &[ProposedAction]) -> String {
+    Value::Array(
+        actions
+            .iter()
+            .enumerate()
+            .map(|(index, action)| {
+                json!({ "id": format!("a{}", index + 1), "kind": action.kind, "label": action.label })
+            })
+            .collect(),
+    )
+    .to_string()
 }
 
 fn text(args: &Value, key: &str, max_chars: usize) -> Option<String> {
@@ -65,6 +132,7 @@ impl Proposal {
         let topic_key = text(args, "topic_key", 120)
             .unwrap_or_else(|| title.clone())
             .to_lowercase();
+        let actions = read_actions(args)?;
         Ok(Self {
             kind,
             title,
@@ -73,6 +141,7 @@ impl Proposal {
             topic_key,
             importance,
             urgency,
+            actions,
         })
     }
 }
@@ -93,6 +162,10 @@ pub struct Card {
     pub created_at: String,
     pub delivered_at: Option<String>,
     pub seen_at: Option<String>,
+    /// `useful`, `not_useful`, `less_like_this` or `more_like_this`.
+    pub feedback: Option<String>,
+    /// When a snoozed card comes back.
+    pub snoozed_until: Option<String>,
 }
 
 /// The columns a `Card` is built from.
@@ -110,6 +183,8 @@ struct CardRow {
     created_at: String,
     delivered_at: Option<String>,
     seen_at: Option<String>,
+    feedback: Option<String>,
+    deliver_after: Option<String>,
 }
 
 impl From<CardRow> for Card {
@@ -123,11 +198,13 @@ impl From<CardRow> for Card {
             importance: row.importance,
             urgency: row.urgency,
             decision: row.decision,
-            status: row.status,
             actions: serde_json::from_str(&row.actions_json).unwrap_or_else(|_| json!([])),
             created_at: row.created_at,
             delivered_at: row.delivered_at,
             seen_at: row.seen_at,
+            feedback: row.feedback,
+            snoozed_until: row.deliver_after.filter(|_| row.status == "snoozed"),
+            status: row.status,
         }
     }
 }
@@ -136,7 +213,7 @@ pub async fn get(db: &SqlitePool, user_id: &str, card_id: &str) -> Result<Option
     let row = sqlx::query_as!(
         CardRow,
         r#"SELECT id as "id!", kind, title, body_md, why, importance, urgency, decision, status,
-                  actions_json, created_at, delivered_at, seen_at
+                  actions_json, created_at, delivered_at, seen_at, feedback, deliver_after
            FROM cards WHERE id = ? AND user_id = ?"#,
         card_id,
         user_id
@@ -158,10 +235,11 @@ pub async fn insert(
 ) -> Result<Card> {
     let id = Uuid::new_v4().to_string();
     let signal_ids = serde_json::to_string(signal_ids)?;
+    let actions = actions_json(&proposal.actions);
     sqlx::query!(
         "INSERT INTO cards (id, user_id, kind, title, body_md, why, topic_key, importance, urgency,
-                            decision, decision_note, signal_ids, run_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            decision, decision_note, signal_ids, run_id, actions_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id,
         user_id,
         proposal.kind,
@@ -174,7 +252,8 @@ pub async fn insert(
         decision,
         decision_note,
         signal_ids,
-        run_id
+        run_id,
+        actions
     )
     .execute(db)
     .await?;
@@ -191,13 +270,16 @@ pub async fn merge(
     card_id: &str,
     proposal: &Proposal,
 ) -> Result<Option<Card>> {
+    let actions = actions_json(&proposal.actions);
     sqlx::query!(
-        "UPDATE cards SET title = ?, body_md = ?, why = ?, importance = MAX(importance, ?)
+        "UPDATE cards SET title = ?, body_md = ?, why = ?, importance = MAX(importance, ?),
+                          actions_json = ?
          WHERE id = ? AND user_id = ?",
         proposal.title,
         proposal.body_md,
         proposal.why,
         proposal.importance,
+        actions,
         card_id,
         user_id
     )
@@ -254,7 +336,7 @@ pub async fn list(
     let rows = sqlx::query_as!(
         CardRow,
         r#"SELECT id as "id!", kind, title, body_md, why, importance, urgency, decision, status,
-                  actions_json, created_at, delivered_at, seen_at
+                  actions_json, created_at, delivered_at, seen_at, feedback, deliver_after
            FROM cards WHERE user_id = ? AND status IN (SELECT value FROM json_each(?))
            ORDER BY created_at DESC, id LIMIT ?"#,
         user_id,
@@ -315,6 +397,111 @@ pub async fn set_state(
     Ok(get(db, user_id, card_id).await?.map(|card| (card, changed)))
 }
 
+/// Put a card away until `until`. Only a card that is still in front of the
+/// user can be snoozed. Returns the card and whether it changed.
+pub async fn snooze(
+    db: &SqlitePool,
+    user_id: &str,
+    card_id: &str,
+    until: chrono::DateTime<chrono::Utc>,
+) -> Result<Option<(Card, bool)>> {
+    let until = crate::services::timestamps::to_rfc3339_utc(until);
+    let open = serde_json::to_string(OPEN_STATES)?;
+    let changed = sqlx::query!(
+        "UPDATE cards SET status = 'snoozed', deliver_after = ?,
+                          seen_at = COALESCE(seen_at, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+         WHERE id = ? AND user_id = ? AND status IN (SELECT value FROM json_each(?))",
+        until,
+        card_id,
+        user_id,
+        open
+    )
+    .execute(db)
+    .await?
+    .rows_affected()
+        > 0;
+    Ok(get(db, user_id, card_id).await?.map(|card| (card, changed)))
+}
+
+/// Bring back the cards whose snooze is over. Each comes back once.
+pub async fn wake_snoozed(
+    db: &SqlitePool,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Vec<(String, Card)>> {
+    let now = crate::services::timestamps::to_rfc3339_utc(now);
+    let due = sqlx::query!(
+        r#"SELECT id as "id!", user_id FROM cards
+           WHERE status = 'snoozed' AND deliver_after IS NOT NULL AND deliver_after <= ?
+           ORDER BY deliver_after LIMIT 100"#,
+        now
+    )
+    .fetch_all(db)
+    .await?;
+    let mut woken = Vec::new();
+    for row in due {
+        let claimed = sqlx::query!(
+            "UPDATE cards SET status = 'pending', deliver_after = NULL
+             WHERE id = ? AND status = 'snoozed'",
+            row.id
+        )
+        .execute(db)
+        .await?
+        .rows_affected();
+        if claimed == 0 {
+            continue;
+        }
+        if let Some(card) = get(db, &row.user_id, &row.id).await? {
+            woken.push((row.user_id, card));
+        }
+    }
+    Ok(woken)
+}
+
+pub const FEEDBACK: &[&str] = &["useful", "not_useful", "less_like_this", "more_like_this"];
+
+/// Store what the user thinks of a card. Returns the card and what the
+/// feedback was before; `None` when the card is not the caller's.
+pub async fn set_feedback(
+    db: &SqlitePool,
+    user_id: &str,
+    card_id: &str,
+    feedback: &str,
+) -> Result<Option<(Card, Option<String>)>> {
+    let Some(before) = get(db, user_id, card_id).await? else {
+        return Ok(None);
+    };
+    sqlx::query!(
+        "UPDATE cards SET feedback = ?, feedback_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+         WHERE id = ? AND user_id = ?",
+        feedback,
+        card_id,
+        user_id
+    )
+    .execute(db)
+    .await?;
+    Ok(get(db, user_id, card_id)
+        .await?
+        .map(|card| (card, before.feedback)))
+}
+
+/// The user used one of the card's actions. A card is acted on once: `false`
+/// when it is no longer in front of the user.
+pub async fn mark_acted(db: &SqlitePool, user_id: &str, card_id: &str) -> Result<bool> {
+    let open = serde_json::to_string(OPEN_STATES)?;
+    Ok(sqlx::query!(
+        "UPDATE cards SET status = 'acted', acted_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+                          seen_at = COALESCE(seen_at, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+         WHERE id = ? AND user_id = ? AND status IN (SELECT value FROM json_each(?))",
+        card_id,
+        user_id,
+        open
+    )
+    .execute(db)
+    .await?
+    .rows_affected()
+        > 0)
+}
+
 /// A notification for the card went out.
 pub async fn mark_delivered(db: &SqlitePool, card_id: &str) -> Result<()> {
     sqlx::query!(
@@ -342,6 +529,7 @@ mod tests {
             topic_key: title.to_lowercase(),
             importance: 70,
             urgency: "now".into(),
+            actions: Vec::new(),
         }
     }
 

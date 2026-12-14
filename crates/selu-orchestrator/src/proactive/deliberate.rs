@@ -13,6 +13,7 @@ use sqlx::SqlitePool;
 
 use crate::agents::engine::ChannelKind;
 use crate::agents::thread as thread_mgr;
+use crate::proactive::attention;
 use crate::proactive::cards::{self, Proposal};
 use crate::proactive::context_store::{self, local_time};
 use crate::proactive::delivery::{self, Route};
@@ -652,6 +653,7 @@ async fn accept_proposal_at(
                 .execute(db)
                 .await?;
             }
+            attention::note(db, user_id, &card.id, attention::Outcome::Delivered).await;
             crate::activity::card_decided(db, user_id, &card, Some(&turn.run_id), note, passive)
                 .await;
             if passive {

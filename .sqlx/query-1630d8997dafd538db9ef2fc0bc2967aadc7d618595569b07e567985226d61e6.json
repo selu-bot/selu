@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id as \"id!\", reason, due_at, recurrence FROM wakeups\n           WHERE user_id = ? AND kind = ? AND status = 'pending' AND due_at < ?\n           ORDER BY due_at LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "wakeups",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "reason",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "wakeups",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "name": "due_at",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "wakeups",
+            "name": "due_at"
+          }
+        }
+      },
+      {
+        "name": "recurrence",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "wakeups",
+            "name": "recurrence"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "1630d8997dafd538db9ef2fc0bc2967aadc7d618595569b07e567985226d61e6"
+}

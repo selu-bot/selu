@@ -336,6 +336,7 @@ pub async fn deliver_due_reminders(state: &AppState, now: DateTime<Utc>) -> Resu
             topic_key: format!("reminder:{}", row.id),
             importance: 90,
             urgency: "now".to_string(),
+            actions: Vec::new(),
         };
         // The policy is asked like for any card; it lets through what the
         // user asked for at a time they chose.

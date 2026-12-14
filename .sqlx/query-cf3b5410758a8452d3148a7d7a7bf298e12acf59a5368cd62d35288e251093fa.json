@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT topic_key, signal_ids FROM cards WHERE id = ? AND user_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "topic_key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "topic_key"
+          }
+        }
+      },
+      {
+        "name": "signal_ids",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "signal_ids"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "cf3b5410758a8452d3148a7d7a7bf298e12acf59a5368cd62d35288e251093fa"
+}

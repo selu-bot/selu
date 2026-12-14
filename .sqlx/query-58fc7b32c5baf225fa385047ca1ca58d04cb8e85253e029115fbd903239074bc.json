@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE cards SET feedback = ?, feedback_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')\n         WHERE id = ? AND user_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "58fc7b32c5baf225fa385047ca1ca58d04cb8e85253e029115fbd903239074bc"
+}

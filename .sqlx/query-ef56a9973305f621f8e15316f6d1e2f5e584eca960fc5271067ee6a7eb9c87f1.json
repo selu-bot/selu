@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE cards SET status = 'acted', acted_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),\n                          seen_at = COALESCE(seen_at, strftime('%Y-%m-%dT%H:%M:%fZ','now'))\n         WHERE id = ? AND user_id = ? AND status IN (SELECT value FROM json_each(?))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "ef56a9973305f621f8e15316f6d1e2f5e584eca960fc5271067ee6a7eb9c87f1"
+}

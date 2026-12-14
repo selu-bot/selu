@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO attention_stats (user_id, topic_key) VALUES (?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "33d8848ffa7e6decf368832dab8f0c1d84cfbdcc5cb1a32240c0b7fde188d2fe"
+}

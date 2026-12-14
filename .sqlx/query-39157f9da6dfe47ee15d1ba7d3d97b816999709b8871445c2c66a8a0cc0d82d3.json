@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE attention_stats SET delivered = MAX(0, delivered + ?) WHERE user_id = ? AND topic_key = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "39157f9da6dfe47ee15d1ba7d3d97b816999709b8871445c2c66a8a0cc0d82d3"
+}

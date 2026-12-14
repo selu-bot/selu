@@ -14,6 +14,7 @@ pub mod cards;
 pub mod connectors;
 pub mod conversations;
 pub mod devices;
+pub mod home;
 pub mod instance;
 pub mod jobs;
 pub mod memories;
@@ -35,6 +36,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(jobs::router())
         .merge(activity::router())
         .merge(cards::router())
+        .merge(home::router())
         .merge(devices::router())
         .merge(instance::router())
         .merge(memories::router())

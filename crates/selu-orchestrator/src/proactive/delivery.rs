@@ -305,6 +305,7 @@ mod tests {
             topic_key: "k".into(),
             importance,
             urgency: urgency.into(),
+            actions: Vec::new(),
         }
     }
 

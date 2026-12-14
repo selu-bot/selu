@@ -41,6 +41,8 @@ pub enum RunTrigger {
     Wakeup,
     /// One of the day's briefing moments arrived.
     Digest,
+    /// The user used an action on a card.
+    CardAction,
 }
 
 impl RunTrigger {
@@ -50,6 +52,7 @@ impl RunTrigger {
             Self::Signal => "signal",
             Self::Wakeup => "wakeup",
             Self::Digest => "digest",
+            Self::CardAction => "card_action",
         }
     }
 }

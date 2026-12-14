@@ -1,0 +1,244 @@
+//! What a user can do with a card, for every client.
+
+use anyhow::Result;
+use chrono::{DateTime, Duration, Utc};
+use serde::Serialize;
+use uuid::Uuid;
+
+use crate::agents::engine::ChannelKind;
+use crate::notifications::outbox;
+use crate::proactive::attention::{self, Outcome};
+use crate::proactive::cards::{self, Card, OPEN_STATES, UserState};
+use crate::proactive::delivery::Decision;
+use crate::services::conversations::ConversationRun;
+use crate::services::runs::{self, RunInput, RunMode, RunRequest, RunTrigger, RunWatch};
+use crate::state::AppState;
+
+/// A card can be put away for at most this long.
+pub const MAX_SNOOZE_DAYS: i64 = 30;
+
+/// Why something could not be done with a card.
+#[derive(Debug)]
+pub enum CardError {
+    NotFound,
+    UnknownAction,
+    /// The card is no longer in front of the user.
+    NotOpen,
+    /// The Selu is in the middle of answering in its chat.
+    Busy,
+    /// The moment to come back at is missing, past or too far away.
+    BadSnooze,
+    Internal(anyhow::Error),
+}
+
+impl From<anyhow::Error> for CardError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Internal(error)
+    }
+}
+
+impl From<sqlx::Error> for CardError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Internal(error.into())
+    }
+}
+
+/// Seen, opened or dismissed. What the user does with a card is counted, so
+/// the Selu learns what is worth their time.
+pub async fn set_state(
+    state: &AppState,
+    user_id: &str,
+    card_id: &str,
+    new_state: UserState,
+) -> Result<Card, CardError> {
+    let Some((card, changed)) = cards::set_state(&state.db, user_id, card_id, new_state).await?
+    else {
+        return Err(CardError::NotFound);
+    };
+    if changed {
+        match new_state {
+            UserState::Opened => {
+                attention::note(&state.db, user_id, card_id, Outcome::Opened).await
+            }
+            UserState::Dismissed => {
+                attention::note(&state.db, user_id, card_id, Outcome::Dismissed).await
+            }
+            UserState::Seen => {}
+        }
+        // Every other open client drops or updates the card too.
+        outbox::publish_card(state, user_id, "card.updated", &card).await;
+    }
+    Ok(card)
+}
+
+/// Put a card away until `until`; it comes back by itself.
+pub async fn snooze(
+    state: &AppState,
+    user_id: &str,
+    card_id: &str,
+    until: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Result<Card, CardError> {
+    let until = until
+        .filter(|until| *until > now && *until <= now + Duration::days(MAX_SNOOZE_DAYS))
+        .ok_or(CardError::BadSnooze)?;
+    let Some((card, changed)) = cards::snooze(&state.db, user_id, card_id, until).await? else {
+        return Err(CardError::NotFound);
+    };
+    if !changed {
+        return Err(CardError::NotOpen);
+    }
+    outbox::publish_card(state, user_id, "card.updated", &card).await;
+    Ok(card)
+}
+
+/// Bring back the cards whose snooze is over and tell their users: they
+/// asked to hear of it again at this time.
+pub async fn wake_snoozed(state: &AppState, now: DateTime<Utc>) -> Result<usize> {
+    let woken = cards::wake_snoozed(&state.db, now).await?;
+    for (user_id, card) in &woken {
+        outbox::announce_again(state, user_id, card, Decision::Notify).await;
+    }
+    Ok(woken.len())
+}
+
+/// "Useful", "Not useful", "Less like this", "More like this".
+pub async fn give_feedback(
+    state: &AppState,
+    user_id: &str,
+    card_id: &str,
+    feedback: &str,
+) -> Result<Card, CardError> {
+    let Some((card, before)) = cards::set_feedback(&state.db, user_id, card_id, feedback).await?
+    else {
+        return Err(CardError::NotFound);
+    };
+    attention::feedback_given(
+        &state.db,
+        user_id,
+        card_id,
+        &card.title,
+        feedback,
+        before.as_deref(),
+    )
+    .await?;
+    if before.as_deref() != Some(feedback) {
+        outbox::publish_card(state, user_id, "card.updated", &card).await;
+    }
+    Ok(card)
+}
+
+/// What using a card's action led to.
+#[derive(Debug, Serialize)]
+pub struct ActionDone {
+    pub card: Card,
+    /// The Selu chat, where the action continues.
+    pub conversation_id: String,
+    /// The run that does it, for actions the Selu carries out.
+    pub run: Option<ConversationRun>,
+}
+
+/// Use one of a card's actions.
+///
+/// `tool`: the Selu does what the button says. It is asked in its chat, in
+/// the user's name and with exactly the words on the button, so the user's
+/// permissions apply as for anything they type — a tool that has to ask
+/// first still asks. `reply`: nothing is done here; the client takes the
+/// user to the chat and the card counts as opened.
+pub async fn perform_action(
+    state: &AppState,
+    user_id: &str,
+    card_id: &str,
+    action_id: &str,
+) -> Result<ActionDone, CardError> {
+    let db = &state.db;
+    let card = cards::get(db, user_id, card_id)
+        .await?
+        .ok_or(CardError::NotFound)?;
+    let action = card
+        .actions
+        .as_array()
+        .and_then(|actions| {
+            actions
+                .iter()
+                .find(|action| action.get("id").and_then(|id| id.as_str()) == Some(action_id))
+        })
+        .cloned()
+        .ok_or(CardError::UnknownAction)?;
+    if !OPEN_STATES.contains(&card.status.as_str()) {
+        return Err(CardError::NotOpen);
+    }
+    let (pipe_id, thread_id) = outbox::main_thread(db, user_id).await?;
+    let kind = action
+        .get("kind")
+        .and_then(|kind| kind.as_str())
+        .unwrap_or("");
+    if kind == "reply" {
+        let card = set_state(state, user_id, card_id, UserState::Opened).await?;
+        return Ok(ActionDone {
+            card,
+            conversation_id: thread_id,
+            run: None,
+        });
+    }
+    let label = action
+        .get("label")
+        .and_then(|label| label.as_str())
+        .filter(|_| kind == "tool")
+        .ok_or(CardError::UnknownAction)?;
+
+    let active: i64 = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) as "n!: i64" FROM conversation_runs
+           WHERE thread_id = ? AND status IN ('queued','running','waiting_for_approval','cancelling')"#,
+        thread_id
+    )
+    .fetch_one(db)
+    .await?;
+    if active > 0 {
+        return Err(CardError::Busy);
+    }
+    // Claimed first: two taps, or two devices, start one run.
+    if !cards::mark_acted(db, user_id, card_id).await? {
+        return Err(CardError::NotOpen);
+    }
+    attention::note(db, user_id, card_id, Outcome::Acted).await;
+    let card = cards::get(db, user_id, card_id)
+        .await?
+        .ok_or(CardError::NotFound)?;
+    outbox::publish_card(state, user_id, "card.updated", &card).await;
+
+    // The words on the button, and which card they belong to.
+    let text = format!("{label}\n\n> {}", card.title);
+    let request = RunRequest {
+        user_id: user_id.to_string(),
+        thread_id: thread_id.clone(),
+        pipe_id,
+        trigger: RunTrigger::CardAction,
+        trigger_ref: Some(card_id.to_string()),
+        mode: RunMode::Chat,
+        input: RunInput {
+            text,
+            attachments: Vec::new(),
+            location_context: None,
+            client_message_id: Some(Uuid::new_v4().to_string()),
+            skip_user_persist: false,
+        },
+        channel_kind: ChannelKind::Interactive,
+        watch: RunWatch::Live,
+    };
+    let run = runs::open_run(state, &request).await?;
+    let record = run.record();
+    let state = state.clone();
+    tokio::spawn(async move {
+        // The run records how it ended; clients follow it on the stream.
+        let _ = run.drive(&state, request.input).await;
+    });
+    Ok(ActionDone {
+        card,
+        conversation_id: thread_id,
+        run: Some(record),
+    })
+}
+
+#[cfg(test)]
+mod tests;

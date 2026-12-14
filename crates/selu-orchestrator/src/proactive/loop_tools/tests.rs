@@ -141,6 +141,7 @@ async fn recent_cards_say_what_the_user_was_told_and_what_was_held() {
         topic_key: title.to_lowercase(),
         importance: 70,
         urgency: "now".into(),
+        actions: Vec::new(),
     };
     cards::insert(
         db,

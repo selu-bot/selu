@@ -61,6 +61,23 @@ pub async fn announce(state: &AppState, user_id: &str, card: &Card, decision: De
     announce_with(state, user_id, card, decision, false).await
 }
 
+/// Announce a card that is already in the chat a second time — a card that
+/// comes back from being snoozed. It is not added to the chat again.
+pub async fn announce_again(state: &AppState, user_id: &str, card: &Card, decision: Decision) {
+    publish_card(state, user_id, "card.updated", card).await;
+    if !decision.interrupts() {
+        return;
+    }
+    match enqueue(state, user_id, card, false).await {
+        Ok(0) => debug!(card_id = %card.id, "No way to notify; the card waits to be seen"),
+        Ok(_) => {
+            let state = state.clone();
+            tokio::spawn(async move { drain(&state).await });
+        }
+        Err(e) => warn!(card_id = %card.id, "Could not queue the notification: {e:#}"),
+    }
+}
+
 /// As `announce`, for a card the policy wants shown without a sound: it
 /// reaches the user's phones as a passive notification and no messenger —
 /// a message there cannot arrive quietly.
@@ -575,6 +592,7 @@ pub(crate) mod tests {
             topic_key: title.to_lowercase(),
             importance,
             urgency: "now".into(),
+            actions: Vec::new(),
         }
     }
 

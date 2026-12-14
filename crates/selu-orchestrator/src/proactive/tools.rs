@@ -10,7 +10,7 @@ use tokio::sync::Mutex;
 
 use crate::llm::provider::ToolSpec;
 use crate::llm::tool_loop::ToolDispatchResult;
-use crate::proactive::cards::{CARD_KINDS, Proposal, URGENCIES};
+use crate::proactive::cards::{ACTION_KINDS, CARD_KINDS, Proposal, URGENCIES};
 use crate::proactive::{context_store, deliberate, user_time_zone};
 use crate::providers::concepts;
 use crate::state::AppState;
@@ -79,7 +79,20 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                     "topic_key": { "type": "string", "description": "A stable key for what this is about, so the same thing is not announced twice, e.g. 'concept:event:clash:<the two titles>'." },
                     "importance": { "type": "integer", "minimum": 0, "maximum": 100 },
                     "urgency": { "type": "string", "enum": URGENCIES,
-                                 "description": "now only when waiting would make it useless." }
+                                 "description": "now only when waiting would make it useless." },
+                    "actions": {
+                        "type": "array", "maxItems": 3,
+                        "description": "Optional: up to three buttons on the card. Offer one only when there is an obvious next step.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "kind": { "type": "string", "enum": ACTION_KINDS,
+                                          "description": "tool: you do what the label says when the user taps it — the label is sent to you as their request, so it must say completely and plainly what will be done (\"Move the dentist to Friday 10:00\"). reply: the user wants to answer you in the chat." },
+                                "label": { "type": "string", "description": "What the button says, in the user's language. At most 60 characters." }
+                            },
+                            "required": ["kind", "label"]
+                        }
+                    }
                 },
                 "required": ["title", "body_md", "why", "importance", "urgency"]
             }),

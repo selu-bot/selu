@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id as \"id!\", kind, title, body_md, why, importance, urgency, decision, status,\n                  actions_json, created_at, delivered_at, seen_at\n           FROM cards WHERE user_id = ? AND status IN (SELECT value FROM json_each(?))\n           ORDER BY created_at DESC, id LIMIT ?",
+  "query": "SELECT id as \"id!\", kind, title, body_md, why, importance, urgency, decision, status,\n                  actions_json, created_at, delivered_at, seen_at, feedback, deliver_after\n           FROM cards WHERE user_id = ? AND status IN (SELECT value FROM json_each(?))\n           ORDER BY created_at DESC, id LIMIT ?",
   "describe": {
     "columns": [
       {
@@ -145,6 +145,28 @@
             "name": "seen_at"
           }
         }
+      },
+      {
+        "name": "feedback",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "feedback"
+          }
+        }
+      },
+      {
+        "name": "deliver_after",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "deliver_after"
+          }
+        }
       }
     ],
     "parameters": {
@@ -163,8 +185,10 @@
       false,
       false,
       true,
+      true,
+      true,
       true
     ]
   },
-  "hash": "8d3e1ab6970a154c2f5069a80b9d550e4c99d86751884ea9c94933a239d9c107"
+  "hash": "22da0001820950d5c05052587cee51d51dbe0e815156fa0031a1ec1b19d8c489"
 }

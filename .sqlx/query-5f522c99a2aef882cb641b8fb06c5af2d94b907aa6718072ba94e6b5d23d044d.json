@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE cards SET title = ?, body_md = ?, why = ?, importance = MAX(importance, ?),\n                          actions_json = ?\n         WHERE id = ? AND user_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "5f522c99a2aef882cb641b8fb06c5af2d94b907aa6718072ba94e6b5d23d044d"
+}
