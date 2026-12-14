@@ -4284,3 +4284,20 @@ entries:
       `message`: the card's message in the same shape. Clients should match
       by `card_id` instead of comparing the message text with the card's
       title and body.
+
+  - id: 2026-12-14-builtin-tool-names-german
+    date: 2026-12-14
+    pr:
+    area: api
+    type: changed
+    audience: users
+    summary: "The Selu's own built-in tools are named and described in German for German readers"
+    affected_files:
+      - crates/selu-orchestrator/src/api/agents.rs
+    docs_sections:
+      - user-guide/security/tool-policies
+    details: |
+      GET /api/v1/agents/default returns `builtin_permissions[].display_name`
+      and `.description` in the signed-in administrator's language: German
+      when their language is German, English otherwise. The tool ids
+      (`name`) and the response shape are unchanged.

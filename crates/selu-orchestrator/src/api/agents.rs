@@ -809,7 +809,7 @@ async fn detail(
     }
     capabilities.sort_by(|left, right| left.id.cmp(&right.id));
 
-    let builtin_permissions = builtin_tools(&agent_id)
+    let builtin_permissions = builtin_tools(&agent_id, &admin.language)
         .into_iter()
         .map(|(name, display_name, description)| {
             let capability_id = crate::permissions::tool_policy::BUILTIN_CAPABILITY_ID;
@@ -1543,62 +1543,111 @@ fn tool_response(
     }
 }
 
-/// The built-in tools whose policy can be changed. They belong to the
+/// The built-in tools whose policy can be changed, named and described in
+/// the reader's language (English when it is not German). They belong to the
 /// assistant itself, so only its own page lists them.
-fn builtin_tools(agent_id: &str) -> Vec<(&'static str, &'static str, &'static str)> {
+fn builtin_tools(
+    agent_id: &str,
+    language: &str,
+) -> Vec<(&'static str, &'static str, &'static str)> {
     use crate::permissions::tool_policy::*;
     if agent_id != crate::agents::bundled::SELU_ID {
         return Vec::new();
     }
-    vec![
+    let german = language
+        .split(['-', '_'])
+        .next()
+        .is_some_and(|primary| primary.eq_ignore_ascii_case("de"));
+    // (tool, English name, English description, German name, German description)
+    let tools: [(&str, &str, &str, &str, &str); 11] = [
         (
             BUILTIN_STORE_GET,
             "Read saved values",
             "Read values saved earlier.",
+            "Gespeicherte Werte lesen",
+            "Liest Werte, die früher gespeichert wurden.",
         ),
         (
             BUILTIN_STORE_SET,
             "Save values",
             "Save values for a later conversation.",
+            "Werte speichern",
+            "Speichert Werte für ein späteres Gespräch.",
         ),
         (
             BUILTIN_STORE_DELETE,
             "Delete saved values",
             "Remove saved values.",
+            "Gespeicherte Werte löschen",
+            "Entfernt gespeicherte Werte.",
         ),
         (
             BUILTIN_STORE_LIST,
             "List saved values",
             "See the values that are saved.",
+            "Gespeicherte Werte auflisten",
+            "Zeigt, welche Werte gespeichert sind.",
         ),
         (
             BUILTIN_MEMORY_REMEMBER,
             "Remember",
             "Save a useful long-term memory.",
+            "Merken",
+            "Merkt sich etwas Nützliches auf Dauer.",
         ),
-        (BUILTIN_MEMORY_FORGET, "Forget", "Remove a saved memory."),
+        (
+            BUILTIN_MEMORY_FORGET,
+            "Forget",
+            "Remove a saved memory.",
+            "Vergessen",
+            "Entfernt etwas Gemerktes.",
+        ),
         (
             BUILTIN_MEMORY_SEARCH,
             "Search memories",
             "Find relevant saved memories.",
+            "Gemerktes durchsuchen",
+            "Findet passendes Gemerktes.",
         ),
-        (BUILTIN_MEMORY_LIST, "List memories", "See saved memories."),
+        (
+            BUILTIN_MEMORY_LIST,
+            "List memories",
+            "See saved memories.",
+            "Gemerktes auflisten",
+            "Zeigt, was gemerkt ist.",
+        ),
         (
             BUILTIN_SET_SCHEDULE,
             "Create automations",
             "Create recurring work.",
+            "Automationen anlegen",
+            "Legt Wiederkehrendes an.",
         ),
         (
             BUILTIN_SET_REMINDER,
             "Create reminders",
             "Create one-time reminders.",
+            "Erinnerungen anlegen",
+            "Legt einmalige Erinnerungen an.",
         ),
         (
             BUILTIN_UPDATE_PERSONA,
             "Change how your Selu is",
             "Change its name, tone and quiet hours when you ask for it in chat.",
+            "Ändern, wie dein Selu ist",
+            "Ändert Name, Ton und Ruhezeiten, wenn du im Chat darum bittest.",
         ),
-    ]
+    ];
+    tools
+        .into_iter()
+        .map(|(tool, name_en, description_en, name_de, description_de)| {
+            if german {
+                (tool, name_de, description_de)
+            } else {
+                (tool, name_en, description_en)
+            }
+        })
+        .collect()
 }
 
 fn provider_is_configured(provider_id: &str, has_key: bool, has_url: bool) -> bool {
@@ -1821,8 +1870,21 @@ mod tests {
 
     #[test]
     fn built_in_tools_are_listed_once_on_the_assistants_own_page() {
-        assert!(!builtin_tools("default").is_empty());
-        assert!(builtin_tools("fixture-skill").is_empty());
+        assert!(!builtin_tools("default", "en").is_empty());
+        assert!(builtin_tools("fixture-skill", "en").is_empty());
+
+        // Every built-in tool has a German name and description of its own;
+        // any other language reads English.
+        let english = builtin_tools("default", "en");
+        let german = builtin_tools("default", "de-DE");
+        assert_eq!(english.len(), german.len());
+        for (en, de) in english.iter().zip(&german) {
+            assert_eq!(en.0, de.0);
+            assert_ne!(en.1, de.1, "{} has no German name", en.0);
+            assert_ne!(en.2, de.2, "{} has no German description", en.0);
+        }
+        assert_eq!(german[4].1, "Merken");
+        assert_eq!(builtin_tools("default", "fr"), english);
     }
 
     #[tokio::test]
