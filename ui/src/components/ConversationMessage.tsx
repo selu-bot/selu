@@ -163,7 +163,7 @@ function PhotoAttachments({ photos }: { photos: DisplayablePhoto[] }) {
 export function StreamingMessage({ parts, text }: { parts: string[], text: string }) {
   if (!parts.length && !text) return null
   return <article className="message-row is-assistant is-entering" aria-live="polite">
-    <div className="message-avatar"><BrandMark compact animated /></div>
+    <div className="message-avatar"><BrandMark compact /></div>
     <div className="message-content">
       <div className="message-meta"><span>Selu</span><span className="live-label"><i />{t('live')}</span></div>
       {parts.map((part, index) => <div className="message-surface" key={`${index}-${part.slice(0, 20)}`}><Markdown>{part}</Markdown></div>)}

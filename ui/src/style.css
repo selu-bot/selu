@@ -89,42 +89,13 @@
   .nav-brand-row { display: flex; min-height: 52px; align-items: center; justify-content: space-between; padding: 0 8px; }
   .brand-link { display: inline-flex; text-decoration: none; border-radius: 14px; }
   .brand-lockup { display: inline-flex; align-items: center; gap: 10px; white-space: nowrap; }
-  /* The animated Selu. The pose is a set of custom properties on the SVG
-     (written by SeluCharacter.tsx from selu-character.json); everything here
-     only says how the shapes follow them. */
+  /* The animated Selu. SeluCharacter.tsx draws every frame from
+     selu-character.json; the only thing left to CSS is the cross-fade between
+     still poses where nothing may move. */
   .selu-character-root { display: inline-flex; flex: 0 0 auto; }
-  .selu-character { width: 64px; height: 64px; flex: 0 0 auto; overflow: visible; filter: drop-shadow(0 7px 11px var(--selu-shadow, rgba(255, 105, 91, .2))); }
-  .selu-move { transform: translate(calc(var(--selu-body-x) * 1px), calc(var(--selu-body-y) * 1px)) rotate(calc(var(--selu-tilt) * 1deg)); }
-  .selu-squash { transform: scale(calc(1 + var(--selu-squash)), calc(1 - var(--selu-squash))); }
-  .selu-ear { transform: rotate(calc(var(--selu-ear-tilt) * 1deg)); }
-  .selu-ear.is-right { transform: rotate(calc(var(--selu-ear-tilt) * -1deg)); }
-  .selu-eye { transform: scaleY(var(--selu-eye-open)); }
-  .selu-pupil { transform: translate(calc(var(--selu-eye-x) * 1px), calc(var(--selu-eye-y) * 1px)); }
-  .selu-lid { opacity: clamp(0, calc((.4 - var(--selu-eye-open)) * 4), 1); }
-  .selu-cheek { opacity: calc(var(--selu-cheek) * var(--selu-blush, .2)); }
-  .selu-mouth { opacity: var(--selu-smile-open); }
-  .selu-move, .selu-squash, .selu-ear, .selu-eye, .selu-pupil { transition: transform .45s cubic-bezier(.34, 1.4, .5, 1); }
-  .selu-lid, .selu-cheek, .selu-mouth { transition: opacity .3s ease, d .35s ease; }
-  .selu-smile { transition: d .35s ease; }
-  .selu-character stop { transition: stop-color .6s ease; }
-  .selu-character.is-animated[data-state="resting"] { animation: companion-float 3.8s ease-in-out infinite; }
-  .selu-character.is-animated[data-state="asleep"] { animation: selu-breathe 4.8s ease-in-out infinite; }
-  .selu-character.is-animated[data-state="thinking"] { animation: selu-bob 1.7s ease-in-out infinite; }
-  .selu-character.is-animated[data-state="thinking"] .selu-glance { animation: selu-glance 3.4s ease-in-out infinite; }
-  .selu-character.is-animated:is([data-state="resting"], [data-state="thinking"], [data-state="has-something"]) .selu-blink { animation: companion-blink 6s ease-in-out infinite; }
-  .selu-character[data-state="sorry"] { animation: selu-dip .7s ease-out 1; }
-  .selu-character[data-state="has-something"] { animation: selu-peek .6s cubic-bezier(.34, 1.4, .5, 1) 1; }
-  .selu-character[data-state="pleased"] { animation: selu-hop .9s ease-out 1; }
-  @media (prefers-reduced-motion: no-preference) {
-    .selu-layer.is-leaving { display: none; }
-  }
-  /* Reduced motion: a still pose per state, no loops, and a cross-fade
-     between the outgoing and the incoming pose instead of movement. */
-  @media (prefers-reduced-motion: reduce) {
-    .selu-character, .selu-character * { animation: none !important; transition: none !important; }
-    .selu-character .selu-layer.is-entering { animation: selu-fade-in 240ms ease both !important; }
-    .selu-character .selu-layer.is-leaving { animation: selu-fade-out 240ms ease both !important; }
-  }
+  .selu-character { width: 64px; height: 64px; flex: 0 0 auto; overflow: visible; }
+  .selu-character.is-still .selu-layer.is-entering { animation: selu-fade-in var(--selu-crossfade, .3s) ease-in-out both; }
+  .selu-character.is-still .selu-layer.is-leaving { animation: selu-fade-out var(--selu-crossfade, .3s) ease-in-out both; }
   .brand-face { width: 38px; height: 38px; }
   .brand-word { color: var(--ink); font-size: 24px; font-weight: 800; letter-spacing: -.055em; }
   .brand-word span { color: var(--coral); }
@@ -445,14 +416,6 @@
 
   :where(button, a, summary):focus-visible { outline: none; box-shadow: var(--focus); }
 
-  @keyframes companion-float { 0%, 100% { transform: translateY(0) rotate(0); } 50% { transform: translateY(-3px) rotate(1.5deg); } }
-  @keyframes companion-blink { 0%, 45%, 49%, 100% { transform: scaleY(1); } 47% { transform: scaleY(.12); } }
-  @keyframes selu-breathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.035, .97) translateY(1.5%); } }
-  @keyframes selu-bob { 0%, 100% { transform: translateY(0) rotate(-1.5deg); } 50% { transform: translateY(-4%) rotate(1.5deg); } }
-  @keyframes selu-glance { 0%, 40%, 100% { transform: translateX(0); } 55%, 85% { transform: translate(-2.6px, .4px); } }
-  @keyframes selu-dip { 0% { transform: translateY(0); } 40% { transform: translateY(9%) scale(1.03, .95); } 100% { transform: translateY(0); } }
-  @keyframes selu-peek { 0% { transform: translateX(-45%) rotate(-12deg); opacity: 0; } 100% { transform: none; opacity: 1; } }
-  @keyframes selu-hop { 0% { transform: translateY(0); } 30% { transform: translateY(-16%) scale(.97, 1.04); } 55% { transform: translateY(0) scale(1.04, .96); } 75% { transform: translateY(-5%); } 100% { transform: translateY(0); } }
   @keyframes selu-fade-in { from { opacity: 0; } }
   @keyframes selu-fade-out { to { opacity: 0; } }
   @keyframes list-arrive { from { opacity: 0; transform: translateY(6px); } }
@@ -515,6 +478,8 @@
 
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
+    /* The one exception: a still Selu changes state with a gentle cross-fade. */
+    .selu-character.is-still .selu-layer { animation-duration: var(--selu-crossfade, .3s) !important; }
   }
 }
 
@@ -612,6 +577,14 @@
   .archive-search svg { width: 17px; }
   .archive-search input { width: 100%; min-width: 0; border: 0; outline: 0; color: var(--ink); background: transparent; }
   .archive-search kbd { padding: 3px 7px; border-radius: 7px; background: var(--hover); font-size: 10px; }
+  .today-tools { display: flex; align-items: center; gap: 10px; }
+  .today-tools .archive-search { flex: 1 1 auto; }
+  .saved-filter { display: inline-flex; min-height: 48px; flex: none; align-items: center; gap: 7px; padding: 0 16px; border: 1px solid var(--line); border-radius: 15px; color: var(--ink-soft); background: var(--panel); font: inherit; font-size: 13px; font-weight: 650; cursor: pointer; }
+  .saved-filter:hover { color: var(--ink); background: var(--hover); }
+  .saved-filter:focus-visible { outline: 0; box-shadow: var(--focus); }
+  .saved-filter.is-on { color: var(--coral-deep); border-color: color-mix(in srgb, var(--coral) 40%, var(--line)); background: var(--selected); }
+  .saved-filter svg { width: 15px; }
+  .saved-filter.is-on svg { fill: currentColor; }
   .archive-groups { display: grid; gap: 34px; margin-top: 34px; }
   .archive-day > h2 { margin: 0 0 8px 75px; color: var(--muted); font-size: 11px; font-weight: 760; letter-spacing: .06em; text-transform: uppercase; }
   .archive-empty { display: grid; min-height: 280px; place-items: center; align-content: center; gap: 8px; color: var(--muted); text-align: center; }

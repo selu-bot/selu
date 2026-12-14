@@ -30,8 +30,8 @@ const storage: DockerStorageStatus = {
   blocked_code: '',
   blocked_reason: '',
   entries: [
-    { image_id: 'sha256:agent', display_name: 'Calendar agent', size_bytes: 1.5 * gib, state: 'protected', reason: 'current_revision' },
-    { image_id: 'sha256:rollback', display_name: 'Calendar agent · previous', size_bytes: gib, state: 'protected', reason: 'previous_revision' },
+    { image_id: 'sha256:agent', display_name: 'Calendar skill', size_bytes: 1.5 * gib, state: 'protected', reason: 'current_revision' },
+    { image_id: 'sha256:rollback', display_name: 'Calendar skill · previous', size_bytes: gib, state: 'protected', reason: 'previous_revision' },
     { image_id: 'sha256:old', display_name: 'Unused image', size_bytes: 512 * mib, state: 'reclaimable', reason: 'unreferenced' },
   ],
 }
@@ -117,11 +117,11 @@ describe('Docker storage preview', () => {
 
     expect(html).toContain('Storage totals')
     expect(html).toContain('Protected')
-    expect(html).toContain('Calendar agent')
-    expect(html).toContain('Needed by an installed agent')
+    expect(html).toContain('Calendar skill')
+    expect(html).toContain('Needed by an installed skill')
     expect(html).toContain('Saved for a rollback version')
     expect(html).toContain('Safe to remove')
-    expect(html).toContain('No longer needed by an installed agent or rollback version')
+    expect(html).toContain('No longer needed by an installed skill or rollback version')
   })
 
   it('explains a structured blocked state inside the preview sheet content', () => {
@@ -148,7 +148,7 @@ describe('Docker storage preview', () => {
     }, 'de')
 
     expect(html).toContain('Speicherübersicht')
-    expect(html).toContain('Wird von einem installierten Agenten benötigt')
+    expect(html).toContain('Wird von einem installierten Skill benötigt')
     expect(html).toContain('Sicher entfernbar')
     expect(notice).toEqual({
       title: 'Docker-Speicher bereinigt',
@@ -185,7 +185,7 @@ describe('Docker storage preview', () => {
       .toContain('Speicherstatus')
   })
 
-  it('describes current system images separately from installed agent images', () => {
+  it('describes current system images separately from installed skill images', () => {
     const systemStorage: DockerStorageStatus = {
       ...storage,
       entries: [{
@@ -202,7 +202,7 @@ describe('Docker storage preview', () => {
       language: 'en',
     }))
     expect(html).toContain('Needed by Selu right now')
-    expect(html).not.toContain('Needed by an installed agent')
+    expect(html).not.toContain('Needed by an installed skill')
   })
 })
 

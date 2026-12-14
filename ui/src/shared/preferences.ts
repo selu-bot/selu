@@ -20,3 +20,28 @@ export function useTheme() {
   }, [theme])
   return [theme, setTheme] as const
 }
+
+export type StartScreen = 'selu' | 'today'
+const START_SCREEN_KEY = 'selu.startScreen'
+
+/** Which of the two ways in this browser opens on: the Selu chat (the
+ *  default) or Today. Kept in this browser only; the server does not know it. */
+export function getStartScreen(): StartScreen {
+  try {
+    return localStorage.getItem(START_SCREEN_KEY) === 'today' ? 'today' : 'selu'
+  } catch {
+    return 'selu'
+  }
+}
+
+export function startScreenPath(screen: StartScreen = getStartScreen()) {
+  return screen === 'today' ? '/app/today' as const : '/app/selu' as const
+}
+
+export function useStartScreen() {
+  const [screen, setScreen] = useState<StartScreen>(getStartScreen)
+  useEffect(() => {
+    try { localStorage.setItem(START_SCREEN_KEY, screen) } catch { /* private mode: the choice lasts for this visit */ }
+  }, [screen])
+  return [screen, setScreen] as const
+}

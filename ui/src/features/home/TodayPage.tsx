@@ -1,21 +1,51 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { ArrowUp, Bookmark, CalendarClock, CalendarSearch, ChevronRight, Clock3, Menu, MessageCircle, Sparkles } from 'lucide-react'
-import { api, type Conversation, type ConversationPage, type Message, type PhotoUpload, type Snapshot } from '../../api'
+import { ArrowUp, Bookmark, CalendarClock, ChevronRight, Clock3, Menu, MessageCircle, Search, Sparkles } from 'lucide-react'
+import { api, type Conversation, type Message, type PhotoUpload, type Snapshot } from '../../api'
 import { BrandMark } from '../../components/BrandMark'
 import { SaveTopicDialog } from '../../components/ConversationActions'
 import { PhotoPickerButton, PhotoPreviewStrip } from '../../components/Composer'
-import { getLanguage, t, useLanguage } from '../../i18n'
-import { useNotices } from '../../notices'
+import { defineTranslations, getLanguage, t, useLanguage, useTranslations } from '../../i18n'
+import { useNotices, useQueryErrorNotice } from '../../notices'
 import { createClientId } from '../../shared/clientId'
-import { dateKeyInTimeZone, formatInTimeZone, isSameDayInTimeZone } from '../../shared/dateTime'
-import { dedupeConversations, replaceConversation, type ConversationPages } from '../../shared/conversations'
+import { dateKeyInTimeZone, formatInTimeZone } from '../../shared/dateTime'
+import { dedupeConversations, removeConversation, replaceConversation, type ConversationPages } from '../../shared/conversations'
 import { photoUploadPayload, preparePhotoFiles, type SelectedPhoto } from '../../shared/photoUploads'
 import { failedSendQueryKey, type RetryableSend } from '../../shared/sendRetry'
 import { navigateWithTransition } from '../../shared/transitions'
+import { SeluIdentityProvider } from '../../components/SeluIdentity'
 import { useAppChrome } from '../shell/useAppChrome'
 import { ForYou } from './ForYou'
+
+const messages = defineTranslations(
+  {
+    conversations: 'Conversations',
+    search: 'Find a conversation',
+    saved: 'Saved',
+    savedOn: 'Showing saved conversations only',
+    savedOff: 'Showing every conversation',
+    todayHeading: 'Today',
+    yesterdayHeading: 'Yesterday',
+    nothingYet: 'No conversations yet. Ask Selu something below to start one.',
+    nothingSaved: 'Nothing saved yet. Save a conversation and it stays here.',
+    nothingMatches: 'No conversation matches that. Try another word, or show older conversations.',
+    showOlder: 'Show older conversations',
+  },
+  {
+    conversations: 'Unterhaltungen',
+    search: 'Unterhaltung finden',
+    saved: 'Gespeichert',
+    savedOn: 'Nur gespeicherte Unterhaltungen werden angezeigt',
+    savedOff: 'Alle Unterhaltungen werden angezeigt',
+    todayHeading: 'Heute',
+    yesterdayHeading: 'Gestern',
+    nothingYet: 'Noch keine Unterhaltungen. Frag Selu unten etwas, um eine zu beginnen.',
+    nothingSaved: 'Noch nichts gespeichert. Speichere eine Unterhaltung, dann bleibt sie hier.',
+    nothingMatches: 'Dazu passt keine Unterhaltung. Versuche ein anderes Wort oder zeige ältere Unterhaltungen.',
+    showOlder: 'Ältere Unterhaltungen anzeigen',
+  },
+)
 
 type StartConversationDependencies = {
   text: string
@@ -54,8 +84,9 @@ export async function startHomeConversation(input: StartConversationDependencies
   return conversation
 }
 
-export function HomePage() {
+export function TodayPage() {
   useLanguage()
+  const copy = useTranslations(messages)
   const cache = useQueryClient()
   const navigate = useNavigate()
   const notices = useNotices()
@@ -64,29 +95,24 @@ export function HomePage() {
   const [photoSelectionBusy, setPhotoSelectionBusy] = useState(false)
   const [saveTarget, setSaveTarget] = useState<Conversation | null>(null)
   const [now, setNow] = useState(Date.now)
-  const { navigation, navCollapsed, openMobileNavigation, session } = useAppChrome('home')
+  const { navigation, navCollapsed, openMobileNavigation, session, persona } = useAppChrome('today')
+  const [savedOnly, setSavedOnly] = useState(false)
+  const [search, setSearch] = useState('')
+  // The Saved filter asks the server, so it pages correctly however many
+  // conversations there are.
   const conversations = useInfiniteQuery({
-    queryKey: ['conversations'],
-    queryFn: ({ pageParam }) => api.listConversations(pageParam || undefined),
+    queryKey: savedOnly ? SAVED_KEY : ALL_KEY,
+    queryFn: ({ pageParam }) => api.listConversations(pageParam || undefined, savedOnly ? true : undefined),
     initialPageParam: '',
     getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
   })
-  const items = useMemo(
-    () => dedupeConversations(conversations.data?.pages.flatMap((page) => page.conversations) ?? []),
-    [conversations.data],
-  )
+  useQueryErrorNotice(conversations.error)
   const timezone = session.data?.timezone ?? 'UTC'
-  const completedToday = useMemo(
-    () => completedTodayConversations(items, now, timezone),
-    [items, now, timezone],
+  const items = useMemo(
+    () => filterConversations(dedupeConversations(conversations.data?.pages.flatMap((page) => page.conversations) ?? []), search),
+    [conversations.data, search],
   )
-  const loadNextTodayPage = shouldLoadNextHomePage(conversations.data?.pages ?? [], now, timezone)
-
-  useEffect(() => {
-    if (loadNextTodayPage && !conversations.isFetchingNextPage && !conversations.isError) {
-      void conversations.fetchNextPage()
-    }
-  }, [conversations.fetchNextPage, conversations.isError, conversations.isFetchingNextPage, loadNextTodayPage])
+  const days = useMemo(() => groupConversationsByDay(items, timezone), [items, timezone])
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 60_000)
@@ -116,7 +142,7 @@ export function HomePage() {
     onSuccess: () => {
       setDraft('')
       setPhotos([])
-      void cache.invalidateQueries({ queryKey: ['conversations'] })
+      void cache.invalidateQueries({ queryKey: ALL_KEY })
     },
     onError: (error) => notices.error(error, t('messageNotSent')),
     onSettled: (_data) => {
@@ -124,13 +150,27 @@ export function HomePage() {
       if (id) void cache.invalidateQueries({ queryKey: ['conversation', id] })
     },
   })
+  const showSaved = (conversation: Conversation) => {
+    cache.setQueryData<ConversationPages>(ALL_KEY, (old) => replaceConversation(old, conversation))
+    cache.setQueryData<Snapshot>(['conversation', conversation.id], (old) => old ? { ...old, conversation } : old)
+    void cache.invalidateQueries({ queryKey: SAVED_KEY })
+  }
   const saveTopic = useMutation({
     mutationFn: ({ conversation, title }: { conversation: Conversation; title: string }) => api.setConversationSaved(conversation.id, true, title),
     onSuccess: (conversation) => {
-      cache.setQueryData<ConversationPages>(['conversations'], (old) => replaceConversation(old, conversation))
-      cache.setQueryData<Snapshot>(['conversation', conversation.id], (old) => old ? { ...old, conversation } : old)
+      showSaved(conversation)
       setSaveTarget(null)
       notices.success(t('topicSaved'), conversation.title ?? undefined)
+    },
+    onError: (error) => notices.error(error),
+  })
+  const unsaveTopic = useMutation({
+    mutationFn: (conversation: Conversation) => api.setConversationSaved(conversation.id, false),
+    onSuccess: (conversation) => {
+      // It leaves the Saved list at once and stays in the full list.
+      cache.setQueryData<ConversationPages>(SAVED_KEY, (old) => removeConversation(old, conversation.id))
+      showSaved(conversation)
+      notices.success(t('topicRemoved'), conversation.title ?? undefined)
     },
     onError: (error) => notices.error(error),
   })
@@ -152,7 +192,8 @@ export function HomePage() {
   }
   const name = session.data?.display_name?.trim().split(/\s+/)[0]
 
-  return <main className={`home-shell${navCollapsed ? ' nav-collapsed' : ''}`}>
+  const askPlaceholder = t('homePlaceholder').replace('{name}', persona.data?.name?.trim() || 'Selu')
+  return <SeluIdentityProvider name={persona.data?.name} look={persona.data?.look}><main className={`home-shell${navCollapsed ? ' nav-collapsed' : ''}`}>
     {navigation}
     <section className="home-page">
       <header className="home-topbar">
@@ -162,29 +203,52 @@ export function HomePage() {
       </header>
       <div className="home-scroll">
         <div className="home-content today-content">
-          <ForYou timezone={timezone} />
+          <ForYou timezone={timezone} onReply={(cardId) => void navigate({ to: '/app/selu', search: { card: cardId } })} />
           <section className="today-timeline dayline" aria-labelledby="today-timeline-title">
             <header className="today-section-heading">
               <div className="today-heading-copy">
                 <span className="eyebrow">{t('today')}</span>
-                <h1 id="today-timeline-title">{t('todayWithSelu')}</h1>
+                <h1 id="today-timeline-title">{copy.conversations}</h1>
                 <p>{name ? t('homeGreeting').replace('{name}', name) : t('homeGreetingFallback')}</p>
               </div>
-              <nav className="dayline-links" aria-label={t('todayWithSelu')}>
-                <Link to="/app/past" className="dayline-search-link" aria-label={t('searchPastDays')} title={t('searchPastDays')}>
-                  <CalendarSearch aria-hidden="true" /><span>{t('pastDays')}</span><ChevronRight aria-hidden="true" />
-                </Link>
+              <nav className="dayline-links" aria-label={copy.conversations}>
                 <Link to="/app/automations" className="text-link"><CalendarClock aria-hidden="true" />{t('schedules')}<ChevronRight aria-hidden="true" /></Link>
               </nav>
             </header>
-            <div className="timeline-list dayline-list">
-              {completedToday.map((item) => <TimelineEntry key={item.id} conversation={item} timezone={timezone} onSave={() => setSaveTarget(item)} />)}
-              {!conversations.isLoading && completedToday.length === 0 && <DaylineEmpty icon={<Clock3 />} label={t('noTodayActivity')} />}
+            <div className="today-tools">
+              <label className="archive-search">
+                <Search aria-hidden="true" />
+                <span className="sr-only">{copy.search}</span>
+                <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder={copy.search} />
+              </label>
+              <button type="button" className={`saved-filter${savedOnly ? ' is-on' : ''}`} aria-pressed={savedOnly} title={savedOnly ? copy.savedOn : copy.savedOff} onClick={() => setSavedOnly(!savedOnly)}>
+                <Bookmark aria-hidden="true" />{copy.saved}
+              </button>
             </div>
+            <div className="archive-groups" aria-busy={conversations.isLoading || undefined}>
+              {days.map((day) => <section key={day.key} className="archive-day">
+                <h2>{dayLabel(day.key, day.anchor, now, timezone, copy)}</h2>
+                <div className="timeline-list dayline-list">
+                  {day.items.map((item) => <TimelineEntry
+                    key={item.id}
+                    conversation={item}
+                    timezone={timezone}
+                    onSave={() => setSaveTarget(item)}
+                    onUnsave={() => unsaveTopic.mutate(item)}
+                  />)}
+                </div>
+              </section>)}
+              {conversations.isSuccess && days.length === 0 && <div className="timeline-list dayline-list">
+                <DaylineEmpty icon={savedOnly ? <Bookmark /> : <Clock3 />} label={search.trim() ? copy.nothingMatches : savedOnly ? copy.nothingSaved : copy.nothingYet} />
+              </div>}
+            </div>
+            {conversations.hasNextPage && <button className="load-more archive-load-more" onClick={() => void conversations.fetchNextPage()} disabled={conversations.isFetchingNextPage}>
+              {conversations.isFetchingNextPage ? t('loadingMore') : copy.showOlder}
+            </button>}
           </section>
         </div>
       </div>
-      <footer className="home-quick-compose" aria-label={t('homePlaceholder')}>
+      <footer className="home-quick-compose" aria-label={askPlaceholder}>
         <form className="home-composer" onSubmit={submit}>
           <PhotoPreviewStrip photos={photos} disabled={start.isPending} onRemove={(id) => setPhotos((current) => current.filter((photo) => photo.id !== id))} />
           <div className="home-composer-tools">
@@ -197,7 +261,7 @@ export function HomePage() {
           </div>
           <textarea rows={1} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
             if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit() }
-          }} placeholder={t('homePlaceholder')} aria-label={t('homePlaceholder')} disabled={start.isPending} />
+          }} placeholder={askPlaceholder} aria-label={askPlaceholder} disabled={start.isPending} />
           <button className="home-send-button" disabled={(!draft.trim() && photos.length === 0) || start.isPending} aria-label={t('send')}><ArrowUp /></button>
         </form>
         <span className="home-composer-hint">{t('homeComposerHint')}</span>
@@ -209,7 +273,7 @@ export function HomePage() {
       onCancel={() => setSaveTarget(null)}
       onSave={(title) => saveTopic.mutate({ conversation: saveTarget, title })}
     />}
-  </main>
+  </main></SeluIdentityProvider>
 }
 
 export function canSaveTopic(conversation: Conversation) {
@@ -245,30 +309,38 @@ function DaylineEmpty({ icon, label }: { icon: ReactNode; label: string }) {
   </div>
 }
 
-function byNewestActivity(left: Conversation, right: Conversation) {
-  return new Date(right.last_activity_at).valueOf() - new Date(left.last_activity_at).valueOf()
+const ALL_KEY = ['conversations'] as const
+const SAVED_KEY = ['conversations', 'saved'] as const
+
+/** Narrows the loaded conversations to those whose title, preview or channel contains the words typed. */
+export function filterConversations(items: Conversation[], search: string) {
+  const term = search.trim().toLocaleLowerCase()
+  if (!term) return items
+  return items.filter((item) => [item.title, item.preview, item.channel_name].some((value) => value?.toLocaleLowerCase().includes(term)))
 }
 
-export function completedTodayConversations(items: Conversation[], now: string | number | Date, timezone: string) {
-  const upperBound = new Date(now).valueOf()
-  return items
-    .filter((item) => !item.active_run_id
-      && new Date(item.last_activity_at).valueOf() <= upperBound
-      && isSameDayInTimeZone(item.last_activity_at, now, timezone))
-    .sort(byNewestActivity)
+export type ConversationDay = { key: string; anchor: string; items: Conversation[] }
+
+/** The dayline: conversations by the day of their last activity in the person's timezone, newest first. */
+export function groupConversationsByDay(items: Conversation[], timezone: string): ConversationDay[] {
+  const groups = new Map<string, ConversationDay>()
+  for (const item of items) {
+    const key = dateKeyInTimeZone(item.last_activity_at, timezone)
+    if (!key) continue
+    const group = groups.get(key) ?? { key, anchor: item.last_activity_at, items: [] }
+    group.items.push(item)
+    groups.set(key, group)
+  }
+  const newestFirst = (left: Conversation, right: Conversation) => new Date(right.last_activity_at).valueOf() - new Date(left.last_activity_at).valueOf()
+  return [...groups.values()]
+    .sort((left, right) => right.key.localeCompare(left.key))
+    .map((group) => ({ ...group, items: group.items.sort(newestFirst) }))
 }
 
-export function shouldLoadNextHomePage(pages: ConversationPage[], now: string | number | Date, timezone: string) {
-  const lastPage = pages.at(-1)
-  const nextCursor = lastPage?.next_cursor
-  if (!lastPage || !nextCursor) return false
-  if (pages.slice(0, -1).some((page) => page.next_cursor === nextCursor)) return false
-
-  const oldestLoaded = lastPage.conversations.at(-1)
-  if (!oldestLoaded) return true
-  const oldestKey = dateKeyInTimeZone(oldestLoaded.last_activity_at, timezone)
-  const todayKey = dateKeyInTimeZone(now, timezone)
-  return !oldestKey || !todayKey || oldestKey >= todayKey
+function dayLabel(key: string, anchor: string, now: number, timezone: string, copy: { todayHeading: string; yesterdayHeading: string }) {
+  if (key === dateKeyInTimeZone(now, timezone)) return copy.todayHeading
+  if (key === dateKeyInTimeZone(now - 86_400_000, timezone)) return copy.yesterdayHeading
+  return formatDayHeading(anchor, timezone)
 }
 
 function selectedLocale() {

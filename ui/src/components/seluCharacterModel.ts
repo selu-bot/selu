@@ -1,86 +1,596 @@
-// The pose table and the parts catalogue are data (selu-character.json, shared
-// with the iOS client). This module only interprets them: it resolves a stored
-// look into drawable parts, keeps free colours readable, and maps what is
-// happening in the app to one of the character's states.
+// The pose table and the parts catalogue are data: selu-character.json, the
+// master copy of the file the iOS app carries too. This module only reads it,
+// with the same rules as the iOS renderer (SeluKit/Character): it resolves a
+// stored look into drawable parts, keeps free colours readable, works out the
+// pose at an instant, and maps what is happening in the app to a state.
 import rawCatalogue from './selu-character.json'
 
 export type Point = { x: number; y: number }
 
-export type SeluPose = {
-  eyeX: number
-  eyeY: number
-  eyeOpen: number
-  smileCurve: number
-  smileWidth: number
-  smileOpen: number
-  earTilt: number
-  bodyX: number
-  bodyY: number
+export const POSE_KEYS = [
+  'eye_dx', 'eye_dy', 'eye_open', 'smile_curve', 'smile_open', 'ear_tilt', 'ear_lift',
+  'body_dx', 'body_dy', 'squash', 'scale', 'tilt', 'cheek', 'saturation',
+] as const
+export type PoseKey = typeof POSE_KEYS[number]
+/** Where every moving part is at one instant, in the 64×64 space of the file. */
+export type SeluPose = Record<PoseKey, number>
+
+/** In priority order: when several apply, the first wins. */
+export const SELU_STATES = ['asleep', 'sorry', 'listening', 'speaking', 'thinking', 'has-something', 'pleased', 'resting'] as const
+export type SeluState = typeof SELU_STATES[number]
+/** The states the web enters. Listening and speaking need a voice, which the web chat does not have. */
+export const WEB_STATES: SeluState[] = SELU_STATES.filter((state) => state !== 'listening' && state !== 'speaking')
+/** Entering these states is read out once. */
+export const ANNOUNCED_STATES: SeluState[] = ['has-something', 'sorry']
+
+/** Anchors every body must have. A body without one of them is not drawn. */
+export const REQUIRED_BODY_ANCHORS = [
+  'eye_left', 'eye_right', 'cheek_left', 'cheek_right', 'smile', 'face',
+  'ear_left', 'ear_right', 'head_top', 'crown', 'side_left', 'side_right', 'neck',
+] as const
+
+export const ACCESSORY_SLOTS = ['head', 'face', 'neck', 'ear'] as const
+export type AccessorySlot = typeof ACCESSORY_SLOTS[number]
+
+export type LoopKind = 'float' | 'breathe' | 'bob' | 'talk' | 'hop'
+export type SeluLoop = {
+  kind: string
+  period: number
+  amplitude: number
   tilt: number
+  duration: number
   squash: number
-  cheek: number
-  muted: number
+  idleOnly: boolean
+  /** The loop adds nothing after this many periods. Null: it never stops. */
+  count: number | null
 }
-
-export type SeluState = 'asleep' | 'sorry' | 'thinking' | 'has-something' | 'pleased' | 'resting'
-
-export type AnchorName = 'face' | 'head' | 'neck' | 'earLeft' | 'earRight' | 'sideLeft' | 'sideRight'
-export type AccessorySlot = 'head' | 'face' | 'neck' | 'ear'
-
-export type BodyPart = { id: string; path: string; anchors: Record<AnchorName, Point> }
-export type EarPart = { id: string; path: string; pivot: Point; anchors: { hat: { dy: number } } }
-export type Palette = { id: string; from: string; to: string }
-export type AccessoryShape = { at: AnchorName; d: string; fill: string; stroke?: string; strokeWidth?: number; fit?: 'sides' }
-export type AccessoryPart = { id: string; slot: AccessorySlot; follows: 'body' | 'ears'; shapes: AccessoryShape[] }
 
 export type StateEntry = {
-  platforms: string[]
   pose: SeluPose
-  loop: string | null
-  entry: string | null
-  durationMs?: number
-  returnsTo?: string
-  announce?: boolean
+  /** Shown instead of `pose` where nothing may move. */
+  still: SeluPose
+  loop: SeluLoop | null
+  /** Added to the pose, multiplied by the level (0…1). */
+  level: SeluPose | null
+  blinks: boolean
+  returnsTo: SeluState | null
 }
 
-type Catalogue = {
+export type BodyPart = { id: string; d: string; anchors: Record<string, Point> }
+export type EarPart = { id: string; d: string | null; pivot: Point; offsets: Record<string, Point> }
+export type Palette = { id: string; from: string; to: string; shadow: string | null }
+export type Paint = 'ink' | 'white' | 'blush' | 'body' | `#${string}`
+export type AccessoryShape = {
+  anchor: string
+  d: string
+  fill: Paint | null
+  fillOpacity: number
+  stroke: Paint | null
+  strokeWidth: number
+  clip: boolean
+  fit: 'outline' | null
+  grow: number
+}
+export type AccessoryPart = { id: string; slot: AccessorySlot; follows: 'head' | 'ears' | 'none'; layer: 'front' | 'back'; shapes: AccessoryShape[] }
+
+export type BlushRule = { keepChroma: number; hueShift: number; minSaturation: number; lightness: number; minContrast: number }
+
+export type SeluCatalogue = {
   version: number
-  space: number
-  defaults: { name: string; body: string; ears: string; palette: string }
-  gradient: { x1: number; y1: number; x2: number; y2: number }
-  pivot: Point
-  mutedTowards: string
+  viewbox: number
   face: {
     ink: string
     white: string
     blush: string
     blushOpacity: number
-    eye: { gap: number; rx: number; ry: number; pupil: number; highlight: number; highlightOffset: Point }
-    cheek: { gap: number; dy: number; rx: number; ry: number }
-    smile: { dy: number; halfWidth: number; stroke: number }
+    eye: { rx: number; ry: number; pupilR: number; highlightR: number; highlightDx: number; highlightDy: number; maxDx: number; maxDy: number; lidBelow: number; lidHalfWidth: number; lidDepth: number; lidStroke: number }
+    cheek: { rx: number; ry: number; rule: BlushRule }
+    smile: { halfWidth: number; depth: number; stroke: number; openDown: number; openUp: number }
   }
-  contrast: { minAgainstWhite: number; minAgainstInk: number }
-  priority: string[]
-  states: Record<string, StateEntry>
-  palettes: Palette[]
+  fill: { gradientFrom: Point; gradientTo: Point; shadowOpacity: number; shadowRadius: number; shadowDy: number }
+  tiltPivot: Point
+  squashPivot: Point
+  blink: { period: number; first: number; duration: number; closed: number }
+  transition: { response: number; damping: number; crossfade: number }
+  states: Record<SeluState, StateEntry>
   bodies: BodyPart[]
   ears: EarPart[]
+  palettes: Palette[]
+  accessories: AccessoryPart[]
+  defaultBody: BodyPart
+  defaultEars: EarPart
+  defaultPalette: Palette
+}
+
+// ── Reading the file ─────────────────────────────────────────────────────────
+
+type Json = Record<string, unknown>
+const isObject = (value: unknown): value is Json => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+const num = (value: unknown, fallback: number) => typeof value === 'number' && Number.isFinite(value) ? value : fallback
+const list = (value: unknown): Json[] => Array.isArray(value) ? value.filter(isObject) : []
+const point = (value: unknown): Point | null => Array.isArray(value) && value.length === 2 && value.every((part) => typeof part === 'number' && Number.isFinite(part)) ? { x: value[0], y: value[1] } : null
+const points = (value: unknown): Record<string, Point> => Object.fromEntries(Object.entries(isObject(value) ? value : {}).flatMap(([name, raw]) => {
+  const parsed = point(raw)
+  return parsed ? [[name, parsed] as const] : []
+}))
+const isPath = (value: unknown): value is string => typeof value === 'string' && /^\s*[Mm]/.test(value)
+
+function readPose(raw: unknown, base: SeluPose): SeluPose {
+  const source = isObject(raw) ? raw : {}
+  return Object.fromEntries(POSE_KEYS.map((key) => [key, num(source[key], base[key])])) as SeluPose
+}
+
+const ZERO_POSE = Object.fromEntries(POSE_KEYS.map((key) => [key, 0])) as SeluPose
+const BRAND_POSE: SeluPose = { eye_dx: 1.2, eye_dy: -1.2, eye_open: 1, smile_curve: 1, smile_open: 0, ear_tilt: 0, ear_lift: 0, body_dx: 0, body_dy: 0, squash: 0, scale: 1, tilt: 0, cheek: 1, saturation: 1 }
+
+function readLoop(raw: unknown): SeluLoop | null {
+  if (!isObject(raw) || typeof raw.kind !== 'string') return null
+  const count = num(raw.count, 0)
+  return {
+    kind: raw.kind,
+    period: num(raw.period, 1),
+    amplitude: num(raw.amplitude, 0),
+    tilt: num(raw.tilt, 0),
+    duration: num(raw.duration, 0.5),
+    squash: num(raw.squash, 0),
+    idleOnly: raw.idle_only === true,
+    count: Number.isInteger(count) && count > 0 ? count : null,
+  }
+}
+
+function readPaint(value: unknown, known: readonly string[]): Paint | null {
+  if (typeof value !== 'string') return null
+  if (known.includes(value)) return value as Paint
+  const hex = parseHexColor(value)
+  return hex ? toHex(hex) as Paint : null
+}
+
+/** Reads a catalogue file. Entries that cannot be drawn (a body without all
+ *  its anchors, an accessory for an unknown slot, a shape with no paint) are
+ *  left out. Throws only when there is no usable default body, ears or palette. */
+export function readCatalogue(input: unknown): SeluCatalogue {
+  const raw = isObject(input) ? input : {}
+  const face = isObject(raw.face) ? raw.face : {}
+  const eye = isObject(face.eye) ? face.eye : {}
+  const cheek = isObject(face.cheek) ? face.cheek : {}
+  const smile = isObject(face.smile) ? face.smile : {}
+  const fill = isObject(raw.body_fill) ? raw.body_fill : {}
+  const pivots = isObject(raw.pivots) ? raw.pivots : {}
+  const blink = isObject(raw.blink) ? raw.blink : {}
+  const transition = isObject(raw.transition) ? raw.transition : {}
+  const defaults = isObject(raw.defaults) ? raw.defaults : {}
+  const poseDefaults = readPose(raw.pose_defaults, BRAND_POSE)
+
+  const bodies = list(raw.bodies).flatMap((body): BodyPart[] => {
+    const anchors = points(body.anchors)
+    if (typeof body.id !== 'string' || !isPath(body.d) || !REQUIRED_BODY_ANCHORS.every((name) => anchors[name])) return []
+    return [{ id: body.id, d: body.d, anchors }]
+  })
+  const ears = list(raw.ears).flatMap((part): EarPart[] => {
+    if (typeof part.id !== 'string' || (part.d != null && !isPath(part.d))) return []
+    return [{ id: part.id, d: isPath(part.d) ? part.d : null, pivot: point(part.pivot) ?? { x: 0, y: 0 }, offsets: points(part.offsets) }]
+  })
+  const palettes = list(raw.palettes).flatMap((palette): Palette[] => {
+    const from = parseHexColor(palette.from)
+    const to = parseHexColor(palette.to)
+    const shadow = parseHexColor(palette.shadow)
+    if (typeof palette.id !== 'string' || !from || !to) return []
+    return [{ id: palette.id, from: toHex(from), to: toHex(to), shadow: shadow ? toHex(shadow) : null }]
+  })
+  const accessories = list(raw.accessories).flatMap((part): AccessoryPart[] => {
+    if (typeof part.id !== 'string' || !ACCESSORY_SLOTS.includes(part.slot as AccessorySlot)) return []
+    const shapes = list(part.shapes).flatMap((shape): AccessoryShape[] => {
+      const paints = ['ink', 'white', 'blush', 'body']
+      const fillPaint = readPaint(shape.fill, paints)
+      const stroke = readPaint(shape.stroke, paints)
+      if (typeof shape.anchor !== 'string' || !isPath(shape.d) || (!fillPaint && !stroke)) return []
+      return [{
+        anchor: shape.anchor, d: shape.d, fill: fillPaint, fillOpacity: num(shape.fill_opacity, 1),
+        stroke, strokeWidth: num(shape.stroke_width, 1), clip: shape.clip === true,
+        fit: shape.fit === 'outline' ? 'outline' : null, grow: num(shape.grow, 0),
+      }]
+    })
+    if (shapes.length === 0) return []
+    return [{
+      id: part.id, slot: part.slot as AccessorySlot,
+      follows: part.follows === 'ears' || part.follows === 'none' ? part.follows : 'head',
+      layer: part.layer === 'back' ? 'back' : 'front',
+      shapes,
+    }]
+  })
+
+  const defaultBody = bodies.find((body) => body.id === defaults.body)
+  const defaultEars = ears.find((part) => part.id === defaults.ears)
+  const defaultPalette = palettes.find((palette) => palette.id === defaults.palette)
+  if (!defaultBody || !defaultEars || !defaultPalette) throw new Error('The character file has no usable default body, ears or palette.')
+
+  const resting: StateEntry = { pose: poseDefaults, still: poseDefaults, loop: null, level: null, blinks: false, returnsTo: null }
+  const states = Object.fromEntries(SELU_STATES.map((state) => [state, resting])) as Record<SeluState, StateEntry>
+  for (const entry of list(raw.states)) {
+    if (!isSeluState(entry.id)) continue
+    const pose = readPose(entry.pose, poseDefaults)
+    states[entry.id] = {
+      pose,
+      still: entry.still == null ? pose : readPose(entry.still, poseDefaults),
+      loop: readLoop(entry.loop),
+      level: isObject(entry.level) ? readPose(entry.level, ZERO_POSE) : null,
+      blinks: entry.blink === true,
+      returnsTo: isSeluState(entry.returns_to) ? entry.returns_to : null,
+    }
+  }
+
+  return {
+    version: num(raw.version, 1),
+    viewbox: num(raw.viewbox, 64) > 0 ? num(raw.viewbox, 64) : 64,
+    face: {
+      ink: hexOr(face.ink, '#2d2b55'),
+      white: hexOr(face.white, '#ffffff'),
+      blush: hexOr(face.blush, '#ff4070'),
+      blushOpacity: num(face.blush_opacity, 0.2),
+      eye: {
+        rx: num(eye.rx, 4.6), ry: num(eye.ry, 5.6), pupilR: num(eye.pupil_r, 2.6),
+        highlightR: num(eye.highlight_r, 0.9), highlightDx: num(eye.highlight_dx, 1), highlightDy: num(eye.highlight_dy, -1.2),
+        maxDx: num(eye.max_dx, 2.2), maxDy: num(eye.max_dy, 3),
+        lidBelow: num(eye.lid_below, 0.12), lidHalfWidth: num(eye.lid_half_width, 4), lidDepth: num(eye.lid_depth, 2.4), lidStroke: num(eye.lid_stroke, 1.6),
+      },
+      cheek: {
+        rx: num(cheek.rx, 4), ry: num(cheek.ry, 2),
+        rule: {
+          keepChroma: num(cheek.keep_chroma, 0.85), hueShift: num(cheek.hue_shift, 30), minSaturation: num(cheek.min_saturation, 0.75),
+          lightness: num(cheek.lightness, 0.68), minContrast: num(cheek.min_contrast, 1.05),
+        },
+      },
+      smile: { halfWidth: num(smile.half_width, 5), depth: num(smile.depth, 4.5), stroke: num(smile.stroke, 1.8), openDown: num(smile.open_down, 3.5), openUp: num(smile.open_up, 2.5) },
+    },
+    fill: {
+      gradientFrom: point(fill.gradient_from) ?? { x: 3.2, y: 3.2 },
+      gradientTo: point(fill.gradient_to) ?? { x: 60.8, y: 60.8 },
+      shadowOpacity: num(fill.shadow_opacity, 0.2), shadowRadius: num(fill.shadow_radius, 5.5), shadowDy: num(fill.shadow_dy, 7),
+    },
+    tiltPivot: point(pivots.tilt) ?? { x: 32, y: 32 },
+    squashPivot: point(pivots.squash) ?? { x: 32, y: 59 },
+    blink: { period: num(blink.period, 6), first: num(blink.first, 2.8), duration: num(blink.duration, 0.24), closed: num(blink.closed, 0.12) },
+    transition: { response: num(transition.response, 0.45), damping: num(transition.damping, 0.7), crossfade: num(transition.crossfade, 0.3) },
+    states, bodies, ears, palettes, accessories, defaultBody, defaultEars, defaultPalette,
+  }
+}
+
+export function isSeluState(value: unknown): value is SeluState {
+  return typeof value === 'string' && (SELU_STATES as readonly string[]).includes(value)
+}
+
+// ── Colours ──────────────────────────────────────────────────────────────────
+
+/** An sRGB colour with components from 0 to 1. */
+type Rgb = { r: number; g: number; b: number }
+const clamp = (value: number, low = 0, high = 1) => Math.min(Math.max(value, low), high)
+const rgb = (r: number, g: number, b: number): Rgb => ({ r: clamp(r), g: clamp(g), b: clamp(b) })
+
+/** Accepts `#rrggbb` or `rrggbb`, upper or lower case. Anything else is null. */
+export function parseHexColor(value: unknown): Rgb | null {
+  if (typeof value !== 'string') return null
+  const match = /^#?([0-9a-f]{6})$/i.exec(value.trim())
+  if (!match) return null
+  const hex = parseInt(match[1], 16)
+  return rgb(((hex >> 16) & 0xff) / 255, ((hex >> 8) & 0xff) / 255, (hex & 0xff) / 255)
+}
+
+function toHex({ r, g, b }: Rgb) {
+  const part = (channel: number) => Math.round(channel * 255).toString(16).padStart(2, '0')
+  return `#${part(r)}${part(g)}${part(b)}`
+}
+
+function hexOr(value: unknown, fallback: string) {
+  const parsed = parseHexColor(value)
+  return parsed ? toHex(parsed) : fallback
+}
+
+function luminance({ r, g, b }: Rgb) {
+  const linear = (c: number) => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+  return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+}
+
+function contrast(a: Rgb, b: Rgb) {
+  const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x)
+  return (light + 0.05) / (dark + 0.05)
+}
+
+/** WCAG contrast ratio of two `#rrggbb` colours, 1 (identical) to 21. */
+export function contrastRatio(a: string, b: string): number {
+  const first = parseHexColor(a)
+  const second = parseHexColor(b)
+  return first && second ? contrast(first, second) : 1
+}
+
+const chroma = ({ r, g, b }: Rgb) => Math.max(r, g, b) - Math.min(r, g, b)
+const mix = (a: Rgb, b: Rgb, amount: number): Rgb => {
+  const t = clamp(amount)
+  return rgb(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t)
+}
+
+function toHsl({ r, g, b }: Rgb) {
+  const max = Math.max(r, g, b)
+  const min = Math.min(r, g, b)
+  const lightness = (max + min) / 2
+  const delta = max - min
+  if (delta <= 0) return { hue: 0, saturation: 0, lightness }
+  const saturation = delta / (1 - Math.abs(2 * lightness - 1))
+  let hue = max === r ? ((g - b) / delta) % 6 : max === g ? (b - r) / delta + 2 : (r - g) / delta + 4
+  hue /= 6
+  if (hue < 0) hue += 1
+  return { hue, saturation, lightness }
+}
+
+function fromHsl(hue: number, saturation: number, lightness: number): Rgb {
+  const c = (1 - Math.abs(2 * lightness - 1)) * saturation
+  const h = hue * 6
+  const x = c * (1 - Math.abs(h % 2 - 1))
+  const [r, g, b] = h < 1 ? [c, x, 0] : h < 2 ? [x, c, 0] : h < 3 ? [0, c, x] : h < 4 ? [0, x, c] : h < 5 ? [x, 0, c] : [c, 0, x]
+  const m = lightness - c / 2
+  return rgb(r + m, g + m, b + m)
+}
+
+const WHITE = rgb(1, 1, 1)
+const BLACK = rgb(0, 0, 0)
+
+/** What a body colour is checked against, and the smallest ratio accepted:
+ *  the white of the eyes, the ink of the pupils and smile, a light page and a
+ *  dark page. The same numbers as `SeluContrast` on iOS. */
+function contrastFailures(color: Rgb, ink: Rgb) {
+  const requirements: [Rgb, number][] = [[WHITE, 1.6], [ink, 2.5], [WHITE, 1.3], [BLACK, 3]]
+  return requirements.filter(([reference, minimum]) => contrast(color, reference) < minimum).map(([reference]) => reference)
+}
+
+/** The closest colour of the same hue the face is readable on. */
+function nudge(color: Rgb, ink: Rgb): Rgb {
+  let failing = contrastFailures(color, ink)
+  if (failing.length === 0) return color
+  const { hue, saturation, lightness: start } = toHsl(color)
+  let lightness = start
+  let candidate = color
+  // 200 steps of half a percent cover the whole lightness range.
+  for (let step = 0; step < 200; step += 1) {
+    const tooLight = failing.some((reference) => luminance(reference) > 0.5)
+    lightness += tooLight ? -0.005 : 0.005
+    if (lightness < 0 || lightness > 1) break
+    candidate = fromHsl(hue, saturation, lightness)
+    failing = contrastFailures(candidate, ink)
+    if (failing.length === 0) return candidate
+  }
+  return candidate
+}
+
+export function isReadableBodyColor(color: string, catalogue = seluCatalogue): boolean {
+  const parsed = parseHexColor(color)
+  const ink = parseHexColor(catalogue.face.ink)
+  return Boolean(parsed && ink && contrastFailures(parsed, ink).length === 0)
+}
+
+/** Moves a free colour lighter or darker, same hue, until the face is readable
+ *  on it. Readable colours come back unchanged; a colour is never rejected. */
+export function nudgeBodyColor(color: string, catalogue = seluCatalogue): { color: string; nudged: boolean } {
+  const parsed = parseHexColor(color)
+  const ink = parseHexColor(catalogue.face.ink)
+  if (!parsed || !ink) return { color, nudged: false }
+  const moved = nudge(parsed, ink)
+  return { color: toHex(moved), nudged: moved !== parsed }
+}
+
+/** The cheek colour for a body with this gradient: the brand blush where it
+ *  stays clean, otherwise a deeper, warmer shade of the body, or null when no
+ *  blush would read (`face.cheek` in the file; `SeluBlush` on iOS). */
+export function blushFor(from: string, to: string, catalogue = seluCatalogue): string | null {
+  const { blush, blushOpacity, cheek: { rule } } = catalogue.face
+  const start = parseHexColor(from)
+  const end = parseHexColor(to)
+  const brand = parseHexColor(blush)
+  if (!start || !end || !brand) return blush
+  const skin = mix(start, end, 0.5)
+  if (chroma(mix(skin, brand, blushOpacity)) >= chroma(skin) * rule.keepChroma) return blush
+  const { hue, saturation, lightness } = toHsl(skin)
+  // The short way round the colour wheel, and never past the blush itself.
+  let turn = (toHsl(brand).hue - hue) % 1
+  if (turn > 0.5) turn -= 1
+  if (turn < -0.5) turn += 1
+  const limit = Math.max(0, rule.hueShift) / 360
+  let shifted = (hue + clamp(turn, -limit, limit)) % 1
+  if (shifted < 0) shifted += 1
+  const deeper = fromHsl(shifted, Math.min(1, Math.max(saturation, rule.minSaturation)), clamp(lightness * rule.lightness))
+  return contrast(mix(skin, deeper, blushOpacity), skin) >= rule.minContrast ? toHex(deeper) : null
+}
+
+// ── Looks ────────────────────────────────────────────────────────────────────
+
+/** What the server stores as `look_json`. It is not interpreted there, so
+ *  everything in it is treated as untrusted here. Every key is optional and
+ *  `{}` is the brand look. */
+export type SeluLook = {
+  body?: string
+  ears?: string
+  /** A free pick of the two gradient stops as `#rrggbb`. Wins over `palette` when both stops are valid. */
+  colors?: { from: string; to: string }
+  palette?: string
+  accessories?: string[]
+}
+
+export type ResolvedLook = {
+  body: BodyPart
+  ears: EarPart
+  /** The preset in use, or null for a free choice of colours. */
+  palette: string | null
+  from: string
+  to: string
+  shadow: string
+  /** The cheek colour for these body colours; null when the cheeks stay bare. */
+  blush: string | null
+  /** True when a free colour was moved to keep the face readable. */
+  nudged: boolean
   accessories: AccessoryPart[]
 }
 
-export const seluCatalogue = rawCatalogue as unknown as Catalogue
-
-/** The states the web shows, in priority order (the first that applies wins). */
-export const SELU_STATES: SeluState[] = seluCatalogue.priority.filter(
-  (id) => seluCatalogue.states[id]?.platforms.includes('web'),
-) as SeluState[]
-
-export function isSeluState(value: unknown): value is SeluState {
-  return typeof value === 'string' && (SELU_STATES as string[]).includes(value)
+/** Reads `look_json`, as an object or as its JSON text. Never throws: a key
+ *  of the wrong type is ignored, anything unreadable is the brand look. Ids
+ *  this version does not know are kept, so saving does not damage a newer look. */
+export function parseLook(input: unknown): SeluLook {
+  let value = input
+  if (typeof value === 'string') {
+    try { value = JSON.parse(value) } catch { return {} }
+  }
+  if (!isObject(value)) return {}
+  const look: SeluLook = {}
+  if (typeof value.body === 'string') look.body = value.body
+  if (typeof value.ears === 'string') look.ears = value.ears
+  if (isObject(value.colors) && typeof value.colors.from === 'string' && typeof value.colors.to === 'string') look.colors = { from: value.colors.from, to: value.colors.to }
+  if (typeof value.palette === 'string') look.palette = value.palette
+  if (Array.isArray(value.accessories)) {
+    const ids = value.accessories.filter((id): id is string => typeof id === 'string')
+    if (ids.length > 0) look.accessories = ids
+  }
+  return look
 }
 
-export function stateEntry(state: SeluState): StateEntry {
-  return seluCatalogue.states[state] ?? seluCatalogue.states.resting
+/** The parts and colours to draw, with every fallback applied: an unknown
+ *  body, ears or palette becomes the brand default; unknown accessories are
+ *  dropped; of two accessories for the same slot the first wins; free colours
+ *  that are not valid fall back to the palette, and valid ones are nudged
+ *  until the face is readable on them. */
+export function resolveLook(input?: unknown, catalogue = seluCatalogue): ResolvedLook {
+  const look = parseLook(input)
+  const body = catalogue.bodies.find((part) => part.id === look.body) ?? catalogue.defaultBody
+  const ears = catalogue.ears.find((part) => part.id === look.ears) ?? catalogue.defaultEars
+
+  let colors: Pick<ResolvedLook, 'palette' | 'from' | 'to' | 'shadow' | 'nudged'>
+  const pickedFrom = parseHexColor(look.colors?.from)
+  const pickedTo = parseHexColor(look.colors?.to)
+  const ink = parseHexColor(catalogue.face.ink) ?? BLACK
+  if (pickedFrom && pickedTo) {
+    const from = nudge(pickedFrom, ink)
+    const to = nudge(pickedTo, ink)
+    colors = { palette: null, from: toHex(from), to: toHex(to), shadow: toHex(to), nudged: from !== pickedFrom || to !== pickedTo }
+  } else {
+    const preset = catalogue.palettes.find((palette) => palette.id === look.palette) ?? catalogue.defaultPalette
+    colors = { palette: preset.id, from: preset.from, to: preset.to, shadow: preset.shadow ?? preset.to, nudged: false }
+  }
+
+  const usedSlots = new Set<AccessorySlot>()
+  const accessories: AccessoryPart[] = []
+  for (const id of look.accessories ?? []) {
+    const part = catalogue.accessories.find((accessory) => accessory.id === id)
+    if (!part || usedSlots.has(part.slot)) continue
+    usedSlots.add(part.slot)
+    accessories.push(part)
+  }
+
+  return { body, ears, ...colors, blush: blushFor(colors.from, colors.to, catalogue), accessories }
+}
+
+/** Where a named anchor is for this body and these ears; null when the body has none. */
+export function anchorPoint(look: Pick<ResolvedLook, 'body' | 'ears'>, name: string): Point | null {
+  const at = look.body.anchors[name]
+  if (!at) return null
+  const offset = look.ears.offsets[name] ?? { x: 0, y: 0 }
+  return { x: at.x + offset.x, y: at.y + offset.y }
+}
+
+// ── Poses over time ──────────────────────────────────────────────────────────
+
+const addPose = (a: SeluPose, b: SeluPose, factor = 1): SeluPose => Object.fromEntries(POSE_KEYS.map((key) => [key, a[key] + b[key] * factor])) as SeluPose
+
+/** Seconds after the state began at which a counted loop is over: a hop when
+ *  its last jump lands, every other kind after its last full period. */
+export function loopFinishesAt(loop: SeluLoop): number | null {
+  if (!loop.count || !isLoopKind(loop.kind) || loop.period <= 0) return null
+  if (loop.kind === 'hop' && loop.duration > 0) return (loop.count - 1) * loop.period + Math.min(loop.duration, loop.period)
+  return loop.count * loop.period
+}
+
+function isLoopKind(kind: string): kind is LoopKind {
+  return kind === 'float' || kind === 'breathe' || kind === 'bob' || kind === 'talk' || kind === 'hop'
+}
+
+/** What the loop adds to the pose `time` seconds after the state began (`loops` in the file). */
+export function loopDelta(loop: SeluLoop, time: number): SeluPose {
+  const delta = { ...ZERO_POSE }
+  if (!isLoopKind(loop.kind) || loop.period <= 0 || !Number.isFinite(time)) return delta
+  const t = Math.max(0, time)
+  const finishesAt = loopFinishesAt(loop)
+  if (finishesAt !== null && t >= finishesAt) return delta
+  const turn = 2 * Math.PI * t / loop.period
+  if (loop.kind === 'float') {
+    const w = (1 - Math.cos(turn)) / 2
+    delta.body_dy = -loop.amplitude * w
+    delta.tilt = loop.tilt * w
+  } else if (loop.kind === 'breathe') {
+    delta.squash = -loop.amplitude * Math.sin(turn)
+  } else if (loop.kind === 'bob') {
+    delta.body_dy = loop.amplitude * Math.sin(turn)
+    delta.tilt = loop.tilt * Math.sin(turn)
+  } else if (loop.kind === 'talk') {
+    delta.smile_open = loop.amplitude * Math.abs(Math.sin(turn / 2)) * (0.65 + 0.35 * Math.sin(turn * 0.31))
+  } else if (loop.duration > 0) {
+    const v = (t % loop.period) / loop.duration
+    if (v < 1) {
+      delta.body_dy = -loop.amplitude * Math.sin(Math.PI * v)
+      delta.squash = -loop.squash * Math.sin(Math.PI * v)
+    }
+  }
+  return delta
+}
+
+/** What `eye_open` is multiplied by `time` seconds after the state began. */
+export function blinkFactor(time: number, catalogue = seluCatalogue): number {
+  const { period, first, duration, closed } = catalogue.blink
+  if (period <= 0 || duration <= 0 || !(time >= first)) return 1
+  const phase = (time - first) % period
+  if (phase >= duration) return 1
+  const dip = 1 - Math.abs(2 * phase / duration - 1)
+  return 1 - (1 - closed) * dip * dip * (3 - 2 * dip)
+}
+
+/** When and into what a state settles by itself; null for a state that lasts
+ *  until the caller changes it. */
+export function settlingOf(state: SeluState, catalogue = seluCatalogue): { after: number; into: SeluState } | null {
+  const entry = catalogue.states[state]
+  const after = entry.loop ? loopFinishesAt(entry.loop) : null
+  if (!entry.returnsTo || entry.returnsTo === state || after === null || !(after > 0)) return null
+  return { after, into: entry.returnsTo }
+}
+
+export type StateWeights = Partial<Record<SeluState, number>>
+
+/** A weighted mix of moving states: each state's pose, plus its loop, plus
+ *  what the level adds, with the blink applied. While a spring carries the
+ *  weights from one state to the next, the poses and their loops blend. */
+export function blendedPose(weights: StateWeights, level: number, elapsed: (state: SeluState) => number, catalogue = seluCatalogue): SeluPose {
+  const loudness = Number.isFinite(level) ? clamp(level) : 0
+  let total = { ...ZERO_POSE }
+  let eyeFactor = 0
+  for (const state of SELU_STATES) {
+    const weight = weights[state] ?? 0
+    if (weight === 0) continue
+    const entry = catalogue.states[state]
+    const time = elapsed(state)
+    let pose = entry.pose
+    if (entry.loop && !(entry.loop.idleOnly && loudness > 0)) pose = addPose(pose, loopDelta(entry.loop, time))
+    if (loudness > 0 && entry.level) pose = addPose(pose, entry.level, loudness)
+    total = addPose(total, pose, weight)
+    eyeFactor += weight * (entry.blinks ? blinkFactor(time, catalogue) : 1)
+  }
+  total.eye_open *= eyeFactor
+  return total
+}
+
+/** How far a spring has travelled `time` seconds after it was released: 0 at
+ *  the start, 1 at rest, a little past 1 on the way when it is underdamped. */
+export function springProgress(time: number, catalogue = seluCatalogue): number {
+  const { response, damping } = catalogue.transition
+  if (!(time > 0)) return 0
+  if (response <= 0) return 1
+  const omega = 2 * Math.PI / response
+  const zeta = clamp(damping, 0.05, 1)
+  if (zeta >= 1) return 1 - Math.exp(-omega * time) * (1 + omega * time)
+  const damped = omega * Math.sqrt(1 - zeta * zeta)
+  return 1 - Math.exp(-zeta * omega * time) * (Math.cos(damped * time) + zeta * omega / damped * Math.sin(damped * time))
 }
 
 // ── State from what is happening ─────────────────────────────────────────────
@@ -107,6 +617,8 @@ export function resolveSeluState(signals: SeluSignals): SeluState {
   const applies: Record<SeluState, boolean> = {
     asleep: Boolean(signals.streamDown) || (Boolean(signals.quietHours) && !waiting && !signals.runActive && !signals.hasError),
     sorry: Boolean(signals.hasError),
+    listening: false,
+    speaking: false,
     thinking: Boolean(signals.runActive),
     'has-something': waiting,
     pleased: Boolean(signals.justCompleted),
@@ -115,160 +627,4 @@ export function resolveSeluState(signals: SeluSignals): SeluState {
   return SELU_STATES.find((state) => applies[state]) ?? 'resting'
 }
 
-// ── Colours ──────────────────────────────────────────────────────────────────
-
-type Rgb = { r: number; g: number; b: number }
-
-export function parseHexColor(value: unknown): Rgb | null {
-  if (typeof value !== 'string') return null
-  const match = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(value.trim())
-  if (!match) return null
-  const hex = match[1].length === 3 ? match[1].replace(/./g, (digit) => digit + digit) : match[1]
-  return { r: parseInt(hex.slice(0, 2), 16), g: parseInt(hex.slice(2, 4), 16), b: parseInt(hex.slice(4, 6), 16) }
-}
-
-function toHex({ r, g, b }: Rgb) {
-  const part = (channel: number) => Math.round(Math.min(255, Math.max(0, channel))).toString(16).padStart(2, '0')
-  return `#${part(r)}${part(g)}${part(b)}`
-}
-
-export function relativeLuminance(color: string): number {
-  const rgb = parseHexColor(color)
-  if (!rgb) return 0
-  const linear = (channel: number) => {
-    const value = channel / 255
-    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
-  }
-  return 0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
-}
-
-export function contrastRatio(a: string, b: string): number {
-  const [light, dark] = [relativeLuminance(a), relativeLuminance(b)].sort((x, y) => y - x)
-  return (light + 0.05) / (dark + 0.05)
-}
-
-/** A body colour keeps the face readable when the white of the eyes and the
- *  dark smile both stand out on it. Colours in that band also stand out on the
- *  light and on the dark page background. */
-export function isReadableBodyColor(color: string): boolean {
-  const { face, contrast } = seluCatalogue
-  return contrastRatio(color, face.white) >= contrast.minAgainstWhite && contrastRatio(color, face.ink) >= contrast.minAgainstInk
-}
-
-function mixRgb(a: Rgb, b: Rgb, amount: number): Rgb {
-  return { r: a.r + (b.r - a.r) * amount, g: a.g + (b.g - a.g) * amount, b: a.b + (b.b - a.b) * amount }
-}
-
-export function mixColors(a: string, b: string, amount: number): string {
-  const from = parseHexColor(a)
-  const to = parseHexColor(b)
-  if (!from || !to) return a
-  return toHex(mixRgb(from, to, Math.min(1, Math.max(0, amount))))
-}
-
-/** Moves a free colour just far enough towards dark or light for the face to
- *  stay readable. Returns the colour unchanged when it already is. */
-export function nudgeBodyColor(color: string): { color: string; nudged: boolean } {
-  const rgb = parseHexColor(color)
-  if (!rgb) return { color, nudged: false }
-  const normalized = toHex(rgb)
-  if (isReadableBodyColor(normalized)) return { color: normalized, nudged: false }
-  const { face, contrast } = seluCatalogue
-  const tooLight = contrastRatio(normalized, face.white) < contrast.minAgainstWhite
-  const target: Rgb = tooLight ? { r: 0, g: 0, b: 0 } : { r: 255, g: 255, b: 255 }
-  for (let step = 1; step <= 100; step += 1) {
-    const candidate = toHex(mixRgb(rgb, target, step / 100))
-    if (isReadableBodyColor(candidate)) return { color: candidate, nudged: true }
-  }
-  return { color: defaultPalette().to, nudged: true }
-}
-
-// ── Looks ────────────────────────────────────────────────────────────────────
-
-/** What the server stores as `look_json`. It is not interpreted there, so
- *  everything in it is treated as untrusted here. */
-export type SeluLook = {
-  body?: string
-  ears?: string
-  palette?: string
-  colors?: { from?: string; to?: string; palette?: string } | string
-  accessories?: string[]
-}
-
-export type ResolvedLook = {
-  body: BodyPart
-  ears: EarPart
-  colors: { from: string; to: string }
-  /** The preset in use, or null for a free choice of colours. */
-  palette: string | null
-  /** True when a free colour was moved to keep the face readable. */
-  nudged: boolean
-  accessories: AccessoryPart[]
-}
-
-const SLOT_ORDER: AccessorySlot[] = ['neck', 'face', 'head', 'ear']
-
-function byId<T extends { id: string }>(parts: T[], id: unknown, fallback: string): T {
-  return parts.find((part) => part.id === id) ?? parts.find((part) => part.id === fallback) ?? parts[0]
-}
-
-function defaultPalette(): Palette {
-  return byId(seluCatalogue.palettes, seluCatalogue.defaults.palette, seluCatalogue.defaults.palette)
-}
-
-function resolveColors(look: SeluLook): Pick<ResolvedLook, 'colors' | 'palette' | 'nudged'> {
-  const fallback = defaultPalette()
-  const colors = look.colors
-  const paletteId = typeof colors === 'string' ? colors : colors && typeof colors === 'object' && colors.palette ? colors.palette : look.palette
-  if (colors && typeof colors === 'object' && parseHexColor(colors.from) && parseHexColor(colors.to)) {
-    const from = nudgeBodyColor(colors.from as string)
-    const to = nudgeBodyColor(colors.to as string)
-    return { colors: { from: from.color, to: to.color }, palette: null, nudged: from.nudged || to.nudged }
-  }
-  const palette = byId(seluCatalogue.palettes, paletteId, fallback.id)
-  return { colors: { from: palette.from, to: palette.to }, palette: palette.id, nudged: false }
-}
-
-/** Accepts the stored look as an object or as its JSON text. */
-export function parseLook(input: unknown): SeluLook {
-  let value = input
-  if (typeof value === 'string') {
-    try { value = JSON.parse(value) } catch { return {} }
-  }
-  return value && typeof value === 'object' && !Array.isArray(value) ? value as SeluLook : {}
-}
-
-/** Unknown ids fall back to the brand default, so a look made by a newer
- *  client is still shown safely. One accessory per slot: the first one named
- *  for a slot is worn, later ones for the same slot are left off. */
-export function resolveLook(input?: unknown): ResolvedLook {
-  const look = parseLook(input)
-  const { defaults } = seluCatalogue
-  const worn = new Map<AccessorySlot, AccessoryPart>()
-  for (const id of Array.isArray(look.accessories) ? look.accessories : []) {
-    const part = seluCatalogue.accessories.find((accessory) => accessory.id === id)
-    if (part && !worn.has(part.slot)) worn.set(part.slot, part)
-  }
-  return {
-    body: byId(seluCatalogue.bodies, look.body, defaults.body),
-    ears: byId(seluCatalogue.ears, look.ears, defaults.ears),
-    ...resolveColors(look),
-    accessories: SLOT_ORDER.flatMap((slot) => worn.get(slot) ?? []),
-  }
-}
-
-/** Where a shape of an accessory sits on this body with these ears. */
-export function anchorPoint(look: Pick<ResolvedLook, 'body' | 'ears'>, at: AnchorName): Point {
-  const point = look.body.anchors[at] ?? look.body.anchors.head
-  return at === 'head' ? { x: point.x, y: point.y + look.ears.anchors.hat.dy } : point
-}
-
-export function smilePath(pose: Pick<SeluPose, 'smileCurve' | 'smileWidth'>, closed = false): string {
-  const { dy, halfWidth } = seluCatalogue.face.smile
-  const half = round(halfWidth * pose.smileWidth)
-  return `M${-half} ${dy} Q0 ${round(dy + pose.smileCurve)} ${half} ${dy}${closed ? 'Z' : ''}`
-}
-
-function round(value: number) {
-  return Math.round(value * 100) / 100
-}
+export const seluCatalogue = readCatalogue(rawCatalogue)

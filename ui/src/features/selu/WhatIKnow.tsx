@@ -3,19 +3,19 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Brain, Clock3, Pencil, Plus, Trash2, UserRound } from 'lucide-react'
 import { defineTranslations, setLanguage, useLanguage, useTranslations } from '../../i18n'
 import { useNotices, useQueryErrorNotice } from '../../notices'
-import { Button, ConfirmDialog, EmptyState, Field, Input, PageHeader, StatusBadge, Textarea } from '../../shared/ui'
-import { AppPageShell } from '../shell/AppPageShell'
+import { Button, ConfirmDialog, EmptyState, Field, Input, StatusBadge, Textarea } from '../../shared/ui'
 import { ManagementLoading, ManagementSection, ManagementSheet, OverviewCard, OverviewGrid } from '../management/Management'
-import { aboutApi, type FactInput, type ProfileFact, type UserAccount } from './api'
-import './AboutPage.css'
+import { aboutApi, type FactInput, type ProfileFact, type UserAccount } from './aboutApi'
+import './WhatIKnow.css'
 
 const messages = defineTranslations({
-  eyebrow: 'Your space', title: 'About you', description: 'Help Selu understand what matters to you. You stay in control of everything saved here.', editProfile: 'Edit profile', profile: 'Your profile', profileDescription: 'How Selu addresses you and handles dates and times.', remembered: 'What Selu remembers', rememberedDescription: 'Useful details you have shared with Selu.', addFact: 'Add a detail', noFacts: 'Nothing saved yet', noFactsBody: 'Add a preference or detail whenever you want Selu to remember it.', displayName: 'Your name', language: 'Language', timezone: 'Timezone', timezoneHint: 'For example: Europe/Berlin or America/New_York', english: 'English', german: 'German', save: 'Save changes', cancel: 'Cancel', close: 'Close panel', profileSaved: 'Your profile was updated', fact: 'What should Selu remember?', category: 'Group', categoryHint: 'Optional — for example: preferences, family, or work', addTitle: 'Add a detail', editTitle: 'Edit this detail', factSaved: 'Saved to About you', deleteTitle: 'Remove this detail?', deleteBody: 'Selu will stop using this detail. This cannot be undone.', remove: 'Remove', removed: 'Detail removed', required: 'Please enter something for Selu to remember.', loadError: 'About you could not be loaded', saveError: 'Your changes were not saved', personal: 'Personal', updated: 'Updated {date}', accountSince: 'Using Selu since {date}', administrator: 'Administrator', member: 'Member', source: 'Saved by {source}',
+  editProfile: 'Edit profile', profile: 'Your profile', profileDescription: 'How Selu addresses you and handles dates and times.', remembered: 'What I know', rememberedDescription: 'Details you have shared with me. You can change or remove any of them.', addFact: 'Add a detail', noFacts: 'Nothing saved yet', noFactsBody: 'Add a preference or detail whenever you want Selu to remember it.', displayName: 'Your name', language: 'Language', timezone: 'Timezone', timezoneHint: 'For example: Europe/Berlin or America/New_York', english: 'English', german: 'German', save: 'Save changes', cancel: 'Cancel', close: 'Close panel', profileSaved: 'Your profile was updated', fact: 'What should Selu remember?', category: 'Group', categoryHint: 'Optional — for example: preferences, family, or work', addTitle: 'Add a detail', editTitle: 'Edit this detail', factSaved: 'Saved to About you', deleteTitle: 'Remove this detail?', deleteBody: 'Selu will stop using this detail. This cannot be undone.', remove: 'Remove', removed: 'Detail removed', required: 'Please enter something for Selu to remember.', loadError: 'About you could not be loaded', saveError: 'Your changes were not saved', personal: 'Personal', updated: 'Updated {date}', accountSince: 'Using Selu since {date}', administrator: 'Administrator', member: 'Member', source: 'Saved by {source}',
 }, {
-  eyebrow: 'Dein Bereich', title: 'Über dich', description: 'Hilf Selu zu verstehen, was dir wichtig ist. Du behältst die Kontrolle über alles, was hier gespeichert ist.', editProfile: 'Profil bearbeiten', profile: 'Dein Profil', profileDescription: 'Wie Selu dich anspricht und mit Datum und Uhrzeit umgeht.', remembered: 'Was Selu über dich weiß', rememberedDescription: 'Hilfreiche Details, die du mit Selu geteilt hast.', addFact: 'Detail hinzufügen', noFacts: 'Noch nichts gespeichert', noFactsBody: 'Füge eine Vorliebe oder ein Detail hinzu, das Selu sich merken soll.', displayName: 'Dein Name', language: 'Sprache', timezone: 'Zeitzone', timezoneHint: 'Zum Beispiel: Europe/Berlin oder America/New_York', english: 'Englisch', german: 'Deutsch', save: 'Änderungen speichern', cancel: 'Abbrechen', close: 'Bereich schließen', profileSaved: 'Dein Profil wurde aktualisiert', fact: 'Was soll Selu sich merken?', category: 'Gruppe', categoryHint: 'Optional – zum Beispiel Vorlieben, Familie oder Arbeit', addTitle: 'Detail hinzufügen', editTitle: 'Dieses Detail bearbeiten', factSaved: 'Unter „Über dich“ gespeichert', deleteTitle: 'Dieses Detail entfernen?', deleteBody: 'Selu verwendet dieses Detail danach nicht mehr. Das kann nicht rückgängig gemacht werden.', remove: 'Entfernen', removed: 'Detail entfernt', required: 'Bitte gib ein, was Selu sich merken soll.', loadError: '„Über dich“ konnte nicht geladen werden', saveError: 'Deine Änderungen wurden nicht gespeichert', personal: 'Persönlich', updated: 'Aktualisiert: {date}', accountSince: 'Selu verwendet seit {date}', administrator: 'Administrator', member: 'Mitglied', source: 'Gespeichert von {source}',
+  editProfile: 'Profil bearbeiten', profile: 'Dein Profil', profileDescription: 'Wie Selu dich anspricht und mit Datum und Uhrzeit umgeht.', remembered: 'Was ich weiß', rememberedDescription: 'Details, die du mit mir geteilt hast. Du kannst jedes davon ändern oder entfernen.', addFact: 'Detail hinzufügen', noFacts: 'Noch nichts gespeichert', noFactsBody: 'Füge eine Vorliebe oder ein Detail hinzu, das Selu sich merken soll.', displayName: 'Dein Name', language: 'Sprache', timezone: 'Zeitzone', timezoneHint: 'Zum Beispiel: Europe/Berlin oder America/New_York', english: 'Englisch', german: 'Deutsch', save: 'Änderungen speichern', cancel: 'Abbrechen', close: 'Bereich schließen', profileSaved: 'Dein Profil wurde aktualisiert', fact: 'Was soll Selu sich merken?', category: 'Gruppe', categoryHint: 'Optional – zum Beispiel Vorlieben, Familie oder Arbeit', addTitle: 'Detail hinzufügen', editTitle: 'Dieses Detail bearbeiten', factSaved: 'Unter „Über dich“ gespeichert', deleteTitle: 'Dieses Detail entfernen?', deleteBody: 'Selu verwendet dieses Detail danach nicht mehr. Das kann nicht rückgängig gemacht werden.', remove: 'Entfernen', removed: 'Detail entfernt', required: 'Bitte gib ein, was Selu sich merken soll.', loadError: '„Über dich“ konnte nicht geladen werden', saveError: 'Deine Änderungen wurden nicht gespeichert', personal: 'Persönlich', updated: 'Aktualisiert: {date}', accountSince: 'Selu verwendet seit {date}', administrator: 'Administrator', member: 'Mitglied', source: 'Gespeichert von {source}',
 })
 
-export function AboutPage() {
+/** "What I know": who the person is to their Selu, and the details it keeps about them. */
+export function WhatIKnow() {
   const copy = useTranslations(messages)
   const language = useLanguage()
   const notices = useNotices()
@@ -44,8 +44,7 @@ export function AboutPage() {
     onError: (error) => notices.error(error, copy.saveError),
   })
 
-  return <AppPageShell active="about-you" width="wide">
-    <PageHeader eyebrow={copy.eyebrow} title={copy.title} description={copy.description} actions={<Button variant="primary" leadingIcon={<Pencil />} onClick={() => setProfileOpen(true)}>{copy.editProfile}</Button>} />
+  return <>
     {profile.isPending || facts.isPending ? <ManagementLoading cards={2} /> : <>
       {profile.data && <OverviewGrid>
         <OverviewCard icon={<UserRound />} status={<StatusBadge tone={profile.data.is_admin ? 'info' : 'neutral'}>{profile.data.is_admin ? copy.administrator : copy.member}</StatusBadge>} title={profile.data.display_name} description={`@${profile.data.username}`} meta={copy.accountSince.replace('{date}', formatDate(profile.data.created_at, language))} actions={<Button size="sm" onClick={() => setProfileOpen(true)}>{copy.editProfile}</Button>} />
@@ -58,7 +57,7 @@ export function AboutPage() {
     {profile.data && <ProfileSheet user={profile.data} open={profileOpen} copy={copy} onClose={() => setProfileOpen(false)} onSave={(input) => saveProfile.mutate(input)} busy={saveProfile.isPending} />}
     <FactSheet value={factEditor} copy={copy} onClose={() => setFactEditor(null)} onSave={(input) => factEditor && saveFact.mutate({ current: factEditor, input })} busy={saveFact.isPending} />
     <ConfirmDialog open={Boolean(deleting)} title={copy.deleteTitle} message={copy.deleteBody} confirmLabel={copy.remove} cancelLabel={copy.cancel} destructive busy={removeFact.isPending} onCancel={() => setDeleting(null)} onConfirm={() => deleting && removeFact.mutate(deleting.id)} />
-  </AppPageShell>
+  </>
 }
 
 type Copy = { [K in keyof typeof messages.en]: string }

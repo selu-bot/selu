@@ -1,0 +1,35 @@
+.skills-page .management-grid { margin-top: 0; }
+.skill-sheet { display: grid; min-width: 0; gap: 20px; }
+.skill-sheet-footer { display: contents; }
+.skill-sheet-lead { margin: 0; color: var(--ink); font-size: 13px; line-height: 1.6; }
+.skill-sheet > .management-muted { margin: 0; }
+.skill-section { display: grid; min-width: 0; gap: 10px; padding-top: 18px; border-top: 1px solid var(--line); }
+.skill-section > h3 { margin: 0; color: var(--ink); font-size: 14px; font-weight: 760; letter-spacing: -.015em; }
+.skill-section > .management-muted { margin: 0; }
+.skill-update-callout { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.skill-update-callout > span { min-width: 0; flex: 1 1 180px; }
+.skill-credential { border-bottom: 1px solid var(--line); }
+.skill-credential:last-child { border-bottom: 0; }
+.skill-credential > .final-list-row { border-bottom: 0; }
+.skill-credential-editor { display: grid; gap: 10px; padding: 0 0 14px; }
+.skill-advanced { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
+.skill-advanced > summary { padding: 13px 15px; color: var(--ink-soft); font-size: 12px; font-weight: 720; cursor: pointer; }
+.skill-advanced > summary:focus-visible { outline: 0; border-radius: 14px; box-shadow: var(--focus); }
+.skill-advanced > div { display: grid; gap: 14px; padding: 0 15px 15px; }
+.skill-advanced > div > .management-muted { margin: 0; }
+.skill-addresses { display: grid; min-width: 0; gap: 10px; }
+.skill-rating { display: flex; gap: 4px; }
+.skill-rating > button { display: grid; width: 40px; height: 40px; place-items: center; padding: 0; border: 0; border-radius: 12px; color: var(--muted); background: transparent; cursor: pointer; }
+.skill-rating > button:hover:not(:disabled) { color: var(--coral-deep); background: var(--hover); }
+.skill-rating > button:focus-visible { outline: 0; box-shadow: var(--focus); }
+.skill-rating > button:disabled { cursor: default; opacity: .6; }
+.skill-rating > button svg { width: 22px; height: 22px; }
+.skill-rating > button.is-given { color: var(--coral-deep); }
+.skill-rating > button.is-given svg { fill: currentColor; }
+.skills-page { margin-top: 28px; }
+.skills-page .management-section { margin-top: 0; }
+@media (max-width: 640px) {
+  .skill-sheet-footer > .selu-ui-button { width: 100%; }
+}
+.skill-sheet .final-list-actions { align-items: center; }
+.skill-sheet .final-list-row .selu-ui-select { width: auto; min-width: 146px; }

@@ -1,0 +1,220 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { api, type ConversationEvent, type Message, type Run, type Snapshot, type TurnRating } from '../../api'
+import { t } from '../../i18n'
+import { useNotices } from '../../notices'
+import { isToolCallPlaceholder } from '../../components/ConversationMessage'
+import { removeConversation, type ConversationPages } from '../../shared/conversations'
+import { photoUploadPayload, preparePhotoFiles, type SelectedPhoto } from '../../shared/photoUploads'
+import { failedSendQueryKey, messageIdForSend, type RetryableSend } from '../../shared/sendRetry'
+import { cardFromEvent, showCardEverywhere } from '../home/forYouApi'
+
+const ACTIVE_RUN_STATUSES = ['queued', 'running', 'waiting_for_approval', 'cancelling']
+const TERMINAL_RUN_STATUSES = ['completed', 'failed', 'cancelled', 'interrupted']
+/** How long "a reply just finished" lasts: long enough for the Selu to hop twice. */
+const JUST_COMPLETED_MS = 2500
+
+/**
+ * One conversation on the chat transport: the snapshot, the live events
+ * stream after its cursor, optimistic idempotent sending, approvals and
+ * feedback. The conversation list page and the Selu chat both run on it.
+ */
+export function useConversationThread(selected: string | null) {
+  const cache = useQueryClient()
+  const notices = useNotices()
+  const [draft, setDraft] = useState('')
+  const [photos, setPhotos] = useState<SelectedPhoto[]>([])
+  const [retryMessageId, setRetryMessageId] = useState<string | null>(null)
+  const [photoSelectionBusy, setPhotoSelectionBusy] = useState(false)
+  const [streamedParts, setStreamedParts] = useState<Record<string, string[]>>({})
+  const [streamedText, setStreamedText] = useState<Record<string, string>>({})
+  const [progressItems, setProgressItems] = useState<Record<string, string[]>>({})
+  const streamedTextRef = useRef<Record<string, string>>({})
+  // What the character reacts to: the stream going down, something going
+  // wrong, and a reply that finished a moment ago.
+  const [streamDown, setStreamDown] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const [justCompleted, setJustCompleted] = useState(false)
+
+  const snapshot = useQuery({
+    queryKey: ['conversation', selected],
+    queryFn: () => api.snapshot(selected!),
+    enabled: selected !== null,
+  })
+  const failedSend = useQuery<RetryableSend | null>({
+    queryKey: failedSendQueryKey(selected ?? ''),
+    queryFn: () => Promise.resolve(null),
+    enabled: false,
+  })
+  useEffect(() => {
+    if (!selected || !failedSend.data) return
+    setDraft(failedSend.data.text)
+    setPhotos(failedSend.data.photos)
+    setRetryMessageId(failedSend.data.messageId)
+    cache.setQueryData(failedSendQueryKey(selected), null)
+  }, [cache, failedSend.data, selected])
+
+  useEffect(() => {
+    setFailed(false)
+    setJustCompleted(false)
+  }, [selected])
+
+  useEffect(() => {
+    const cursor = snapshot.data?.event_cursor
+    if (cursor === undefined) return
+    const source = api.events(cursor, (event) => {
+      updateEphemeralState(event, setStreamedText, setStreamedParts, setProgressItems, streamedTextRef)
+      applyEvent(cache, event)
+      if (event.conversation_id !== selected) return
+      if (event.type === 'run.created') { setFailed(false); setJustCompleted(false) }
+      else if (event.type === 'run.error') setFailed(true)
+      else if (event.type === 'run.updated') {
+        const status = String(event.payload.status)
+        if (status === 'completed') setJustCompleted(true)
+        else if (status === 'failed' || status === 'interrupted') setFailed(true)
+      }
+    }, () => {
+      setStreamDown(true)
+      void cache.invalidateQueries({ queryKey: ['conversations'] })
+      if (selected) void cache.invalidateQueries({ queryKey: ['conversation', selected] })
+    })
+    source.addEventListener('open', () => setStreamDown(false))
+    return () => source.close()
+  }, [cache, selected, snapshot.data?.event_cursor])
+
+  useEffect(() => {
+    if (!justCompleted) return
+    const timer = window.setTimeout(() => setJustCompleted(false), JUST_COMPLETED_MS)
+    return () => window.clearTimeout(timer)
+  }, [justCompleted])
+
+  const send = useMutation({
+    mutationFn: ({ text, messageId, selectedPhotos }: { text: string; messageId: string; selectedPhotos: SelectedPhoto[] }) => api.send(selected!, text, messageId, photoUploadPayload(selectedPhotos)),
+    onMutate: ({ text, messageId, selectedPhotos }) => {
+      cache.setQueryData<Snapshot>(['conversation', selected], (old) => old ? {
+        ...old,
+        messages: old.messages.some((message) => message.id === messageId) ? old.messages : [...old.messages, {
+          id: messageId,
+          role: 'user',
+          content: text,
+          created_at: new Date().toISOString(),
+          compacted: false,
+          attachments: selectedPhotos.map(({ filename, mime_type, preview_url, size_bytes }) => ({ filename, mime_type, preview_url, size_bytes })),
+        }],
+      } : old)
+      setDraft('')
+      setPhotos([])
+      setRetryMessageId(null)
+      setFailed(false)
+    },
+    onError: (error, variables) => {
+      setDraft(variables.text)
+      setPhotos(variables.selectedPhotos)
+      setRetryMessageId(variables.messageId)
+      setFailed(true)
+      notices.error(error, t('messageNotSent'))
+    },
+    onSettled: () => void cache.invalidateQueries({ queryKey: ['conversations'] }),
+  })
+  const decideApproval = useMutation({
+    mutationFn: ({ id, approved }: { id: string; approved: boolean }) => api.decideApproval(id, approved),
+    onSuccess: (_result, { approved }) => {
+      void cache.invalidateQueries({ queryKey: ['conversation', selected] })
+      notices.info(approved ? t('approvalGranted') : t('approvalDenied'))
+    },
+    onError: (error) => notices.error(error),
+  })
+  const rateTurn = useMutation({
+    mutationFn: ({ id, rating }: { id: string; rating: TurnRating }) => api.rateLatestTurn(id, rating),
+    onMutate: ({ id, rating }) => {
+      const previous = cache.getQueryData<Snapshot>(['conversation', id])?.latest_turn_rating ?? null
+      cache.setQueryData<Snapshot>(['conversation', id], (old) => old ? { ...old, latest_turn_rating: rating } : old)
+      return { previous }
+    },
+    onError: (error, { id }, context) => {
+      cache.setQueryData<Snapshot>(['conversation', id], (old) => old ? { ...old, latest_turn_rating: context?.previous ?? null } : old)
+      notices.error(error, t('feedbackNotSaved'))
+    },
+  })
+
+  const active = snapshot.data?.runs.some((run) => ACTIVE_RUN_STATUSES.includes(run.status)) ?? false
+  const visibleMessages = useMemo(() => snapshot.data?.messages.filter((message) => !message.compacted) ?? [], [snapshot.data?.messages])
+  const latestReplyId = active ? null : [...visibleMessages].reverse().find((message) => message.role === 'assistant' && !isToolCallPlaceholder(message))?.id ?? null
+
+  const addPhotos = async (files: File[]) => {
+    setPhotoSelectionBusy(true)
+    try {
+      const prepared = await preparePhotoFiles(files, photos)
+      setRetryMessageId(null)
+      setPhotos((current) => [...current, ...prepared])
+    } catch (error) {
+      notices.error(error, t('photosNotAdded'))
+    } finally {
+      setPhotoSelectionBusy(false)
+    }
+  }
+  const submit = () => {
+    const text = draft.trim()
+    if (!selected || (!text && photos.length === 0) || active || send.isPending) return
+    send.mutate({ text, messageId: messageIdForSend(retryMessageId), selectedPhotos: photos })
+  }
+
+  return {
+    id: selected,
+    snapshot,
+    visibleMessages,
+    latestReplyId,
+    /** Selu is working on a reply. */
+    active,
+    progress: selected ? progressItems[selected] ?? [] : [],
+    streamedParts: selected ? streamedParts[selected] ?? [] : [],
+    streamedText: selected ? streamedText[selected] ?? '' : '',
+    streamDown,
+    failed,
+    justCompleted,
+    draft,
+    photos,
+    photoSelectionBusy,
+    sending: send.isPending,
+    changeDraft: (value: string) => { setDraft(value); setRetryMessageId(null) },
+    addPhotos,
+    removePhoto: (id: string) => { setRetryMessageId(null); setPhotos((current) => current.filter((photo) => photo.id !== id)) },
+    submit,
+    decideApproval,
+    rateTurn,
+  }
+}
+
+export type ConversationThread = ReturnType<typeof useConversationThread>
+
+function updateEphemeralState(event: ConversationEvent, setText: React.Dispatch<React.SetStateAction<Record<string, string>>>, setParts: React.Dispatch<React.SetStateAction<Record<string, string[]>>>, setProgress: React.Dispatch<React.SetStateAction<Record<string, string[]>>>, textRef: React.MutableRefObject<Record<string, string>>) {
+  const id = event.conversation_id
+  const clearText = () => setText((current) => { const next = { ...current, [id]: '' }; textRef.current = next; return next })
+  const clearStream = () => { clearText(); setParts((current) => ({ ...current, [id]: [] })) }
+  if (event.type === 'message.text_delta' && typeof event.payload.text === 'string') setText((current) => { const next = { ...current, [id]: `${current[id] ?? ''}${event.payload.text}` }; textRef.current = next; return next })
+  else if (event.type === 'message.part_finished') { const part = textRef.current[id] ?? ''; if (part) setParts((current) => ({ ...current, [id]: [...(current[id] ?? []), part] })); clearText() }
+  else if (event.type === 'run.progress' && typeof event.payload.label === 'string') setProgress((current) => ({ ...current, [id]: [...(current[id] ?? []), event.payload.label as string] }))
+  else if (event.type === 'run.created') { setProgress((current) => ({ ...current, [id]: [] })); clearStream() }
+  else if (event.type === 'run.output_finished' || event.type === 'run.error' || (event.type === 'run.updated' && TERMINAL_RUN_STATUSES.includes(String(event.payload.status)))) clearStream()
+}
+
+function applyEvent(cache: QueryClient, event: ConversationEvent) {
+  if (event.type === 'card.created' || event.type === 'card.updated') {
+    const card = cardFromEvent(event)
+    if (card) showCardEverywhere(cache, card)
+    return
+  }
+  if (event.type === 'conversation.deleted') { cache.setQueryData<ConversationPages>(['conversations'], (old) => removeConversation(old, event.conversation_id)); cache.removeQueries({ queryKey: ['conversation', event.conversation_id] }); return }
+  let runEnded = false
+  cache.setQueryData<Snapshot>(['conversation', event.conversation_id], (old) => {
+    if (!old) return old
+    if (event.type === 'message.created') { const message = event.payload.message as Message | undefined; if (message && !old.messages.some((existing) => existing.id === message.id)) return { ...old, messages: [...old.messages, message] } }
+    if (event.type === 'run.created') { const run = event.payload.run as Run | undefined; if (run && !old.runs.some((existing) => existing.id === run.id)) return { ...old, runs: [...old.runs, run] } }
+    if (event.type === 'run.updated') { const runId = event.payload.run_id; const status = event.payload.status; if (typeof runId === 'string' && typeof status === 'string') { runEnded = TERMINAL_RUN_STATUSES.includes(status); return { ...old, runs: old.runs.map((run) => run.id === runId ? { ...run, status } : run) } } }
+    return old
+  })
+  if (event.type.startsWith('run.') || event.type === 'conversation.changed') void cache.invalidateQueries({ queryKey: ['conversations'] })
+  // A card that arrived is also a message in the Selu chat.
+  if (event.type === 'conversation.changed' && event.payload.source === 'card') void cache.invalidateQueries({ queryKey: ['cards'] })
+  if (runEnded || ['run.output_finished', 'run.error', 'conversation.changed', 'approval.requested'].includes(event.type)) void cache.invalidateQueries({ queryKey: ['conversation', event.conversation_id] })
+}

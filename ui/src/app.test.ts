@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { QueryClient } from '@tanstack/react-query'
 import { createAppRouter, resolveAuthRedirect } from './app/router'
-import { formatDayHeading, startHomeConversation } from './features/home/HomePage'
+import { formatDayHeading, startHomeConversation } from './features/home/TodayPage'
 import { dateKeyInTimeZone, isSameDayInTimeZone, toDateTimeLocalInTimeZone } from './shared/dateTime'
 import { setLanguage, translations } from './i18n'
 import { appPath, normalizeBasePath } from './shared/paths'
@@ -19,15 +19,19 @@ describe('routing', () => {
     ['/app/', '/app/'],
     ['/app/login', '/app/login'],
     ['/app/setup', '/app/setup'],
+    ['/app/selu', '/app/selu'],
+    ['/app/today', '/app/today'],
     ['/app/conversations', '/app/conversations'],
     ['/app/conversations/abc', '/app/conversations/$conversationId'],
-    ['/app/saved', '/app/saved'],
-    ['/app/past', '/app/past'],
+    ['/app/your-selu', '/app/your-selu'],
+    ['/app/system', '/app/system'],
+    ['/app/system/skills', '/app/system/skills'],
+    ['/app/system/ai-services', '/app/system/ai-services'],
+    ['/app/system/people', '/app/system/people'],
+    ['/app/system/messaging', '/app/system/messaging'],
+    ['/app/system/updates', '/app/system/updates'],
+    ['/app/system/settings', '/app/system/settings'],
     ['/app/automations', '/app/automations'],
-    ['/app/connections', '/app/connections'],
-    ['/app/about-you', '/app/about-you'],
-    ['/app/people', '/app/people'],
-    ['/app/settings', '/app/settings'],
     ['/app/feedback', '/app/feedback'],
   ])('matches %s', (pathname, routeId) => {
     const router = createAppRouter(new QueryClient(), '')

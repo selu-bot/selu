@@ -1,0 +1,82 @@
+import type { ModelDefaultsInput, ModelSelection, UsageCounts, UsagePeriod } from './api'
+
+/** Everything the AI read plus everything it wrote. */
+export function totalTokens(counts: Pick<UsageCounts, 'input_tokens' | 'output_tokens'>) {
+  return counts.input_tokens + counts.output_tokens
+}
+
+/**
+ * A count a person can take in at a glance: exact up to 9,999, then rounded
+ * the way the language writes large numbers ("12.3K", "1,5 Mio.").
+ */
+export function formatAmount(value: number, language: string) {
+  if (!Number.isFinite(value) || value <= 0) return '0'
+  if (value < 10_000) return new Intl.NumberFormat(language, { maximumFractionDigits: 0 }).format(value)
+  return new Intl.NumberFormat(language, { notation: 'compact', maximumFractionDigits: 1 }).format(value)
+}
+
+/** Whole percent of `whole` that `part` makes up; 0 when there is nothing to divide. */
+export function share(part: number, whole: number) {
+  if (whole <= 0 || part <= 0) return 0
+  return Math.min(100, Math.round((part / whole) * 100))
+}
+
+/** How much of what was read came from the service's short-term memory, or null when none did. */
+export function reusedShare(counts: Pick<UsageCounts, 'input_tokens' | 'cache_read_tokens'>): number | null {
+  const percent = share(counts.cache_read_tokens, counts.input_tokens)
+  return percent > 0 ? percent : null
+}
+
+export function isUnused(period: Pick<UsagePeriod, 'totals'>) {
+  return period.totals.calls === 0
+}
+
+export type UsageRole = 'main' | 'utility'
+export type RoleRow = { role: UsageRole; calls: number; tokens: number; percent: number }
+/** Main first, then background thinking; roles this page has no words for are left out. */
+export function roleRows(period: Pick<UsagePeriod, 'totals' | 'by_role'>): RoleRow[] {
+  const whole = totalTokens(period.totals)
+  return (['main', 'utility'] as const).flatMap((role) => {
+    const found = period.by_role.find((item) => item.role === role)
+    return found ? [{ role, calls: found.calls, tokens: totalTokens(found), percent: share(totalTokens(found), whole) }] : []
+  })
+}
+
+export type ModelRow = { key: string; service: string; model: string; calls: number; tokens: number; percent: number }
+/** One row per model, in the server's order (busiest first), with the service's own name. */
+export function modelRows(period: Pick<UsagePeriod, 'totals' | 'by_model'>, services: ReadonlyArray<{ id: string; display_name: string }>): ModelRow[] {
+  const whole = totalTokens(period.totals)
+  return period.by_model.map((item) => ({
+    key: `${item.provider_id}:${item.model_id}`,
+    service: services.find((service) => service.id === item.provider_id)?.display_name ?? item.provider_id,
+    model: item.model_id,
+    calls: item.calls,
+    tokens: totalTokens(item),
+    percent: share(totalTokens(item), whole),
+  }))
+}
+
+export type ModelSlot = 'main' | 'utility' | 'image'
+
+export function isChosen(selection: ModelSelection | undefined) {
+  return Boolean(selection?.provider_id && selection.model_id)
+}
+
+/** A service and a model belong together. Only the main model must be chosen; the others may be left empty. */
+export function canSaveModel(slot: ModelSlot, serviceId: string, modelId: string) {
+  if (!serviceId) return slot !== 'main'
+  return Boolean(modelId)
+}
+
+export function isValidCreativity(value: string) {
+  const number = Number(value)
+  return value.trim() !== '' && Number.isFinite(number) && number >= 0 && number <= 2
+}
+
+/** The change to send for one slot. An empty service clears the utility or picture model. */
+export function modelDefaultsInput(slot: ModelSlot, serviceId: string, modelId: string, creativity: number): ModelDefaultsInput {
+  const model = serviceId ? modelId : ''
+  if (slot === 'main') return { provider_id: serviceId, model_id: model, temperature: creativity }
+  if (slot === 'utility') return { utility_provider_id: serviceId, utility_model_id: model }
+  return { image_provider_id: serviceId, image_model_id: model }
+}

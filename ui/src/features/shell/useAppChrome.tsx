@@ -2,11 +2,12 @@ import { useEffect, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { api } from '../../api'
-import { AppNavigation } from '../../components/AppNavigation'
+import { AppNavigation, type AppSection } from '../../components/AppNavigation'
 import { getLanguage, setLanguage, type Language } from '../../i18n'
 import { useStoredBoolean, useTheme } from '../../shared/preferences'
+import { PERSONA_KEY, seluApi } from '../selu/api'
 
-export type AppSection = 'home' | 'saved' | 'past' | 'conversations' | 'automations' | 'agents' | 'connectors' | 'updates' | 'connections' | 'about-you' | 'people' | 'feedback' | 'settings'
+export type { AppSection }
 
 export function useAppChrome(active: AppSection) {
   const cache = useQueryClient()
@@ -16,6 +17,8 @@ export function useAppChrome(active: AppSection) {
   const [theme, setTheme] = useTheme()
   const [language, setLanguageState] = useState<Language>(getLanguage)
   const session = useQuery({ queryKey: ['session'], queryFn: api.session, staleTime: Infinity })
+  // The navigation shows this person's own Selu: its name and its look.
+  const persona = useQuery({ queryKey: PERSONA_KEY, queryFn: seluApi.persona, staleTime: 60_000 })
   useEffect(() => {
     if (localStorage.getItem('selu.language') || !session.data) return
     const preferred: Language = session.data.language.toLowerCase().startsWith('de') ? 'de' : 'en'
@@ -34,6 +37,8 @@ export function useAppChrome(active: AppSection) {
     mobileOpen={mobileNavigation}
     theme={theme}
     isAdmin={session.data?.is_admin ?? false}
+    seluName={persona.data?.name}
+    look={persona.data?.look}
     onCollapse={() => setNavCollapsed(!navCollapsed)}
     onCloseMobile={() => setMobileNavigation(false)}
     onLanguage={() => {
@@ -45,5 +50,5 @@ export function useAppChrome(active: AppSection) {
     onLogout={() => void logout()}
   />
 
-  return { navigation, navCollapsed, language, openMobileNavigation: () => setMobileNavigation(true), session }
+  return { navigation, navCollapsed, language, openMobileNavigation: () => setMobileNavigation(true), session, persona }
 }

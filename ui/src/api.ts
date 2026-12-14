@@ -29,6 +29,8 @@ export type Message = {
   content: string
   created_at: string
   compacted: boolean
+  /** Set when the message is a card Selu put into the Selu chat. */
+  card_id?: string | null
   tool_calls?: unknown
   attachments?: MessageAttachment[] | null
 }
@@ -60,7 +62,8 @@ import { appPath } from './shared/paths'
 export { appPath } from './shared/paths'
 
 export class ApiError extends Error {
-  constructor(public readonly status: number, public readonly code?: string) {
+  /** `explanation` is the server's own plain-language sentence in the person's language, when it sent one. */
+  constructor(public readonly status: number, public readonly code?: string, public readonly explanation?: string) {
     super(code ?? `Request failed (${status})`)
   }
 }
@@ -77,8 +80,8 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
     throw new ApiError(401, 'session.expired')
   }
   if (!response.ok) {
-    const detail = await response.json().catch(() => undefined) as { code?: string; error?: { code?: string } } | undefined
-    throw new ApiError(response.status, detail?.code ?? detail?.error?.code)
+    const detail = await response.json().catch(() => undefined) as { code?: string; message?: string; error?: { code?: string; message?: string } } | undefined
+    throw new ApiError(response.status, detail?.code ?? detail?.error?.code, [detail?.error?.message, detail?.message].find((text) => typeof text === 'string'))
   }
   return response.status === 204 ? undefined as T : response.json() as Promise<T>
 }
@@ -131,7 +134,7 @@ export function openEvents(after: number, onEvent: (event: ConversationEvent) =>
   const source = new EventSource(appPath(`/api/v1/events?after=${after}`), { withCredentials: true })
   source.onmessage = () => undefined
   source.onerror = () => onGap()
-  for (const type of ['run.created', 'run.updated', 'run.progress', 'message.created', 'message.text_delta', 'message.part_finished', 'message.artifacts', 'approval.requested', 'run.output_finished', 'run.error', 'conversation.changed', 'conversation.deleted']) {
+  for (const type of ['run.created', 'run.updated', 'run.progress', 'message.created', 'message.text_delta', 'message.part_finished', 'message.artifacts', 'approval.requested', 'run.output_finished', 'run.error', 'conversation.changed', 'conversation.deleted', 'card.created', 'card.updated']) {
     source.addEventListener(type, (raw) => onEvent(JSON.parse((raw as MessageEvent).data) as ConversationEvent))
   }
   return source

@@ -1,0 +1,198 @@
+import { useEffect, useMemo, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Menu } from 'lucide-react'
+import { api, type Message } from '../../api'
+import { SeluCharacter } from '../../components/SeluCharacter'
+import { resolveSeluState, type SeluState } from '../../components/seluCharacterModel'
+import { defineTranslations, t, useTranslations } from '../../i18n'
+import { useNotices, useQueryErrorNotice } from '../../notices'
+import { formatInTimeZone } from '../../shared/dateTime'
+import { Button, EmptyState } from '../../shared/ui'
+import { ConversationThreadView } from '../chat/ConversationThreadView'
+import { useConversationThread } from '../chat/useConversationThread'
+import { ForYouCard, useCardCopy } from '../home/ForYou'
+import { ALL_CARDS_KEY, forYouApi, isOpenCard, showCardEverywhere, type Card } from '../home/forYouApi'
+import { MAIN_CONVERSATION_KEY, seluApi } from '../selu/api'
+import { isQuietTime } from '../selu/quietHours'
+import { SeluIdentityProvider } from '../../components/SeluIdentity'
+import { useAppChrome } from '../shell/useAppChrome'
+import './SeluChatPage.css'
+
+const messages = defineTranslations(
+  {
+    quiet: 'All quiet.',
+    oneThing: 'One thing for you.',
+    manyThings: '{count} things for you.',
+    showThing: 'Show me',
+    needsOk: 'I need your OK for something.',
+    thinking: 'Thinking…',
+    done: 'Done.',
+    wentWrong: 'Something went wrong. Try once more?',
+    reconnecting: 'Reconnecting…',
+    resting: 'Resting. Write to me any time.',
+    welcomeTitle: 'This is where you and {name} talk',
+    welcomeBody: 'One conversation that keeps going. What {name} notices for you shows up here too.',
+    unavailableTitle: 'Couldn’t open your chat with {name}',
+    unavailableBody: 'Selu may still be starting, or it needs an update. Your other conversations are on Today.',
+    retry: 'Try again',
+    updateError: 'Couldn’t update this',
+  },
+  {
+    quiet: 'Alles ruhig.',
+    oneThing: 'Eine Sache für dich.',
+    manyThings: '{count} Dinge für dich.',
+    showThing: 'Zeig es mir',
+    needsOk: 'Ich brauche dein Okay für etwas.',
+    thinking: 'Ich denke nach…',
+    done: 'Erledigt.',
+    wentWrong: 'Da ist etwas schiefgelaufen. Noch einmal versuchen?',
+    reconnecting: 'Verbindung wird wiederhergestellt…',
+    resting: 'Ich ruhe mich aus. Schreib mir jederzeit.',
+    welcomeTitle: 'Hier unterhältst du dich mit {name}',
+    welcomeBody: 'Eine Unterhaltung, die immer weitergeht. Was {name} für dich bemerkt, erscheint auch hier.',
+    unavailableTitle: 'Dein Chat mit {name} konnte nicht geöffnet werden',
+    unavailableBody: 'Vielleicht startet Selu noch oder braucht ein Update. Deine anderen Unterhaltungen findest du unter Heute.',
+    retry: 'Erneut versuchen',
+    updateError: 'Das konnte nicht geändert werden',
+  },
+)
+
+type Copy = Record<keyof typeof messages.en, string>
+
+/** The card a message of the Selu chat stands for, if any. The server puts a
+ *  card into the chat as an assistant message whose text is the card's title
+ *  in bold and its body; when the message names its card, that wins. */
+export function cardForMessage(message: Message, cards: Card[]): Card | null {
+  if (message.card_id) return cards.find((card) => card.id === message.card_id) ?? null
+  if (message.role !== 'assistant') return null
+  return cards.find((card) => message.content === `**${card.title}**\n\n${card.body_md}`) ?? null
+}
+
+/** The one line under the Selu's name: what it is doing, or what it has. */
+export function statusLine(state: SeluState, facts: { openCards: number; streamDown: boolean; pendingApproval: boolean }, copy: Copy): string {
+  switch (state) {
+    case 'asleep': return facts.streamDown ? copy.reconnecting : copy.resting
+    case 'sorry': return copy.wentWrong
+    case 'thinking': return copy.thinking
+    case 'has-something':
+      if (facts.openCards === 0) return copy.needsOk
+      return facts.openCards === 1 ? copy.oneThing : copy.manyThings.replace('{count}', String(facts.openCards))
+    case 'pleased': return copy.done
+    default: return copy.quiet
+  }
+}
+
+const cardElementId = (cardId: string) => `selu-card-${cardId}`
+
+/** The Selu chat: one continuous conversation, led by the animated Selu. */
+export function SeluChatPage({ cardId }: { cardId: string | null }) {
+  const copy = useTranslations(messages)
+  const cardCopy = useCardCopy()
+  const cache = useQueryClient()
+  const notices = useNotices()
+  const { navigation, navCollapsed, language, openMobileNavigation, session, persona } = useAppChrome('selu')
+  const name = persona.data?.name?.trim() || 'Selu'
+  const timezone = session.data?.timezone ?? 'UTC'
+  const locale = language === 'de' ? 'de-DE' : 'en-US'
+
+  const main = useQuery({ queryKey: MAIN_CONVERSATION_KEY, queryFn: seluApi.mainConversation, staleTime: Infinity, retry: 1 })
+  const thread = useConversationThread(main.data?.id ?? null)
+  const commands = useQuery({ queryKey: ['commands', language], queryFn: () => api.commands(language), staleTime: Infinity })
+  const cards = useQuery({ queryKey: ALL_CARDS_KEY, queryFn: forYouApi.allCards })
+  useQueryErrorNotice(session.error ?? thread.snapshot.error)
+  const allCards = useMemo(() => cards.data?.cards ?? [], [cards.data])
+  const openCards = useMemo(() => allCards.filter(isOpenCard), [allCards])
+
+  const setCardState = useMutation({
+    mutationFn: ({ id, state }: { id: string; state: 'seen' | 'opened' | 'dismissed' }) => forYouApi.setCardState(id, state),
+    onSuccess: (card) => showCardEverywhere(cache, card),
+    onError: (error) => notices.error(error, copy.updateError),
+  })
+  // Arriving from "Reply" or a notification counts as having opened the card.
+  const arrivedAt = allCards.find((card) => card.id === cardId)
+  const arrivedUnopened = arrivedAt && ['pending', 'delivered', 'seen'].includes(arrivedAt.status) ? arrivedAt.id : null
+  const markOpened = setCardState.mutate
+  useEffect(() => {
+    if (arrivedUnopened) markOpened({ id: arrivedUnopened, state: 'opened' })
+  }, [arrivedUnopened, markOpened])
+
+  const [replyTo, setReplyTo] = useState<string | null>(cardId)
+  useEffect(() => setReplyTo(cardId), [cardId])
+
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000)
+    return () => window.clearInterval(timer)
+  }, [])
+  const pendingApproval = Boolean(thread.snapshot.data?.pending_approval)
+  const state = resolveSeluState({
+    streamDown: thread.streamDown,
+    quietHours: persona.data ? isQuietTime(now, persona.data.quiet_start_local, persona.data.quiet_end_local, timezone) : false,
+    hasError: thread.failed || main.isError,
+    runActive: thread.active,
+    pendingCards: openCards.length,
+    pendingApproval,
+    justCompleted: thread.justCompleted,
+  })
+  const status = statusLine(state, { openCards: openCards.length, streamDown: thread.streamDown, pendingApproval }, copy)
+  // The oldest card that is still open and has a place in the chat.
+  const oldestOpen = [...openCards].reverse().find((card) => thread.visibleMessages.some((message) => cardForMessage(message, [card])))
+
+  const renderMessage = (message: Message) => {
+    const card = cardForMessage(message, allCards)
+    if (!card) return null
+    return <div key={message.id} id={cardElementId(card.id)} className="selu-chat-card">
+      <ForYouCard
+        card={card}
+        copy={cardCopy}
+        time={formatInTimeZone(card.created_at, locale, timezone, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}
+        busy={setCardState.isPending && setCardState.variables?.id === card.id}
+        highlighted={replyTo === card.id}
+        onSeen={() => setCardState.mutate({ id: card.id, state: 'seen' })}
+        onDismiss={() => setCardState.mutate({ id: card.id, state: 'dismissed' })}
+        onReply={() => setReplyTo(card.id)}
+      />
+    </div>
+  }
+
+  const isEmpty = thread.snapshot.isSuccess && thread.visibleMessages.length === 0 && !thread.active
+  return <SeluIdentityProvider name={persona.data?.name} look={persona.data?.look}><main className={`home-shell selu-chat-shell mobile-chat-open${navCollapsed ? ' nav-collapsed' : ''}`}>
+    {navigation}
+    <section className="chat-workspace selu-chat" aria-label={name}>
+      <div className="ambient-light" aria-hidden="true" />
+      <header className="selu-chat-header">
+        <button className="icon-button mobile-menu" onClick={openMobileNavigation} aria-label={t('openNavigation')}><Menu /></button>
+        <SeluCharacter look={persona.data?.look} state={state} name={name} className="selu-chat-character" />
+        <div className="selu-chat-heading">
+          <h1>{name}</h1>
+          {oldestOpen
+            ? <button type="button" className="selu-chat-status is-link" title={copy.showThing} onClick={() => document.getElementById(cardElementId(oldestOpen.id))?.scrollIntoView({ behavior: 'smooth', block: 'center' })}>{status}</button>
+            : <p className="selu-chat-status">{status}</p>}
+        </div>
+      </header>
+      {main.isError
+        ? <div className="selu-chat-unavailable">
+          <EmptyState
+            title={copy.unavailableTitle.replace('{name}', name)}
+            description={copy.unavailableBody}
+            action={<Button variant="primary" onClick={() => void main.refetch()} disabled={main.isFetching}>{copy.retry}</Button>}
+          />
+        </div>
+        : <ConversationThreadView
+          thread={thread}
+          language={language}
+          timezone={timezone}
+          supportsPhotoUploads={session.data?.supports_photo_uploads === true}
+          commands={commands.data?.commands ?? []}
+          intro={isEmpty && <div className="selu-chat-welcome">
+            <h2>{copy.welcomeTitle.replace('{name}', name)}</h2>
+            <p>{copy.welcomeBody.replace('{name}', name)}</p>
+          </div>}
+          renderMessage={renderMessage}
+          pinApproval
+          focusComposerKey={replyTo}
+          openAtId={cardId ? cardElementId(cardId) : null}
+        />}
+    </section>
+  </main></SeluIdentityProvider>
+}

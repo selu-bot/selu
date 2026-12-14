@@ -4083,3 +4083,155 @@ entries:
       - Database: `threads.summary` and `threads.summary_through` (the id of
         the newest message the summary covers), both empty for every other
         conversation.
+
+  - id: 2026-12-14-web-four-destinations
+    date: 2026-12-14
+    pr:
+    area: web
+    type: changed
+    audience: users
+    summary: "The web app has four destinations: the Selu chat, Today, Your Selu and System"
+    affected_files:
+      - ui/src/app/router.tsx
+      - ui/src/components/AppNavigation.tsx
+      - ui/src/features/seluchat/SeluChatPage.tsx
+      - ui/src/features/home/TodayPage.tsx
+      - ui/src/features/home/ForYou.tsx
+      - ui/src/shared/preferences.ts
+    docs_sections:
+      - getting-started/first-conversation
+      - user-guide/channels/web-chat
+    details: |
+      Navigation is now four entries. The first carries the name the person gave
+      their Selu and opens the Selu chat at `/app/selu`; then Today
+      (`/app/today`), Your Selu (`/app/your-selu`) and, for administrators,
+      System (`/app/system`). `/app` opens the start screen chosen for this
+      browser (the Selu chat unless Today was chosen under Your Selu → This
+      browser; the choice is kept in the browser only).
+
+      The Selu chat is one conversation that keeps going
+      (`GET /api/v1/conversations/main`). The animated character leads it with a
+      one-line status ("All quiet.", "One thing for you.", "Thinking…",
+      "Resting." during quiet hours, "Reconnecting…"). Things the Selu noticed
+      appear as cards at the place in the chat where they arrived, with "Got
+      it", "Reply", "Dismiss" and "Why you're seeing this". A request for
+      permission stays pinned above the message box. It cannot be saved, renamed
+      or deleted.
+
+      Today shows "For you" (open cards; "Reply" opens the Selu chat at that
+      card) above the list of ordinary conversations grouped by day, with
+      search, save / un-save on each conversation and a "Saved" filter. The
+      separate "Saved" and "Past conversations" pages (`/app/saved`,
+      `/app/past`) are gone. Automations stay reachable from Today.
+
+      Removed paths: `/app/saved`, `/app/past`, `/app/about` and the old
+      administrator paths; administrator pages now live under `/app/system/…`.
+
+  - id: 2026-12-14-web-your-selu
+    date: 2026-12-14
+    pr:
+    area: web
+    type: added
+    audience: users
+    summary: "Your Selu page: name, look, manner, when it speaks up, start screen and What I know"
+    affected_files:
+      - ui/src/features/selu/YourSeluPage.tsx
+      - ui/src/features/selu/WhatIKnow.tsx
+      - ui/src/features/selu/api.ts
+    docs_sections:
+      - user-guide/personality
+      - user-guide/channels/web-chat
+    details: |
+      `/app/your-selu` edits the persona (`GET/PATCH /api/v1/selu`). Every change
+      is saved straight away; there is no Save button.
+
+      - Name: what the Selu is called and what it calls the person (40
+        characters each).
+      - Look, with a live preview that can show each mood: shape (round,
+        squarer, taller, drop), ears (round, pointed, floppy, none), colour (six
+        palettes — coral, sky, mint, lilac, sun, slate — or two freely picked
+        colours; a colour on which the face would be hard to see is adjusted and
+        a note says so), and one accessory per place: on the head (hat, bow,
+        beanie), on the face (glasses), around the neck (scarf, bow tie), on the
+        ears (headphones). The same look shows on the phone.
+      - Manner: warmth, humour and length of replies (four steps each), du or
+        Sie in German, and free text "Anything else it should keep in mind"
+        (2000 characters).
+      - When it speaks up: how often (Quiet, Balanced, Eager), how much it does
+        by itself (Careful, Balanced, Trusted), quiet hours, the morning summary
+        (every day, when there is something to say, never) and "Also reach me
+        on" with the person's own messaging channels. There are no numeric
+        limits to set.
+      - This browser: whether Selu opens on the Selu chat or on Today.
+      - What I know: the person's profile (name, language, time zone) and the
+        details the Selu keeps about them, moved here from the removed "About
+        you" page.
+
+      Private mode is stored by the server but has no switch on this page yet.
+
+  - id: 2026-12-14-character-catalogue
+    date: 2026-12-14
+    pr:
+    area: web
+    type: changed
+    audience: developers
+    summary: "One character catalogue (selu-character.json) drives the web and iOS renderers"
+    affected_files:
+      - ui/src/components/selu-character.json
+      - ui/src/components/seluCharacterModel.ts
+      - ui/src/components/SeluCharacter.tsx
+    docs_sections:
+      - reference/character-look
+    details: |
+      `ui/src/components/selu-character.json` is the master description of the
+      character: states with their poses and loops, bodies with anchors, ears,
+      palettes, accessories. The iOS app carries a copy of this file. Compared
+      with the earlier iOS file it adds two accessories, `beanie` (head) and
+      `bowtie` (neck); nothing else changed.
+
+      `look` in `GET/PATCH /api/v1/selu` is read with these rules on both
+      clients: every key is optional and `{}` is the brand look; keys are
+      `body`, `ears`, `palette`, `colors { from, to }` (both `#rrggbb`; wins
+      over `palette` when both are valid), `accessories` (ids; one per slot,
+      the first wins). Unknown ids fall back to the default part or are left
+      out; reading never fails. Palette ids are `coral, sky, mint, lilac, sun,
+      slate`; the older web-only ids are not understood any more.
+
+  - id: 2026-12-14-web-system-area
+    date: 2026-12-14
+    pr:
+    area: web
+    type: changed
+    audience: users
+    summary: "One System area for administrators: AI services with models and usage, Skills with one sheet each, People, Messaging, Updates, Settings"
+    affected_files:
+      - ui/src/features/system/SystemPage.tsx
+      - ui/src/features/skills/SkillsPage.tsx
+      - ui/src/features/connections/ConnectionsPage.tsx
+      - ui/src/features/settings/SettingsPage.tsx
+      - ui/src/features/settings/PersonalSettings.tsx
+    docs_sections:
+      - user-guide/agents
+      - user-guide/llm-providers
+      - user-guide/security/tool-policies
+      - user-guide/security/credentials
+      - user-guide/self-hosting/updating
+    details: |
+      `/app/system` is an overview for administrators with a card and live
+      status for AI services, Skills, People, Messaging, Updates and Settings;
+      each page links back. People who are not administrators see a short
+      explanation that points them to Your Selu.
+
+      Skills (`/app/system/skills`) replace the agents console and its detail
+      page. Each skill has one sheet for set-up, keys, Allow / Ask / Block
+      permissions, updates, an advanced list of allowed addresses, rating and
+      removal. The automation presets, saved values, memory, network log and
+      learning tabs are gone. The word "agent" is no longer used in the UI.
+
+      AI services (`/app/system/ai-services`) now also holds the main,
+      background and picture model choices and a usage summary (requests and
+      tokens for today, 7 days and 30 days, by purpose and by model; no cost).
+
+      Personal settings (pair a phone, change password, your own private
+      details) moved to Your Selu. System → Settings keeps the public web
+      address, private details shared by everyone, and stored files.

@@ -1,0 +1,83 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { ArrowDown } from 'lucide-react'
+import type { Message, SlashCommand } from '../../api'
+import { ActivityTrail, ApprovalCard, ConversationMessage, StreamingMessage } from '../../components/ConversationMessage'
+import { Composer } from '../../components/Composer'
+import { t } from '../../i18n'
+import type { ConversationThread } from './useConversationThread'
+
+type ThreadViewProps = {
+  thread: ConversationThread
+  language: string
+  timezone: string
+  supportsPhotoUploads: boolean
+  commands: SlashCommand[]
+  /** Shown above the first message. */
+  intro?: ReactNode
+  /** Draws a message differently (a card in the Selu chat). Return null for the ordinary message. */
+  renderMessage?: (message: Message) => ReactNode
+  /** Keep an open approval pinned above the composer instead of at the end of the messages. */
+  pinApproval?: boolean
+  /** Moves the keyboard into the composer when this changes. */
+  focusComposerKey?: string | null
+  /** The id of an element among the messages to open at, instead of the latest message. */
+  openAtId?: string | null
+}
+
+/** The messages of a conversation, what is happening right now, and the composer. */
+export function ConversationThreadView({ thread, language, timezone, supportsPhotoUploads, commands, intro, renderMessage, pinApproval = false, focusComposerKey, openAtId }: ThreadViewProps) {
+  const viewport = useRef<HTMLDivElement>(null)
+  const openedAt = useRef<string | null>(null)
+  const [showJump, setShowJump] = useState(false)
+  const { snapshot, visibleMessages, active } = thread
+  const approval = snapshot.data?.pending_approval ?? null
+
+  useEffect(() => {
+    const node = viewport.current
+    if (!node) return
+    // Arriving at a card: show it once, then follow the conversation as usual.
+    const target = openAtId && openedAt.current !== openAtId ? document.getElementById(openAtId) : null
+    if (target) {
+      openedAt.current = openAtId ?? null
+      target.scrollIntoView({ block: 'center' })
+      return
+    }
+    if (showJump) return
+    node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' })
+  }, [openAtId, visibleMessages.length, thread.streamedText, thread.streamedParts, thread.progress, showJump])
+  useEffect(() => {
+    if (focusComposerKey) viewport.current?.parentElement?.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus({ preventScroll: true })
+  }, [focusComposerKey])
+
+  const approvalCard = approval && <ApprovalCard approval={approval} busy={thread.decideApproval.isPending} onDecision={(approved) => thread.decideApproval.mutate({ id: approval.approval_id, approved })} />
+
+  return <>
+    <div className="message-viewport" ref={viewport} onScroll={(event) => {
+      const node = event.currentTarget; setShowJump(node.scrollHeight - node.scrollTop - node.clientHeight > 180)
+    }}><div className="message-column">
+      {intro}
+      {snapshot.isLoading && <MessageSkeleton />}
+      {visibleMessages.map((message) => renderMessage?.(message) ?? <ConversationMessage key={message.id} message={message} language={language} timezone={timezone} feedback={message.id === thread.latestReplyId && thread.id ? { rating: snapshot.data?.latest_turn_rating ?? null, busy: thread.rateTurn.isPending, onRate: (rating) => thread.rateTurn.mutate({ id: thread.id!, rating }) } : undefined} />)}
+      <ActivityTrail items={thread.progress} active={active} />
+      {!pinApproval && approvalCard}
+      <StreamingMessage parts={thread.streamedParts} text={thread.streamedText} />
+    </div></div>
+    {showJump && <button className="jump-to-latest" onClick={() => { viewport.current?.scrollTo({ top: viewport.current.scrollHeight, behavior: 'smooth' }); setShowJump(false) }}><ArrowDown />{t('jumpToLatest')}</button>}
+    {pinApproval && approvalCard && <div className="pinned-approval">{approvalCard}</div>}
+    <Composer
+      value={thread.draft}
+      photos={thread.photos}
+      supportsPhotoUploads={supportsPhotoUploads}
+      photoSelectionBusy={thread.photoSelectionBusy}
+      onChange={thread.changeDraft}
+      onAddPhotos={(files) => void thread.addPhotos(files)}
+      onRemovePhoto={thread.removePhoto}
+      onSend={thread.submit}
+      disabled={thread.sending || active}
+      busy={active}
+      commands={commands}
+    />
+  </>
+}
+
+function MessageSkeleton() { return <div className="message-skeleton" aria-label={t('loading')}><i /><span><b /><b /><b /></span></div> }

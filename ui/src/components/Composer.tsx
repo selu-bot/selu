@@ -2,6 +2,7 @@ import { ArrowUp, CornerDownLeft, ImagePlus, LockKeyhole, Slash, X } from 'lucid
 import { FormEvent, KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { SlashCommand } from '../api'
 import { t } from '../i18n'
+import { useSeluIdentity } from './SeluIdentity'
 import { PHOTO_ACCEPT, type SelectedPhoto } from '../shared/photoUploads'
 
 type ComposerProps = {
@@ -20,6 +21,7 @@ type ComposerProps = {
 
 export function Composer({ value, disabled, busy, commands, photos, supportsPhotoUploads, photoSelectionBusy = false, onChange, onAddPhotos, onRemovePhoto, onSend }: ComposerProps) {
   const field = useRef<HTMLTextAreaElement>(null)
+  const placeholder = t('placeholder').replace('{name}', useSeluIdentity().name)
   const [highlight, setHighlight] = useState(0)
   const [dismissed, setDismissed] = useState(false)
   // Grow with the draft in browsers without `field-sizing: content` (Safari).
@@ -80,8 +82,8 @@ export function Composer({ value, disabled, busy, commands, photos, supportsPhot
         value={value}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={keyDown}
-        placeholder={busy ? t('waitForReply') : t('placeholder')}
-        aria-label={t('placeholder')}
+        placeholder={busy ? t('waitForReply') : placeholder}
+        aria-label={placeholder}
         aria-autocomplete="list"
         aria-controls="command-menu"
         aria-expanded={menuOpen}
