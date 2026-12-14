@@ -9,7 +9,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::api::auth::{ApiPrincipal, internal_error, json_error};
+use crate::api::auth::{ApiPrincipal, internal_error, json_error_in};
 use crate::proactive::cards::{self, Card, UserState};
 use crate::services::cards::{self as card_service, CardError};
 use crate::state::AppState;
@@ -51,28 +51,36 @@ struct FeedbackInput {
 }
 
 /// The plain-language answer for something that could not be done.
-fn refused(error: CardError) -> Response {
+fn refused(language: &str, error: CardError) -> Response {
     match error {
-        CardError::NotFound => not_found(),
-        CardError::UnknownAction => json_error(
+        CardError::NotFound => not_found(language),
+        CardError::UnknownAction => json_error_in(
+            language,
             StatusCode::NOT_FOUND,
             "card.action_unknown",
             "This card no longer offers that.",
+            "Das bietet diese Karte nicht mehr an.",
         ),
-        CardError::NotOpen => json_error(
+        CardError::NotOpen => json_error_in(
+            language,
             StatusCode::CONFLICT,
             "card.not_open",
             "This card has already been dealt with.",
+            "Diese Karte ist schon erledigt.",
         ),
-        CardError::Busy => json_error(
+        CardError::Busy => json_error_in(
+            language,
             StatusCode::CONFLICT,
             "conversation.run_in_progress",
             "Your Selu is still busy with something. Try again in a moment.",
+            "Dein Selu ist noch mit etwas beschäftigt. Versuch es gleich noch einmal.",
         ),
-        CardError::BadSnooze => json_error(
+        CardError::BadSnooze => json_error_in(
+            language,
             StatusCode::UNPROCESSABLE_ENTITY,
             "card.snooze_invalid",
             "Pick a time in the next 30 days for the card to come back.",
+            "Wähle einen Zeitpunkt in den nächsten 30 Tagen, zu dem die Karte wiederkommen soll.",
         ),
         CardError::Internal(error) => failed("Could not update the card", error),
     }
@@ -83,11 +91,13 @@ fn failed(context: &'static str, error: anyhow::Error) -> Response {
     internal_error()
 }
 
-fn not_found() -> Response {
-    json_error(
+fn not_found(language: &str) -> Response {
+    json_error_in(
+        language,
         StatusCode::NOT_FOUND,
         "card.not_found",
         "This card is no longer there.",
+        "Diese Karte gibt es nicht mehr.",
     )
 }
 
@@ -98,10 +108,12 @@ async fn list(
     Query(query): Query<ListQuery>,
 ) -> Response {
     let Some(states) = cards::parse_status_filter(query.status.as_deref()) else {
-        return json_error(
+        return json_error_in(
+            &principal.language,
             StatusCode::UNPROCESSABLE_ENTITY,
             "card.status_unknown",
             "That is not a way to filter cards.",
+            "So lassen sich Karten nicht filtern.",
         );
     };
     // The cursor first: a card that arrives while the list is read is then
@@ -150,17 +162,19 @@ async fn set_state(
         .await
     } else {
         let Some(new_state) = UserState::parse(&input.state) else {
-            return json_error(
+            return json_error_in(
+                &principal.language,
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "card.state_unknown",
                 "That cannot be done with a card.",
+                "Das geht mit einer Karte nicht.",
             );
         };
         card_service::set_state(&state, &principal.user_id, &card_id, new_state).await
     };
     match result {
         Ok(card) => Json(card).into_response(),
-        Err(error) => refused(error),
+        Err(error) => refused(&principal.language, error),
     }
 }
 
@@ -173,15 +187,17 @@ async fn give_feedback(
     Json(input): Json<FeedbackInput>,
 ) -> Response {
     if !cards::FEEDBACK.contains(&input.feedback.as_str()) {
-        return json_error(
+        return json_error_in(
+            &principal.language,
             StatusCode::UNPROCESSABLE_ENTITY,
             "card.feedback_unknown",
             "That is not something you can say about a card.",
+            "Das kann man zu einer Karte nicht sagen.",
         );
     }
     match card_service::give_feedback(&state, &principal.user_id, &card_id, &input.feedback).await {
         Ok(card) => Json(card).into_response(),
-        Err(error) => refused(error),
+        Err(error) => refused(&principal.language, error),
     }
 }
 
@@ -195,6 +211,6 @@ async fn perform_action(
 ) -> Response {
     match card_service::perform_action(&state, &principal.user_id, &card_id, &action_id).await {
         Ok(done) => Json(done).into_response(),
-        Err(error) => refused(error),
+        Err(error) => refused(&principal.language, error),
     }
 }

@@ -5425,3 +5425,44 @@ entries:
 
       `capabilities` is unchanged. Clients no longer need their own word
       list for what a phone can share.
+
+  - id: 2026-12-14-german-look-titles-and-errors
+    date: 2026-12-14
+    pr:
+    area: proactive
+    type: changed
+    audience: both
+    summary: "What Selu's planned looks are called, and the error sentences of cards, notes, activity and What I watch, are in the user's language"
+    affected_files:
+      - crates/selu-orchestrator/src/i18n.rs
+      - crates/selu-orchestrator/src/proactive/planner.rs
+      - crates/selu-orchestrator/src/proactive/wakeups.rs
+      - crates/selu-orchestrator/src/proactive/digest.rs
+      - crates/selu-orchestrator/src/api/auth.rs
+      - crates/selu-orchestrator/src/api/cards.rs
+      - crates/selu-orchestrator/src/api/memories.rs
+      - crates/selu-orchestrator/src/api/activity.rs
+      - crates/selu-orchestrator/src/api/sources.rs
+    docs_sections:
+      - user-guide/agents/sessions
+      - reference/api
+    details: |
+      The looks Selu plans by itself are named in the user's language
+      (English or German) at the moment they are planned: "Coming up: …" /
+      "Steht an: …", "Due: …" / "Fällig: …", a birthday ("Coming up: Anna —
+      birthday on 9 May" / "Steht an: Anna – Geburtstag am 9. Mai"), the
+      start of the day, the afternoon briefing, catching up, looking around
+      and the first look after a phone was connected. These names show in
+      Activity ("Not passed on: …"). A label a phone or skill supplied for a
+      date (for example an anniversary) is shown as supplied.
+
+      API: the `error.message` of these endpoints now follows the signed-in
+      user's language; codes and statuses are unchanged —
+      `/api/v1/cards*` (`card.not_found`, `card.not_open`,
+      `card.action_unknown`, `card.snooze_invalid`, `card.status_unknown`,
+      `card.state_unknown`, `card.feedback_unknown`,
+      `conversation.run_in_progress`), `/api/v1/memories*` (`memory.*`),
+      `GET /api/v1/activity` (`activity.before_invalid`) and
+      `/api/v1/sources*` (`source.*`). The inbound door
+      (`POST /api/v1/signals/inbound/{id}`, `signal.*`) answers a script and
+      stays English.

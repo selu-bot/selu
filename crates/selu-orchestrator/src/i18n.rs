@@ -13,6 +13,17 @@ use std::sync::LazyLock;
 /// Keys of the words core gives the looks it plans on its own.
 pub mod wakeup {
     pub const FIRST_LOOK: &str = "wakeup.first_look";
+    /// `{title}`: something in the calendar that begins soon.
+    pub const COMING_UP: &str = "wakeup.coming_up";
+    /// `{name}`, `{label}`, `{date}`: a day of someone that comes round.
+    pub const COMING_UP_DATE: &str = "wakeup.coming_up_date";
+    /// `{title}`: something to do whose time has come.
+    pub const DUE: &str = "wakeup.due";
+    pub const DAY_START: &str = "wakeup.day_start";
+    pub const LOOKING_AROUND: &str = "wakeup.looking_around";
+    pub const AFTERNOON: &str = "wakeup.afternoon";
+    pub const CATCH_UP: &str = "wakeup.catch_up";
+    pub const BIRTHDAY: &str = "wakeup.birthday";
 }
 
 /// All server-side translations. Add new keys here.
@@ -94,6 +105,17 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
             "wakeup.first_look",
             "A first look at what your phone shares",
         );
+        en.insert("wakeup.coming_up", "Coming up: {title}");
+        en.insert(
+            "wakeup.coming_up_date",
+            "Coming up: {name} — {label} on {date}",
+        );
+        en.insert("wakeup.due", "Due: {title}");
+        en.insert("wakeup.day_start", "Start of the day");
+        en.insert("wakeup.looking_around", "Looking around");
+        en.insert("wakeup.afternoon", "Afternoon briefing");
+        en.insert("wakeup.catch_up", "Catching up");
+        en.insert("wakeup.birthday", "birthday");
         m.insert("en", en);
 
         // ── German ───────────────────────────────────────────────────────
@@ -176,6 +198,17 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
             "wakeup.first_look",
             "Ein erster Blick auf das, was dein Handy teilt",
         );
+        de.insert("wakeup.coming_up", "Steht an: {title}");
+        de.insert(
+            "wakeup.coming_up_date",
+            "Steht an: {name} – {label} am {date}",
+        );
+        de.insert("wakeup.due", "Fällig: {title}");
+        de.insert("wakeup.day_start", "Start in den Tag");
+        de.insert("wakeup.looking_around", "Ein Blick in die Runde");
+        de.insert("wakeup.afternoon", "Überblick am Nachmittag");
+        de.insert("wakeup.catch_up", "Kurzer Zwischenstand");
+        de.insert("wakeup.birthday", "Geburtstag");
         m.insert("de", de);
 
         m
@@ -200,6 +233,33 @@ pub fn t<'a>(lang: &str, key: &'a str) -> &'a str {
 pub fn t_with_tool(lang: &str, key: &str, tool_name: &str) -> String {
     let template = t(lang, key);
     template.replace("{tool}", tool_name)
+}
+
+/// Look up a translation and fill its `{name}` places.
+pub fn t_fill(lang: &str, key: &str, values: &[(&str, &str)]) -> String {
+    let mut text = t(lang, key).to_string();
+    for (name, value) in values {
+        text = text.replace(&format!("{{{name}}}"), value);
+    }
+    text
+}
+
+const MONTHS_EN: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+const MONTHS_DE: [&str; 12] = [
+    "Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sep.", "Okt.", "Nov.", "Dez.",
+];
+
+/// A day without its year, as people write it: "9 May" / "9. Mai".
+pub fn day_and_month(date: chrono::NaiveDate, lang: &str) -> String {
+    use chrono::Datelike;
+    let month = date.month0() as usize;
+    if lang.starts_with("de") {
+        format!("{}. {}", date.day(), MONTHS_DE[month])
+    } else {
+        format!("{} {}", date.day(), MONTHS_EN[month])
+    }
 }
 
 /// Look up a user's language preference from the database.

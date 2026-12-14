@@ -10,7 +10,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::activity::{self, Entry};
-use crate::api::auth::{ApiPrincipal, internal_error, json_error};
+use crate::api::auth::{ApiPrincipal, internal_error, json_error_in};
 use crate::state::AppState;
 
 pub fn router() -> Router<AppState> {
@@ -43,10 +43,12 @@ pub(crate) async fn list(
         .map(str::trim)
         .filter(|b| !b.is_empty());
     if before.is_some_and(|before| chrono::DateTime::parse_from_rfc3339(before).is_err()) {
-        return json_error(
+        return json_error_in(
+            &principal.language,
             StatusCode::UNPROCESSABLE_ENTITY,
             "activity.before_invalid",
             "That is not a place in the list to continue from.",
+            "Von dieser Stelle aus lässt sich die Liste nicht fortsetzen.",
         );
     }
     let limit = query

@@ -208,6 +208,22 @@ pub fn json_error(status: StatusCode, code: &'static str, message: &'static str)
         .into_response()
 }
 
+/// The same envelope with the sentence in the caller's language.
+pub fn json_error_in(
+    language: &str,
+    status: StatusCode,
+    code: &'static str,
+    english: &'static str,
+    german: &'static str,
+) -> Response {
+    let message = if language.starts_with("de") {
+        german
+    } else {
+        english
+    };
+    json_error(status, code, message)
+}
+
 #[derive(Debug, Deserialize)]
 pub struct LoginRequest {
     pub username: String,

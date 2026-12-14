@@ -21,7 +21,7 @@ use sqlx::SqlitePool;
 
 use crate::agents::memory::{self, AgentMemory};
 use crate::agents::noticed;
-use crate::api::auth::{ApiPrincipal, internal_error, json_error};
+use crate::api::auth::{ApiPrincipal, internal_error, json_error_in};
 use crate::services::timestamps;
 use crate::state::AppState;
 
@@ -100,11 +100,13 @@ fn failed(context: &'static str, error: anyhow::Error) -> Response {
     internal_error()
 }
 
-fn not_found() -> Response {
-    json_error(
+fn not_found(language: &str) -> Response {
+    json_error_in(
+        language,
         StatusCode::NOT_FOUND,
         "memory.not_found",
         "This note no longer exists.",
+        "Diese Notiz gibt es nicht mehr.",
     )
 }
 
@@ -132,21 +134,25 @@ fn response(
 }
 
 /// The trimmed note and its tags, or the plain-language reason to refuse.
-fn validated(request: MemoryRequest) -> Result<(String, String), Response> {
+fn validated(request: MemoryRequest, language: &str) -> Result<(String, String), Response> {
     let text = request.memory.trim().to_string();
     if text.is_empty() {
-        return Err(json_error(
+        return Err(json_error_in(
+            language,
             StatusCode::UNPROCESSABLE_ENTITY,
             "memory.text_missing",
             "Write down what Selu should remember.",
+            "Schreib auf, was sich Selu merken soll.",
         ));
     }
     let tags = request.tags.unwrap_or_default().trim().to_string();
     if text.chars().count() > MAX_MEMORY_CHARS || tags.chars().count() > MAX_TAGS_CHARS {
-        return Err(json_error(
+        return Err(json_error_in(
+            language,
             StatusCode::UNPROCESSABLE_ENTITY,
             "memory.too_long",
             "This note is too long. Shorten it and try again.",
+            "Diese Notiz ist zu lang. Kürze sie und versuch es noch einmal.",
         ));
     }
     Ok((text, tags))
@@ -184,7 +190,7 @@ async fn create(
     State(db): State<SqlitePool>,
     Json(request): Json<MemoryRequest>,
 ) -> Response {
-    let (text, tags) = match validated(request) {
+    let (text, tags) = match validated(request, &principal.language) {
         Ok(input) => input,
         Err(response) => return response,
     };
@@ -204,14 +210,14 @@ async fn update(
     Path(memory_id): Path<String>,
     Json(request): Json<MemoryRequest>,
 ) -> Response {
-    let (text, tags) = match validated(request) {
+    let (text, tags) = match validated(request, &principal.language) {
         Ok(input) => input,
         Err(response) => return response,
     };
     let user_id = &principal.user_id;
     match memory::update_memory(&db, user_id, &memory_id, &text, &tags, Utc::now()).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => not_found(),
+        Ok(false) => not_found(&principal.language),
         Err(error) => failed("Could not update a memory", error),
     }
 }
@@ -223,7 +229,7 @@ async fn remove(
 ) -> Response {
     match memory::delete_memory(&db, &principal.user_id, &memory_id).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => not_found(),
+        Ok(false) => not_found(&principal.language),
         Err(error) => failed("Could not delete a memory", error),
     }
 }
@@ -238,7 +244,7 @@ async fn confirm(
 ) -> Response {
     match memory::confirm_noticed(&db, &principal.user_id, &memory_id, Utc::now()).await {
         Ok(Some(_)) => StatusCode::NO_CONTENT.into_response(),
-        Ok(None) => not_found(),
+        Ok(None) => not_found(&principal.language),
         Err(error) => failed("Could not confirm a memory", error),
     }
 }
@@ -258,10 +264,12 @@ async fn forget_noticed(
         .map(str::trim)
         .filter(|id| !id.is_empty())
     else {
-        return json_error(
+        return json_error_in(
+            &principal.language,
             StatusCode::UNPROCESSABLE_ENTITY,
             "memory.source_missing",
             "Say which of the things Selu watches this is about.",
+            "Sag, um welches der Dinge es geht, auf die Selu achtet.",
         );
     };
     match memory::forget_noticed_from(&db, &principal.user_id, source_id).await {
@@ -587,6 +595,25 @@ pub(crate) mod tests {
         // A note the person wrote was not noticed anywhere.
         assert!(listed[0]["origin_line"].is_null());
         assert!(listed[0]["updated_at"].as_str().unwrap().ends_with('Z'));
+        // What could not be done is said in the person's language.
+        let gone = "/api/v1/memories/no-such-note";
+        let (status, body) = call(&app, "DELETE", gone, &owner_token, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"]["message"], "This note no longer exists.");
+        sqlx::query("UPDATE users SET language = 'de' WHERE id = ?")
+            .bind(&owner)
+            .execute(&db)
+            .await
+            .unwrap();
+        let (status, body) = call(&app, "DELETE", gone, &owner_token, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"]["code"], "memory.not_found");
+        assert_eq!(body["error"]["message"], "Diese Notiz gibt es nicht mehr.");
+        sqlx::query("UPDATE users SET language = 'en' WHERE id = ?")
+            .bind(&owner)
+            .execute(&db)
+            .await
+            .unwrap();
         // Which skill saved a note is not part of the shape.
         assert!(listed[0].get("agent_id").is_none());
         assert!(listed[0].get("agent_name").is_none());

@@ -11,7 +11,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::api::auth::{ApiPrincipal, internal_error, json_error};
+use crate::api::auth::{ApiPrincipal, internal_error, json_error, json_error_in};
 use crate::providers::inbound::{self, Door, DoorError, Outcome, Refusal};
 use crate::state::AppState;
 
@@ -63,10 +63,12 @@ async fn create(
     Json(input): Json<CreateInput>,
 ) -> Response {
     if input.mode.as_deref().is_some_and(|mode| mode != "inbound") {
-        return json_error(
+        return json_error_in(
+            &principal.language,
             StatusCode::UNPROCESSABLE_ENTITY,
             "source.mode_unsupported",
             "This kind of source cannot be added yet.",
+            "So etwas lässt sich noch nicht hinzufügen.",
         );
     }
     match inbound::create_door(
@@ -89,15 +91,19 @@ async fn create(
             )
                 .into_response()
         }
-        Ok(Err(DoorError::NameMissing)) => json_error(
+        Ok(Err(DoorError::NameMissing)) => json_error_in(
+            &principal.language,
             StatusCode::UNPROCESSABLE_ENTITY,
             "source.name_missing",
             "Give it a name so you can tell it apart later.",
+            "Gib dem Ganzen einen Namen, damit du es später wiedererkennst.",
         ),
-        Ok(Err(DoorError::TooMany)) => json_error(
+        Ok(Err(DoorError::TooMany)) => json_error_in(
+            &principal.language,
             StatusCode::CONFLICT,
             "source.too_many",
             "You have reached the limit. Remove one you no longer need first.",
+            "Mehr geht gerade nicht. Entferne zuerst etwas, das du nicht mehr brauchst.",
         ),
         Err(e) => failed("Could not open an inbound door", e),
     }
@@ -119,10 +125,12 @@ async fn remove(
 ) -> Response {
     match inbound::delete_door(&state.db, &state.credentials, &principal.user_id, &id).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => json_error(
+        Ok(false) => json_error_in(
+            &principal.language,
             StatusCode::NOT_FOUND,
             "source.not_found",
             "This is no longer there.",
+            "Das gibt es nicht mehr.",
         ),
         Err(e) => failed("Could not close the inbound door", e),
     }
@@ -166,10 +174,12 @@ async fn change(
     .await
     {
         Ok(Some(item)) => Json(json!({ "item": item })).into_response(),
-        Ok(None) => json_error(
+        Ok(None) => json_error_in(
+            &principal.language,
             StatusCode::NOT_FOUND,
             "source.not_found",
             "This is no longer there.",
+            "Das gibt es nicht mehr.",
         ),
         Err(e) => failed("Could not change what is watched", e),
     }

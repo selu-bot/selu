@@ -426,7 +426,10 @@ pub async fn plan_look_around(
         user_id,
         &NewWakeup {
             due: now,
-            reason: "Looking around",
+            reason: crate::i18n::t(
+                &crate::i18n::user_language(db, user_id).await,
+                crate::i18n::wakeup::LOOKING_AROUND,
+            ),
             kind: KIND_LOOK_AROUND,
             recurrence: None,
             created_by: "planner",

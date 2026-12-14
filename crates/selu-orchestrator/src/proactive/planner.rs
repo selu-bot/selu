@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
+use crate::i18n;
 use crate::proactive::{context_store, digest, wakeups};
 use crate::providers::ingest::{SignalEnvelope, write_core_signal};
 use crate::providers::people;
@@ -144,6 +145,7 @@ fn date_looks(
     tz: Tz,
     day_start: NaiveTime,
     now: DateTime<Utc>,
+    language: &str,
 ) -> Vec<Wanted> {
     let today = now.with_timezone(&tz).date_naive();
     let last = today + Duration::days(DATE_LEAD_DAYS + PLANNING_HORIZON_DAYS);
@@ -170,11 +172,23 @@ fn date_looks(
                 // One look per person, date and year.
                 key: format!("{}|{}|{}", person.id, label, on),
                 due,
-                reason: format!(
-                    "Coming up: {} — {} on {}",
-                    person.name,
-                    label,
-                    occurrence.format("%-d %b")
+                reason: i18n::t_fill(
+                    language,
+                    i18n::wakeup::COMING_UP_DATE,
+                    &[
+                        ("name", &person.name),
+                        // The birthday is core's own word; any other label
+                        // is the provider's.
+                        (
+                            "label",
+                            if label == people::BIRTHDAY {
+                                i18n::t(language, i18n::wakeup::BIRTHDAY)
+                            } else {
+                                label
+                            },
+                        ),
+                        ("date", &i18n::day_and_month(occurrence, language)),
+                    ],
                 ),
                 reference,
             });
@@ -202,6 +216,8 @@ pub fn next_day_start(now: DateTime<Utc>, tz: Tz, day_start: NaiveTime) -> DateT
 
 /// Bring a user's wake-ups in line with what the context store holds now.
 pub async fn refresh(db: &SqlitePool, user_id: &str, tz: Tz, now: DateTime<Utc>) -> Result<()> {
+    // What a look is called is read by the user, in their language.
+    let language = i18n::user_language(db, user_id).await;
     // ── A look before each event ─────────────────────────────────────────
     let events = context_store::query(
         db,
@@ -235,7 +251,11 @@ pub async fn refresh(db: &SqlitePool, user_id: &str, tz: Tz, now: DateTime<Utc>)
         wanted.push(Wanted {
             key: format!("{}|{}", event.match_key, starts_at),
             due: (start.with_timezone(&Utc) - Duration::minutes(EVENT_LEAD_MINUTES)).max(now),
-            reason: format!("Coming up: {}", event.title),
+            reason: i18n::t_fill(
+                &language,
+                i18n::wakeup::COMING_UP,
+                &[("title", &event.title)],
+            ),
             reference: json!({ "concept": "event", "match_key": event.match_key, "starts_at": starts_at }),
         });
     }
@@ -266,7 +286,7 @@ pub async fn refresh(db: &SqlitePool, user_id: &str, tz: Tz, now: DateTime<Utc>)
             // The key holds the due time: a task that moves gets a new look.
             key: task.match_key.clone(),
             due: due.with_timezone(&Utc).max(now),
-            reason: format!("Due: {}", task.title),
+            reason: i18n::t_fill(&language, i18n::wakeup::DUE, &[("title", &task.title)]),
             reference: json!({ "concept": "task", "match_key": task.match_key, "due_at": due_at }),
         });
     }
@@ -281,7 +301,7 @@ pub async fn refresh(db: &SqlitePool, user_id: &str, tz: Tz, now: DateTime<Utc>)
         db,
         user_id,
         KIND_DATE_AHEAD,
-        date_looks(&dated, tz, day_start, now),
+        date_looks(&dated, tz, day_start, now, &language),
     )
     .await?;
 
@@ -298,12 +318,14 @@ pub async fn refresh(db: &SqlitePool, user_id: &str, tz: Tz, now: DateTime<Utc>)
     match planned {
         None => {
             let id = Uuid::new_v4().to_string();
+            let reason = i18n::t(&language, i18n::wakeup::DAY_START);
             sqlx::query!(
                 "INSERT INTO wakeups (id, user_id, due_at, reason, kind, created_by)
-                 VALUES (?, ?, ?, 'Start of the day', ?, 'planner')",
+                 VALUES (?, ?, ?, ?, ?, 'planner')",
                 id,
                 user_id,
                 due_at,
+                reason,
                 KIND_DAY_START
             )
             .execute(db)
@@ -932,6 +954,92 @@ mod tests {
         }
     }
 
+    /// What a look is called is read by the user: it is in their language.
+    #[tokio::test]
+    async fn the_titles_of_planned_looks_are_in_the_users_language() {
+        let berlin: Tz = "Europe/Berlin".parse().unwrap();
+        let seven = NaiveTime::from_hms_opt(7, 0, 0).unwrap();
+        let anna = person(
+            "p1",
+            "Anna Weber",
+            &[("birthday", "05-09"), ("Hochzeitstag", "2015-05-20")],
+        );
+        let titles = |language: &str| -> Vec<String> {
+            date_looks(&[anna.clone()], berlin, seven, now(), language)
+                .into_iter()
+                .map(|wanted| wanted.reason)
+                .collect()
+        };
+        assert_eq!(
+            titles("en"),
+            vec![
+                "Coming up: Anna Weber — birthday on 9 May",
+                // A label that is not core's own stays as the provider wrote it.
+                "Coming up: Anna Weber — Hochzeitstag on 20 May",
+            ]
+        );
+        assert_eq!(
+            titles("de"),
+            vec![
+                "Steht an: Anna Weber – Geburtstag am 9. Mai",
+                "Steht an: Anna Weber – Hochzeitstag am 20. Mai",
+            ]
+        );
+
+        // Through the planner, for someone who reads German.
+        let db = fixtures::test_db().await;
+        let source = seeded_source(&db, &reminders_descriptor()).await;
+        let user = source.user_id.clone();
+        sqlx::query("UPDATE users SET language = 'de' WHERE id = ?")
+            .bind(&user)
+            .execute(&db)
+            .await
+            .unwrap();
+        ingest(
+            &db,
+            &source,
+            &reminders_descriptor(),
+            &[json!({ "id": "r1", "title": "Dachdecker anrufen", "due": "2030-05-06T09:00:00Z", "done": false })],
+        )
+        .await;
+        let calendar = another_source(&db, &user, &phone_descriptor()).await;
+        ingest(
+            &db,
+            &calendar,
+            &phone_descriptor(),
+            &[json!({ "id": "e1", "title": "Zahnarzt", "start": "2030-05-06T11:00:00Z", "end": "2030-05-06T12:00:00Z" })],
+        )
+        .await;
+        refresh(&db, &user, chrono_tz::UTC, now()).await.unwrap();
+        let reasons: Vec<String> =
+            sqlx::query_scalar("SELECT reason FROM wakeups WHERE user_id = ? ORDER BY reason")
+                .bind(&user)
+                .fetch_all(&db)
+                .await
+                .unwrap();
+        assert_eq!(
+            reasons,
+            vec![
+                "Fällig: Dachdecker anrufen",
+                "Start in den Tag",
+                "Steht an: Zahnarzt",
+            ]
+        );
+        for key in [
+            i18n::wakeup::FIRST_LOOK,
+            i18n::wakeup::LOOKING_AROUND,
+            i18n::wakeup::AFTERNOON,
+            i18n::wakeup::CATCH_UP,
+        ] {
+            assert_ne!(i18n::t("en", key), key, "{key} has no English");
+            assert_ne!(
+                i18n::t("de", key),
+                i18n::t("en", key),
+                "{key} has no German"
+            );
+        }
+    }
+
     /// The birthday planner on its own: which looks it wants, and when.
     #[test]
     fn birthdays_and_other_dates_get_a_look_a_few_days_ahead() {
@@ -940,7 +1048,7 @@ mod tests {
         // Monday 6 May 2030, 08:00 in Berlin.
         let looks =
             |people: &[people::DatedPerson], at: DateTime<Utc>| -> Vec<(String, String, Value)> {
-                date_looks(people, berlin, seven, at)
+                date_looks(people, berlin, seven, at, "en")
                     .into_iter()
                     .map(|wanted| (wanted.key, to_rfc3339_utc(wanted.due), wanted.reference))
                     .collect()

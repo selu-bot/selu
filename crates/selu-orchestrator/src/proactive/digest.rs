@@ -187,6 +187,7 @@ pub async fn plan(db: &SqlitePool, user_id: &str, tz: Tz, now: DateTime<Utc>) ->
     let persona = crate::persona::load_or_default(db, user_id).await;
     let wanted = moments(&persona.proactivity);
     let briefings = persona.briefing_mode != "never";
+    let language = crate::i18n::user_language(db, user_id).await;
 
     // ── The afternoon ────────────────────────────────────────────────────
     let afternoon = pending_digest(db, user_id, "afternoon").await?;
@@ -197,7 +198,7 @@ pub async fn plan(db: &SqlitePool, user_id: &str, tz: Tz, now: DateTime<Utc>) ->
                 db,
                 user_id,
                 "afternoon",
-                "Afternoon briefing",
+                crate::i18n::t(&language, crate::i18n::wakeup::AFTERNOON),
                 next_local(now, tz, time),
             )
             .await?;
@@ -240,7 +241,14 @@ pub async fn plan(db: &SqlitePool, user_id: &str, tz: Tz, now: DateTime<Utc>) ->
     .fetch_one(db)
     .await?;
     if blocked == 0 {
-        add_digest(db, user_id, "catch_up", "Catching up", now).await?;
+        add_digest(
+            db,
+            user_id,
+            "catch_up",
+            crate::i18n::t(&language, crate::i18n::wakeup::CATCH_UP),
+            now,
+        )
+        .await?;
     }
     Ok(())
 }
