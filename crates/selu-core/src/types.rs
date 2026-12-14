@@ -42,7 +42,6 @@ pub enum Transport {
 pub struct Message {
     pub id: Uuid,
     pub pipe_id: Uuid,
-    pub session_id: Option<Uuid>,
     pub role: Role,
     pub content: String,
     pub created_at: DateTime<Utc>,
@@ -69,36 +68,12 @@ impl std::fmt::Display for Role {
     }
 }
 
-// ── Sessions ─────────────────────────────────────────────────────────────────
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Session {
-    pub id: Uuid,
-    pub pipe_id: Uuid,
-    pub user_id: Uuid,
-    pub agent_id: String,
-    pub status: SessionStatus,
-    pub workspace_id: Option<Uuid>,
-    pub created_at: DateTime<Utc>,
-    pub last_active_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, sqlx::Type)]
-#[serde(rename_all = "snake_case")]
-#[sqlx(rename_all = "snake_case")]
-pub enum SessionStatus {
-    Active,
-    Idle,
-    Closed,
-}
-
 // ── Threads ──────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Thread {
     pub id: Uuid,
     pub pipe_id: Uuid,
-    pub session_id: Uuid,
     pub user_id: Uuid,
     pub status: ThreadStatus,
     /// Human-readable title for the UI sidebar (LLM-generated from first message).
@@ -251,7 +226,6 @@ pub struct OutboundAttachment {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentEvent {
     pub id: Uuid,
-    pub source_session_id: Uuid,
     pub source_agent_id: String,
     pub event_type: String,
     pub payload: serde_json::Value,
@@ -265,7 +239,7 @@ pub struct AgentEvent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Workspace {
     pub id: Uuid,
-    pub session_id: Uuid,
+    pub thread_id: Uuid,
     pub capability_id: String,
     pub status: WorkspaceStatus,
     pub ttl_hours: i32,

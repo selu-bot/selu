@@ -75,7 +75,7 @@ pub async fn dispatch_generate(
     credentials: &CredentialStore,
     artifact_store: &ArtifactStore,
     user_id: &str,
-    session_id: &str,
+    thread_id: &str,
     args: &serde_json::Value,
 ) -> Result<String> {
     let prompt = args["prompt"]
@@ -99,7 +99,7 @@ pub async fn dispatch_generate(
     let stored = artifacts::store_inbound_attachment(
         artifact_store,
         user_id,
-        session_id,
+        thread_id,
         &generated.filename,
         &generated.mime_type,
         generated.data,
@@ -115,7 +115,7 @@ pub async fn dispatch_edit(
     credentials: &CredentialStore,
     artifact_store: &ArtifactStore,
     user_id: &str,
-    session_id: &str,
+    thread_id: &str,
     args: &serde_json::Value,
 ) -> Result<String> {
     let prompt = args["prompt"]
@@ -177,7 +177,7 @@ pub async fn dispatch_edit(
     let stored = artifacts::store_inbound_attachment(
         artifact_store,
         user_id,
-        session_id,
+        thread_id,
         &generated.filename,
         &generated.mime_type,
         generated.data,

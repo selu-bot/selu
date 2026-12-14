@@ -6,7 +6,6 @@
 /// to the pipe via the channel registry (iMessage, webhooks, etc.).
 use tracing::{debug, error, info, warn};
 
-use crate::agents::bundled::SELU_ID;
 use crate::agents::engine::{ChannelKind, TurnParams, noop_sender, run_turn};
 use crate::agents::thread as thread_mgr;
 use crate::channels::ChannelMessage;
@@ -87,25 +86,19 @@ async fn execute_on_pipe(
 ) {
     // Reuse one thread per schedule and pipe so scheduled activity stays in
     // one predictable place instead of flooding the main conversation list.
-    let thread = match thread_mgr::find_or_create_schedule_thread(
-        &state.db,
-        pipe_id,
-        user_id,
-        SELU_ID,
-        schedule_id,
-        false,
-    )
-    .await
-    {
-        Ok(t) => t,
-        Err(e) => {
-            error!(
-                "Failed to create or reuse thread for schedule on pipe {}: {}",
-                pipe_id, e
-            );
-            return;
-        }
-    };
+    let thread =
+        match thread_mgr::find_or_create_schedule_thread(&state.db, pipe_id, user_id, schedule_id)
+            .await
+        {
+            Ok(t) => t,
+            Err(e) => {
+                error!(
+                    "Failed to create or reuse thread for schedule on pipe {}: {}",
+                    pipe_id, e
+                );
+                return;
+            }
+        };
 
     let thread_id = thread.id.to_string();
 
@@ -172,7 +165,7 @@ async fn execute_on_pipe(
         pipe_id: pipe_id.to_string(),
         user_id: user_id.to_string(),
         message: full_prompt,
-        thread_id: Some(thread_id.clone()),
+        thread_id: thread_id.clone(),
         channel_kind,
         skip_user_persist: true,
         client_message_id: None,

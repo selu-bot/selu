@@ -423,7 +423,8 @@ async fn discover_tools_once(
         }
     }
 
-    let session_id = format!("discovery-{}-{}", capability_id, Uuid::new_v4().simple());
+    // Discovery has no conversation: it runs in a throwaway scope of its own.
+    let scope_id = format!("discovery-{}-{}", capability_id, Uuid::new_v4().simple());
     let invoke_result = if maintenance_lease_held {
         engine
             .invoke_direct_with_maintenance_lease(
@@ -433,7 +434,7 @@ async fn discover_tools_once(
                 &manifest.discovery_tool_name,
                 serde_json::json!({}),
                 Value::Object(creds),
-                &session_id,
+                &scope_id,
                 "tool-discovery",
             )
             .await
@@ -446,13 +447,13 @@ async fn discover_tools_once(
                 &manifest.discovery_tool_name,
                 serde_json::json!({}),
                 Value::Object(creds),
-                &session_id,
+                &scope_id,
                 "tool-discovery",
             )
             .await
     };
 
-    engine.close_session(&session_id).await;
+    engine.close_scope(&scope_id).await;
 
     let payload = invoke_result?;
     parse_discovery_payload(&payload)

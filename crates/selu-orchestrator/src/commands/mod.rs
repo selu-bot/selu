@@ -212,11 +212,11 @@ pub async fn try_handle_message(
 ) -> Option<CommandReply> {
     let cmd = parse_command(text)?;
 
-    let (pipe_id, session_id) = match sqlx::query_as::<_, (String, String)>(
-        "SELECT pipe_id, session_id FROM threads WHERE id = ? AND user_id = ?",
+    let pipe_id = match sqlx::query_scalar!(
+        "SELECT pipe_id FROM threads WHERE id = ? AND user_id = ?",
+        thread_id,
+        user_id,
     )
-    .bind(thread_id)
-    .bind(user_id)
     .fetch_optional(&state.db)
     .await
     {
@@ -258,16 +258,15 @@ pub async fn try_handle_message(
         let created_at = chrono::Utc::now()
             .format("%Y-%m-%dT%H:%M:%S%.3f")
             .to_string();
-        if let Err(e) = sqlx::query(
-            "INSERT OR IGNORE INTO messages (id, pipe_id, session_id, thread_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        if let Err(e) = sqlx::query!(
+            "INSERT OR IGNORE INTO messages (id, pipe_id, thread_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            id,
+            pipe_id,
+            thread_id,
+            role,
+            content,
+            created_at,
         )
-        .bind(id)
-        .bind(&pipe_id)
-        .bind(&session_id)
-        .bind(thread_id)
-        .bind(role)
-        .bind(content)
-        .bind(&created_at)
         .execute(&state.db)
         .await
         {

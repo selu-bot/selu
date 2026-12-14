@@ -24,7 +24,7 @@ use crate::permissions::network_policy;
 use crate::permissions::{CredentialStore, PermissionError, resolve_credentials};
 use crate::state::AppState;
 
-/// Per-session state for a running capability: the Docker container +
+/// State of one running capability: the Docker container +
 /// an already-connected gRPC client.
 struct ActiveCapability {
     running: RunningCapability,
@@ -37,8 +37,16 @@ struct CachedEgressPolicy {
     fetched_at: Instant,
 }
 
-/// Prefix used for shared (cross-session) container keys in the `active` map.
+/// Prefix used for shared (cross-conversation) container keys in the `active` map.
 const SHARED_KEY_PREFIX: &str = "shared::";
+
+/// How long an exclusive (per-conversation) container may go without a tool
+/// call before the idle reaper stops it. Shared containers use their
+/// manifest's `idle_timeout_seconds` instead.
+pub const EXCLUSIVE_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// Idle limit of a shared container whose manifest no longer says.
+const DEFAULT_SHARED_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Timeout for acquiring a shared-capability semaphore permit.
 const SHARED_SEMAPHORE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -46,22 +54,22 @@ const SHARED_SEMAPHORE_TIMEOUT: Duration = Duration::from_secs(30);
 /// The central orchestrator for all capability lifecycle:
 ///   - start containers on demand (lazy, per tool call)
 ///   - route tool calls to the correct container via gRPC
-///   - tear down containers when the session ends
+///   - tear down containers that sit idle, or whose conversation is deleted
 ///   - enforces credential permissions before each invocation
 ///
-/// Keyed by `"{session_id}::{capability_id}"` for exclusive containers,
-/// or `"shared::{capability_id}"` for shared (cross-session) containers.
+/// Keyed by `"{thread_id}::{capability_id}"` for exclusive containers,
+/// or `"shared::{capability_id}"` for shared (cross-conversation) containers.
 #[derive(Clone)]
 pub struct CapabilityEngine {
     runner: CapabilityRunner,
-    /// session_capability_key → active container + client
+    /// container key → active container + client
     active: Arc<RwLock<HashMap<String, ActiveCapability>>>,
-    /// (user, agent, capability, session) → effective egress policy cache
+    /// (user, agent, capability, thread) → effective egress policy cache
     network_policy_cache: Arc<RwLock<HashMap<String, CachedEgressPolicy>>>,
     /// Per-capability concurrency limiter for shared containers.
     shared_semaphores: Arc<RwLock<HashMap<String, Arc<Semaphore>>>>,
-    /// Tracks the last invocation time for each shared container (for idle reaping).
-    shared_last_invoked: Arc<RwLock<HashMap<String, Instant>>>,
+    /// container key → when it was last used (for idle reaping).
+    last_invoked: Arc<RwLock<HashMap<String, Instant>>>,
 }
 
 const NETWORK_POLICY_CACHE_TTL: Duration = Duration::from_secs(30);
@@ -73,7 +81,7 @@ impl CapabilityEngine {
             active: Arc::new(RwLock::new(HashMap::new())),
             network_policy_cache: Arc::new(RwLock::new(HashMap::new())),
             shared_semaphores: Arc::new(RwLock::new(HashMap::new())),
-            shared_last_invoked: Arc::new(RwLock::new(HashMap::new())),
+            last_invoked: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -92,9 +100,9 @@ impl CapabilityEngine {
     /// `manifests`    — capability manifests available to the current agent  
     /// `tool_name`    — e.g. `"weather__get_forecast"`  
     /// `args`         — JSON args from the LLM  
-    /// `session_id`   — active session (used for workspace volumes + container naming)  
-    /// `thread_id`    — conversation thread within the session; forwarded to the  
-    ///                  container so capabilities can isolate per-thread state  
+    /// `thread_id`    — the conversation: the scope of exclusive containers and  
+    ///                  workspace volumes, and what the container receives as  
+    ///                  both its session id and its thread id  
     /// `user_id`      — the acting user (for credential lookup)  
     /// `cred_store`   — credential store for resolving declared credentials  
     ///
@@ -104,7 +112,6 @@ impl CapabilityEngine {
         manifests: &HashMap<String, CapabilityManifest>,
         tool_name: &str,
         args: Value,
-        session_id: &str,
         thread_id: &str,
         user_id: &str,
         agent_id: &str,
@@ -123,10 +130,10 @@ impl CapabilityEngine {
             .map_err(|e: PermissionError| anyhow!("{}", e))?;
 
         let shared = manifest.is_shared();
-        let key = container_key(manifest, session_id);
+        let key = container_key(manifest, thread_id);
 
         // For shared containers, use the manifest's declared network policy directly
-        // (per-user overrides would conflict between sessions sharing the container).
+        // (per-user overrides would conflict between conversations sharing the container).
         let egress_policy = if shared {
             crate::capabilities::egress_proxy::ContainerEgressPolicy {
                 capability_id: cap_id.clone(),
@@ -135,7 +142,7 @@ impl CapabilityEngine {
                 denied_hosts: Vec::new(),
             }
         } else {
-            self.resolve_egress_policy(manifest, &cap_id, session_id, user_id, agent_id, db)
+            self.resolve_egress_policy(manifest, &cap_id, thread_id, user_id, agent_id, db)
                 .await?
         };
 
@@ -151,17 +158,13 @@ impl CapabilityEngine {
                     )
                 })?
                 .map_err(|_| anyhow!("Shared capability '{}' semaphore closed", cap_id))?;
-            // Track last invocation time for the idle reaper.
-            self.shared_last_invoked
-                .write()
-                .await
-                .insert(cap_id.clone(), Instant::now());
             Some(permit)
         } else {
             None
         };
+        self.mark_used(&key).await;
 
-        let session_for_start = if shared { None } else { Some(session_id) };
+        let scope_for_start = if shared { None } else { Some(thread_id) };
         let user_for_start = if shared { None } else { Some(user_id) };
 
         // Clone args + credentials for potential retry on shared container crash.
@@ -177,7 +180,7 @@ impl CapabilityEngine {
                 manifests,
                 &cap_id,
                 &key,
-                session_for_start,
+                scope_for_start,
                 user_for_start,
                 &egress_policy,
                 false,
@@ -185,8 +188,10 @@ impl CapabilityEngine {
             .await?;
 
         let result = client
-            .invoke(&actual_tool, args, credentials, session_id, thread_id)
+            .invoke(&actual_tool, args, credentials, thread_id, thread_id)
             .await;
+        // A long call must not make the container look idle the moment it ends.
+        self.mark_used(&key).await;
 
         // Crash recovery for shared containers: if the gRPC call fails with a
         // transport error, remove the stale entry and retry once with a fresh container.
@@ -213,7 +218,7 @@ impl CapabilityEngine {
                             &actual_tool,
                             args_retry.unwrap(),
                             creds_retry.unwrap(),
-                            session_id,
+                            thread_id,
                             thread_id,
                         )
                         .await;
@@ -227,6 +232,9 @@ impl CapabilityEngine {
     /// Invoke a specific tool on a specific capability with explicit
     /// credentials. This is used by internal control-plane flows
     /// (e.g. dynamic tool discovery) and bypasses tool-name resolution.
+    ///
+    /// `scope_id` takes the place a conversation id has in a turn: it keys
+    /// the container, and [`close_scope`](Self::close_scope) stops it.
     pub async fn invoke_direct(
         &self,
         agent_id: &str,
@@ -235,7 +243,7 @@ impl CapabilityEngine {
         tool_name: &str,
         args: Value,
         credentials: Value,
-        session_id: &str,
+        scope_id: &str,
         thread_id: &str,
     ) -> Result<String> {
         self.invoke_direct_inner(
@@ -245,7 +253,7 @@ impl CapabilityEngine {
             tool_name,
             args,
             credentials,
-            session_id,
+            scope_id,
             thread_id,
             false,
         )
@@ -262,7 +270,7 @@ impl CapabilityEngine {
         tool_name: &str,
         args: Value,
         credentials: Value,
-        session_id: &str,
+        scope_id: &str,
         thread_id: &str,
     ) -> Result<String> {
         self.invoke_direct_inner(
@@ -272,7 +280,7 @@ impl CapabilityEngine {
             tool_name,
             args,
             credentials,
-            session_id,
+            scope_id,
             thread_id,
             true,
         )
@@ -287,7 +295,7 @@ impl CapabilityEngine {
         tool_name: &str,
         args: Value,
         credentials: Value,
-        session_id: &str,
+        scope_id: &str,
         thread_id: &str,
         maintenance_lease_held: bool,
     ) -> Result<String> {
@@ -303,23 +311,24 @@ impl CapabilityEngine {
             allowed_hosts: manifest.network.hosts.clone(),
             denied_hosts: Vec::new(),
         };
-        // Control-plane flows create ephemeral sessions, so they always use
+        // Control-plane flows run in an ephemeral scope, so they always use
         // exclusive keying even if the manifest normally enables sharing.
-        let key = format!("{}::{}", session_id, capability_id);
+        let key = exclusive_key(scope_id, capability_id);
+        self.mark_used(&key).await;
         let client = self
             .get_or_start(
                 agent_id,
                 manifests,
                 capability_id,
                 &key,
-                Some(session_id),
+                Some(scope_id),
                 None, // no user_id for internal flows
                 &egress_policy,
                 maintenance_lease_held,
             )
             .await?;
         client
-            .invoke(tool_name, args, credentials, session_id, thread_id)
+            .invoke(tool_name, args, credentials, scope_id, thread_id)
             .await
     }
 
@@ -327,7 +336,7 @@ impl CapabilityEngine {
         &self,
         manifests: &HashMap<String, CapabilityManifest>,
         capability_id: &str,
-        session_id: &str,
+        thread_id: &str,
         user_id: &str,
         agent_id: &str,
         db: &sqlx::SqlitePool,
@@ -339,7 +348,8 @@ impl CapabilityEngine {
             .get(capability_id)
             .ok_or_else(|| anyhow!("Unknown capability '{}'", capability_id))?;
         let shared = manifest.is_shared();
-        let key = container_key(manifest, session_id);
+        let key = container_key(manifest, thread_id);
+        self.mark_used(&key).await;
         let egress_policy = if shared {
             crate::capabilities::egress_proxy::ContainerEgressPolicy {
                 capability_id: capability_id.to_string(),
@@ -348,10 +358,10 @@ impl CapabilityEngine {
                 denied_hosts: Vec::new(),
             }
         } else {
-            self.resolve_egress_policy(manifest, capability_id, session_id, user_id, agent_id, db)
+            self.resolve_egress_policy(manifest, capability_id, thread_id, user_id, agent_id, db)
                 .await?
         };
-        let session_for_start = if shared { None } else { Some(session_id) };
+        let scope_for_start = if shared { None } else { Some(thread_id) };
         let user_for_start = if shared { None } else { Some(user_id) };
         let client = self
             .get_or_start(
@@ -359,7 +369,7 @@ impl CapabilityEngine {
                 manifests,
                 capability_id,
                 &key,
-                session_for_start,
+                scope_for_start,
                 user_for_start,
                 &egress_policy,
                 false,
@@ -374,7 +384,7 @@ impl CapabilityEngine {
         &self,
         manifests: &HashMap<String, CapabilityManifest>,
         capability_id: &str,
-        session_id: &str,
+        thread_id: &str,
         user_id: &str,
         agent_id: &str,
         db: &sqlx::SqlitePool,
@@ -384,7 +394,8 @@ impl CapabilityEngine {
             .get(capability_id)
             .ok_or_else(|| anyhow!("Unknown capability '{}'", capability_id))?;
         let shared = manifest.is_shared();
-        let key = container_key(manifest, session_id);
+        let key = container_key(manifest, thread_id);
+        self.mark_used(&key).await;
         let egress_policy = if shared {
             crate::capabilities::egress_proxy::ContainerEgressPolicy {
                 capability_id: capability_id.to_string(),
@@ -393,10 +404,10 @@ impl CapabilityEngine {
                 denied_hosts: Vec::new(),
             }
         } else {
-            self.resolve_egress_policy(manifest, capability_id, session_id, user_id, agent_id, db)
+            self.resolve_egress_policy(manifest, capability_id, thread_id, user_id, agent_id, db)
                 .await?
         };
-        let session_for_start = if shared { None } else { Some(session_id) };
+        let scope_for_start = if shared { None } else { Some(thread_id) };
         let user_for_start = if shared { None } else { Some(user_id) };
         let client = self
             .get_or_start(
@@ -404,7 +415,7 @@ impl CapabilityEngine {
                 manifests,
                 capability_id,
                 &key,
-                session_for_start,
+                scope_for_start,
                 user_for_start,
                 &egress_policy,
                 false,
@@ -415,31 +426,36 @@ impl CapabilityEngine {
             .await
     }
 
-    /// Shut down all containers that belong to a specific session.
-    pub async fn close_session(&self, session_id: &str) {
-        let mut active = self.active.write().await;
-        let prefix = format!("{}::", session_id);
+    /// Shut down the exclusive containers of one scope — a conversation that
+    /// was deleted or whose workspace expired, or a control-plane scope.
+    /// Shared containers are not touched.
+    pub async fn close_scope(&self, scope_id: &str) {
+        let prefix = format!("{}::", scope_id);
+        let closed: Vec<(String, ActiveCapability)> = {
+            let mut active = self.active.write().await;
+            let keys: Vec<String> = active
+                .keys()
+                .filter(|k| !k.starts_with(SHARED_KEY_PREFIX) && k.starts_with(&prefix))
+                .cloned()
+                .collect();
+            keys.into_iter()
+                .filter_map(|key| active.remove(&key).map(|ac| (key, ac)))
+                .collect()
+        };
 
-        let keys_to_remove: Vec<String> = active
-            .keys()
-            .filter(|k| k.starts_with(&prefix))
-            .cloned()
-            .collect();
-
-        for key in keys_to_remove {
-            if let Some(ac) = active.remove(&key) {
-                self.runner.stop(&ac.running).await;
-                info!(session = %session_id, capability = %ac.running.capability_id, "Stopped capability for closed session");
-            }
+        for (key, ac) in closed {
+            self.runner.stop(&ac.running).await;
+            self.last_invoked.write().await.remove(&key);
+            info!(scope = %scope_id, capability = %ac.running.capability_id, "Stopped capability container for closed scope");
         }
 
         self.network_policy_cache
             .write()
             .await
-            .retain(|k, _| !k.ends_with(&format!("::{}", session_id)));
+            .retain(|k, _| !k.ends_with(&format!("::{}", scope_id)));
     }
 
-    /// Shut down all containers for a specific capability (across all sessions).
+    /// Shut down all containers for a specific capability (across all conversations).
     /// Used during agent updates to stop old containers before replacing files.
     pub async fn close_capability(&self, capability_id: &str) {
         let mut active = self.active.write().await;
@@ -453,6 +469,7 @@ impl CapabilityEngine {
         for key in keys_to_remove {
             if let Some(ac) = active.remove(&key) {
                 self.runner.stop(&ac.running).await;
+                self.last_invoked.write().await.remove(&key);
                 info!(capability = %capability_id, "Stopped capability container for update");
             }
         }
@@ -462,22 +479,18 @@ impl CapabilityEngine {
             .retain(|k, _| !k.contains(&format!("::{}::", capability_id)));
     }
 
-    /// Shut down shared containers that have been idle longer than their
-    /// configured `idle_timeout_seconds`. Called periodically by the background reaper.
-    pub async fn close_idle_shared(&self, manifests: &HashMap<String, CapabilityManifest>) {
-        let now = Instant::now();
-        let last_invoked = self.shared_last_invoked.read().await;
-        let mut to_close: Vec<(String, Duration)> = Vec::new();
+    /// Stop containers nobody has used for a while: an exclusive container
+    /// after [`EXCLUSIVE_IDLE_TIMEOUT`], a shared one after its manifest's
+    /// `idle_timeout_seconds`. Called periodically by the background reaper.
+    pub async fn close_idle(&self, manifests: &HashMap<String, CapabilityManifest>) {
+        let idle = {
+            let last_invoked = self.last_invoked.read().await;
+            idle_container_keys(&last_invoked, manifests, Instant::now())
+        };
 
-        for (cap_id, last) in last_invoked.iter() {
-            let idle_timeout = manifests
-                .get(cap_id)
-                .and_then(|m| m.sharing_policy())
-                .map_or(Duration::from_secs(300), |p| {
-                    Duration::from_secs(p.idle_timeout_seconds)
-                });
-            let elapsed = now.duration_since(*last);
-            if elapsed > idle_timeout {
+        for (key, elapsed) in idle {
+            let shared_capability = key.strip_prefix(SHARED_KEY_PREFIX);
+            if let Some(cap_id) = shared_capability {
                 // Check the semaphore: skip if there are in-flight invocations.
                 if let Some(sem) = self.shared_semaphores.read().await.get(cap_id) {
                     let max = manifests
@@ -489,34 +502,24 @@ impl CapabilityEngine {
                         continue;
                     }
                 }
-                to_close.push((cap_id.clone(), elapsed));
             }
-        }
-        drop(last_invoked);
 
-        if to_close.is_empty() {
-            return;
-        }
-
-        for (cap_id, elapsed) in &to_close {
-            let key = format!("{}{}", SHARED_KEY_PREFIX, cap_id);
-            let mut active = self.active.write().await;
-            if let Some(ac) = active.remove(&key) {
+            let stopped = self.active.write().await.remove(&key);
+            if let Some(ac) = stopped {
                 self.runner.stop(&ac.running).await;
                 info!(
-                    capability = %cap_id,
+                    key = %key,
+                    capability = %ac.running.capability_id,
                     idle_secs = elapsed.as_secs(),
-                    "Stopped idle shared capability container"
+                    "Stopped idle capability container"
                 );
             }
-        }
 
-        // Clean up tracking state for closed containers.
-        let mut last_invoked = self.shared_last_invoked.write().await;
-        let mut semaphores = self.shared_semaphores.write().await;
-        for (cap_id, _) in &to_close {
-            last_invoked.remove(cap_id);
-            semaphores.remove(cap_id);
+            // Clean up tracking state for the closed container.
+            self.last_invoked.write().await.remove(&key);
+            if let Some(cap_id) = shared_capability {
+                self.shared_semaphores.write().await.remove(cap_id);
+            }
         }
     }
 
@@ -536,6 +539,7 @@ impl CapabilityEngine {
             info!(key = %key, capability = %ac.running.capability_id, "Stopped capability container (shutdown)");
         }
         self.network_policy_cache.write().await.clear();
+        self.last_invoked.write().await.clear();
     }
 
     pub async fn invalidate_network_policy_cache(
@@ -559,7 +563,7 @@ impl CapabilityEngine {
         manifests: &HashMap<String, CapabilityManifest>,
         cap_id: &str,
         key: &str,
-        session_for_start: Option<&str>,
+        scope_for_start: Option<&str>,
         user_id: Option<&str>,
         egress_policy: &crate::capabilities::egress_proxy::ContainerEgressPolicy,
         maintenance_lease_held: bool,
@@ -600,7 +604,7 @@ impl CapabilityEngine {
             self.runner
                 .start_staged_with_maintenance_lease(
                     manifest,
-                    session_for_start,
+                    scope_for_start,
                     user_id,
                     egress_policy,
                 )
@@ -610,7 +614,7 @@ impl CapabilityEngine {
                 .start_with_maintenance_lease(
                     agent_id,
                     manifest,
-                    session_for_start,
+                    scope_for_start,
                     user_id,
                     egress_policy,
                 )
@@ -635,6 +639,14 @@ impl CapabilityEngine {
         drop(active);
         drop(_maintenance_lease);
         Ok(client)
+    }
+
+    /// Note that a container is in use, so the idle reaper leaves it alone.
+    async fn mark_used(&self, key: &str) {
+        self.last_invoked
+            .write()
+            .await
+            .insert(key.to_string(), Instant::now());
     }
 
     /// Remove an active container entry by key (used for crash recovery).
@@ -673,12 +685,12 @@ impl CapabilityEngine {
         &self,
         manifest: &CapabilityManifest,
         cap_id: &str,
-        session_id: &str,
+        thread_id: &str,
         user_id: &str,
         agent_id: &str,
         db: &sqlx::SqlitePool,
     ) -> Result<crate::capabilities::egress_proxy::ContainerEgressPolicy> {
-        let cache_key = network_policy_cache_key(user_id, agent_id, cap_id, session_id);
+        let cache_key = network_policy_cache_key(user_id, agent_id, cap_id, thread_id);
         if let Some(policy) = {
             let cache = self.network_policy_cache.read().await;
             cache
@@ -718,27 +730,64 @@ fn network_policy_cache_key(
     user_id: &str,
     agent_id: &str,
     capability_id: &str,
-    session_id: &str,
+    thread_id: &str,
 ) -> String {
     format!(
         "{}::{}::{}::{}",
-        user_id, agent_id, capability_id, session_id
+        user_id, agent_id, capability_id, thread_id
     )
+}
+
+/// Compute the key of a capability container.
+///
+/// Shared capabilities use `"shared::{capability_id}"` (one container for
+/// everyone). Exclusive capabilities use `"{thread_id}::{capability_id}"`
+/// (one per conversation).
+fn container_key(manifest: &CapabilityManifest, thread_id: &str) -> String {
+    if manifest.is_shared() {
+        format!("{}{}", SHARED_KEY_PREFIX, manifest.id)
+    } else {
+        exclusive_key(thread_id, &manifest.id)
+    }
+}
+
+/// Key of a container that belongs to one scope (a conversation, or the
+/// ephemeral scope of a control-plane call).
+fn exclusive_key(scope_id: &str, capability_id: &str) -> String {
+    format!("{}::{}", scope_id, capability_id)
+}
+
+/// How long the container behind `key` may go unused.
+fn idle_limit(key: &str, manifests: &HashMap<String, CapabilityManifest>) -> Duration {
+    match key.strip_prefix(SHARED_KEY_PREFIX) {
+        Some(cap_id) => manifests
+            .get(cap_id)
+            .and_then(|m| m.sharing_policy())
+            .map_or(DEFAULT_SHARED_IDLE_TIMEOUT, |p| {
+                Duration::from_secs(p.idle_timeout_seconds)
+            }),
+        None => EXCLUSIVE_IDLE_TIMEOUT,
+    }
+}
+
+/// The containers that have been unused for longer than their limit, with
+/// how long each has been idle.
+fn idle_container_keys(
+    last_invoked: &HashMap<String, Instant>,
+    manifests: &HashMap<String, CapabilityManifest>,
+    now: Instant,
+) -> Vec<(String, Duration)> {
+    last_invoked
+        .iter()
+        .filter_map(|(key, last)| {
+            let elapsed = now.saturating_duration_since(*last);
+            (elapsed > idle_limit(key, manifests)).then(|| (key.clone(), elapsed))
+        })
+        .collect()
 }
 
 /// Given a tool_name from the LLM, find which capability it belongs to and
 /// return `(capability_id, bare_tool_name)`.
-/// Compute the cache key for a capability container.
-///
-/// Shared capabilities use `"shared::{capability_id}"` (one container for all sessions).
-/// Exclusive capabilities use `"{session_id}::{capability_id}"` (one per session).
-fn container_key(manifest: &CapabilityManifest, session_id: &str) -> String {
-    if manifest.is_shared() {
-        format!("{}{}", SHARED_KEY_PREFIX, manifest.id)
-    } else {
-        format!("{}::{}", session_id, manifest.id)
-    }
-}
 
 fn resolve_tool(
     manifests: &HashMap<String, CapabilityManifest>,
@@ -794,7 +843,7 @@ pub fn build_tool_specs(
 pub async fn touch_workspace_activity(
     db: &sqlx::SqlitePool,
     manifest: &CapabilityManifest,
-    session_id: &str,
+    thread_id: &str,
 ) -> Result<()> {
     use crate::capabilities::manifest::{CapabilityClass, FilesystemPolicy};
 
@@ -804,41 +853,41 @@ pub async fn touch_workspace_activity(
         return Ok(());
     }
 
-    let existing = sqlx::query(
+    let existing = sqlx::query_scalar!(
         "SELECT id
          FROM workspaces
-         WHERE session_id = ? AND capability_id = ? AND status != 'destroyed'
+         WHERE thread_id = ? AND capability_id = ? AND status != 'destroyed'
          ORDER BY created_at DESC
          LIMIT 1",
+        thread_id,
+        manifest.id,
     )
-    .bind(session_id)
-    .bind(&manifest.id)
     .fetch_optional(db)
-    .await?;
+    .await?
+    .flatten();
 
-    if let Some(row) = existing {
-        let ws_id: String = row.get("id");
-        sqlx::query(
+    if let Some(ws_id) = existing {
+        sqlx::query!(
             "UPDATE workspaces
              SET status = 'active',
                  suspended_at = NULL,
                  last_active_at = datetime('now')
              WHERE id = ?",
+            ws_id,
         )
-        .bind(ws_id)
         .execute(db)
         .await?;
         return Ok(());
     }
 
     let ws_id = Uuid::new_v4().to_string();
-    sqlx::query(
-        "INSERT INTO workspaces (id, session_id, capability_id, status, last_active_at)
+    sqlx::query!(
+        "INSERT INTO workspaces (id, thread_id, capability_id, status, last_active_at)
          VALUES (?, ?, ?, 'active', datetime('now'))",
+        ws_id,
+        thread_id,
+        manifest.id,
     )
-    .bind(ws_id)
-    .bind(session_id)
-    .bind(&manifest.id)
     .execute(db)
     .await?;
 
@@ -967,65 +1016,84 @@ pub async fn purge_cache_volume(
 /// Checks the `workspaces` table for entries whose TTL has expired and
 /// removes the corresponding Docker volumes.
 pub async fn cleanup_expired_workspaces(state: &AppState) -> Result<()> {
-    // Workspace volumes are keyed by session_id. Expire sessions where all
-    // active workspace rows for that session are beyond TTL.
-    let expired_sessions = sqlx::query(
-        r#"SELECT session_id
+    // Workspace volumes are keyed by conversation. Expire conversations where
+    // all active workspace rows are beyond TTL.
+    let expired_threads = sqlx::query_scalar!(
+        r#"SELECT thread_id AS "thread_id!"
            FROM workspaces
            WHERE status = 'active'
-           GROUP BY session_id
+           GROUP BY thread_id
            HAVING MAX(datetime(COALESCE(last_active_at, created_at), '+' || ttl_hours || ' hours')) < datetime('now')"#,
     )
     .fetch_all(&state.db)
     .await?;
 
-    if expired_sessions.is_empty() {
+    if expired_threads.is_empty() {
         return Ok(());
     }
 
     info!(
-        "Found {} expired workspace session(s) to clean up",
-        expired_sessions.len()
+        "Found {} conversation(s) with an expired workspace to clean up",
+        expired_threads.len()
     );
 
-    for row in &expired_sessions {
-        let session_id: String = row.get("session_id");
-        // Close capability containers for this session
-        state.capabilities.close_session(&session_id).await;
-
-        // Remove the Docker volume
-        let volume_name = format!("selu-workspace-{}", session_id);
-        match bollard::Docker::connect_with_local_defaults() {
-            Ok(docker) => {
-                if let Err(e) = docker
-                    .remove_volume(
-                        &volume_name,
-                        None::<bollard::query_parameters::RemoveVolumeOptions>,
-                    )
-                    .await
-                {
-                    warn!(volume = %volume_name, "Failed to remove workspace volume: {e}");
-                } else {
-                    info!(volume = %volume_name, "Removed expired workspace volume");
-                }
-            }
-            Err(e) => {
-                warn!("Cannot connect to Docker for volume cleanup: {e}");
-            }
-        }
-
-        // Mark all active workspaces for this session as destroyed.
-        let _ = sqlx::query(
-            "UPDATE workspaces
-             SET status = 'destroyed'
-             WHERE session_id = ? AND status = 'active'",
-        )
-        .bind(&session_id)
-        .execute(&state.db)
-        .await;
+    for thread_id in &expired_threads {
+        destroy_thread_workspace(state, thread_id).await;
     }
 
     Ok(())
+}
+
+/// Stop a conversation's exclusive containers, remove its workspace volume
+/// and mark its workspace rows destroyed. Used when the workspace expires
+/// and when the conversation is deleted.
+pub async fn destroy_thread_workspace(state: &AppState, thread_id: &str) {
+    // The volume cannot be removed while a container still mounts it.
+    state.capabilities.close_scope(thread_id).await;
+
+    let has_workspace = sqlx::query_scalar!(
+        "SELECT COUNT(*) FROM workspaces WHERE thread_id = ? AND status != 'destroyed'",
+        thread_id,
+    )
+    .fetch_one(&state.db)
+    .await
+    .unwrap_or(0)
+        > 0;
+    if !has_workspace {
+        return;
+    }
+
+    let volume_name = runner::workspace_volume_name(thread_id);
+    match bollard::Docker::connect_with_local_defaults() {
+        Ok(docker) => {
+            if let Err(e) = docker
+                .remove_volume(
+                    &volume_name,
+                    None::<bollard::query_parameters::RemoveVolumeOptions>,
+                )
+                .await
+            {
+                warn!(volume = %volume_name, "Failed to remove workspace volume: {e}");
+            } else {
+                info!(volume = %volume_name, "Removed workspace volume");
+            }
+        }
+        Err(e) => {
+            warn!("Cannot connect to Docker for volume cleanup: {e}");
+        }
+    }
+
+    if let Err(e) = sqlx::query!(
+        "UPDATE workspaces
+         SET status = 'destroyed'
+         WHERE thread_id = ? AND status != 'destroyed'",
+        thread_id,
+    )
+    .execute(&state.db)
+    .await
+    {
+        warn!(thread_id = %thread_id, "Failed to mark workspaces destroyed: {e}");
+    }
 }
 
 #[cfg(test)]
@@ -1061,7 +1129,7 @@ mod tests {
         sqlx::query(
             "CREATE TABLE workspaces (
                 id TEXT PRIMARY KEY,
-                session_id TEXT NOT NULL,
+                thread_id TEXT NOT NULL,
                 capability_id TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'active',
                 ttl_hours INTEGER NOT NULL DEFAULT 24,
@@ -1076,25 +1144,110 @@ mod tests {
         db
     }
 
+    fn shared_manifest(cap_id: &str, idle_timeout_seconds: u64) -> CapabilityManifest {
+        let mut manifest = env_manifest(cap_id, FilesystemPolicy::Temp);
+        manifest.sharing = Some(crate::capabilities::manifest::SharingPolicy {
+            mode: crate::capabilities::manifest::SharingMode::Shared,
+            max_concurrent: 1,
+            idle_timeout_seconds,
+        });
+        manifest
+    }
+
+    #[test]
+    fn an_exclusive_container_is_keyed_by_conversation_and_a_shared_one_is_not() {
+        let exclusive = env_manifest("sketchpad", FilesystemPolicy::Temp);
+        assert_eq!(container_key(&exclusive, "thread-a"), "thread-a::sketchpad");
+        assert_eq!(container_key(&exclusive, "thread-b"), "thread-b::sketchpad");
+
+        let shared = shared_manifest("lookup", 300);
+        assert_eq!(container_key(&shared, "thread-a"), "shared::lookup");
+        assert_eq!(
+            container_key(&shared, "thread-a"),
+            container_key(&shared, "thread-b"),
+            "every conversation uses the one shared container"
+        );
+    }
+
+    #[test]
+    fn the_reaper_picks_containers_idle_for_longer_than_their_limit() {
+        let now = Instant::now() + Duration::from_secs(24 * 60 * 60);
+        let ago = |secs: u64| now - Duration::from_secs(secs);
+        let manifests = HashMap::from([
+            ("lookup".to_string(), shared_manifest("lookup", 120)),
+            (
+                "slow-lookup".to_string(),
+                shared_manifest("slow-lookup", 7200),
+            ),
+        ]);
+        let last_invoked = HashMap::from([
+            // Exclusive: the limit is the one constant.
+            (
+                "thread-old::sketchpad".to_string(),
+                ago(EXCLUSIVE_IDLE_TIMEOUT.as_secs() + 1),
+            ),
+            (
+                "thread-busy::sketchpad".to_string(),
+                ago(EXCLUSIVE_IDLE_TIMEOUT.as_secs() - 60),
+            ),
+            // Shared: the manifest decides, in both directions.
+            ("shared::lookup".to_string(), ago(121)),
+            ("shared::slow-lookup".to_string(), ago(3600)),
+            // Shared, manifest gone: the default applies.
+            (
+                "shared::removed".to_string(),
+                ago(DEFAULT_SHARED_IDLE_TIMEOUT.as_secs() + 1),
+            ),
+        ]);
+
+        let mut idle: Vec<String> = idle_container_keys(&last_invoked, &manifests, now)
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect();
+        idle.sort();
+
+        assert_eq!(
+            idle,
+            vec![
+                "shared::lookup".to_string(),
+                "shared::removed".to_string(),
+                "thread-old::sketchpad".to_string(),
+            ]
+        );
+        assert_eq!(EXCLUSIVE_IDLE_TIMEOUT, Duration::from_secs(30 * 60));
+    }
+
+    #[test]
+    fn workspace_volumes_are_named_after_the_conversation() {
+        assert_eq!(
+            runner::workspace_volume_name("0b6f3c1e-5a4d-4f0e-9a51-2f6f0c1d2e3f"),
+            "selu-workspace-0b6f3c1e-5a4d-4f0e-9a51-2f6f0c1d2e3f"
+        );
+        assert_eq!(
+            runner::workspace_volume_name("odd id/with:chars"),
+            "selu-workspace-odd_id_with_chars"
+        );
+    }
+
     #[tokio::test]
     async fn touch_workspace_activity_creates_and_reuses_workspace_row() {
         let db = setup_db().await;
-        let session_id = "session-1";
+        let thread_id = "thread-1";
         let manifest = env_manifest("coding", FilesystemPolicy::Workspace);
 
-        touch_workspace_activity(&db, &manifest, session_id)
+        touch_workspace_activity(&db, &manifest, thread_id)
             .await
             .unwrap();
-        touch_workspace_activity(&db, &manifest, session_id)
+        touch_workspace_activity(&db, &manifest, thread_id)
             .await
             .unwrap();
 
         let count: i64 = sqlx::query(
             "SELECT COUNT(*) AS cnt
              FROM workspaces
-             WHERE session_id = ? AND capability_id = ? AND status = 'active'",
+             WHERE thread_id = ? AND capability_id = ? AND status = 'active'",
         )
-        .bind(session_id)
+        .bind(thread_id)
         .bind("coding")
         .fetch_one(&db)
         .await
@@ -1109,7 +1262,7 @@ mod tests {
         let db = setup_db().await;
         let manifest = env_manifest("coding", FilesystemPolicy::Temp);
 
-        touch_workspace_activity(&db, &manifest, "session-1")
+        touch_workspace_activity(&db, &manifest, "thread-1")
             .await
             .unwrap();
 

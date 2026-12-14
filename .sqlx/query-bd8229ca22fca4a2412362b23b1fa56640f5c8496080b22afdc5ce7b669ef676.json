@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO pending_tool_approvals\n            (id, user_id, thread_id, pipe_id, agent_id,\n             capability_id, tool_name, args_json, tool_call_id, status, expires_at)\n         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending',\n                 '9999-12-31 23:59:59')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 9
+    },
+    "nullable": []
+  },
+  "hash": "bd8229ca22fca4a2412362b23b1fa56640f5c8496080b22afdc5ce7b669ef676"
+}

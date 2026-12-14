@@ -9,11 +9,8 @@ use std::sync::Arc;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
+use crate::agents::engine::{ChannelKind, TurnParams, noop_sender, run_turn};
 use crate::agents::thread as thread_mgr;
-use crate::agents::{
-    bundled::SELU_ID,
-    engine::{ChannelKind, TurnParams, noop_sender, run_turn},
-};
 use crate::channels::WebhookSender;
 use crate::permissions::approval_queue;
 use crate::state::AppState;
@@ -261,8 +258,6 @@ async fn handle_inbound(
             &state.db,
             &pipe_id_str,
             &resolved_user_id,
-            SELU_ID,
-            false,
             origin_message_ref.as_deref(),
             reply_to_ref.as_deref(),
         )
@@ -355,7 +350,7 @@ async fn handle_inbound(
             pipe_id: pipe_id_str,
             user_id: resolved_user_id.clone(),
             message: message_text,
-            thread_id: Some(thread_id.clone()),
+            thread_id: thread_id.clone(),
             channel_kind,
             skip_user_persist: false,
             client_message_id: None,

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO messages (id, pipe_id, thread_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "23f35b9b6dfefa4e275464c403ed23ae869b537ddabfc5223f6ab4cf7b9ca0f0"
+}

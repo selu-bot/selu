@@ -78,7 +78,7 @@ pub struct AppState {
     pub conversation_events: ConversationEventBus,
     /// LLM provider cache: avoids repeated DB lookups and key decryption
     pub provider_cache: ProviderCache,
-    /// Session-scoped artifact payloads (e.g. generated PDFs) referenced by ID
+    /// Conversation-scoped artifact payloads (e.g. generated PDFs) referenced by ID
     pub artifacts: crate::agents::artifacts::ArtifactStore,
     /// Which users have a proactive run in flight.
     pub proactive: crate::proactive::ProactiveRuntime,

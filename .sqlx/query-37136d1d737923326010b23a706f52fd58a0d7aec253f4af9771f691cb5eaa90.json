@@ -1,26 +1,26 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT session_id FROM threads WHERE id = ?",
+  "query": "SELECT pipe_id FROM threads WHERE id = ? AND user_id = ?",
   "describe": {
     "columns": [
       {
-        "name": "session_id",
+        "name": "pipe_id",
         "ordinal": 0,
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "threads",
-            "name": "session_id"
+            "name": "pipe_id"
           }
         }
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 2
     },
     "nullable": [
       false
     ]
   },
-  "hash": "a6f72e7b9622bd53e215eedfaf89bb7959b87fda7cb024969386a7bef84c7447"
+  "hash": "37136d1d737923326010b23a706f52fd58a0d7aec253f4af9771f691cb5eaa90"
 }

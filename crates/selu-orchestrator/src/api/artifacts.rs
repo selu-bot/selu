@@ -28,8 +28,8 @@ pub async fn download_artifact(
         match crate::agents::artifacts::get_persisted_by_id(&state.db, &artifact_id).await {
             Ok(Some(persisted)) => crate::agents::artifacts::StoredArtifact {
                 user_id: persisted.user_id,
-                session_id: String::new(),
-                thread_id: None,
+                // Only read for the download below; the thread is not needed.
+                thread_id: String::new(),
                 filename: persisted.filename,
                 mime_type: persisted.mime_type,
                 data: persisted.data,
@@ -155,11 +155,10 @@ mod authenticated_photo_tests {
     async fn memory_photo_requires_its_owner() {
         let store = crate::agents::artifacts::new_store();
         let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-        let photo = crate::agents::artifacts::store_inbound_attachment_scoped(
+        let photo = crate::agents::artifacts::store_inbound_attachment(
             &store,
             "owner",
-            "session",
-            Some("conversation"),
+            "conversation",
             "photo.jpg",
             "image/jpeg",
             vec![1, 2, 3],

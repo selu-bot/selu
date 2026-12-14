@@ -404,22 +404,25 @@ impl CapabilityRunner {
         None
     }
 
-    /// Start a capability container for the given manifest + session.
+    /// Start a capability container for the given manifest + scope.
     ///
-    /// Pass `session_id = None` for shared (cross-session) containers.
-    /// Shared containers omit `SELU_SESSION_ID` and set `SELU_SHARED=true`.
+    /// `scope_id` is the conversation (thread) an exclusive container belongs
+    /// to; pass `None` for shared (cross-conversation) containers. An
+    /// exclusive container receives the scope in `SELU_SESSION_ID` — the name
+    /// published capabilities read — while shared containers omit it and set
+    /// `SELU_SHARED=true`.
     /// Returns a `RunningCapability` once the container's gRPC port is ready.
     pub async fn start(
         &self,
         agent_id: &str,
         manifest: &CapabilityManifest,
-        session_id: Option<&str>,
+        scope_id: Option<&str>,
         user_id: Option<&str>,
         egress_policy: &ContainerEgressPolicy,
     ) -> Result<RunningCapability> {
         let _maintenance_lease = self.docker_storage.shared_lease().await;
         self.validate_current_manifest(agent_id, manifest).await?;
-        self.start_with_maintenance_lease(agent_id, manifest, session_id, user_id, egress_policy)
+        self.start_with_maintenance_lease(agent_id, manifest, scope_id, user_id, egress_policy)
             .await
     }
 
@@ -430,7 +433,7 @@ impl CapabilityRunner {
         &self,
         agent_id: &str,
         manifest: &CapabilityManifest,
-        session_id: Option<&str>,
+        scope_id: Option<&str>,
         user_id: Option<&str>,
         egress_policy: &ContainerEgressPolicy,
     ) -> Result<RunningCapability> {
@@ -449,7 +452,7 @@ impl CapabilityRunner {
 
         let mut pinned_manifest = manifest.clone();
         pinned_manifest.image = recorded.image_id;
-        self.start_available_image(&pinned_manifest, session_id, user_id, egress_policy)
+        self.start_available_image(&pinned_manifest, scope_id, user_id, egress_policy)
             .await
     }
 
@@ -459,7 +462,7 @@ impl CapabilityRunner {
     pub(crate) async fn start_staged_with_maintenance_lease(
         &self,
         manifest: &CapabilityManifest,
-        session_id: Option<&str>,
+        scope_id: Option<&str>,
         user_id: Option<&str>,
         egress_policy: &ContainerEgressPolicy,
     ) -> Result<RunningCapability> {
@@ -475,18 +478,18 @@ impl CapabilityRunner {
                 manifest.id
             ));
         }
-        self.start_available_image(manifest, session_id, user_id, egress_policy)
+        self.start_available_image(manifest, scope_id, user_id, egress_policy)
             .await
     }
 
     async fn start_available_image(
         &self,
         manifest: &CapabilityManifest,
-        session_id: Option<&str>,
+        scope_id: Option<&str>,
         user_id: Option<&str>,
         egress_policy: &ContainerEgressPolicy,
     ) -> Result<RunningCapability> {
-        let is_shared = session_id.is_none();
+        let is_shared = scope_id.is_none();
         let container_name = if is_shared {
             format!(
                 "selu-cap-shared-{}-{}",
@@ -549,8 +552,8 @@ impl CapabilityRunner {
             format!("https_proxy={}", proxy_url),
             format!("SELU_CAPABILITY_ID={}", manifest.id),
         ];
-        if let Some(sid) = session_id {
-            env_vars.push(format!("SELU_SESSION_ID={}", sid));
+        if let Some(scope) = scope_id {
+            env_vars.push(format!("SELU_SESSION_ID={}", scope));
         }
         if is_shared {
             env_vars.push("SELU_SHARED=true".to_string());
@@ -575,14 +578,13 @@ impl CapabilityRunner {
         if manifest.class == CapabilityClass::Environment
             && manifest.filesystem == crate::capabilities::manifest::FilesystemPolicy::Workspace
         {
-            if let Some(sid) = session_id {
-                // Named Docker volume for the workspace (requires a session)
-                let volume_name = format!("selu-workspace-{}", sid);
-                binds.push(format!("{}:/workspace:rw", volume_name));
+            if let Some(scope) = scope_id {
+                // Named Docker volume for the workspace (one per conversation)
+                binds.push(format!("{}:/workspace:rw", workspace_volume_name(scope)));
             }
         }
 
-        // User-scoped persistent cache volume (survives across sessions)
+        // User-scoped persistent cache volume (survives across conversations)
         if manifest.cache.enabled {
             if let Some(uid) = user_id {
                 let cache_volume = format!("selu-cache-{}-{}", uid, manifest.id);
@@ -762,6 +764,24 @@ impl CapabilityRunner {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+/// Name of the Docker volume holding one conversation's workspace.
+///
+/// Conversation ids are UUIDs and pass through unchanged; anything Docker
+/// would not accept in a volume name becomes `_`.
+pub fn workspace_volume_name(scope_id: &str) -> String {
+    let safe: String = scope_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("selu-workspace-{safe}")
+}
 
 fn is_exact_image_id(value: &str) -> bool {
     let Some(hex) = value.strip_prefix("sha256:") else {

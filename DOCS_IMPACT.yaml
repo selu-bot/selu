@@ -3822,3 +3822,67 @@ entries:
       The table `mobile_device_tokens` is dropped without copying: an app
       that only ever called `/api/mobile/device-token` must register as a
       device and send its `push_token` to be notified again.
+
+  - id: 2026-12-14-sessions-removed
+    date: "2026-12-14"
+    pr:
+    area: capabilities
+    type: removed
+    audience: developers
+    summary: "Sessions are gone: capability containers and workspaces belong to a conversation (or are shared), and idle containers stop after 30 minutes"
+    affected_files:
+      - crates/selu-orchestrator/migrations/0073_drop_sessions.sql
+      - crates/selu-orchestrator/src/capabilities/mod.rs
+      - crates/selu-orchestrator/src/capabilities/runner.rs
+      - crates/selu-orchestrator/src/capabilities/grpc.rs
+      - crates/selu-orchestrator/src/capabilities/discovery.rs
+      - crates/selu-orchestrator/src/agents/engine.rs
+      - crates/selu-orchestrator/src/agents/thread.rs
+      - crates/selu-orchestrator/src/agents/artifacts.rs
+      - crates/selu-orchestrator/src/main.rs
+      - agents/default/agent.yaml
+    docs_sections:
+      - developer-guide/capabilities/*
+      - developer-guide/agent-format/*
+      - reference/*
+    details: |
+      Selu no longer has sessions. A conversation (thread) is the only
+      runtime scope; the tables `sessions` and `thread_agent_sessions` and
+      the columns `messages.session_id`, `threads.session_id` and
+      `pending_tool_approvals.session_id` are dropped (migration 0073; every
+      conversation, message, run, event and artifact is kept).
+
+      What a capability developer sees:
+
+      - Container lifetime. A capability with `sharing.mode: shared` still
+        runs as one container for everyone and stops after its
+        `idle_timeout_seconds`. Every other capability gets one container
+        per conversation (it used to be one per session, which several
+        conversations could share). Such a container is stopped when it has
+        not been called for 30 minutes, when its conversation is deleted,
+        when its workspace expires, on shutdown and on a skill update. It is
+        started again by the next tool call, so a capability must not keep
+        state it needs in memory only.
+      - `session_id`. The gRPC contract (`proto/capability.proto`) is
+        unchanged. The `session_id` field of `InvokeRequest` and the
+        `SELU_SESSION_ID` environment variable now carry the conversation id
+        — the same value as `thread_id`. Tool discovery still passes a
+        throwaway id of the form `discovery-<capability>-<random>` with
+        `thread_id` `tool-discovery`. Shared containers get no
+        `SELU_SESSION_ID` and `SELU_SHARED=true`, as before.
+      - Workspaces. With `class: environment` and `filesystem: workspace`,
+        `/workspace` is a Docker volume per conversation
+        (`selu-workspace-<conversation id>`), removed when the workspace's
+        TTL passes without use or the conversation is deleted. Files do not
+        carry over from one conversation to another; use the per-user
+        `/cache` volume (`cache.enabled`) or the built-in store for that.
+        Workspace volumes created before this change were named after a
+        session and are not attached again.
+      - Files (artifacts) a tool returns belong to the conversation they
+        were produced in. Download links and stored attachments work as
+        before.
+      - `agent.yaml`. The `session:` block (`trigger`, `idle_timeout_minutes`,
+        `isolation`) is ignored, like `routing:` and `model:`. Packages that
+        still carry it load unchanged; new packages should leave it out.
+
+      Nothing changes in the HTTP API: no response contained a session id.

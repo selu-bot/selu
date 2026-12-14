@@ -11,7 +11,6 @@ pub mod memory;
 pub mod model;
 pub mod personality;
 pub mod profile;
-pub mod session;
 pub mod storage;
 pub mod thread;
 pub mod toolbox;

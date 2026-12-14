@@ -5,27 +5,21 @@ use uuid::Uuid;
 
 use selu_core::types::{Thread, ThreadStatus};
 
-use crate::agents::session as session_mgr;
-
 /// Creates a new thread for a conversation.
 ///
 /// Threads are long-lived conversations that accumulate message history.
-/// They can either share a session with other threads of the same agent/user
-/// or force a dedicated session per thread, depending on agent settings.
+/// A thread is also the runtime scope of a turn: its messages, artifacts,
+/// exclusive capability containers and workspaces all hang off the thread id.
 pub async fn create_thread(
     db: &SqlitePool,
     pipe_id: &str,
     user_id: &str,
-    agent_id: &str,
-    force_new_session: bool,
     origin_message_ref: Option<&str>,
 ) -> Result<Thread> {
     create_thread_with_origin(
         db,
         pipe_id,
         user_id,
-        agent_id,
-        force_new_session,
         origin_message_ref,
         "conversation",
         None,
@@ -38,9 +32,7 @@ pub async fn find_or_create_schedule_thread(
     db: &SqlitePool,
     pipe_id: &str,
     user_id: &str,
-    agent_id: &str,
     schedule_id: &str,
-    force_new_session: bool,
 ) -> Result<Thread> {
     if let Some(thread) = find_schedule_thread(db, pipe_id, user_id, schedule_id).await? {
         let thread_id = thread.id.to_string();
@@ -50,27 +42,10 @@ pub async fn find_or_create_schedule_thread(
         )
         .execute(db)
         .await?;
-        session_mgr::bind_thread_agent_session(
-            db,
-            &thread_id,
-            agent_id,
-            &thread.session_id.to_string(),
-        )
-        .await?;
         return Ok(thread);
     }
 
-    create_thread_with_origin(
-        db,
-        pipe_id,
-        user_id,
-        agent_id,
-        force_new_session,
-        None,
-        "schedule",
-        Some(schedule_id),
-    )
-    .await
+    create_thread_with_origin(db, pipe_id, user_id, None, "schedule", Some(schedule_id)).await
 }
 
 /// The one thread of a kind a user has exactly one of: `main` (the Selu
@@ -82,7 +57,6 @@ pub async fn find_or_create_singleton_thread(
     db: &SqlitePool,
     pipe_id: &str,
     user_id: &str,
-    agent_id: &str,
     thread_kind: &str,
 ) -> Result<String> {
     anyhow::ensure!(
@@ -101,18 +75,7 @@ pub async fn find_or_create_singleton_thread(
     if let Some(id) = find().await? {
         return Ok(id);
     }
-    match create_thread_with_origin(
-        db,
-        pipe_id,
-        user_id,
-        agent_id,
-        false,
-        None,
-        thread_kind,
-        None,
-    )
-    .await
-    {
+    match create_thread_with_origin(db, pipe_id, user_id, None, thread_kind, None).await {
         Ok(thread) => Ok(thread.id.to_string()),
         // Two callers raced for the one allowed row: use the winner's.
         Err(error) => find().await?.ok_or(error),
@@ -123,37 +86,24 @@ async fn create_thread_with_origin(
     db: &SqlitePool,
     pipe_id: &str,
     user_id: &str,
-    agent_id: &str,
-    force_new_session: bool,
     origin_message_ref: Option<&str>,
     thread_kind: &str,
     schedule_id: Option<&str>,
 ) -> Result<Thread> {
     let thread_id = Uuid::new_v4().to_string();
-    // Ensure we have a session for this user + agent.
-    // For thread-isolated agents, always start with a fresh session.
-    let session = if force_new_session {
-        session_mgr::create_fresh_session(db, pipe_id, user_id, agent_id).await?
-    } else {
-        session_mgr::open_session(db, pipe_id, user_id, agent_id, None).await?
-    };
-    let session_id = session.id.to_string();
 
     debug!(
         thread_id = %thread_id,
-        session_id = %session_id,
         pipe_id = %pipe_id,
-        force_new_session,
         origin_ref = ?origin_message_ref,
         "Creating new thread"
     );
 
     sqlx::query!(
-        "INSERT INTO threads (id, pipe_id, session_id, user_id, status, origin_message_ref, thread_kind, schedule_id)
-         VALUES (?, ?, ?, ?, 'active', ?, ?, ?)",
+        "INSERT INTO threads (id, pipe_id, user_id, status, origin_message_ref, thread_kind, schedule_id)
+         VALUES (?, ?, ?, 'active', ?, ?, ?)",
         thread_id,
         pipe_id,
-        session_id,
         user_id,
         origin_message_ref,
         thread_kind,
@@ -161,13 +111,11 @@ async fn create_thread_with_origin(
     )
     .execute(db)
     .await?;
-    session_mgr::bind_thread_agent_session(db, &thread_id, agent_id, &session_id).await?;
 
     let now = chrono::Utc::now();
     Ok(Thread {
         id: Uuid::parse_str(&thread_id)?,
         pipe_id: Uuid::parse_str(pipe_id)?,
-        session_id: session.id,
         user_id: Uuid::parse_str(user_id)?,
         status: ThreadStatus::Active,
         title: None,
@@ -185,7 +133,7 @@ async fn find_schedule_thread(
     schedule_id: &str,
 ) -> Result<Option<Thread>> {
     let row = sqlx::query!(
-        r#"SELECT id, pipe_id, session_id, user_id, status, title,
+        r#"SELECT id, pipe_id, user_id, status, title,
                   origin_message_ref, last_reply_guid, created_at, completed_at
            FROM threads
            WHERE pipe_id = ? AND user_id = ? AND schedule_id = ?
@@ -201,7 +149,6 @@ async fn find_schedule_thread(
         Ok(Thread {
             id: Uuid::parse_str(r.id.as_deref().unwrap_or_default())?,
             pipe_id: Uuid::parse_str(&r.pipe_id)?,
-            session_id: Uuid::parse_str(&r.session_id)?,
             user_id: Uuid::parse_str(&r.user_id)?,
             status: match r.status.as_str() {
                 "completed" => ThreadStatus::Completed,
@@ -238,7 +185,7 @@ pub async fn find_thread_by_message_ref(
 
     // First try origin_message_ref and last_reply_guid (fast path)
     let row = sqlx::query!(
-        r#"SELECT id, pipe_id, session_id, user_id, status, title,
+        r#"SELECT id, pipe_id, user_id, status, title,
                   origin_message_ref, last_reply_guid, created_at, completed_at
            FROM threads
            WHERE pipe_id = ? AND status = 'active'
@@ -262,7 +209,6 @@ pub async fn find_thread_by_message_ref(
         return Ok(Some(Thread {
             id: Uuid::parse_str(r.id.as_deref().unwrap_or_default())?,
             pipe_id: Uuid::parse_str(&r.pipe_id)?,
-            session_id: Uuid::parse_str(&r.session_id)?,
             user_id: Uuid::parse_str(&r.user_id)?,
             status: ThreadStatus::Active,
             title: r.title,
@@ -280,7 +226,7 @@ pub async fn find_thread_by_message_ref(
 
     // Fall back to the thread_reply_guids lookup table (all outbound GUIDs)
     let row = sqlx::query!(
-        r#"SELECT t.id, t.pipe_id, t.session_id, t.user_id, t.status, t.title,
+        r#"SELECT t.id, t.pipe_id, t.user_id, t.status, t.title,
                   t.origin_message_ref, t.last_reply_guid, t.created_at, t.completed_at
            FROM threads t
            JOIN thread_reply_guids g ON g.thread_id = t.id
@@ -302,7 +248,6 @@ pub async fn find_thread_by_message_ref(
             Ok(Some(Thread {
                 id: Uuid::parse_str(r.id.as_deref().unwrap_or_default())?,
                 pipe_id: Uuid::parse_str(&r.pipe_id)?,
-                session_id: Uuid::parse_str(&r.session_id)?,
                 user_id: Uuid::parse_str(&r.user_id)?,
                 status: ThreadStatus::Active,
                 title: r.title,
@@ -334,8 +279,6 @@ pub async fn find_or_create_thread(
     db: &SqlitePool,
     pipe_id: &str,
     user_id: &str,
-    agent_id: &str,
-    force_new_session: bool,
     origin_message_ref: Option<&str>,
     reply_to_ref: Option<&str>,
 ) -> Result<Thread> {
@@ -370,15 +313,7 @@ pub async fn find_or_create_thread(
     // reply-to metadata when the user replies inline, so the absence of
     // reply_to_ref reliably signals a new conversation.
     debug!("find_or_create_thread: no existing thread found — creating new");
-    create_thread(
-        db,
-        pipe_id,
-        user_id,
-        agent_id,
-        force_new_session,
-        origin_message_ref,
-    )
-    .await
+    create_thread(db, pipe_id, user_id, origin_message_ref).await
 }
 
 /// Store Selu's outbound reply GUID on the thread so future incoming
@@ -496,47 +431,16 @@ pub async fn close_idle_threads(db: &SqlitePool, idle_hours: u32) -> Result<u64>
     Ok(count)
 }
 
-/// Count active (in-flight) threads for a given session.
-#[allow(dead_code)]
-pub async fn count_active_threads(db: &SqlitePool, session_id: &str) -> Result<i64> {
-    let row = sqlx::query!(
-        "SELECT COUNT(*) as cnt FROM threads WHERE session_id = ? AND status = 'active'",
-        session_id,
-    )
-    .fetch_one(db)
-    .await?;
-
-    Ok(row.cnt.into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::Row;
 
     async fn setup_db() -> SqlitePool {
         let db = SqlitePool::connect(":memory:").await.unwrap();
         sqlx::query(
-            r#"CREATE TABLE sessions (
-                id TEXT PRIMARY KEY,
-                pipe_id TEXT NOT NULL,
-                user_id TEXT NOT NULL,
-                agent_id TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'active',
-                workspace_id TEXT,
-                created_at TEXT NOT NULL DEFAULT (datetime('now')),
-                last_active_at TEXT NOT NULL DEFAULT (datetime('now'))
-            )"#,
-        )
-        .execute(&db)
-        .await
-        .unwrap();
-
-        sqlx::query(
             r#"CREATE TABLE threads (
                 id TEXT PRIMARY KEY,
                 pipe_id TEXT NOT NULL,
-                session_id TEXT NOT NULL,
                 user_id TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'active',
                 title TEXT,
@@ -556,7 +460,6 @@ mod tests {
             r#"CREATE TABLE messages (
                 id TEXT PRIMARY KEY,
                 pipe_id TEXT NOT NULL,
-                session_id TEXT NOT NULL,
                 thread_id TEXT,
                 role TEXT NOT NULL,
                 content TEXT NOT NULL,
@@ -581,48 +484,34 @@ mod tests {
         .await
         .unwrap();
 
-        sqlx::query(
-            r#"CREATE TABLE thread_agent_sessions (
-                id TEXT PRIMARY KEY,
-                thread_id TEXT NOT NULL,
-                agent_id TEXT NOT NULL,
-                session_id TEXT NOT NULL,
-                created_at TEXT NOT NULL DEFAULT (datetime('now')),
-                updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-                UNIQUE(thread_id, agent_id)
-            )"#,
-        )
-        .execute(&db)
-        .await
-        .unwrap();
-
         db
     }
 
     #[tokio::test]
-    async fn create_thread_binds_initial_agent_session() {
+    async fn create_thread_stores_the_origin_reference() {
         let db = setup_db().await;
         let pipe_id = Uuid::new_v4().to_string();
         let user_id = Uuid::new_v4().to_string();
-        let agent_id = "coding-github";
 
-        let thread = create_thread(&db, &pipe_id, &user_id, agent_id, true, Some("msg-1"))
+        let thread = create_thread(&db, &pipe_id, &user_id, Some("msg-1"))
             .await
             .unwrap();
 
-        let session_id = thread.session_id.to_string();
-        let thread_id = thread.id.to_string();
-        let mapped_session_id: String = sqlx::query(
-            "SELECT session_id FROM thread_agent_sessions
-             WHERE thread_id = ? AND agent_id = ?",
+        let stored: (String, String, Option<String>) = sqlx::query_as(
+            "SELECT pipe_id, thread_kind, origin_message_ref FROM threads WHERE id = ?",
         )
-        .bind(&thread_id)
-        .bind(agent_id)
+        .bind(thread.id.to_string())
         .fetch_one(&db)
         .await
-        .unwrap()
-        .get("session_id");
-        assert_eq!(mapped_session_id, session_id);
+        .unwrap();
+        assert_eq!(
+            stored,
+            (
+                pipe_id,
+                "conversation".to_string(),
+                Some("msg-1".to_string())
+            )
+        );
     }
 
     #[tokio::test]
@@ -632,16 +521,14 @@ mod tests {
         let user_id = Uuid::new_v4().to_string();
         let schedule_id = Uuid::new_v4().to_string();
 
-        let first =
-            find_or_create_schedule_thread(&db, &pipe_id, &user_id, "default", &schedule_id, false)
-                .await
-                .unwrap();
+        let first = find_or_create_schedule_thread(&db, &pipe_id, &user_id, &schedule_id)
+            .await
+            .unwrap();
         complete_thread(&db, &first.id.to_string()).await.unwrap();
 
-        let second =
-            find_or_create_schedule_thread(&db, &pipe_id, &user_id, "default", &schedule_id, false)
-                .await
-                .unwrap();
+        let second = find_or_create_schedule_thread(&db, &pipe_id, &user_id, &schedule_id)
+            .await
+            .unwrap();
 
         assert_eq!(second.id, first.id);
         let status: String = sqlx::query_scalar("SELECT status FROM threads WHERE id = ?")
@@ -657,22 +544,19 @@ mod tests {
         let db = setup_db().await;
         let pipe_id = Uuid::new_v4().to_string();
         let user_id = Uuid::new_v4().to_string();
-        let agent_id = "weather";
 
         // Create an existing thread with a message
-        let first = create_thread(&db, &pipe_id, &user_id, agent_id, false, Some("msg-1"))
+        let first = create_thread(&db, &pipe_id, &user_id, Some("msg-1"))
             .await
             .unwrap();
         let first_tid = first.id.to_string();
-        let first_sid = first.session_id.to_string();
 
         sqlx::query(
-            "INSERT INTO messages (id, pipe_id, session_id, thread_id, role, content)
-             VALUES (?, ?, ?, ?, 'assistant', ?)",
+            "INSERT INTO messages (id, pipe_id, thread_id, role, content)
+             VALUES (?, ?, ?, 'assistant', ?)",
         )
         .bind(Uuid::new_v4().to_string())
         .bind(&pipe_id)
-        .bind(&first_sid)
         .bind(&first_tid)
         .bind("Sunny, 19C.")
         .execute(&db)
@@ -680,17 +564,9 @@ mod tests {
         .unwrap();
 
         // A new message without reply_to_ref always creates a new thread
-        let resolved = find_or_create_thread(
-            &db,
-            &pipe_id,
-            &user_id,
-            agent_id,
-            false,
-            Some("msg-2"),
-            None,
-        )
-        .await
-        .unwrap();
+        let resolved = find_or_create_thread(&db, &pipe_id, &user_id, Some("msg-2"), None)
+            .await
+            .unwrap();
 
         assert_ne!(resolved.id, first.id);
     }
@@ -700,9 +576,8 @@ mod tests {
         let db = setup_db().await;
         let pipe_id = Uuid::new_v4().to_string();
         let user_id = Uuid::new_v4().to_string();
-        let agent_id = "weather";
 
-        let first = create_thread(&db, &pipe_id, &user_id, agent_id, false, Some("msg-1"))
+        let first = create_thread(&db, &pipe_id, &user_id, Some("msg-1"))
             .await
             .unwrap();
         let thread_id = first.id.to_string();
@@ -713,17 +588,10 @@ mod tests {
             .unwrap();
 
         // A reply referencing the stored GUID reuses the thread
-        let resolved = find_or_create_thread(
-            &db,
-            &pipe_id,
-            &user_id,
-            agent_id,
-            false,
-            Some("msg-2"),
-            Some("reply-guid-1"),
-        )
-        .await
-        .unwrap();
+        let resolved =
+            find_or_create_thread(&db, &pipe_id, &user_id, Some("msg-2"), Some("reply-guid-1"))
+                .await
+                .unwrap();
 
         assert_eq!(resolved.id, first.id);
     }

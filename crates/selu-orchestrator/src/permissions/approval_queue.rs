@@ -19,7 +19,6 @@ use crate::state::AppState;
 pub async fn create_pending(
     db: &SqlitePool,
     user_id: &str,
-    session_id: &str,
     thread_id: &str,
     pipe_id: &str,
     agent_id: &str,
@@ -30,23 +29,22 @@ pub async fn create_pending(
 ) -> Result<String> {
     let id = Uuid::new_v4().to_string();
 
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO pending_tool_approvals
-            (id, user_id, session_id, thread_id, pipe_id, agent_id,
+            (id, user_id, thread_id, pipe_id, agent_id,
              capability_id, tool_name, args_json, tool_call_id, status, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending',
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending',
                  '9999-12-31 23:59:59')",
+        id,
+        user_id,
+        thread_id,
+        pipe_id,
+        agent_id,
+        capability_id,
+        tool_name,
+        args_json,
+        tool_call_id,
     )
-    .bind(&id)
-    .bind(user_id)
-    .bind(session_id)
-    .bind(thread_id)
-    .bind(pipe_id)
-    .bind(agent_id)
-    .bind(capability_id)
-    .bind(tool_name)
-    .bind(args_json)
-    .bind(tool_call_id)
     .execute(db)
     .await?;
 

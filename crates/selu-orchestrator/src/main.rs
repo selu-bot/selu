@@ -32,10 +32,6 @@ use channels::ChannelRegistry;
 use permissions::{CredentialStore, store::parse_key};
 use state::AppState;
 
-/// How long a session may sit unused before its capability containers are
-/// stopped.
-const SESSION_IDLE_MINUTES: u32 = 30;
-
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::registry()
@@ -198,28 +194,6 @@ async fn main() -> Result<()> {
 
     // ── Background tasks ──────────────────────────────────────────────────────
 
-    // Session idle cleanup: runs every 5 minutes
-    let cleanup_state = state.clone();
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
-        loop {
-            interval.tick().await;
-            match agents::session::close_idle_sessions(&cleanup_state.db, SESSION_IDLE_MINUTES)
-                .await
-            {
-                Ok(ref idled) if !idled.is_empty() => {
-                    info!("Closed {} idle session(s)", idled.len());
-                    // Stop capability containers for each session that was just idled
-                    for session_id in idled {
-                        cleanup_state.capabilities.close_session(session_id).await;
-                    }
-                }
-                Ok(_) => {}
-                Err(e) => tracing::error!("Idle session cleanup error: {e}"),
-            }
-        }
-    });
-
     // Managed Docker image cleanup: starts conservatively after five minutes,
     // then runs daily. The service itself refuses deletion unless bootstrap is ready.
     let image_cleanup_state = state.clone();
@@ -256,14 +230,16 @@ async fn main() -> Result<()> {
         }
     });
 
-    // Shared capability idle cleanup: runs every 60 seconds
-    let shared_reaper_state = state.clone();
+    // Idle capability containers: checked every 60 seconds. An exclusive
+    // container stops after 30 minutes without a tool call, a shared one
+    // after its manifest's idle timeout.
+    let idle_reaper_state = state.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
         loop {
             interval.tick().await;
             // Collect all capability manifests across all agents.
-            let agents = shared_reaper_state.skills.load();
+            let agents = idle_reaper_state.skills.load();
             let mut all_manifests = std::collections::HashMap::new();
             for agent in agents.values() {
                 for (cap_id, manifest) in &agent.capability_manifests {
@@ -272,9 +248,9 @@ async fn main() -> Result<()> {
                         .or_insert(manifest.clone());
                 }
             }
-            shared_reaper_state
+            idle_reaper_state
                 .capabilities
-                .close_idle_shared(&all_manifests)
+                .close_idle(&all_manifests)
                 .await;
         }
     });

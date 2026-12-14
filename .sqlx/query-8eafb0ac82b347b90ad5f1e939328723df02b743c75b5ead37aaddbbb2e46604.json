@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE workspaces\n         SET status = 'destroyed'\n         WHERE thread_id = ? AND status != 'destroyed'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "8eafb0ac82b347b90ad5f1e939328723df02b743c75b5ead37aaddbbb2e46604"
+}

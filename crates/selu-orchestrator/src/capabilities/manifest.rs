@@ -26,11 +26,11 @@ pub struct CapabilityManifest {
     pub resources: ResourceLimits,
     /// User-scoped persistent cache volume (opt-in).
     /// When enabled, a Docker volume is mounted at `/cache` that persists
-    /// across sessions for the same user + capability pair.
+    /// across conversations for the same user + capability pair.
     #[serde(default)]
     pub cache: CachePolicy,
-    /// Cross-session container sharing policy (opt-in).
-    /// When `mode: shared`, a single container is reused across all sessions.
+    /// Cross-conversation container sharing policy (opt-in).
+    /// When `mode: shared`, a single container is reused across all conversations.
     #[serde(default)]
     pub sharing: Option<SharingPolicy>,
     /// Contents of the co-located prompt.md, injected into agent context
@@ -134,7 +134,7 @@ pub enum FilesystemPolicy {
 ///
 /// When `enabled`, the orchestrator mounts a named Docker volume at `/cache`
 /// inside the container. The volume is keyed by `(user_id, capability_id)` and
-/// persists across sessions so that package-manager caches stay warm.
+/// persists across conversations so that package-manager caches stay warm.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CachePolicy {
     #[serde(default)]
@@ -147,7 +147,7 @@ impl Default for CachePolicy {
     }
 }
 
-/// Controls whether a capability container can be shared across sessions.
+/// Controls whether a capability container can be shared across conversations.
 ///
 /// Only `Tool`-class capabilities with `filesystem: none` or `filesystem: temp`
 /// may opt into `shared` mode. The capability author declares this to signal
@@ -309,7 +309,7 @@ pub async fn load_from_dir(dir: &Path) -> Result<CapabilityManifest> {
 }
 
 impl CapabilityManifest {
-    /// Returns `true` when this capability opts into cross-session container sharing.
+    /// Returns `true` when this capability opts into cross-conversation container sharing.
     pub fn is_shared(&self) -> bool {
         self.sharing
             .as_ref()

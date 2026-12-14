@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE workspaces\n             SET status = 'active',\n                 suspended_at = NULL,\n                 last_active_at = datetime('now')\n             WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "072f2675af35dac8f759a51d0f13ae27fac3c2bbeafd7810330a6fb43b3e51f2"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM workspaces WHERE thread_id IN (SELECT id FROM threads WHERE user_id = ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "348683ee4360def1b491da1d20db95b1f1f30fd5c1a18f732f1ee4eb7221e1ab"
+}

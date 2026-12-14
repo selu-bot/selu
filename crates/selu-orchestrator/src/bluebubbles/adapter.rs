@@ -30,7 +30,6 @@ use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
 
 use crate::agents::{
-    bundled::SELU_ID,
     engine::{ChannelKind, TurnParams, noop_sender, run_turn},
     thread as thread_mgr,
 };
@@ -919,8 +918,6 @@ async fn dispatch_message(
         &state.db,
         &pipe_id,
         &user_id,
-        SELU_ID,
-        false,
         origin_ref_for_thread_resolution(message_guid.as_deref(), reply_to_ref),
         reply_to_ref,
     )
@@ -1014,7 +1011,7 @@ async fn dispatch_message(
         pipe_id: pipe_id.clone(),
         user_id: user_id.clone(),
         message: inbound_envelope.text.clone(),
-        thread_id: Some(thread_id.clone()),
+        thread_id: thread_id.clone(),
         channel_kind: ChannelKind::ThreadedNonInteractive {
             pipe_id: pipe_id.clone(),
             thread_id: thread_id.clone(),

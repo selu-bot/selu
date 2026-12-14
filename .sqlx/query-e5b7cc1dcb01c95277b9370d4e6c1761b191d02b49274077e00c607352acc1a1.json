@@ -1,10 +1,10 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT COUNT(*) as cnt FROM threads WHERE session_id = ? AND status = 'active'",
+  "query": "SELECT COUNT(*) FROM workspaces WHERE thread_id = ? AND status != 'destroyed'",
   "describe": {
     "columns": [
       {
-        "name": "cnt",
+        "name": "COUNT(*)",
         "ordinal": 0,
         "type_info": "Integer",
         "origin": "Expression"
@@ -17,5 +17,5 @@
       false
     ]
   },
-  "hash": "1479bc7314e323e72375ccd4cc18e07572e357ee7a5abf43a105ba5c0901d630"
+  "hash": "e5b7cc1dcb01c95277b9370d4e6c1761b191d02b49274077e00c607352acc1a1"
 }

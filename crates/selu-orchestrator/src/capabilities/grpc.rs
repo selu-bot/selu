@@ -61,10 +61,10 @@ impl CapabilityGrpcClient {
     /// `tool_name`    — name as declared in the capability manifest  
     /// `args`         — JSON object matching the tool's input_schema  
     /// `credentials`  — key/value map of declared credentials, injected as config_json  
-    /// `session_id`   — forwarded to the container so Environment capabilities can  
-    ///                  locate their workspace volume  
-    /// `thread_id`    — conversation thread within the session; capabilities use this  
-    ///                  to isolate per-thread state (e.g. separate browser tabs)  
+    /// `scope_id`     — what the container sees as its session: the conversation  
+    ///                  id in a turn, a throwaway id for control-plane calls  
+    /// `thread_id`    — the conversation; capabilities use this to isolate  
+    ///                  per-conversation state (e.g. separate browser tabs)  
     ///
     /// Returns the JSON result string to be fed back to the LLM.
     pub async fn invoke(
@@ -72,7 +72,7 @@ impl CapabilityGrpcClient {
         tool_name: &str,
         args: Value,
         credentials: Value,
-        session_id: &str,
+        scope_id: &str,
         thread_id: &str,
     ) -> Result<String> {
         let mut client = CapabilityClient::new(self.channel.clone())
@@ -83,7 +83,8 @@ impl CapabilityGrpcClient {
             tool_name: tool_name.to_string(),
             args_json: serde_json::to_vec(&args)?.into(),
             config_json: serde_json::to_vec(&credentials)?.into(),
-            session_id: session_id.to_string(),
+            // The wire field keeps its name; it carries the conversation id.
+            session_id: scope_id.to_string(),
             capability_id: self.capability_id.clone(),
             thread_id: thread_id.to_string(),
         };
@@ -173,7 +174,7 @@ impl CapabilityGrpcClient {
         tool_name: &str,
         args: Value,
         credentials: Value,
-        session_id: &str,
+        scope_id: &str,
         thread_id: &str,
     ) -> Result<impl futures::Stream<Item = Result<String>>> {
         let mut client = CapabilityClient::new(self.channel.clone())
@@ -184,7 +185,8 @@ impl CapabilityGrpcClient {
             tool_name: tool_name.to_string(),
             args_json: serde_json::to_vec(&args)?.into(),
             config_json: serde_json::to_vec(&credentials)?.into(),
-            session_id: session_id.to_string(),
+            // The wire field keeps its name; it carries the conversation id.
+            session_id: scope_id.to_string(),
             capability_id: self.capability_id.clone(),
             thread_id: thread_id.to_string(),
         };

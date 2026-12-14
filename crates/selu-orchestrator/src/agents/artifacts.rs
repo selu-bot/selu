@@ -19,10 +19,9 @@ const DOWNLOAD_URL_TTL: Duration = Duration::from_secs(60 * 60);
 #[derive(Clone)]
 pub struct StoredArtifact {
     pub user_id: String,
-    pub session_id: String,
-    /// Thread that owns this artifact. When set, the artifact is only visible
-    /// to turns running in the same thread — preventing cross-thread leaks.
-    pub thread_id: Option<String>,
+    /// Thread that owns this artifact. It is only listed for turns running in
+    /// the same thread — preventing cross-thread leaks.
+    pub thread_id: String,
     pub filename: String,
     pub mime_type: String,
     pub data: Vec<u8>,
@@ -51,38 +50,19 @@ pub fn new_store() -> ArtifactStore {
     Arc::new(RwLock::new(HashMap::new()))
 }
 
-/// List artifacts scoped to a specific thread.
+/// List the artifacts one user has in one thread, newest first.
 ///
-/// When `thread_id` is `Some`, only artifacts that belong to that thread (or
-/// have no thread affinity) are returned.
-/// This prevents artifacts uploaded in Thread A from leaking into Thread B's
-/// context.
-pub async fn list_session_artifacts_scoped(
+/// Artifacts uploaded or produced in Thread A never show up in Thread B.
+pub async fn list_thread_artifacts(
     store: &ArtifactStore,
     user_id: &str,
-    session_id: &str,
-    thread_id: Option<&str>,
+    thread_id: &str,
     limit: usize,
 ) -> Vec<ArtifactRef> {
     let lock = store.read().await;
     let mut out: Vec<(String, StoredArtifact)> = lock
         .iter()
-        .filter(|(_, a)| {
-            if a.user_id != user_id || a.session_id != session_id {
-                return false;
-            }
-            // Thread isolation: when a thread_id filter is provided, only
-            // include artifacts that either belong to that thread or have no
-            // thread affinity (thread_id == None).
-            if let Some(tid) = thread_id {
-                match &a.thread_id {
-                    Some(artifact_tid) => artifact_tid == tid,
-                    None => true, // thread-agnostic artifact
-                }
-            } else {
-                true
-            }
-        })
+        .filter(|(_, a)| a.user_id == user_id && a.thread_id == thread_id)
         .map(|(id, a)| (id.clone(), a.clone()))
         .collect();
     out.sort_by_key(|(_, a)| std::cmp::Reverse(a.created_at));
@@ -154,7 +134,7 @@ pub async fn persist_refs_for_thread(
     db: &sqlx::SqlitePool,
     store: &ArtifactStore,
     database_url: &str,
-    thread_id: Option<&str>,
+    thread_id: &str,
     user_id: &str,
     refs: &[ArtifactRef],
 ) {
@@ -166,7 +146,7 @@ pub async fn persist_refs_for_thread(
             persist_one_for_thread(db, database_url, thread_id, &r.artifact_id, &artifact).await
         {
             warn!(
-                thread_id = ?thread_id,
+                thread_id = %thread_id,
                 artifact_id = %r.artifact_id,
                 "Failed to persist artifact to storage: {e}"
             );
@@ -177,7 +157,7 @@ pub async fn persist_refs_for_thread(
 async fn persist_one_for_thread(
     db: &sqlx::SqlitePool,
     database_url: &str,
-    thread_id: Option<&str>,
+    thread_id: &str,
     artifact_id: &str,
     artifact: &StoredArtifact,
 ) -> Result<()> {
@@ -330,7 +310,7 @@ fn sign_download_token(signing_secret: &str, artifact_id: &str, user_id: &str, e
 pub async fn prepare_attachment_artifacts_for_capability<F, Fut>(
     store: &ArtifactStore,
     user_id: &str,
-    session_id: &str,
+    thread_id: &str,
     args: &Value,
     mut upload_to_capability: F,
 ) -> Result<Value>
@@ -353,7 +333,7 @@ where
     cleanup_expired_force(store).await;
     debug!(
         user_id = %user_id,
-        session_id = %session_id,
+        thread_id = %thread_id,
         attachments_count = attachments.len(),
         "Preparing attachment artifact references for capability invocation"
     );
@@ -375,10 +355,10 @@ where
         let Some(artifact_id) = att_obj.get("artifact_id").and_then(|v| v.as_str()) else {
             continue;
         };
-        let artifact = get_authorized(store, artifact_id, user_id, session_id).await?;
+        let artifact = get_authorized(store, artifact_id, user_id).await?;
         debug!(
             user_id = %user_id,
-            session_id = %session_id,
+            thread_id = %thread_id,
             attachment_index = idx,
             artifact_id = %artifact_id,
             filename = %artifact.filename,
@@ -389,7 +369,7 @@ where
         let capability_artifact_id = upload_to_capability(&artifact).await?;
         info!(
             user_id = %user_id,
-            session_id = %session_id,
+            thread_id = %thread_id,
             attachment_index = idx,
             artifact_id = %artifact_id,
             capability_artifact_id = %capability_artifact_id,
@@ -397,7 +377,7 @@ where
         );
         debug!(
             user_id = %user_id,
-            session_id = %session_id,
+            thread_id = %thread_id,
             attachment_index = idx,
             artifact_id = %artifact_id,
             capability_artifact_id = %capability_artifact_id,
@@ -428,7 +408,7 @@ where
 pub async fn capture_artifacts_from_result<F, Fut>(
     store: &ArtifactStore,
     user_id: &str,
-    session_id: &str,
+    thread_id: &str,
     result: &str,
     mut fetch_from_capability: F,
 ) -> Result<String>
@@ -451,7 +431,7 @@ where
         if let Some(summary) = capture_one(
             store,
             user_id,
-            session_id,
+            thread_id,
             artifact_value,
             &mut fetch_from_capability,
         )
@@ -467,8 +447,7 @@ where
             let mut any_replaced = false;
             for item in artifacts {
                 if let Some(summary) =
-                    capture_one(store, user_id, session_id, item, &mut fetch_from_capability)
-                        .await?
+                    capture_one(store, user_id, thread_id, item, &mut fetch_from_capability).await?
                 {
                     *item = summary;
                     any_replaced = true;
@@ -487,28 +466,12 @@ where
     Ok(serde_json::to_string(&json)?)
 }
 
+/// Store a file that came in with (or was made during) a turn, tagged with
+/// the thread it belongs to.
 pub async fn store_inbound_attachment(
     store: &ArtifactStore,
     user_id: &str,
-    session_id: &str,
-    filename: &str,
-    mime_type: &str,
-    data: Vec<u8>,
-) -> Result<ArtifactRef> {
-    store_inbound_attachment_scoped(store, user_id, session_id, None, filename, mime_type, data)
-        .await
-}
-
-/// Store an inbound attachment with thread affinity.
-///
-/// When `thread_id` is `Some`, the artifact is tagged with that thread so it
-/// will only be visible in that thread's context — preventing cross-thread
-/// leaks.
-pub async fn store_inbound_attachment_scoped(
-    store: &ArtifactStore,
-    user_id: &str,
-    session_id: &str,
-    thread_id: Option<&str>,
+    thread_id: &str,
     filename: &str,
     mime_type: &str,
     data: Vec<u8>,
@@ -524,8 +487,7 @@ pub async fn store_inbound_attachment_scoped(
         artifact_id.clone(),
         StoredArtifact {
             user_id: user_id.to_string(),
-            session_id: session_id.to_string(),
-            thread_id: thread_id.map(|s| s.to_string()),
+            thread_id: thread_id.to_string(),
             filename: filename.to_string(),
             mime_type: mime_type.to_string(),
             data,
@@ -544,7 +506,7 @@ pub async fn store_inbound_attachment_scoped(
 async fn capture_one<F, Fut>(
     store: &ArtifactStore,
     user_id: &str,
-    session_id: &str,
+    thread_id: &str,
     artifact_value: &Value,
     fetch_from_capability: &mut F,
 ) -> Result<Option<Value>>
@@ -577,14 +539,14 @@ where
     let data = fetch_from_capability(capability_artifact_id).await?;
     info!(
         user_id = %user_id,
-        session_id = %session_id,
+        thread_id = %thread_id,
         capability_artifact_id = %capability_artifact_id,
         downloaded_bytes = data.len(),
         "Capability output artifact downloaded"
     );
     debug!(
         user_id = %user_id,
-        session_id = %session_id,
+        thread_id = %thread_id,
         capability_artifact_id = %capability_artifact_id,
         filename = %filename,
         mime_type = %mime_type,
@@ -600,8 +562,7 @@ where
         artifact_id.clone(),
         StoredArtifact {
             user_id: user_id.to_string(),
-            session_id: session_id.to_string(),
-            thread_id: None, // capability-produced artifacts are thread-agnostic
+            thread_id: thread_id.to_string(),
             filename: filename.to_string(),
             mime_type: mime_type.to_string(),
             data: data.clone(),
@@ -610,19 +571,19 @@ where
     );
     info!(
         user_id = %user_id,
-        session_id = %session_id,
+        thread_id = %thread_id,
         artifact_id = %artifact_id,
         size_bytes = data.len(),
-        "Session artifact stored"
+        "Thread artifact stored"
     );
     debug!(
         user_id = %user_id,
-        session_id = %session_id,
+        thread_id = %thread_id,
         artifact_id = %artifact_id,
         filename = %filename,
         mime_type = %mime_type,
         size_bytes = data.len(),
-        "Stored session artifact in orchestrator store"
+        "Stored thread artifact in orchestrator store"
     );
 
     Ok(Some(serde_json::json!({
@@ -635,13 +596,12 @@ where
 
 /// Retrieve an artifact after verifying it belongs to `user_id`.
 ///
-/// `session_id` is intentionally **not** checked: artifacts must be
-/// accessible across sessions for the same user.
+/// The thread is intentionally **not** checked: a user may hand a file from
+/// one conversation to a tool in another by its id.
 async fn get_authorized(
     store: &ArtifactStore,
     artifact_id: &str,
     user_id: &str,
-    _session_id: &str,
 ) -> Result<StoredArtifact> {
     let lock = store.read().await;
     let artifact = lock
@@ -678,7 +638,7 @@ mod tests {
         })
         .to_string();
 
-        let captured = capture_artifacts_from_result(&store, "u1", "s1", &raw, |cap_id| {
+        let captured = capture_artifacts_from_result(&store, "u1", "t1", &raw, |cap_id| {
             let cap_id = cap_id.to_string();
             async move {
                 assert_eq!(cap_id, "cap-a1");
@@ -697,7 +657,7 @@ mod tests {
             "attachments": [{"artifact_id": artifact_id}]
         });
         let prepared =
-            prepare_attachment_artifacts_for_capability(&store, "u1", "s1", &args, |_a| async {
+            prepare_attachment_artifacts_for_capability(&store, "u1", "t1", &args, |_a| async {
                 Ok("cap-in-1".to_string())
             })
             .await

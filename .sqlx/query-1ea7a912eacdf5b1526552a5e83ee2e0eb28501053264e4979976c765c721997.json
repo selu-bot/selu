@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, pipe_id, session_id, user_id, status, title,\n                  origin_message_ref, last_reply_guid, created_at, completed_at\n           FROM threads\n           WHERE pipe_id = ? AND user_id = ? AND schedule_id = ?\n           LIMIT 1",
+  "query": "SELECT t.id, t.pipe_id, t.user_id, t.status, t.title,\n                  t.origin_message_ref, t.last_reply_guid, t.created_at, t.completed_at\n           FROM threads t\n           JOIN thread_reply_guids g ON g.thread_id = t.id\n           WHERE g.pipe_id = ? AND g.reply_guid = ? AND t.status = 'active'\n           ORDER BY t.created_at DESC\n           LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -26,19 +26,8 @@
         }
       },
       {
-        "name": "session_id",
-        "ordinal": 2,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "threads",
-            "name": "session_id"
-          }
-        }
-      },
-      {
         "name": "user_id",
-        "ordinal": 3,
+        "ordinal": 2,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -49,7 +38,7 @@
       },
       {
         "name": "status",
-        "ordinal": 4,
+        "ordinal": 3,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -60,7 +49,7 @@
       },
       {
         "name": "title",
-        "ordinal": 5,
+        "ordinal": 4,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -71,7 +60,7 @@
       },
       {
         "name": "origin_message_ref",
-        "ordinal": 6,
+        "ordinal": 5,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -82,7 +71,7 @@
       },
       {
         "name": "last_reply_guid",
-        "ordinal": 7,
+        "ordinal": 6,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -93,7 +82,7 @@
       },
       {
         "name": "created_at",
-        "ordinal": 8,
+        "ordinal": 7,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -104,7 +93,7 @@
       },
       {
         "name": "completed_at",
-        "ordinal": 9,
+        "ordinal": 8,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -115,11 +104,10 @@
       }
     ],
     "parameters": {
-      "Right": 3
+      "Right": 2
     },
     "nullable": [
       true,
-      false,
       false,
       false,
       false,
@@ -130,5 +118,5 @@
       true
     ]
   },
-  "hash": "68f2f3a554fa365977a635b42118767cfbc907968485d52ec2f2595c7c321288"
+  "hash": "1ea7a912eacdf5b1526552a5e83ee2e0eb28501053264e4979976c765c721997"
 }

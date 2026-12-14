@@ -347,7 +347,6 @@ pub async fn delete_conversation(
     for statement in [
         "DELETE FROM pending_tool_approvals WHERE thread_id = ?",
         "DELETE FROM thread_reply_guids WHERE thread_id = ?",
-        "DELETE FROM thread_agent_sessions WHERE thread_id = ?",
         "DELETE FROM thread_artifacts WHERE thread_id = ?",
         "DELETE FROM conversation_events WHERE thread_id = ?",
         "DELETE FROM conversation_runs WHERE thread_id = ?",
@@ -550,8 +549,6 @@ mod tests {
             .bind(&user_id).bind(&user_id).execute(db).await.unwrap();
         sqlx::query("INSERT INTO pipes (id, user_id, name, transport, inbound_token, outbound_url) VALUES (?, ?, 'Web', 'web', 't', '')")
             .bind(&pipe_id).bind(&user_id).execute(db).await.unwrap();
-        sqlx::query("INSERT INTO sessions (id, pipe_id, user_id, agent_id) VALUES ('session', ?, ?, 'default')")
-            .bind(&pipe_id).bind(&user_id).execute(db).await.unwrap();
         (user_id, pipe_id)
     }
 
@@ -563,7 +560,7 @@ mod tests {
         kind: &str,
     ) -> String {
         let id = uuid::Uuid::new_v4().to_string();
-        sqlx::query("INSERT INTO threads (id, pipe_id, session_id, user_id, status, thread_kind, created_at, started_at) VALUES (?, ?, 'session', ?, 'active', ?, ?, ?)")
+        sqlx::query("INSERT INTO threads (id, pipe_id, user_id, status, thread_kind, created_at, started_at) VALUES (?, ?, ?, 'active', ?, ?, ?)")
             .bind(&id).bind(pipe_id).bind(user_id).bind(kind).bind(created_at).bind(created_at).execute(db).await.unwrap();
         id
     }
@@ -798,7 +795,7 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO messages (id, pipe_id, session_id, thread_id, role, content, created_at) VALUES ('preview', ?, 'session', ?, 'assistant', 'Latest useful reply', '2026-09-08 12:00:00')")
+        sqlx::query("INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at) VALUES ('preview', ?, ?, 'assistant', 'Latest useful reply', '2026-09-08 12:00:00')")
             .bind(&pipe_id)
             .bind(&normal)
             .execute(&db)
@@ -870,7 +867,7 @@ mod tests {
             "conversation",
         )
         .await;
-        sqlx::query("INSERT INTO messages (id, pipe_id, session_id, thread_id, role, content) VALUES ('m1', ?, 'session', ?, 'user', 'hi')")
+        sqlx::query("INSERT INTO messages (id, pipe_id, thread_id, role, content) VALUES ('m1', ?, ?, 'user', 'hi')")
             .bind(&pipe_id).bind(&thread_id).execute(&db).await.unwrap();
         sqlx::query("INSERT INTO conversation_runs (id, thread_id, user_id, client_message_id, status) VALUES ('r1', ?, ?, 'c1', 'completed')")
             .bind(&thread_id).bind(&user_id).execute(&db).await.unwrap();

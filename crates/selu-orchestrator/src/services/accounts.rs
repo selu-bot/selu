@@ -399,21 +399,9 @@ pub async fn delete_user(
     .await
     .map_err(internal)?;
     sqlx::query!(
-        r#"DELETE FROM thread_agent_sessions
-           WHERE thread_id IN (SELECT id FROM threads WHERE user_id = ?)
-              OR session_id IN (SELECT id FROM sessions WHERE user_id = ?)"#,
-        target_user_id,
-        target_user_id
-    )
-    .execute(&mut *tx)
-    .await
-    .map_err(internal)?;
-    sqlx::query!(
         r#"DELETE FROM messages
            WHERE thread_id IN (SELECT id FROM threads WHERE user_id = ?)
-              OR session_id IN (SELECT id FROM sessions WHERE user_id = ?)
               OR pipe_id IN (SELECT id FROM pipes WHERE user_id = ?)"#,
-        target_user_id,
         target_user_id,
         target_user_id
     )
@@ -421,17 +409,13 @@ pub async fn delete_user(
     .await
     .map_err(internal)?;
     sqlx::query!(
-        "DELETE FROM workspaces WHERE session_id IN (SELECT id FROM sessions WHERE user_id = ?)",
+        "DELETE FROM workspaces WHERE thread_id IN (SELECT id FROM threads WHERE user_id = ?)",
         target_user_id
     )
     .execute(&mut *tx)
     .await
     .map_err(internal)?;
     sqlx::query!("DELETE FROM threads WHERE user_id = ?", target_user_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(internal)?;
-    sqlx::query!("DELETE FROM sessions WHERE user_id = ?", target_user_id)
         .execute(&mut *tx)
         .await
         .map_err(internal)?;

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO workspaces (id, thread_id, capability_id, status, last_active_at)\n         VALUES (?, ?, ?, 'active', datetime('now'))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "306e1b85d68f11f3aa7f58350954a75ca4c6d49cf93d2328148aef19b931f7ea"
+}

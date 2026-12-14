@@ -562,13 +562,17 @@ mod tests {
         app.model
             .push(LlmResponse::Text("You like tomatoes.".into()))
             .await;
+        let thread =
+            crate::agents::thread::create_thread(&app.state.db, &pipe_id, &app.user_id, None)
+                .await
+                .unwrap();
         run_turn(
             &app.state,
             TurnParams {
                 pipe_id,
                 user_id: app.user_id.clone(),
                 message: "What do you know about my garden?".into(),
-                thread_id: None,
+                thread_id: thread.id.to_string(),
                 channel_kind: ChannelKind::NonInteractive,
                 skip_user_persist: false,
                 client_message_id: None,

@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT role, content, tool_call_id, tool_calls_json FROM messages\n         WHERE thread_id = ? AND pipe_id = ? AND compacted = 0\n         ORDER BY created_at DESC, rowid DESC\n         LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "role",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "role"
+          }
+        }
+      },
+      {
+        "name": "content",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "content"
+          }
+        }
+      },
+      {
+        "name": "tool_call_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "tool_call_id"
+          }
+        }
+      },
+      {
+        "name": "tool_calls_json",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "tool_calls_json"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "0b79e91c1a93716d1cc02c147902bea5e9d23a1e2badfb559094c94298ecd761"
+}

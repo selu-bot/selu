@@ -91,7 +91,6 @@ mod tests {
     fn make_event(event_type: &str, payload: serde_json::Value) -> AgentEvent {
         AgentEvent {
             id: Uuid::new_v4(),
-            source_session_id: Uuid::new_v4(),
             source_agent_id: "test".into(),
             event_type: event_type.to_string(),
             payload,

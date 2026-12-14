@@ -1,6 +1,6 @@
 /// The turn engine of the one assistant.
 ///
-/// Centralises the session -> context -> LLM -> persist flow so that
+/// Centralises the context -> LLM -> persist flow so that
 /// inbound webhooks, web-chat, and proactive runs all behave
 /// identically without duplicating code.
 use anyhow::Result;
@@ -18,9 +18,7 @@ use selu_core::types::Role;
 use crate::agents::bundled::SELU_ID;
 use crate::agents::loader::SkillDefinition;
 use crate::agents::toolbox::Toolbox;
-use crate::agents::{
-    context, localization, memory, session as session_mgr, storage, thread as thread_mgr,
-};
+use crate::agents::{context, localization, memory, storage, thread as thread_mgr};
 use crate::capabilities::build_tool_specs;
 use crate::llm::provider::{ChatMessage, ContentPart, LlmResponse, MessageContent, ToolSpec};
 use crate::llm::tool_loop::{LoopEvent, LoopOutput, LoopSender, ToolDispatchResult, run_loop};
@@ -65,8 +63,10 @@ pub struct TurnParams {
     pub user_id: String,
     /// The message text, exactly as the user (or a schedule) wrote it.
     pub message: String,
-    /// Thread ID for this conversation thread. If `None`, messages are unthreaded.
-    pub thread_id: Option<String>,
+    /// The conversation this turn belongs to. The thread is the runtime scope:
+    /// history, artifacts, exclusive capability containers and workspaces are
+    /// all keyed by it.
+    pub thread_id: String,
     /// Channel type — determines how "ask" policies are handled.
     pub channel_kind: ChannelKind,
     /// When true, the user message is NOT persisted as a "user" role row.
@@ -130,12 +130,11 @@ pub struct InboundAttachmentInput {
 
 /// Run one turn end-to-end:
 ///   1. Collect every installed skill's tools and instructions
-///   2. Open / resume a session
-///   3. Persist the user message
-///   4. Build context window + tool specs
-///   5. Run the tool loop (capability dispatch + built-ins)
-///   6. Persist the assistant reply
-///   7. Extract personality facts (background)
+///   2. Persist the user message
+///   3. Build context window + tool specs
+///   4. Run the tool loop (capability dispatch + built-ins)
+///   5. Persist the assistant reply
+///   6. Extract personality facts (background)
 ///
 /// Streaming tokens are sent to `tx`. Pass a throwaway channel for
 /// non-streaming callers (inbound, schedules).
@@ -163,7 +162,7 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
         turn_id = %turn_id,
         pipe_id = %pipe_id,
         user_id = %user_id,
-        has_thread_id = thread_id.is_some(),
+        thread_id = %thread_id,
         streaming = enable_streaming,
         explicit_turn_confirmation,
         "Turn started"
@@ -188,21 +187,11 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
     let toolbox_ms = toolbox_start.elapsed().as_millis();
     let effective_text = message;
 
-    // ── Session + Persist user message (parallelized) ─────────────────────────
-    let db_start = Instant::now();
-
-    // Open session and persist user message in parallel.
-    // Both are independent operations that hit the DB.
-    let session_fut =
-        session_mgr::open_session(&state.db, &pipe_id, &user_id, SELU_ID, thread_id.as_deref());
-
-    let session = session_fut.await?;
-    let session_id = session.id.to_string();
-    let before_artifacts = crate::agents::artifacts::list_session_artifacts_scoped(
+    // ── Persist user message ──────────────────────────────────────────────────
+    let before_artifacts = crate::agents::artifacts::list_thread_artifacts(
         &state.artifacts,
         &user_id,
-        &session_id,
-        thread_id.as_deref(),
+        &thread_id,
         256,
     )
     .await;
@@ -210,18 +199,15 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
         .into_iter()
         .map(|a| a.artifact_id)
         .collect();
-    let session_open_ms = db_start.elapsed().as_millis();
-    debug!(session_ms = session_open_ms, "Session opened");
 
-    // Persist normalized inbound attachments as session artifacts first,
+    // Persist normalized inbound attachments as thread artifacts first,
     // then persist the user message with stable artifact references.
     let mut inbound_attachment_refs = Vec::new();
     for attachment in inbound_attachments {
-        match crate::agents::artifacts::store_inbound_attachment_scoped(
+        match crate::agents::artifacts::store_inbound_attachment(
             &state.artifacts,
             &user_id,
-            &session_id,
-            thread_id.as_deref(),
+            &thread_id,
             &attachment.filename,
             &attachment.mime_type,
             attachment.data,
@@ -237,14 +223,13 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
         .map(|r| r.artifact_id.clone())
         .collect();
     // Persist inbound attachments to disk so they survive beyond the in-memory
-    // TTL.  This applies regardless of whether a thread_id is present —
-    // non-threaded turns must not lose attachments on restart.
+    // TTL.
     if !inbound_attachment_refs.is_empty() {
         crate::agents::artifacts::persist_refs_for_thread(
             &state.db,
             &state.artifacts,
             &state.config.database.url,
-            thread_id.as_deref(),
+            &thread_id,
             &user_id,
             &inbound_attachment_refs,
         )
@@ -275,8 +260,8 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
             .format("%Y-%m-%dT%H:%M:%S%.3f")
             .to_string();
         match sqlx::query!(
-            "INSERT INTO messages (id, pipe_id, session_id, thread_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            msg_id, pipe_id, session_id, thread_id, user_role, effective_user_text, now_ms
+            "INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            msg_id, pipe_id, thread_id, user_role, effective_user_text, now_ms
         )
         .execute(&state.db)
         .await
@@ -308,7 +293,7 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
 
     // ── Context + provider (parallelized) ─────────────────────────────────────
     // These operations are independent and can run concurrently:
-    //   1. Build context window (needs session_id, hits DB for profile + history)
+    //   1. Build context window (hits DB for profile + history)
     //   2. Resolve the model + load provider (hits DB for the model + provider key)
     let prep_start = Instant::now();
 
@@ -319,8 +304,7 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
             &selu,
             &toolbox,
             &pipe_id,
-            &session_id,
-            thread_id.as_deref(),
+            &thread_id,
             &user_id,
             &user_language,
             location_context.as_deref(),
@@ -357,7 +341,7 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
             )
             .user(user_id.clone())
             .run(proactive.as_ref().map(|run| run.run_id.clone()))
-            .thread(thread_id.clone()),
+            .thread(Some(thread_id.clone())),
         );
         Ok::<_, anyhow::Error>((start.elapsed().as_millis(), provider, resolved.temperature))
     };
@@ -445,8 +429,7 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
     let status_toolbox = toolbox.clone();
     let status_selu = selu.clone();
     let dispatcher_selu = selu.clone();
-    let sid = session_id.clone();
-    let tid = thread_id.clone().unwrap_or_default();
+    let tid = thread_id.clone();
     let uid = user_id.clone();
     let dispatcher_state = state.clone();
     let dispatcher_channel = channel_kind.clone();
@@ -465,26 +448,20 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
 
     // ── Interceptor channel for incremental persistence ──────────────────────
     // Intercept ToolMessage events to persist them to the DB as they happen.
-    let incremental_persisted = thread_id.is_some();
-    let (loop_tx, interceptor_handle) = if incremental_persisted {
+    let (loop_tx, interceptor_handle) = {
         let (intercept_tx, mut intercept_rx) = mpsc::channel::<LoopEvent>(64);
         let fwd_tx = tx.clone();
         let int_state = state.clone();
         let int_pipe_id = pipe_id.clone();
-        let int_session_id = session_id.clone();
-        let int_thread_id = thread_id.clone().unwrap();
+        let int_thread_id = thread_id.clone();
         let handle = tokio::spawn(async move {
             while let Some(event) = intercept_rx.recv().await {
                 match &event {
-                    LoopEvent::Token(_) => {
-                        let _ = fwd_tx.send(event).await;
-                    }
                     LoopEvent::ToolMessage(msg) => {
                         // Persist immediately, do NOT forward to SSE
                         persist_tool_message_incremental(
                             &int_state.db,
                             &int_pipe_id,
-                            &int_session_id,
                             &int_thread_id,
                             msg,
                         )
@@ -501,9 +478,7 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
                 }
             }
         });
-        (intercept_tx, Some(handle))
-    } else {
-        (tx.clone(), None)
+        (intercept_tx, handle)
     };
 
     let tool_loop_start = Instant::now();
@@ -536,7 +511,6 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
             let engine = cap_engine.clone();
             let store = cred_store.clone();
             let toolbox = dispatch_toolbox.clone();
-            let session = sid.clone();
             let thread = tid.clone();
             let user = uid.clone();
             let selu = dispatcher_selu.clone();
@@ -586,7 +560,6 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
                         &name,
                         &args,
                         &channel,
-                        &session,
                         SELU_ID,
                         approved,
                         user_confirmed_this_turn,
@@ -642,7 +615,6 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
                         &name,
                         &args,
                         &channel,
-                        &session,
                         SELU_ID,
                         approved,
                         user_confirmed_this_turn,
@@ -688,7 +660,6 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
                         &name,
                         &args,
                         &channel,
-                        &session,
                         SELU_ID,
                         approved,
                         user_confirmed_this_turn,
@@ -723,7 +694,6 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
                         &name,
                         &args,
                         &channel,
-                        &session,
                         SELU_ID,
                         approved,
                         user_confirmed_this_turn,
@@ -758,7 +728,6 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
                         &name,
                         &args,
                         &channel,
-                        &session,
                         SELU_ID,
                         approved,
                         user_confirmed_this_turn,
@@ -799,7 +768,6 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
                         &name,
                         &args,
                         &channel,
-                        &session,
                         SELU_ID,
                         approved,
                         user_confirmed_this_turn,
@@ -810,7 +778,7 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
                             let credentials = state.credentials.clone();
                             let artifact_store = state.artifacts.clone();
                             let user = user.clone();
-                            let session = session.clone();
+                            let thread = thread.clone();
                             let args = invoke_args.clone();
                             let tool = name.clone();
                             Box::pin(async move {
@@ -821,7 +789,7 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
                                             &credentials,
                                             &artifact_store,
                                             &user,
-                                            &session,
+                                            &thread,
                                             &args,
                                         )
                                         .await
@@ -832,7 +800,7 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
                                             &credentials,
                                             &artifact_store,
                                             &user,
-                                            &session,
+                                            &thread,
                                             &args,
                                         )
                                         .await
@@ -897,7 +865,6 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
                     &name,
                     &args,
                     &channel,
-                    &session,
                     &owner_id,
                     approved,
                     user_confirmed_this_turn,
@@ -908,7 +875,6 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
                         let toolbox = toolbox.clone();
                         let name = name.clone();
                         let args = invoke_args.clone();
-                        let session = session.clone();
                         let thread = thread.clone();
                         let user = user.clone();
                         let store = store.clone();
@@ -920,13 +886,13 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
                             let manifests = &toolbox.manifests;
                             if let Some(manifest) = manifests.get(&cap_id_for_touch) {
                                 if let Err(e) = crate::capabilities::touch_workspace_activity(
-                                    &db, manifest, &session,
+                                    &db, manifest, &thread,
                                 )
                                 .await
                                 {
                                     warn!(
                                         capability_id = %cap_id_for_touch,
-                                        session_id = %session,
+                                        thread_id = %thread,
                                         "Failed to touch workspace activity: {e}"
                                     );
                                 }
@@ -947,13 +913,13 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
                                 crate::agents::artifacts::prepare_attachment_artifacts_for_capability(
                                     &artifacts,
                                     &user,
-                                    &session,
+                                    &thread,
                                     &args,
                                     |artifact| {
                                         let engine = engine.clone();
                                         let toolbox = toolbox.clone();
                                         let cap_id = cap_id_for_touch.clone();
-                                        let session = session.clone();
+                                        let thread = thread.clone();
                                         let user = user.clone();
                                         let owner_id = owner_id.clone();
                                         let db = db.clone();
@@ -965,7 +931,7 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
                                                 .upload_input_artifact(
                                                     &toolbox.manifests,
                                                     &cap_id,
-                                                    &session,
+                                                    &thread,
                                                     &user,
                                                     &owner_id,
                                                     &db,
@@ -984,7 +950,6 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
                                     manifests,
                                     &name,
                                     prepared_args,
-                                    &session,
                                     &thread,
                                     &user,
                                     &owner_id,
@@ -996,13 +961,13 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
                             crate::agents::artifacts::capture_artifacts_from_result(
                                 &artifacts,
                                 &user,
-                                &session,
+                                &thread,
                                 &result,
                                 |capability_artifact_id| {
                                     let engine = engine.clone();
                                     let toolbox = toolbox.clone();
                                     let cap_id = cap_id_for_touch.clone();
-                                    let session = session.clone();
+                                    let thread = thread.clone();
                                     let user = user.clone();
                                     let owner_id = owner_id.clone();
                                     let db = db.clone();
@@ -1012,7 +977,7 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
                                             .download_output_artifact(
                                                 &toolbox.manifests,
                                                 &cap_id,
-                                                &session,
+                                                &thread,
                                                 &user,
                                                 &owner_id,
                                                 &db,
@@ -1051,9 +1016,7 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
     // Wait for the interceptor to finish processing any remaining events.
     // The interceptor's input channel was dropped when run_loop returned,
     // so this will complete promptly.
-    if let Some(handle) = interceptor_handle {
-        let _ = handle.await;
-    }
+    let _ = interceptor_handle.await;
 
     let LoopOutput {
         reply,
@@ -1071,49 +1034,9 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
         "Tool loop complete, persisting reply"
     );
 
-    // ── Persist tool interaction messages ─────────────────────────────────────
-    //
-    // With a thread the interceptor already persisted them one by one. Without
-    // one no interceptor ran, so they are written here in one batch (rare).
+    // The interceptor already persisted the tool interaction messages one by
+    // one, as they happened.
     let persist_start = Instant::now();
-    if incremental_persisted {
-        info!(
-            total_tool_messages = tool_messages.len(),
-            "Tool messages already persisted incrementally"
-        );
-    } else {
-        for msg in &tool_messages {
-            let msg_id = Uuid::new_v4().to_string();
-            let role_str = msg.role.as_str();
-            let content_str = msg.content.as_text();
-            let tool_call_id = msg.tool_call_id.as_deref();
-            let tool_calls_json = if msg.tool_calls.is_empty() {
-                None
-            } else {
-                serde_json::to_string(&msg.tool_calls).ok()
-            };
-            let now_ms = chrono::Utc::now()
-                .format("%Y-%m-%dT%H:%M:%S%.3f")
-                .to_string();
-            if let Err(e) = sqlx::query(
-                "INSERT INTO messages (id, pipe_id, session_id, thread_id, role, content, tool_call_id, tool_calls_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            )
-            .bind(&msg_id)
-            .bind(&pipe_id)
-            .bind(&session_id)
-            .bind(&thread_id)
-            .bind(role_str)
-            .bind(content_str)
-            .bind(tool_call_id)
-            .bind(tool_calls_json.as_deref())
-            .bind(&now_ms)
-            .execute(&state.db)
-            .await
-            {
-                error!("Failed to persist tool message: {e}");
-            }
-        }
-    }
 
     // ── Persist assistant reply ───────────────────────────────────────────────
     let reply_msg_id = if !reply.is_empty() {
@@ -1123,8 +1046,8 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
             .format("%Y-%m-%dT%H:%M:%S%.3f")
             .to_string();
         if let Err(e) = sqlx::query!(
-            "INSERT INTO messages (id, pipe_id, session_id, thread_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            reply_id, pipe_id, session_id, thread_id, asst_role, reply, now_ms
+            "INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            reply_id, pipe_id, thread_id, asst_role, reply, now_ms
         )
         .execute(&state.db)
         .await
@@ -1192,7 +1115,7 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
                 let data = crate::agents::improvement::TurnSignalData {
                     agent_id: SELU_ID.to_string(),
                     user_id: uid,
-                    thread_id: tid,
+                    thread_id: Some(tid),
                     user_message_preview: Some(preview),
                     tool_calls_count: tc_count,
                     tool_failures_count: tc_failures,
@@ -1208,7 +1131,8 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
         }
 
         // ── Auto-generate thread title (first reply only) ────────────────────
-        if let Some(tid) = thread_id.as_ref().filter(|_| post_turn.generate_title) {
+        if post_turn.generate_title {
+            let tid = &thread_id;
             let title_needed = sqlx::query("SELECT title FROM threads WHERE id = ?")
                 .bind(tid.as_str())
                 .fetch_optional(&state.db)
@@ -1242,11 +1166,10 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
     info!(total_ms = turn_start.elapsed().as_millis(), "Turn complete");
 
     let artifacts_scan_start = Instant::now();
-    let after_artifacts = crate::agents::artifacts::list_session_artifacts_scoped(
+    let after_artifacts = crate::agents::artifacts::list_thread_artifacts(
         &state.artifacts,
         &user_id,
-        &session_id,
-        thread_id.as_deref(),
+        &thread_id,
         256,
     )
     .await;
@@ -1263,7 +1186,7 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
             &state.db,
             &state.artifacts,
             &state.config.database.url,
-            thread_id.as_deref(),
+            &thread_id,
             &user_id,
             &merged_attachments,
         )
@@ -1303,9 +1226,8 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
     .map(|output| {
         info!(
             turn_id = %turn_id,
-            session_id = %session_id,
+            thread_id = %thread_id,
             toolbox_ms,
-            session_open_ms,
             user_persist_ms,
             prep_ms,
             context_ms,
@@ -1330,7 +1252,6 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
 async fn persist_tool_message_incremental(
     db: &sqlx::SqlitePool,
     pipe_id: &str,
-    session_id: &str,
     thread_id: &str,
     msg: &ChatMessage,
 ) {
@@ -1346,18 +1267,17 @@ async fn persist_tool_message_incremental(
     let now_ms = chrono::Utc::now()
         .format("%Y-%m-%dT%H:%M:%S%.3f")
         .to_string();
-    if let Err(e) = sqlx::query(
-        "INSERT INTO messages (id, pipe_id, session_id, thread_id, role, content, tool_call_id, tool_calls_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    if let Err(e) = sqlx::query!(
+        "INSERT INTO messages (id, pipe_id, thread_id, role, content, tool_call_id, tool_calls_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        msg_id,
+        pipe_id,
+        thread_id,
+        role_str,
+        content_str,
+        tool_call_id,
+        tool_calls_json,
+        now_ms,
     )
-    .bind(&msg_id)
-    .bind(pipe_id)
-    .bind(session_id)
-    .bind(thread_id)
-    .bind(role_str)
-    .bind(content_str)
-    .bind(tool_call_id)
-    .bind(tool_calls_json.as_deref())
-    .bind(&now_ms)
     .execute(db)
     .await
     {
@@ -1390,7 +1310,6 @@ async fn check_policy_and_dispatch<F, Fut>(
     namespaced_name: &str,
     args: &serde_json::Value,
     channel: &ChannelKind,
-    session_id: &str,
     owner_id: &str,
     approved: bool,
     user_confirmed_this_turn: bool,
@@ -1546,7 +1465,6 @@ where
                     let approval_id = approval_queue::create_pending(
                         &state.db,
                         user_id,
-                        session_id,
                         chan_thread,
                         chan_pipe,
                         owner_id,
@@ -2119,17 +2037,16 @@ mod tests {
         let pipe_id = crate::proactive::deliberate::home_pipe(&app.state.db, &app.user_id)
             .await
             .unwrap();
-        let thread =
-            thread_mgr::create_thread(&app.state.db, &pipe_id, &app.user_id, SELU_ID, false, None)
-                .await
-                .unwrap();
+        let thread = thread_mgr::create_thread(&app.state.db, &pipe_id, &app.user_id, None)
+            .await
+            .unwrap();
         run_turn(
             &app.state,
             TurnParams {
                 pipe_id,
                 user_id: app.user_id.clone(),
                 message: message.to_string(),
-                thread_id: Some(thread.id.to_string()),
+                thread_id: thread.id.to_string(),
                 channel_kind: ChannelKind::Interactive,
                 skip_user_persist: false,
                 client_message_id: None,
@@ -2242,6 +2159,123 @@ mod tests {
             tool_result.contains("not configured in your security policy"),
             "a tool without a policy is blocked, not run: {tool_result}"
         );
+    }
+
+    async fn turn_on_thread(app: &TestApp, pipe_id: &str, thread_id: &str, message: &str) {
+        run_turn(
+            &app.state,
+            TurnParams {
+                pipe_id: pipe_id.to_string(),
+                user_id: app.user_id.clone(),
+                message: message.to_string(),
+                thread_id: thread_id.to_string(),
+                channel_kind: ChannelKind::Interactive,
+                skip_user_persist: false,
+                client_message_id: None,
+                enable_streaming: false,
+                inbound_attachments: Vec::new(),
+                location_context: None,
+                proactive: None,
+            },
+            noop_sender(),
+        )
+        .await
+        .unwrap();
+    }
+
+    /// The thread is all a turn needs: what was said is stored on it, tool
+    /// round included, and it is the history of the next turn there — and of
+    /// no other conversation.
+    #[tokio::test]
+    async fn a_turn_stores_its_messages_on_the_thread_and_nowhere_else() {
+        let app = test_app().await;
+        install_two_skills(&app);
+        let db = &app.state.db;
+        let pipe_id = crate::proactive::deliberate::home_pipe(db, &app.user_id)
+            .await
+            .unwrap();
+        let harbour = thread_mgr::create_thread(db, &pipe_id, &app.user_id, None)
+            .await
+            .unwrap()
+            .id
+            .to_string();
+        let garden = thread_mgr::create_thread(db, &pipe_id, &app.user_id, None)
+            .await
+            .unwrap()
+            .id
+            .to_string();
+
+        app.model
+            .push_tool_call("atlas__find_place", json!({ "name": "harbour" }))
+            .await;
+        app.model
+            .push(LlmResponse::Text("I may not look that up.".into()))
+            .await;
+        turn_on_thread(&app, &pipe_id, &harbour, "Where is the harbour?").await;
+
+        let stored: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT role, content, tool_call_id FROM messages
+             WHERE thread_id = ? AND pipe_id = ? ORDER BY created_at, rowid",
+        )
+        .bind(&harbour)
+        .bind(&pipe_id)
+        .fetch_all(db)
+        .await
+        .unwrap();
+        let roles: Vec<&str> = stored.iter().map(|(role, _, _)| role.as_str()).collect();
+        assert_eq!(roles, ["user", "assistant", "tool", "assistant"]);
+        assert_eq!(stored[0].1, "Where is the harbour?");
+        assert!(stored[2].2.is_some(), "the tool result names its call");
+        assert_eq!(stored[3].1, "I may not look that up.");
+        let everywhere: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
+            .fetch_one(db)
+            .await
+            .unwrap();
+        assert_eq!(everywhere, 4, "nothing was written outside the thread");
+
+        // The next turn in the same conversation sees all of it …
+        app.model.push(LlmResponse::Text("Still no.".into())).await;
+        turn_on_thread(&app, &pipe_id, &harbour, "Try again?").await;
+        // … and another conversation sees none of it.
+        app.model
+            .push(LlmResponse::Text("Tomatoes, mostly.".into()))
+            .await;
+        turn_on_thread(&app, &pipe_id, &garden, "What grows in my garden?").await;
+
+        let calls = app.model.calls().await;
+        let said = |call: usize| -> Vec<String> {
+            calls[call]
+                .messages
+                .iter()
+                .map(|message| message.content.as_text().to_string())
+                .collect()
+        };
+        let follow_up = said(2);
+        for earlier in [
+            "Where is the harbour?",
+            "I may not look that up.",
+            "Try again?",
+        ] {
+            assert!(
+                follow_up.iter().any(|text| text == earlier),
+                "the follow-up turn has {earlier:?} in its history"
+            );
+        }
+        let other = said(3);
+        assert!(other.iter().any(|text| text == "What grows in my garden?"));
+        assert!(
+            other.iter().all(|text| !text.contains("harbour")),
+            "another conversation starts without this one's history: {other:?}"
+        );
+
+        let session_tables: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE type = 'table' AND name LIKE '%session%' AND name != 'web_sessions'",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(session_tables, 0, "a turn has no session to open");
     }
 
     #[test]

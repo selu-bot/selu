@@ -12,7 +12,6 @@ use serde_json::Value;
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
-use crate::agents::bundled::SELU_ID;
 use crate::agents::engine::{ChannelKind, TurnParams, noop_sender, run_turn};
 use crate::agents::thread as thread_mgr;
 use crate::proactive::cards::{self, Proposal};
@@ -314,7 +313,7 @@ async fn one_turn(
             pipe_id: pipe_id.to_string(),
             user_id: user_id.to_string(),
             message,
-            thread_id: Some(thread_id.to_string()),
+            thread_id: thread_id.to_string(),
             // Nobody is watching: a tool that would ask is blocked.
             channel_kind: ChannelKind::NonInteractive,
             skip_user_persist: false,
@@ -344,8 +343,7 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
 
     let pipe_id = home_pipe(db, user_id).await?;
     let thread_id =
-        thread_mgr::find_or_create_singleton_thread(db, &pipe_id, user_id, SELU_ID, "notebook")
-            .await?;
+        thread_mgr::find_or_create_singleton_thread(db, &pipe_id, user_id, "notebook").await?;
 
     let run_id = Uuid::new_v4().to_string();
     let from_wakeups = signals

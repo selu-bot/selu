@@ -13,7 +13,6 @@ use sqlx::SqlitePool;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
-use crate::agents::bundled::SELU_ID;
 use crate::agents::thread as thread_mgr;
 use crate::channels::ChannelMessage;
 use crate::devices::registry as devices;
@@ -79,7 +78,7 @@ pub async fn announce(state: &AppState, user_id: &str, card: &Card, decision: De
 pub async fn main_thread(db: &SqlitePool, user_id: &str) -> Result<(String, String)> {
     let pipe_id = home_pipe(db, user_id).await?;
     let thread_id =
-        thread_mgr::find_or_create_singleton_thread(db, &pipe_id, user_id, SELU_ID, "main").await?;
+        thread_mgr::find_or_create_singleton_thread(db, &pipe_id, user_id, "main").await?;
     Ok((pipe_id, thread_id))
 }
 
@@ -111,20 +110,14 @@ pub async fn publish_card(state: &AppState, user_id: &str, event_type: &str, car
 async fn post_to_main_thread(state: &AppState, user_id: &str, card: &Card) -> Result<()> {
     let db = &state.db;
     let (pipe_id, thread_id) = main_thread(db, user_id).await?;
-    let session_id: String =
-        sqlx::query_scalar!("SELECT session_id FROM threads WHERE id = ?", thread_id)
-            .fetch_one(db)
-            .await
-            .context("read the main thread")?;
     let message_id = Uuid::new_v4().to_string();
     let content = format!("**{}**\n\n{}", card.title, card.body_md);
     let created_at = Utc::now().format("%Y-%m-%dT%H:%M:%S%.3f").to_string();
     sqlx::query!(
-        "INSERT INTO messages (id, pipe_id, session_id, thread_id, role, content, card_id, created_at)
-         VALUES (?, ?, ?, ?, 'assistant', ?, ?, ?)",
+        "INSERT INTO messages (id, pipe_id, thread_id, role, content, card_id, created_at)
+         VALUES (?, ?, ?, 'assistant', ?, ?, ?)",
         message_id,
         pipe_id,
-        session_id,
         thread_id,
         content,
         card.id,

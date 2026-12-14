@@ -17,7 +17,6 @@ use uuid::Uuid;
 
 use crate::{
     agents::{
-        bundled::SELU_ID,
         engine::{ChannelKind, InboundAttachmentInput, TurnParams, run_turn},
         improvement,
     },
@@ -297,6 +296,8 @@ async fn delete(
             ),
         }
     }
+    // The conversation's containers and workspace go with it.
+    crate::capabilities::destroy_thread_workspace(&state, &conversation_id).await;
     // The thread row is gone, so this event is not attached to a run and is
     // only delivered live; a reconnecting client simply no longer sees the
     // conversation in its list.
@@ -342,8 +343,6 @@ async fn create(
         &state.db,
         &pipe_id,
         &user.user_id,
-        SELU_ID,
-        false,
         None,
     )
     .await
@@ -917,7 +916,7 @@ async fn execute_run(
             pipe_id: pipe_id.clone(),
             user_id: user_id.clone(),
             message: text,
-            thread_id: Some(conversation_id.clone()),
+            thread_id: conversation_id.clone(),
             channel_kind: ChannelKind::Interactive,
             skip_user_persist: false,
             client_message_id: Some(client_message_id),

@@ -7,7 +7,6 @@ use tracing::debug;
 use crate::agents::loader::SkillDefinition;
 use crate::agents::toolbox::Toolbox;
 use crate::llm::provider::{ChatMessage, ToolCall};
-use sqlx::Row;
 
 fn current_time_context_block(
     timezone: &str,
@@ -139,7 +138,7 @@ fn skills_prompt(selu: &SkillDefinition, toolbox: &Toolbox, user_language: &str)
 ///   [user profile (always available)]                            — changes slowly
 ///   [behavioral lessons]                                         — changes slowly
 ///   [current date and time + user location]                      — volatile, marked as such
-///   [recent N messages from this thread (or session/pipe if no thread)]
+///   [recent N messages from this thread]
 ///
 /// Skills and capabilities are written in id order, so the same installation
 /// always produces the same prompt (a reordered prompt cannot be cached).
@@ -151,8 +150,7 @@ pub async fn build(
     selu: &SkillDefinition,
     toolbox: &Toolbox,
     pipe_id: &str,
-    session_id: &str,
-    thread_id: Option<&str>,
+    thread_id: &str,
     user_id: &str,
     user_language: &str,
     location_context: Option<&str>,
@@ -332,44 +330,29 @@ pub async fn build(
     messages.push(ChatMessage::volatile_system(volatile));
 
     // ── Conversation history ──────────────────────────────────────────────────
-    // If a thread_id is provided, pull messages for that specific thread.
-    // This gives each thread its own isolated conversation history while
-    // sharing personality knowledge across all sessions.
-    // If no thread_id, fall back to pipe+session history.
-    let history = if let Some(tid) = thread_id {
-        sqlx::query(
-            "SELECT role, content, tool_call_id, tool_calls_json FROM messages
-             WHERE thread_id = ? AND pipe_id = ? AND compacted = 0
-             ORDER BY created_at DESC, rowid DESC
-             LIMIT ?",
-        )
-        .bind(tid)
-        .bind(pipe_id)
-        // The notebook only needs enough of the past to avoid repeating itself.
-        .bind(if proactive { 12_i64 } else { 50_i64 })
-        .fetch_all(db)
-        .await?
-    } else {
-        sqlx::query(
-            "SELECT role, content, tool_call_id, tool_calls_json FROM messages
-             WHERE pipe_id = ? AND (session_id = ? OR session_id IS NULL)
-               AND thread_id IS NULL AND compacted = 0
-             ORDER BY created_at DESC, rowid DESC
-             LIMIT 50",
-        )
-        .bind(pipe_id)
-        .bind(session_id)
-        .fetch_all(db)
-        .await?
-    };
+    // Each thread has its own isolated conversation history; what the Selu
+    // knows about the user (profile, lessons) is shared across all of them.
+    // The notebook only needs enough of the past to avoid repeating itself.
+    let history_limit = if proactive { 12_i64 } else { 50_i64 };
+    let history = sqlx::query!(
+        "SELECT role, content, tool_call_id, tool_calls_json FROM messages
+         WHERE thread_id = ? AND pipe_id = ? AND compacted = 0
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT ?",
+        thread_id,
+        pipe_id,
+        history_limit,
+    )
+    .fetch_all(db)
+    .await?;
 
     // First pass: collect history messages in chronological order.
     let mut history_msgs: Vec<ChatMessage> = Vec::new();
     for row in history.into_iter().rev() {
-        let role: &str = row.get("role");
-        let content: &str = row.get("content");
-        let tool_call_id: Option<&str> = row.get("tool_call_id");
-        let tool_calls_json: Option<&str> = row.get("tool_calls_json");
+        let role = row.role.as_str();
+        let content = row.content.as_str();
+        let tool_call_id = row.tool_call_id.as_deref();
+        let tool_calls_json = row.tool_calls_json.as_deref();
 
         match role {
             "user" => history_msgs.push(ChatMessage::user(content)),
@@ -396,7 +379,7 @@ pub async fn build(
     // tool_result. Orphaned entries arise when:
     //   - A turn was interrupted after its tool_use was persisted (they are
     //     written incrementally) and before the result existed.
-    //   - Cross-session history has incomplete interactions.
+    //   - Older history has incomplete interactions.
     //
     // Strategy: two scans.
     //   1. Collect all tool_result IDs present in the history.
