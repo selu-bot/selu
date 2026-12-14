@@ -265,6 +265,37 @@ pub async fn test_app() -> TestApp {
     }
 }
 
+/// One turn of a chat in the app, on a conversation of its own.
+pub async fn chat(app: &TestApp, message: &str) -> crate::agents::engine::TurnOutput {
+    let pipe_id = crate::proactive::deliberate::home_pipe(&app.state.db, &app.user_id)
+        .await
+        .unwrap();
+    let thread = crate::agents::thread::create_thread(&app.state.db, &pipe_id, &app.user_id, None)
+        .await
+        .unwrap();
+    crate::agents::engine::run_turn(
+        &app.state,
+        crate::agents::engine::TurnParams {
+            pipe_id,
+            user_id: app.user_id.clone(),
+            message: message.to_string(),
+            thread_id: thread.id.to_string(),
+            channel_kind: crate::agents::engine::ChannelKind::Interactive,
+            skip_user_persist: false,
+            client_message_id: None,
+            enable_streaming: false,
+            inbound_attachments: Vec::new(),
+            location_context: None,
+            proactive: None,
+            run_id: None,
+            trail: Default::default(),
+        },
+        crate::agents::engine::noop_sender(),
+    )
+    .await
+    .unwrap()
+}
+
 /// Let the debounce pass for everything that is waiting.
 pub async fn age_signals(app: &TestApp) {
     sqlx::query("UPDATE signals SET received_at = '2000-01-01T00:00:00.000Z'")

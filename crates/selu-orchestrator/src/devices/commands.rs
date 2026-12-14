@@ -565,8 +565,6 @@ impl CommandHub {
         receiver
     }
 
-    // `deliver` is what a tool that acts on a device calls: M5-S2.
-    #[allow(dead_code)]
     fn stop_waiting(&self, command_id: &str) {
         self.waiters
             .lock()
@@ -753,7 +751,6 @@ async fn send(
 }
 
 /// How an attempt to get a command done ended, as far as the caller waits.
-#[allow(dead_code)] // called by the concept tools: M5-S2
 #[derive(Debug, Clone, PartialEq)]
 pub enum Delivery {
     /// A device answered in time: done or failed (or it ran out meanwhile).
@@ -769,7 +766,6 @@ pub enum Delivery {
 }
 
 /// The whole ladder for one command, as far as a tool call waits for it.
-#[allow(dead_code)] // called by the concept tools: M5-S2
 pub async fn deliver(state: &AppState, new: &NewCommand<'_>) -> Result<Delivery> {
     let hub = &state.commands;
     let Some((command, Some(mut waiter))) = send(state, new, true).await? else {

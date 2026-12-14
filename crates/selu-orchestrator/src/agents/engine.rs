@@ -613,6 +613,10 @@ async fn offered_tool_specs(state: &AppState, turn: &Turn) -> Vec<ToolSpec> {
     tool_specs.extend(crate::proactive::loop_tools::tool_specs(is_proactive));
     // Reading what is known about a shared concept, whoever supplied it.
     tool_specs.extend(crate::proactive::concept_tools::tool_specs());
+    // What can be done with one, by whoever declared that they do it. A look
+    // the Selu takes on its own is offered the reads.
+    tool_specs
+        .extend(crate::providers::tools::tool_specs(state, &turn.user_id, !is_proactive).await);
     tool_specs.push(crate::agents::noticed::tool_spec(is_proactive));
     let tool_names: Vec<String> = tool_specs.iter().map(|t| t.name.clone()).collect();
     info!(
@@ -839,6 +843,80 @@ async fn dispatch_tool(
             crate::proactive::concept_tools::dispatch(&state, &user, &name, &invoke_args).await
         {
             return result;
+        }
+    }
+
+    // ── Verbs of shared concepts, and what a device connector offers ──
+    // Who carries the call out was declared, not coded: a read is answered
+    // from what is stored, a skill's tool takes the place of this call, and
+    // a device is handed a command — behind the same policy as any tool.
+    let (mut name, mut args, mut invoke_args) = (name, args, invoke_args);
+    if offered {
+        use crate::providers::tools::Resolved;
+        match crate::providers::tools::resolve(
+            &state,
+            &user,
+            &preferred_language,
+            proactive_turn.is_some(),
+            &name,
+            &invoke_args,
+        )
+        .await
+        {
+            None => {}
+            Some(Err(error)) => return Err(error),
+            Some(Ok(Resolved::Answer(text))) => return Ok(ToolDispatchResult::Done(text)),
+            Some(Ok(Resolved::SkillTool {
+                name: tool,
+                args: tool_args,
+            })) => {
+                name = tool;
+                args = tool_args.clone();
+                invoke_args = tool_args;
+            }
+            Some(Ok(Resolved::Command(call))) => {
+                // What the user is asked, if they are asked: the action in
+                // their words.
+                let mut shown = call.args.clone();
+                if let Some(object) = shown.as_object_mut() {
+                    object.insert(
+                        INTERNAL_APPROVAL_MESSAGE_KEY.to_string(),
+                        serde_json::Value::String(call.summary.clone()),
+                    );
+                }
+                return check_policy_and_dispatch(
+                    &state,
+                    &user,
+                    &selu,
+                    &preferred_language,
+                    &call.provider_id,
+                    call.verb(),
+                    &name,
+                    &shown,
+                    &channel,
+                    SELU_ID,
+                    approved,
+                    user_confirmed_this_turn,
+                    false,
+                    loop_approval_tracker.clone(),
+                    || {
+                        let state = state.clone();
+                        let user = user.clone();
+                        let run_id = trail.run_id().map(str::to_string);
+                        let call = call.clone();
+                        Box::pin(async move {
+                            crate::providers::tools::run_command(
+                                &state,
+                                &user,
+                                run_id.as_deref(),
+                                &call,
+                            )
+                            .await
+                        })
+                    },
+                )
+                .await;
+            }
         }
     }
 

@@ -14,6 +14,7 @@ pub mod cache_admin;
 pub mod cards;
 pub mod connectors;
 pub mod conversations;
+pub mod destinations;
 pub mod devices;
 pub mod home;
 pub mod instance;
@@ -37,6 +38,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(jobs::router())
         .merge(activity::router())
         .merge(approvals::router())
+        .merge(destinations::router())
         .merge(cards::router())
         .merge(home::router())
         .merge(devices::router())

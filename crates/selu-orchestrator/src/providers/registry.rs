@@ -411,6 +411,8 @@ mod tests {
         // A real descriptor replaces the note.
         let mut raw = phone_descriptor();
         raw["id"] = json!("reminders");
+        // A connector's commands carry its own id.
+        raw["serves"][0]["command"] = json!("reminders.create_event");
         store_declaration(&db, Origin::Device, &raw).await.unwrap();
         let status: String =
             sqlx::query_scalar("SELECT status FROM providers WHERE id = 'device:reminders'")

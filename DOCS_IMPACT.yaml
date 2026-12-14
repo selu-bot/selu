@@ -5758,3 +5758,74 @@ entries:
       `device.command_done`, `device.command_failed` or
       `device.command_expired` starts a run whose `trigger` is
       `device_result`. The same result reported twice starts one run.
+
+  - id: 2026-12-14-m5-concept-tools
+    date: 2026-12-14
+    pr:
+    area: capabilities
+    type: added
+    audience: both
+    summary: "A skill or a phone connector can declare what it can do with calendar events, reminders, people, the home and music; the Selu uses whoever declared it"
+    affected_files:
+      - crates/selu-orchestrator/src/providers/serve.rs
+      - crates/selu-orchestrator/src/providers/routing.rs
+      - crates/selu-orchestrator/src/providers/tools.rs
+      - crates/selu-orchestrator/src/providers/contract.rs
+      - crates/selu-orchestrator/src/api/destinations.rs
+      - crates/selu-orchestrator/src/agents/engine.rs
+    docs_sections:
+      - developer-guide/capabilities/manifests
+      - reference/manifest-yaml-schema
+      - reference/api
+      - user-guide/agents/subscriptions
+    details: |
+      For skill developers: the `proactivity` block of `manifest.yaml` now
+      acts on `serves`. Each entry names a verb of a shared concept and the
+      skill's tool that carries it out:
+
+        serves:
+          - verb: event.create
+            tool: create_calendar_event
+            args: { title: "{{title}}", start: "{{starts_at}}", end: "{{ends_at}}" }
+
+      Verbs: `event.find|create|update|delete`,
+      `task.find|create|complete|update|delete`,
+      `person.find|contact_details`, `thing.list|set|run_scene`,
+      `media.play|pause|queue|now_playing`. `args` is filled from the
+      concept's fields (times as UTC, RFC 3339); a field nobody gave is left
+      out. For a change to an existing item `{{id}}` is the skill's own id
+      of the item and `{{item.…}}` the item as stored. Without `args` the
+      tool gets the concept's fields as they are. The tool runs under the
+      user's permission for that tool, like any other call. New problem
+      codes listed under "Left out": `unknown_verb`, `command_missing`.
+
+      A phone connector's descriptor uses `command` in place of `tool`
+      (`{ "verb": "event.create", "command": "calendar.create_event",
+      "risk": "write" }`; the command must start with the connector's id)
+      and may list tools outside any concept under `tools` (`name`,
+      `description`, `input_schema`, `command`, `risk`). Those are offered
+      to the Selu as `<connector id>_<name>`. The permission for a command
+      is kept under the capability `device:<connector id>` and the tool name
+      after the dot of the command.
+
+      What the Selu sees are neutral tools — `calendar_find`,
+      `calendar_create_event`, `calendar_update_event`,
+      `calendar_delete_event`, `reminder_find`, `reminder_create`,
+      `reminder_complete`, `reminder_update`, `reminder_delete`,
+      `person_contact_details`, `home_list`, `home_set`, `home_run_scene`,
+      `music_now_playing`, `music_play`, `music_pause`, `music_queue` — and
+      only those somebody serves. Reading is answered from what the Selu
+      already holds, with where it came from and how old it is. A change
+      goes to whoever holds the item. Something new goes to the place the
+      user chose; with more than one place and no choice yet the Selu asks
+      once. When the chosen place is on a phone that cannot be reached and
+      a skill could take it, the Selu offers that instead. With the phone
+      unreachable and nothing else, it says the action is queued.
+
+      For users and clients: `GET /api/v1/destinations` lists, per kind of
+      thing (`concept`), who can take new ones (`options`: `provider_id`,
+      `name`, `on_device`) and who does (`chosen`, `null` until chosen
+      unless there is only one). `PUT /api/v1/destinations/{concept}` with
+      `{ "provider_id": "…" }` chooses; `null` makes the Selu ask again.
+      Errors: `destination.not_found` (404), `destination.option_invalid`
+      (422).

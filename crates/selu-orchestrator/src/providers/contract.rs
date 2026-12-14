@@ -359,6 +359,10 @@ pub fn validate_with_tools(origin: Origin, raw: &Value, tools: Tools<'_>) -> Val
         }
     }
 
+    // What the provider can do (`serves`, `tools`) is kept as it was sent
+    // and read by `providers::serve`; here each entry is checked.
+    dropped |= crate::providers::serve::check(origin, id, object, tools, &mut problems);
+
     Validated {
         declaration: Some(Declaration {
             contract,

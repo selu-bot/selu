@@ -1,0 +1,4 @@
+id: daybook
+name: Daybook
+capabilities:
+  - id: daybook-diary

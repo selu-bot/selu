@@ -1182,13 +1182,14 @@ mod tests {
 
         // Only the proactive tools were offered: nothing that acts and
         // nothing that saves something as the user's word. It may note what
-        // is pending, plan a later look for itself, look up who someone is,
-        // and keep what it noticed as noticed.
+        // is pending, plan a later look for itself, look up who someone is
+        // and what is in the calendar, and keep what it noticed as noticed.
         let mut offered = calls[0].tool_names.clone();
         offered.sort();
         assert_eq!(
             offered,
             vec![
+                "calendar_find",
                 "cards_recent",
                 "context_query",
                 "memory_list",
