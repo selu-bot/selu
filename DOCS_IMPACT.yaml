@@ -5946,3 +5946,52 @@ entries:
       - A look the Selu takes on its own is now offered every skill tool
         that declares a `risk`, not only the `read` ones; what is not
         `read` goes through the question above.
+  - id: 2026-12-15-m5-activity-undo
+    date: 2026-12-15
+    pr: null
+    area: activity
+    type: added
+    audience: both
+    summary: "The activity log shows what the Selu did, asked, took back and could not do, and Undo takes back what a phone or a skill said how to reverse"
+    affected_files:
+      - crates/selu-orchestrator/src/activity/mod.rs
+      - crates/selu-orchestrator/src/activity/undo.rs
+      - crates/selu-orchestrator/src/api/activity.rs
+      - crates/selu-orchestrator/src/agents/engine.rs
+      - crates/selu-orchestrator/src/devices/commands.rs
+    docs_sections:
+      - user-guide/security/tool-policies
+      - developer-guide/capabilities/manifests
+      - reference/api
+    details: |
+      For users: under Your Selu, the activity list now also says what your
+      Selu did ("Done: Add to your calendar: Dentist"), what it asked you
+      first ("Asked you: …", with the reason), what was taken back
+      ("Taken back: …") and what did not work ("Didn't work: …"). Where an
+      entry can be taken back it has Undo. Undo on something your phone
+      did is carried out by the phone, so it happens as soon as the phone
+      can be reached. If taking something back fails you are told, and
+      you can try again. Only actions that change something are listed;
+      plain reading is not, except looking up someone's contact details on
+      the phone.
+
+      For developers:
+      - `GET /api/v1/activity` entries have the new kinds `did`, `asked`,
+        `undone` and `failed`, with `command_id` / `approval_id` where
+        they apply, `can_undo` and `undone_at`.
+      - `POST /api/v1/activity/{id}/undo` answers
+        `{"status": "done" | "queued", "entry": …}`; `queued` when a phone
+        has to do it. Errors: 404 `activity.not_found`, 409
+        `activity.nothing_to_undo`, 409 `activity.already_undone`, 409
+        `activity.undo_underway`, and the new 502 `activity.undo_failed`
+        when the skill's tool failed (the entry can be taken back again).
+      - A skill's tool makes what it did undoable by returning, in its
+        JSON result, `"undo": { "tool": "<another tool of the same
+        capability>", "args": { … } }`. Selu calls that tool with those
+        arguments when the user taps Undo, without asking again. A tool
+        of another capability cannot be named. Only tools that declare
+        `risk: write`, `external` or `destructive` are listed in the
+        activity log.
+      - A phone makes a command undoable by returning `undo: { action,
+        args }` with its result, as before; the action must belong to the
+        same connector.

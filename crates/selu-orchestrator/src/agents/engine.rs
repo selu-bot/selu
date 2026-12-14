@@ -654,6 +654,8 @@ async fn run_loop(
         language: turn.user_language.clone(),
         pipe_id: turn.pipe_id.clone(),
         asked: asked.clone(),
+        approval_id: None,
+        takes_back: false,
         proactive: turn.proactive.clone(),
         trail: turn.trail.clone(),
         offered: Arc::new(tool_specs.iter().map(|t| t.name.clone()).collect()),
@@ -759,6 +761,9 @@ struct ToolDispatch {
     pipe_id: String,
     /// The questions this loop waits on, so they can be let go afterwards.
     asked: Arc<std::sync::Mutex<Vec<String>>>,
+    /// Set when the call is one the user said yes to, or takes one back.
+    approval_id: Option<String>,
+    takes_back: bool,
     proactive: Option<crate::proactive::tools::ProactiveTurn>,
     trail: crate::agents::noticed::RunTrail,
     /// The names of the tools the model was offered this turn.
@@ -783,6 +788,8 @@ async fn dispatch_tool(
         language: preferred_language,
         pipe_id,
         asked,
+        approval_id,
+        takes_back,
         proactive: proactive_turn,
         trail,
         offered,
@@ -794,6 +801,8 @@ async fn dispatch_tool(
         pipe_id,
         trail: trail.clone(),
         asked,
+        approval_id,
+        takes_back,
     };
     let offered = offered.contains(&name);
 
@@ -1756,10 +1765,44 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<String>>,
 {
+    // Core classifies its own tools; everything else comes with the class
+    // its provider declared, floors applied.
+    let risk = if capability_id == BUILTIN_CAPABILITY_ID {
+        tool_policy::builtin_risk(tool_name)
+    } else {
+        risk
+    };
+    let fallback_tool_label = humanize_identifier(tool_name);
+    let localized_tool_label = localization::localized_approval_label(
+        owner,
+        capability_id,
+        tool_name,
+        &fallback_tool_label,
+        user_language,
+    );
+    let approval_message = extract_approval_message(args, user_language).or_else(|| {
+        localization::localized_approval_message(owner, capability_id, tool_name, user_language)
+    });
+
+    // The action in the words the user is shown for it.
+    let summary = approval_message.clone().unwrap_or_else(|| {
+        crate::i18n::t_with_tool(user_language, "approval.action", &localized_tool_label)
+    });
+    let report = Report {
+        state,
+        user_id,
+        language: user_language,
+        capability_id,
+        tool_name,
+        risk,
+        action: &summary,
+        asking,
+    };
+
     // If the user already approved this call, skip policy lookup and invoke.
     if approved {
         let invoke_start = Instant::now();
-        let result = invoke_fn().await?;
+        let result = report.after(invoke_fn().await, true).await?;
         let invoke_ms = invoke_start.elapsed().as_millis();
         if invoke_ms > 10_000 {
             warn!(
@@ -1782,13 +1825,6 @@ where
         });
     }
 
-    // Core classifies its own tools; everything else comes with the class
-    // its provider declared, floors applied.
-    let risk = if capability_id == BUILTIN_CAPABILITY_ID {
-        tool_policy::builtin_risk(tool_name)
-    } else {
-        risk
-    };
     // Nobody is there to be asked in a run on a channel without an app.
     let unattended = matches!(channel, ChannelKind::NonInteractive);
     let policy = tool_policy::judge(
@@ -1809,33 +1845,20 @@ where
     // takes on its own that has read source content changes nothing and
     // reaches nobody without the user's yes — whatever its independence, and
     // whatever the user allowed this tool in general.
-    let policy = match policy {
-        Some(ToolPolicy::Allow)
-            if asking.trail.is_proactive()
-                && asking.trail.has_read_source_content()
-                && !risk.is_some_and(tool_policy::Risk::only_reads) =>
-        {
-            Some(ToolPolicy::Ask)
-        }
-        other => other,
+    let because_of_a_source = policy == Some(ToolPolicy::Allow)
+        && asking.trail.is_proactive()
+        && asking.trail.has_read_source_content()
+        && !risk.is_some_and(tool_policy::Risk::only_reads);
+    let policy = if because_of_a_source {
+        Some(ToolPolicy::Ask)
+    } else {
+        policy
     };
-
-    let fallback_tool_label = humanize_identifier(tool_name);
-    let localized_tool_label = localization::localized_approval_label(
-        owner,
-        capability_id,
-        tool_name,
-        &fallback_tool_label,
-        user_language,
-    );
-    let approval_message = extract_approval_message(args, user_language).or_else(|| {
-        localization::localized_approval_message(owner, capability_id, tool_name, user_language)
-    });
 
     match policy {
         Some(ToolPolicy::Allow) => {
             let invoke_start = Instant::now();
-            let result = invoke_fn().await?;
+            let result = report.after(invoke_fn().await, false).await?;
             let invoke_ms = invoke_start.elapsed().as_millis();
             if invoke_ms > 10_000 {
                 warn!(
@@ -1889,9 +1912,6 @@ where
         Some(ToolPolicy::Ask) => {
             // The call is stored exactly as it will run. Whoever answers,
             // from wherever and whenever, answers this row.
-            let summary = approval_message.clone().unwrap_or_else(|| {
-                crate::i18n::t_with_tool(user_language, "approval.action", &localized_tool_label)
-            });
             let (mode, thread_id, pipe_id) = match channel {
                 ChannelKind::Interactive => (
                     approvals::Mode::Chat,
@@ -1928,6 +1948,22 @@ where
                 state.proactive.now(),
             )
             .await?;
+            crate::activity::acted(
+                &state.db,
+                user_id,
+                crate::activity::ASKED,
+                &summary,
+                Some(crate::activity::because_it_changes_something(
+                    user_language,
+                    because_of_a_source,
+                )),
+                crate::activity::About {
+                    run_id: asking.trail.run_id(),
+                    approval_id: Some(&approval.id),
+                    ..Default::default()
+                },
+            )
+            .await;
             info!(
                 tool = %namespaced_name,
                 policy = "ask",
@@ -2061,6 +2097,7 @@ pub async fn run_stored_call(state: &AppState, approval: &approvals::Approval) -
                 .get("known")
                 .filter(|known| !known.is_null())
                 .cloned(),
+            approval_id: Some(approval.id.clone()),
         };
         return crate::providers::tools::run_command(
             state,
@@ -2071,6 +2108,42 @@ pub async fn run_stored_call(state: &AppState, approval: &approvals::Approval) -
         .await;
     }
 
+    run_tool_for_user(
+        state,
+        &user_id,
+        StoredTool {
+            thread_id: approval.thread_id.clone(),
+            pipe_id: approval.pipe_id.clone(),
+            run_id: approval.run_id.clone(),
+            name: approval.call_name.clone(),
+            args: approval.args.clone(),
+            approval_id: Some(approval.id.clone()),
+            takes_back: false,
+        },
+    )
+    .await
+}
+
+/// A tool call made because the user said so outside a turn: something
+/// they allowed, or the taking back of something that was done.
+pub struct StoredTool {
+    pub thread_id: Option<String>,
+    pub pipe_id: Option<String>,
+    pub run_id: Option<String>,
+    /// `<capability>__<tool>`, or one of core's own tools.
+    pub name: String,
+    pub args: serde_json::Value,
+    pub approval_id: Option<String>,
+    pub takes_back: bool,
+}
+
+/// Run one tool for the user with no model in between and no policy asked:
+/// their own word is the reason for the call.
+pub async fn run_tool_for_user(
+    state: &AppState,
+    user_id: &str,
+    call: StoredTool,
+) -> Result<String> {
     let (selu, mut toolbox) = {
         let installed = state.skills.load();
         let selu = installed
@@ -2080,34 +2153,26 @@ pub async fn run_stored_call(state: &AppState, approval: &approvals::Approval) -
         (selu, Toolbox::assemble(&installed))
     };
     toolbox.load_discovered_tools(&state.db).await;
-    let run_id = approval
-        .run_id
-        .clone()
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let run_id = call.run_id.unwrap_or_else(|| Uuid::new_v4().to_string());
     let dispatch = ToolDispatch {
         state: state.clone(),
         toolbox: Arc::new(toolbox),
         selu,
-        thread_id: approval.thread_id.clone().unwrap_or_default(),
-        user_id: user_id.clone(),
+        thread_id: call.thread_id.unwrap_or_default(),
+        user_id: user_id.to_string(),
         channel: ChannelKind::NonInteractive,
-        language: crate::i18n::user_language(&state.db, &user_id).await,
-        pipe_id: approval.pipe_id.clone().unwrap_or_default(),
+        language: crate::i18n::user_language(&state.db, user_id).await,
+        pipe_id: call.pipe_id.unwrap_or_default(),
         asked: Arc::default(),
+        approval_id: call.approval_id,
+        takes_back: call.takes_back,
         proactive: None,
         trail: crate::agents::noticed::RunTrail::chat(run_id),
         // The name that was stored is the tool itself; nothing is resolved
         // a second time.
         offered: Arc::new(HashSet::new()),
     };
-    match dispatch_tool(
-        dispatch,
-        approval.call_name.clone(),
-        approval.args.clone(),
-        true,
-    )
-    .await?
-    {
+    match dispatch_tool(dispatch, call.name, call.args, true).await? {
         ToolDispatchResult::Done(result) | ToolDispatchResult::DoneAndReturn(result) => Ok(result),
         ToolDispatchResult::Blocked(why) => Err(anyhow::anyhow!(why)),
         ToolDispatchResult::Queued { approval_id, .. } => {
@@ -2117,13 +2182,92 @@ pub async fn run_stored_call(state: &AppState, approval: &approvals::Approval) -
     }
 }
 
-/// What a call needs to know about its turn when it has to ask the user.
+/// What a call needs to know about its turn when it has to ask the user,
+/// and when what it did is written down.
 struct Asking {
     thread_id: String,
     pipe_id: String,
     trail: crate::agents::noticed::RunTrail,
     /// The questions this turn's loop waits on.
     asked: Arc<std::sync::Mutex<Vec<String>>>,
+    /// The yes this call is carried out for, when it is a stored call.
+    approval_id: Option<String>,
+    /// The call takes something back: the entry about that says so, and
+    /// the call gets none of its own.
+    takes_back: bool,
+}
+
+/// Writes down what a call did, for the activity log.
+struct Report<'a> {
+    state: &'a AppState,
+    user_id: &'a str,
+    language: &'a str,
+    capability_id: &'a str,
+    tool_name: &'a str,
+    risk: Option<tool_policy::Risk>,
+    /// The action in the words the user is shown for it.
+    action: &'a str,
+    asking: &'a Asking,
+}
+
+impl Report<'_> {
+    /// A call that changes something is written down: done, with how to
+    /// take it back when the tool said how, or failed. What only reads is
+    /// not, and neither is what a device does — that is written down when
+    /// the device says what became of it.
+    async fn after(&self, outcome: Result<String>, approved: bool) -> Result<String> {
+        let changes_something = self.risk.is_some_and(|risk| !risk.only_reads());
+        let on_a_device = self
+            .capability_id
+            .split_once(':')
+            .is_some_and(|(origin, _)| {
+                origin == crate::providers::contract::Origin::Device.as_str()
+            });
+        if !changes_something || on_a_device || self.asking.takes_back {
+            return outcome;
+        }
+        let db = &self.state.db;
+        let run_id = self.asking.trail.run_id();
+        let approval_id = match (&self.asking.approval_id, approved, run_id) {
+            (Some(id), _, _) => Some(id.clone()),
+            (None, true, Some(run_id)) => approvals::allowed_in_run(
+                db,
+                self.user_id,
+                run_id,
+                self.capability_id,
+                self.tool_name,
+            )
+            .await
+            .unwrap_or(None),
+            _ => None,
+        };
+        let why = approval_id
+            .is_some()
+            .then(|| crate::activity::because_allowed(self.language));
+        let undo = outcome
+            .as_ref()
+            .ok()
+            .and_then(|result| crate::activity::undo::tool_descriptor(self.capability_id, result));
+        crate::activity::acted(
+            db,
+            self.user_id,
+            if outcome.is_ok() {
+                crate::activity::DID
+            } else {
+                crate::activity::FAILED
+            },
+            self.action,
+            why,
+            crate::activity::About {
+                run_id,
+                command_id: None,
+                approval_id: approval_id.as_deref(),
+                undo: undo.as_ref(),
+            },
+        )
+        .await;
+        outcome
+    }
 }
 
 impl Asking {

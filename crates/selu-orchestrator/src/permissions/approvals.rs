@@ -547,6 +547,29 @@ pub async fn expire_due(db: &SqlitePool, now: DateTime<Utc>) -> Result<Vec<Appro
     Ok(expired)
 }
 
+/// The yes behind a call a run makes: the newest approval of that run for
+/// that tool that was allowed.
+pub async fn allowed_in_run(
+    db: &SqlitePool,
+    user_id: &str,
+    run_id: &str,
+    capability_id: &str,
+    tool_name: &str,
+) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT id as "id!" FROM approvals
+           WHERE user_id = ? AND run_id = ? AND capability_id = ? AND tool_name = ?
+             AND status = 'approved'
+           ORDER BY decided_at DESC, id LIMIT 1"#,
+        user_id,
+        run_id,
+        capability_id,
+        tool_name
+    )
+    .fetch_optional(db)
+    .await?)
+}
+
 /// How often the user has said yes to this tool. What was approved a few
 /// times is what the Selu may be trusted with.
 pub async fn times_approved(

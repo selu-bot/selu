@@ -60,6 +60,13 @@ async fn undo_entry(
             "I'm already taking this back — it will be done as soon as your phone can be reached.",
             "Ich mache das schon rückgängig – sobald dein Telefon erreichbar ist, ist es erledigt.",
         ),
+        Err(UndoError::Failed) => json_error_in(
+            language,
+            StatusCode::BAD_GATEWAY,
+            "activity.undo_failed",
+            "That didn't work — it could not be taken back. You can try again.",
+            "Das hat nicht geklappt – es ließ sich nicht rückgängig machen. Versuch es gern noch einmal.",
+        ),
         Err(UndoError::Internal(error)) => {
             tracing::error!("Could not take back an activity entry: {error:#}");
             internal_error()

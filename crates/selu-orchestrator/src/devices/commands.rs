@@ -576,9 +576,7 @@ impl CommandHub {
     /// waits for it is told. When nobody does, the Selu is: with a signal it
     /// looks at like at anything else that happens.
     pub async fn settled(&self, db: &SqlitePool, command: &DeviceCommand, now: DateTime<Utc>) {
-        if let Err(error) = crate::activity::undo::command_settled(db, command, now).await {
-            tracing::error!(command_id = %command.id, "Could not note an undo: {error:#}");
-        }
+        crate::activity::undo::command_reported(db, command, now).await;
         let waiter = self
             .waiters
             .lock()

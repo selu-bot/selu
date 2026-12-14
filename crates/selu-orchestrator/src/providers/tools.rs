@@ -340,6 +340,8 @@ pub struct CommandCall {
     /// What is known without the device, to answer with when it stays
     /// silent.
     pub known: Option<Value>,
+    /// The yes this command is carried out for, when the user was asked.
+    pub approval_id: Option<String>,
 }
 
 impl CommandCall {
@@ -500,6 +502,7 @@ fn call(
             summary,
             device_id: item.and_then(|item| item.device_id.clone()),
             known: None,
+            approval_id: None,
         }),
     }
 }
@@ -532,6 +535,7 @@ pub async fn resolve(
         summary: format!("{label}: {what}"),
         device_id: None,
         known: None,
+        approval_id: None,
     })))
 }
 
@@ -692,6 +696,7 @@ pub async fn run_command(
     let mut new = NewCommand::new(user_id, &call.action, &call.args, &call.summary);
     new.device_id = call.device_id.as_deref();
     new.run_id = run_id;
+    new.approval_id = call.approval_id.as_deref();
     // Somebody asked for it: worth a tap when the phone stays silent.
     new.offer_tap = true;
     new.needs_unlock = call.risk.as_deref() == Some("destructive");

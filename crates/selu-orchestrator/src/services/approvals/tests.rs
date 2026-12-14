@@ -170,6 +170,23 @@ async fn a_look_that_read_a_source_changes_nothing_without_a_yes_however_indepen
                 .iter()
                 .all(|approval| approval.card_id.as_deref() == Some(card_id.as_str()))
         );
+        // The log says that it asked, and why it did not just act.
+        let asked: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT kind, why, approval_id FROM activity_log ORDER BY created_at, id",
+        )
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap();
+        assert_eq!(asked.len(), 2, "{level}");
+        for (kind, why, approval_id) in &asked {
+            assert_eq!(kind, "asked");
+            assert!(why.contains("something I watch for you"), "{why}");
+            assert!(
+                waiting
+                    .iter()
+                    .any(|approval| Some(&approval.id) == approval_id.as_ref())
+            );
+        }
         let reason: String = sqlx::query_scalar("SELECT reason FROM signals LIMIT 1")
             .fetch_one(&app.state.db)
             .await
@@ -313,6 +330,28 @@ async fn a_question_asked_in_a_chat_is_still_there_after_a_restart_and_still_wor
     );
     assert_eq!(approval.view().outcome.as_deref(), Some("done"));
     assert!(signal_kinds(&app).await.contains(&KIND_DONE.to_string()));
+    // The log: it asked, and then did what was allowed — with the reason,
+    // and a way to take it back.
+    let log: Vec<(String, String, Option<String>, Option<String>, bool)> = sqlx::query_as(
+        "SELECT kind, summary, why, approval_id, undo_json IS NOT NULL FROM activity_log
+         ORDER BY created_at, id",
+    )
+    .fetch_all(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        log.iter().map(|entry| entry.0.as_str()).collect::<Vec<_>>(),
+        ["asked", "did"]
+    );
+    assert_eq!(log[0].1, "Asked you: Add to your calendar: Dentist");
+    assert_eq!(
+        log[0].2.as_deref(),
+        Some("This changes something, so I ask you first.")
+    );
+    assert_eq!(log[1].1, "Done: Add to your calendar: Dentist");
+    assert_eq!(log[1].2.as_deref(), Some("You allowed it."));
+    assert_eq!(log[1].3.as_deref(), Some(waiting[0].id.as_str()));
+    assert!(log[1].4);
 
     // A second answer is too late, and nothing runs a second time.
     let again = decide(&app.state, &app.user_id, &waiting[0].id, true, "app")

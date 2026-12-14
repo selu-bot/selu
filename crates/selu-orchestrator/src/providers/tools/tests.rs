@@ -63,6 +63,8 @@ pub(crate) async fn app_with_phone() -> (TestApp, String) {
 pub(crate) struct OpenPhone {
     _listening: Listening,
     app: tokio::task::JoinHandle<()>,
+    /// What is on the phone because it was asked to create it.
+    pub(crate) things: Arc<Mutex<Vec<String>>>,
 }
 
 impl Drop for OpenPhone {
@@ -75,8 +77,10 @@ pub(crate) fn open_phone(app: &TestApp, device_id: &str) -> (OpenPhone, Arc<Mute
     let state = app.state.clone();
     let listening = state.commands.listen(device_id);
     let handed = Arc::new(Mutex::new(Vec::new()));
+    let things = Arc::new(Mutex::new(Vec::<String>::new()));
     let mut events = state.conversation_events.subscribe();
     let (user_id, device_id, seen) = (app.user_id.clone(), device_id.to_string(), handed.clone());
+    let on_phone = things.clone();
     let app = tokio::spawn(async move {
         while let Ok(event) = events.recv().await {
             if event.event_type != EVENT {
@@ -84,8 +88,25 @@ pub(crate) fn open_phone(app: &TestApp, device_id: &str) -> (OpenPhone, Arc<Mute
             }
             let command = event.payload["command"].clone();
             seen.lock().await.push(command.clone());
-            let result = json!([{ "command_id": command["id"], "state": "done",
-                                  "result": { "identifier": "made-1" } }]);
+            // What it creates it can take back, and says how; what it is
+            // asked to delete is gone afterwards.
+            let action = command["action"].as_str().unwrap_or_default();
+            let (connector, verb) = action.split_once('.').unwrap_or((action, ""));
+            let mut done = json!({ "command_id": command["id"], "state": "done",
+                                   "result": { "identifier": "made-1" } });
+            match verb {
+                "create" => {
+                    on_phone.lock().await.push("made-1".to_string());
+                    done["undo"] = json!({ "action": format!("{connector}.delete"),
+                                           "args": { "identifier": "made-1" } });
+                }
+                "delete" => {
+                    let gone = command["args"]["identifier"].as_str().unwrap_or_default();
+                    on_phone.lock().await.retain(|thing| thing != gone);
+                }
+                _ => {}
+            }
+            let result = json!([done]);
             results_arrived(
                 &state.db,
                 &state.commands,
@@ -102,6 +123,7 @@ pub(crate) fn open_phone(app: &TestApp, device_id: &str) -> (OpenPhone, Arc<Mute
         OpenPhone {
             _listening: listening,
             app,
+            things,
         },
         handed,
     )
