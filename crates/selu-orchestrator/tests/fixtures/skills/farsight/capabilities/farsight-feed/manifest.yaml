@@ -1,0 +1,15 @@
+id: farsight-feed
+class: tool
+image: fixture/farsight-feed:1
+tools:
+  - name: read_feed
+    description: Read the feed.
+    risk: read
+    recommended_policy: allow
+    input_schema: { type: object, properties: {} }
+proactivity:
+  contract: 99
+  label: { en: Farsight, de: Weitblick }
+  streams:
+    - id: everything
+      shape: something this core has never seen

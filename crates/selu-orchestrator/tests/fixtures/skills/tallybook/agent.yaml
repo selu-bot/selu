@@ -1,0 +1,4 @@
+id: tallybook
+name: Tallybook
+capabilities:
+  - id: tallybook-ledger

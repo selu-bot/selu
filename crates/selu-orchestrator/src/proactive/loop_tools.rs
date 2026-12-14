@@ -17,6 +17,7 @@ use crate::proactive::context_store::local_time;
 use crate::proactive::open_loops::{self, LOOP_KINDS, NewLoop};
 use crate::proactive::user_time_zone;
 use crate::proactive::wakeups::{self, KIND_RECHECK, KIND_REMINDER, NewWakeup};
+use crate::proactive::watching;
 use crate::providers::concepts;
 use crate::services::timestamps::to_rfc3339_utc;
 use crate::state::AppState;
@@ -26,6 +27,7 @@ pub const OPEN_LOOP_ADD: &str = "open_loop_add";
 pub const OPEN_LOOP_CLOSE: &str = "open_loop_close";
 pub const OPEN_LOOP_LIST: &str = "open_loop_list";
 pub const CARDS_RECENT: &str = "cards_recent";
+pub const WATCH_SET: &str = "watch_set";
 
 /// How far ahead a wake-up may be planned.
 const MAX_AHEAD_DAYS: i64 = 366;
@@ -84,7 +86,9 @@ pub fn tool_specs(proactive: bool) -> Vec<ToolSpec> {
                     "detail": { "type": "string" },
                     "keywords": { "type": "string", "description": "Three to six words someone would use about this later: names, things, places." },
                     "people": { "type": "array", "items": { "type": "string" }, "description": "Names of who is awaited or concerned." },
-                    "due": { "type": "string", "description": "ISO 8601, the user's local time when without an offset." }
+                    "due": { "type": "string", "description": "ISO 8601, the user's local time when without an offset." },
+                    "watch": { "type": "array", "items": { "type": "string" }, "description": "What could bring the answer, by the ids the result of this tool or `watch_set` lists (e.g. W1). You then look there more often until this is closed." },
+                    "watch_reason": { "type": "string", "description": "With `watch`: a short clause in the user's language that says why you look there more often, e.g. 'because you're waiting for the roofer's offer'." }
                 },
                 "required": ["kind", "title"]
             }),
@@ -111,6 +115,23 @@ pub fn tool_specs(proactive: bool) -> Vec<ToolSpec> {
             parameters: json!({ "type": "object", "properties": {} }),
         },
         ToolSpec {
+            name: WATCH_SET.to_string(),
+            description: "Decide how often you look at one of the things you can keep an eye \
+                on — more often while something is awaited there, less often when not. Call \
+                it without `source` to see what you can watch. It never restarts something \
+                the user told you to stop watching."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "source": { "type": "string", "description": "The id from the list, e.g. W1." },
+                    "pace": { "type": "string", "enum": ["fast", "normal", "slow"] },
+                    "reason": { "type": "string", "description": "A short clause in the user's language that says why, e.g. 'because you're waiting for the roofer's offer'. The user sees it." },
+                    "until": { "type": "string", "description": "ISO 8601: when this stops applying. Leave out for 'until further notice'." }
+                }
+            }),
+        },
+        ToolSpec {
             name: CARDS_RECENT.to_string(),
             description: "What you told the user on your own lately, or held back for a \
                 briefing. Use it for 'what did you tell me this morning?' and before telling \
@@ -133,6 +154,7 @@ pub fn is_loop_tool(name: &str) -> bool {
         OPEN_LOOP_CLOSE,
         OPEN_LOOP_LIST,
         CARDS_RECENT,
+        WATCH_SET,
     ]
     .contains(&name)
 }
@@ -164,6 +186,7 @@ pub async fn dispatch(
         OPEN_LOOP_CLOSE => Some(open_loop_close(state, user_id, args).await),
         OPEN_LOOP_LIST => Some(open_loop_list(state, user_id).await),
         CARDS_RECENT => Some(cards_recent(state, user_id, args).await),
+        WATCH_SET => Some(watch_set(state, user_id, args).await),
         _ => None,
     }
 }
@@ -319,9 +342,100 @@ async fn open_loop_add(
         },
     )
     .await?;
-    done(json!({
+    let mut result = json!({
         "open_loop_id": id,
         "note": if opened { "written down" } else { "this was already pending" },
+    });
+    // What could bring the answer: core looks there more often until the
+    // loop closes. The list is handed over so the model can name it.
+    let language = crate::i18n::user_language(db, user_id).await;
+    let watchable = watching::watchable(db, user_id, &language).await?;
+    let named: Vec<String> = args
+        .get("watch")
+        .and_then(Value::as_array)
+        .map(|named| {
+            named
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if !named.is_empty() {
+        let due = args
+            .get("due")
+            .and_then(|due| concepts::parse_time(due, tz));
+        let watching = watching::need_for_loop(
+            db,
+            user_id,
+            &id,
+            title,
+            &watchable,
+            &named,
+            true,
+            text(args, "watch_reason"),
+            due,
+        )
+        .await?;
+        result["looking_more_often_at"] = json!(watching);
+    } else if !watchable.is_empty() && matches!(kind, "waiting_on" | "watch" | "follow_up") {
+        result["you_can_watch"] = json!(watching::watchable_lines(&watchable));
+        result["hint"] = json!(
+            "If one of these could bring the answer, call `watch_set` with its id so you look there more often."
+        );
+    }
+    done(result)
+}
+
+async fn watch_set(state: &AppState, user_id: &str, args: &Value) -> Result<ToolDispatchResult> {
+    let db = &state.db;
+    let language = crate::i18n::user_language(db, user_id).await;
+    let watchable = watching::watchable(db, user_id, &language).await?;
+    let Some(named) = text(args, "source") else {
+        return done(json!({
+            "you_can_watch": watching::watchable_lines(&watchable),
+            "note": if watchable.is_empty() { "there is nothing to keep an eye on at the moment" } else { "call again with `source` and `pace`" },
+        }));
+    };
+    let Some(found) = watching::resolve_named(&watchable, named) else {
+        return done(json!({
+            "error": "this is not something you can watch, or the user stopped it",
+            "you_can_watch": watching::watchable_lines(&watchable),
+        }));
+    };
+    let Some(pace) = text(args, "pace")
+        .and_then(watching::Pace::parse)
+        .filter(|pace| *pace != watching::Pace::Rest)
+    else {
+        return done(json!({ "error": "`pace` must be fast, normal or slow" }));
+    };
+    let tz = user_time_zone(db, user_id).await;
+    let until = args
+        .get("until")
+        .and_then(|until| concepts::parse_time(until, tz))
+        .filter(|until| *until > Utc::now());
+    let fallback = if language.starts_with("de") {
+        "weil das gerade wichtig ist"
+    } else {
+        "because this matters right now"
+    };
+    let set = watching::add_need(
+        db,
+        user_id,
+        &watching::NewNeed {
+            source_id: &found.source_id,
+            pace,
+            reason: text(args, "reason").unwrap_or(fallback),
+            // One standing decision of the Selu per thing it watches.
+            reference: Some(json!({ "set_by": "selu" })),
+            until,
+        },
+    )
+    .await?;
+    done(json!({
+        "watching": found.label,
+        "pace": pace.as_str(),
+        "note": if set { "done" } else { "the user stopped this; it stays stopped" },
     }))
 }
 

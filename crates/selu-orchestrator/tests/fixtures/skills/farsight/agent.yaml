@@ -1,0 +1,4 @@
+id: farsight
+name: Farsight
+capabilities:
+  - id: farsight-feed

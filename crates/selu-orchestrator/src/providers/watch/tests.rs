@@ -1,0 +1,672 @@
+//! Skills on the contract, end to end without Docker: fixture skills from
+//! `tests/fixtures/skills/`, their tools answered by an in-process stand-in.
+//! Every name of a fixture is read from its own files.
+
+use chrono::{Duration, Utc};
+use serde_json::{Value, json};
+
+use super::*;
+use crate::proactive::open_loops::{self, NewLoop};
+use crate::proactive::test_support::{Fixture, TestApp, install_fixture, test_app};
+use crate::proactive::watching::{self, SourceChange};
+use crate::providers::contract::codes;
+
+/// What the tick does for watching, without waiting for spawned polls.
+async fn tick(app: &TestApp, now: DateTime<Utc>) -> Vec<PollReport> {
+    reconcile(&app.state).await.unwrap();
+    watching::refresh(&app.state.db, &app.user_id, chrono_tz::UTC, now)
+        .await
+        .unwrap();
+    let now_text = to_rfc3339_utc(now);
+    let due: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM sources WHERE mode = 'watch' AND enabled = 1 AND stopped_by_user = 0
+           AND next_poll_at IS NOT NULL AND next_poll_at <= ? ORDER BY id",
+    )
+    .bind(now_text)
+    .fetch_all(&app.state.db)
+    .await
+    .unwrap();
+    let mut reports = Vec::new();
+    for source_id in due {
+        reports.push(poll(&app.state, &source_id, now).await.unwrap());
+    }
+    reports
+}
+
+async fn source_field(app: &TestApp, source_id: &str, column: &str) -> Option<String> {
+    // `column` is a literal of this file.
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT CAST({column} AS TEXT) FROM sources WHERE id = ?"
+    )))
+    .bind(source_id)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap()
+}
+
+fn booking(id: &str, text: &str) -> Value {
+    json!({
+        "booking_id": id,
+        "text": text,
+        "category": "household",
+        "booked_at": "2026-12-01T08:00:00Z",
+        "value_date": "2026-12-03",
+        "invoice_no": format!("INV-{id}"),
+        "weight": "high",
+        "counterparty": { "name": "Mira Okafor", "email": "mira@example.org" },
+    })
+}
+
+async fn ledger(app: &TestApp) -> (Fixture, String, String) {
+    let fixture = install_fixture(app, "tallybook").await;
+    let tool = fixture.text("/watchers/0/tool");
+    let watcher = fixture.text("/watchers/0/id");
+    (fixture, tool, watcher)
+}
+
+#[tokio::test]
+async fn a_set_up_skill_is_watched_with_no_user_action() {
+    let app = test_app().await;
+    let (fixture, tool, watcher) = ledger(&app).await;
+    let now = Utc::now();
+
+    // Installed but not set up: known, nothing watched, nothing called.
+    assert!(tick(&app, now).await.is_empty());
+    assert!(fixture.source_id(&app, &watcher).await.is_none());
+    let listed = watching::list(&app.state.db, &app.user_id, now)
+        .await
+        .unwrap();
+    assert_eq!(listed["watching"][0]["provider"]["id"], fixture.provider_id);
+    assert_eq!(listed["watching"][0]["provider"]["status"], "ok");
+    assert_eq!(listed["watching"][0]["items"], json!([]));
+
+    // Set up: watched from the next tick on, at the pace core chose.
+    fixture.set_up(&app).await;
+    fixture
+        .fake
+        .respond(
+            &tool,
+            json!({ "bookings": [booking("b-1", "Rent December"), booking("b-2", "Water")], "newest": "b-2" }),
+        )
+        .await;
+    let reports = tick(&app, now).await;
+    assert_eq!(reports.len(), 1);
+    assert_eq!(
+        reports[0],
+        PollReport {
+            items: 2,
+            new: 2,
+            ..PollReport::default()
+        }
+    );
+    let source_id = fixture.source_id(&app, &watcher).await.unwrap();
+    assert_eq!(
+        source_field(&app, &source_id, "pace").await.unwrap(),
+        "slow"
+    );
+
+    // The call ran as the user: their credentials, nothing in the cursor yet.
+    let calls = fixture.fake.calls_of(&tool).await;
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].args, json!({}));
+    assert_eq!(
+        calls[0].config[fixture.capability_id.as_str()]
+            .as_object()
+            .map(|c| c.len())
+            .or(calls[0].config.as_object().map(|c| c.len())),
+        Some(1)
+    );
+
+    // The signal carries the envelope the kind declared.
+    let (kind, title, people, refs, topic, importance, payload): (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+    ) = sqlx::query_as(
+        "SELECT kind, title, people_json, refs_json, topic_text, hint_importance, payload_json
+             FROM signals WHERE source_id = ? ORDER BY title LIMIT 1",
+    )
+    .bind(&source_id)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(kind, fixture.kind(0));
+    assert_eq!(title, "Mira Okafor: Rent December");
+    let people: Value = serde_json::from_str(&people).unwrap();
+    assert_eq!(people[0]["type"], "email");
+    assert_eq!(people[0]["value"], "mira@example.org");
+    assert_eq!(people[0]["name"], "Mira Okafor");
+    assert_eq!(
+        serde_json::from_str::<Value>(&refs).unwrap(),
+        json!([format!("{}:INV-b-1", fixture.provider_id)])
+    );
+    assert_eq!(topic, "Rent December · household");
+    assert_eq!(importance, "high");
+    let payload: Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(payload["times"][0]["role"], "due");
+    assert_eq!(payload["item"]["booking_id"], "b-1");
+
+    // The next poll hands the cursor back, and what is known is not new.
+    let later = now + Duration::hours(2);
+    let reports = tick(&app, later).await;
+    assert_eq!(
+        reports,
+        vec![PollReport {
+            items: 2,
+            new: 0,
+            ..PollReport::default()
+        }]
+    );
+    let calls = fixture.fake.calls_of(&tool).await;
+    assert_eq!(calls[1].args, json!({ "after": "b-2" }));
+    let signals: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM signals WHERE source_id = ?")
+        .bind(&source_id)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(signals, 2);
+
+    // Each poll is a job that finished.
+    let jobs: Vec<(String,)> =
+        sqlx::query_as("SELECT status FROM jobs WHERE kind = ? AND resource_id = ?")
+            .bind(JOB_KIND)
+            .bind(&source_id)
+            .fetch_all(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(jobs.len(), 2);
+    assert!(
+        jobs.iter().all(|(status,)| status == "succeeded"),
+        "{jobs:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_open_loop_makes_it_fast_and_closing_it_lets_it_fall_back() {
+    let app = test_app().await;
+    let (fixture, tool, watcher) = ledger(&app).await;
+    fixture.set_up(&app).await;
+    fixture.fake.respond(&tool, json!({ "bookings": [] })).await;
+    let now = Utc::now();
+    tick(&app, now).await;
+    let source_id = fixture.source_id(&app, &watcher).await.unwrap();
+    let min: i64 = fixture.declared["watchers"][0]["min_interval_s"]
+        .as_i64()
+        .unwrap();
+    let max: i64 = fixture.declared["watchers"][0]["max_interval_s"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(
+        source_field(&app, &source_id, "pace").await.unwrap(),
+        "slow"
+    );
+    assert_eq!(
+        source_field(&app, &source_id, "poll_every_s")
+            .await
+            .unwrap(),
+        max.to_string()
+    );
+
+    // The Selu is told what it can keep an eye on, and names it for a loop.
+    let language = "en";
+    let watchable = watching::watchable(&app.state.db, &app.user_id, language)
+        .await
+        .unwrap();
+    assert_eq!(watchable.len(), 1);
+    assert!(watching::watchable_lines(&watchable).starts_with("- W1 · Tallybook"));
+    let (loop_id, _) = open_loops::add(
+        &app.state.db,
+        &app.user_id,
+        &NewLoop {
+            kind: "waiting_on".into(),
+            title: "the deposit coming back".into(),
+            ..NewLoop::default()
+        },
+    )
+    .await
+    .unwrap();
+    let added = watching::need_for_loop(
+        &app.state.db,
+        &app.user_id,
+        &loop_id,
+        "the deposit coming back",
+        &watchable,
+        &["W1".to_string()],
+        true,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(added, 1);
+
+    let reports = tick(&app, now + Duration::seconds(1)).await;
+    assert_eq!(
+        source_field(&app, &source_id, "pace").await.unwrap(),
+        "fast"
+    );
+    assert_eq!(
+        source_field(&app, &source_id, "poll_every_s")
+            .await
+            .unwrap(),
+        min.to_string()
+    );
+    // The faster pace takes effect well before the old wait is over.
+    let next = source_field(&app, &source_id, "next_poll_at")
+        .await
+        .unwrap();
+    assert!(
+        next <= to_rfc3339_utc(now + Duration::seconds(min + 2)),
+        "{next}"
+    );
+    assert!(reports.is_empty());
+    // "What I watch" says why.
+    let listed = watching::list(&app.state.db, &app.user_id, now)
+        .await
+        .unwrap();
+    let item = &listed["watching"][0]["items"][0];
+    assert_eq!(item["pace"], "fast");
+    assert_eq!(item["state"], "watching");
+    assert!(
+        item["reason"]
+            .as_str()
+            .unwrap()
+            .contains("the deposit coming back"),
+        "{item}"
+    );
+
+    // Closing the loop ends the need.
+    assert!(
+        open_loops::close(&app.state.db, &app.user_id, &loop_id, "done")
+            .await
+            .unwrap()
+    );
+    tick(&app, now + Duration::seconds(2)).await;
+    assert_eq!(
+        source_field(&app, &source_id, "pace").await.unwrap(),
+        "slow"
+    );
+    let needs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM watch_needs")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(needs, 0);
+}
+
+#[tokio::test]
+async fn a_quiet_selu_rests_and_what_the_user_stopped_is_never_polled() {
+    let app = test_app().await;
+    let (fixture, tool, watcher) = ledger(&app).await;
+    fixture.set_up(&app).await;
+    fixture.fake.respond(&tool, json!({ "bookings": [] })).await;
+    let now = Utc::now();
+    tick(&app, now).await;
+    let source_id = fixture.source_id(&app, &watcher).await.unwrap();
+    assert_eq!(fixture.fake.calls().await.len(), 1);
+
+    // Quiet: it rests — one look before the day starts, no interval.
+    let mut persona = crate::persona::load_or_default(&app.state.db, &app.user_id).await;
+    persona.proactivity = "quiet".into();
+    sqlx::query(
+        "INSERT INTO selu_persona (user_id, proactivity) VALUES (?, 'quiet')
+         ON CONFLICT(user_id) DO UPDATE SET proactivity = 'quiet'",
+    )
+    .bind(&app.user_id)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    assert!(tick(&app, now + Duration::minutes(1)).await.is_empty());
+    assert_eq!(
+        source_field(&app, &source_id, "pace").await.unwrap(),
+        "rest"
+    );
+    assert_eq!(source_field(&app, &source_id, "poll_every_s").await, None);
+    let listed = watching::list(&app.state.db, &app.user_id, now)
+        .await
+        .unwrap();
+    assert_eq!(listed["watching"][0]["items"][0]["state"], "resting");
+
+    // Eager again, then stopped by the user: never polled, whatever is due.
+    sqlx::query("UPDATE selu_persona SET proactivity = 'eager' WHERE user_id = ?")
+        .bind(&app.user_id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let changed = watching::change_source(
+        &app.state.db,
+        &app.user_id,
+        &source_id,
+        SourceChange {
+            stopped: Some(true),
+            only_on_my_machine: None,
+        },
+        now,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(changed["state"], "stopped");
+    assert_eq!(changed["stopped_by_user"], true);
+    let far = now + Duration::days(3);
+    assert!(tick(&app, far).await.is_empty());
+    assert_eq!(poll_due(&app.state, far).await.unwrap(), 0);
+    assert_eq!(
+        poll(&app.state, &source_id, far).await.unwrap(),
+        PollReport::default()
+    );
+    assert_eq!(fixture.fake.calls().await.len(), 1);
+    // Neither the Selu nor a loop can start it again.
+    let watchable = watching::watchable(&app.state.db, &app.user_id, "en")
+        .await
+        .unwrap();
+    assert!(watchable.is_empty());
+    assert!(
+        !watching::add_need(
+            &app.state.db,
+            &app.user_id,
+            &watching::NewNeed {
+                source_id: &source_id,
+                pace: watching::Pace::Fast,
+                reason: "because",
+                reference: None,
+                until: None,
+            },
+        )
+        .await
+        .unwrap()
+    );
+
+    // The user starts it: polled again.
+    watching::change_source(
+        &app.state.db,
+        &app.user_id,
+        &source_id,
+        SourceChange {
+            stopped: Some(false),
+            only_on_my_machine: Some(true),
+        },
+        far,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let reports = tick(&app, far + Duration::days(1)).await;
+    assert_eq!(reports.len(), 1);
+    assert_eq!(fixture.fake.calls().await.len(), 2);
+    let listed = watching::list(&app.state.db, &app.user_id, far)
+        .await
+        .unwrap();
+    assert_eq!(
+        listed["watching"][0]["items"][0]["only_on_my_machine"],
+        true
+    );
+    let _ = persona;
+}
+
+#[tokio::test]
+async fn three_failures_in_a_row_pause_it_with_a_stable_code() {
+    let app = test_app().await;
+    let (fixture, tool, watcher) = ledger(&app).await;
+    fixture.set_up(&app).await;
+    fixture.fake.respond(&tool, json!({ "bookings": [] })).await;
+    fixture.fake.fail_next(&tool, 3).await;
+    let now = Utc::now();
+    reconcile(&app.state).await.unwrap();
+    let source_id = fixture.source_id(&app, &watcher).await.unwrap();
+    watching::refresh(&app.state.db, &app.user_id, chrono_tz::UTC, now)
+        .await
+        .unwrap();
+
+    for strike in 1..=2 {
+        let report = poll(&app.state, &source_id, now).await.unwrap();
+        assert_eq!(report.error, Some(errors::TOOL_FAILED));
+        assert_eq!(
+            source_field(&app, &source_id, "failures").await.unwrap(),
+            strike.to_string()
+        );
+        assert_eq!(source_field(&app, &source_id, "paused_until").await, None);
+    }
+    poll(&app.state, &source_id, now).await.unwrap();
+    assert!(
+        source_field(&app, &source_id, "paused_until")
+            .await
+            .is_some()
+    );
+    assert_eq!(
+        source_field(&app, &source_id, "last_error").await.unwrap(),
+        errors::TOOL_FAILED
+    );
+    let listed = watching::list(&app.state.db, &app.user_id, now)
+        .await
+        .unwrap();
+    let item = &listed["watching"][0]["items"][0];
+    assert_eq!(item["state"], "paused");
+    assert_eq!(item["problem"]["code"], errors::TOOL_FAILED);
+    // What the user reads is a sentence, and what the tool said is not in it.
+    let message = item["problem"]["message"].as_str().unwrap();
+    assert!(
+        !message.is_empty() && !message.contains("fake"),
+        "{message}"
+    );
+    // Nothing is due while it is paused.
+    assert!(tick(&app, now + Duration::hours(1)).await.is_empty());
+
+    // After the pause it is tried again; working clears the strikes.
+    let reports = tick(&app, now + Duration::hours(7)).await;
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].error, None);
+    assert_eq!(
+        source_field(&app, &source_id, "failures").await.unwrap(),
+        "0"
+    );
+    assert_eq!(source_field(&app, &source_id, "last_error").await, None);
+
+    // A result that is not what was declared has its own code.
+    fixture
+        .fake
+        .respond_once(&tool, json!({ "something": "else" }))
+        .await;
+    let report = poll(&app.state, &source_id, now + Duration::hours(8))
+        .await
+        .unwrap();
+    assert_eq!(report.error, Some(errors::BAD_RESULT));
+    // A tool the user blocked is not called at all.
+    crate::permissions::tool_policy::set_policies(
+        &app.state.db,
+        &app.user_id,
+        &[(
+            fixture.capability_id.clone(),
+            tool.clone(),
+            crate::permissions::tool_policy::ToolPolicy::Block,
+        )],
+    )
+    .await
+    .unwrap();
+    let before = fixture.fake.calls().await.len();
+    let report = poll(&app.state, &source_id, now + Duration::hours(9))
+        .await
+        .unwrap();
+    assert_eq!(report.error, Some(errors::BLOCKED));
+    assert_eq!(fixture.fake.calls().await.len(), before);
+}
+
+#[tokio::test]
+async fn a_source_that_floods_is_held_for_the_briefing() {
+    let app = test_app().await;
+    let (fixture, tool, watcher) = ledger(&app).await;
+    fixture.set_up(&app).await;
+    let many: Vec<Value> = (0..HOURLY_CEILING + 15)
+        .map(|n| booking(&format!("b-{n}"), "Coffee"))
+        .collect();
+    fixture
+        .fake
+        .respond(&tool, json!({ "bookings": many }))
+        .await;
+    let now = Utc::now();
+    let reports = tick(&app, now).await;
+    assert_eq!(reports[0].new as i64, HOURLY_CEILING + 15);
+    assert_eq!(reports[0].held_back, 15);
+    let source_id = fixture.source_id(&app, &watcher).await.unwrap();
+    let held: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM signals WHERE source_id = ? AND status = 'held' AND tier = 0",
+    )
+    .bind(&source_id)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(held, 15);
+    let listed = watching::list(&app.state.db, &app.user_id, now)
+        .await
+        .unwrap();
+    assert_eq!(listed["watching"][0]["items"][0]["state"], "busy");
+    assert_eq!(listed["watching"][0]["items"][0]["very_busy"], true);
+}
+
+#[tokio::test]
+async fn a_contract_from_the_future_installs_and_its_tools_keep_working() {
+    let app = test_app().await;
+    let fixture = install_fixture(&app, "farsight").await;
+    let now = Utc::now();
+    assert!(tick(&app, now).await.is_empty());
+
+    let listed = watching::list(&app.state.db, &app.user_id, now)
+        .await
+        .unwrap();
+    let provider = &listed["watching"][0]["provider"];
+    assert_eq!(provider["id"], fixture.provider_id);
+    assert_eq!(provider["status"], "ignored");
+    assert_eq!(provider["needs_newer_selu"], true);
+    assert_eq!(listed["watching"][0]["items"], json!([]));
+    let sources: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sources WHERE provider_id = ?")
+        .bind(&fixture.provider_id)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(sources, 0);
+
+    // The skill itself is untouched: its tool answers as in any chat.
+    let skills = app.state.skills.load_full();
+    let manifests = skills[&fixture.skill_id].capability_manifests.clone();
+    let tool = manifests[&fixture.capability_id].tools[0].name.clone();
+    fixture
+        .fake
+        .respond(&tool, json!({ "lines": ["all quiet"] }))
+        .await;
+    let answer = app
+        .state
+        .capabilities
+        .invoke(
+            &manifests,
+            &format!("{}__{tool}", fixture.capability_id),
+            json!({}),
+            "thread-1",
+            &app.user_id,
+            &fixture.skill_id,
+            &app.state.credentials,
+            &app.state.db,
+        )
+        .await
+        .unwrap();
+    assert!(answer.contains("all quiet"));
+}
+
+#[tokio::test]
+async fn one_malformed_watcher_is_dropped_while_the_other_keeps_running() {
+    let app = test_app().await;
+    let fixture = install_fixture(&app, "halfright").await;
+    fixture.set_up(&app).await;
+    let good = fixture.text("/watchers/0/id");
+    let tool = fixture.text("/watchers/0/tool");
+    fixture
+        .fake
+        .respond(
+            &tool,
+            json!({ "items": [{ "slip_id": "s-1", "words": "milk" }, { "words": "no id" }] }),
+        )
+        .await;
+    let now = Utc::now();
+    let reports = tick(&app, now).await;
+    assert_eq!(
+        reports,
+        vec![PollReport {
+            items: 2,
+            new: 1,
+            skipped: 1,
+            ..PollReport::default()
+        }]
+    );
+
+    // Only the good watcher became something that is watched.
+    let declared: Vec<String> =
+        sqlx::query_scalar("SELECT decl_id FROM sources WHERE provider_id = ? ORDER BY decl_id")
+            .bind(&fixture.provider_id)
+            .fetch_all(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(declared, vec![good]);
+
+    // Each dropped entry is named with a stable code.
+    let listed = watching::list(&app.state.db, &app.user_id, now)
+        .await
+        .unwrap();
+    let provider = &listed["watching"][0]["provider"];
+    assert_eq!(provider["status"], "partial");
+    assert_eq!(provider["needs_newer_selu"], false);
+    let problems: Vec<(String, String)> = provider["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|problem| {
+            (
+                problem["at"].as_str().unwrap().to_string(),
+                problem["code"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    let code_at = |index: usize| {
+        problems
+            .iter()
+            .find(|(at, _)| at.starts_with(&format!("watchers[{index}]")))
+            .map(|(_, code)| code.as_str())
+    };
+    assert_eq!(code_at(0), None);
+    assert_eq!(code_at(1), Some(codes::BAD_PATH), "{problems:?}");
+    assert_eq!(code_at(2), Some(codes::TOOL_NOT_READ_ONLY));
+    assert_eq!(code_at(3), Some(codes::TOOL_NOT_READ_ONLY));
+    assert_eq!(code_at(4), Some(codes::UNKNOWN_KIND));
+    // The tools that are not read-only were never called.
+    assert!(
+        fixture
+            .fake
+            .calls()
+            .await
+            .iter()
+            .all(|call| call.tool == tool)
+    );
+}
+
+#[tokio::test]
+async fn removing_the_skill_takes_what_it_let_the_selu_watch_with_it() {
+    let app = test_app().await;
+    let (fixture, tool, watcher) = ledger(&app).await;
+    fixture.set_up(&app).await;
+    fixture.fake.respond(&tool, json!({ "bookings": [] })).await;
+    tick(&app, Utc::now()).await;
+    assert!(fixture.source_id(&app, &watcher).await.is_some());
+
+    let mut skills = (**app.state.skills.load()).clone();
+    skills.remove(&fixture.skill_id);
+    app.state.skills.store(std::sync::Arc::new(skills));
+    tick(&app, Utc::now()).await;
+    assert!(fixture.source_id(&app, &watcher).await.is_none());
+    let providers: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM providers WHERE id = ?")
+        .bind(&fixture.provider_id)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(providers, 0);
+}

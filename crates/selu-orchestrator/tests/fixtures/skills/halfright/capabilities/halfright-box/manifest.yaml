@@ -1,0 +1,60 @@
+id: halfright-box
+class: tool
+image: fixture/halfright-box:1
+tools:
+  - name: list_slips
+    description: List the slips in the box.
+    risk: read
+    recommended_policy: allow
+    input_schema: { type: object, properties: {} }
+  - name: empty_box
+    description: Throw every slip away.
+    risk: destructive
+    recommended_policy: ask
+    input_schema: { type: object, properties: {} }
+  - name: list_unsorted
+    description: List slips nobody sorted. Declares no risk.
+    input_schema: { type: object, properties: {} }
+proactivity:
+  contract: 1
+  label: { en: Halfright, de: Halbrichtig }
+  signals:
+    - kind: slip
+      label: { en: New slip, de: Neuer Zettel }
+      description: A slip of paper was put into the box.
+      sensitivity: normal
+      item:
+        id: $.slip_id
+        title: $.words
+  watchers:
+    - id: slips
+      label: { en: New slips, de: Neue Zettel }
+      tool: list_slips
+      emits: slip
+      min_interval_s: 300
+      max_interval_s: 7200
+    - id: broken
+      label: { en: Broken, de: Kaputt }
+      tool: list_slips
+      items: "$.slips[*"
+      emits: slip
+      min_interval_s: 300
+      max_interval_s: 7200
+    - id: emptier
+      label: { en: Emptier, de: Leerer }
+      tool: empty_box
+      emits: slip
+      min_interval_s: 300
+      max_interval_s: 7200
+    - id: unsorted
+      label: { en: Unsorted, de: Unsortiert }
+      tool: list_unsorted
+      emits: slip
+      min_interval_s: 300
+      max_interval_s: 7200
+    - id: stranger
+      label: { en: Stranger, de: Fremd }
+      tool: list_slips
+      emits: letter
+      min_interval_s: 300
+      max_interval_s: 7200

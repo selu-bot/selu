@@ -170,6 +170,22 @@ async fn main() -> Result<()> {
         cred_store,
     );
 
+    // Background work that was running when the process stopped is marked
+    // as interrupted; whatever it was for (a poll, say) is simply due again.
+    match services::jobs::JobService::new(state.db.clone())
+        .reconcile_after_restart()
+        .await
+    {
+        Ok(interrupted) if interrupted > 0 => {
+            info!(
+                interrupted,
+                "Marked background jobs cut short by the restart"
+            )
+        }
+        Ok(_) => {}
+        Err(error) => warn!("Could not reconcile background jobs after the restart: {error}"),
+    }
+
     api::connectors::domain::backfill_connector_secrets(&state.db, &state.credentials).await?;
     services::system_updates::hydrate_public_origin_override(&state).await;
 

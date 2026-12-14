@@ -6,7 +6,7 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{delete, post},
+    routing::{delete, get, post},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -18,7 +18,8 @@ use crate::state::AppState;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/sources", post(create).get(list))
-        .route("/api/v1/sources/{id}", delete(remove))
+        .route("/api/v1/sources/{id}", delete(remove).patch(change))
+        .route("/api/v1/watching", get(watching))
         .route("/api/v1/signals/inbound/{source_id}", post(receive))
 }
 
@@ -127,6 +128,53 @@ async fn remove(
     }
 }
 
+/// `GET /api/v1/watching` — "What I watch": what the caller's Selu keeps an
+/// eye on, how often and why. A window, not a control panel.
+async fn watching(principal: ApiPrincipal, State(state): State<AppState>) -> Response {
+    match crate::proactive::watching::list(&state.db, &principal.user_id, chrono::Utc::now()).await
+    {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => failed("Could not list what is watched", e),
+    }
+}
+
+#[derive(Deserialize)]
+struct ChangeInput {
+    /// `true`: stop watching this. `false`: start again.
+    stopped: Option<bool>,
+    only_on_my_machine: Option<bool>,
+}
+
+/// `PATCH /api/v1/sources/{id}` — the user's veto, and "only on my machine".
+async fn change(
+    principal: ApiPrincipal,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(input): Json<ChangeInput>,
+) -> Response {
+    let change = crate::proactive::watching::SourceChange {
+        stopped: input.stopped,
+        only_on_my_machine: input.only_on_my_machine,
+    };
+    match crate::proactive::watching::change_source(
+        &state.db,
+        &principal.user_id,
+        &id,
+        change,
+        chrono::Utc::now(),
+    )
+    .await
+    {
+        Ok(Some(item)) => Json(json!({ "item": item })).into_response(),
+        Ok(None) => json_error(
+            StatusCode::NOT_FOUND,
+            "source.not_found",
+            "This is no longer there.",
+        ),
+        Err(e) => failed("Could not change what is watched", e),
+    }
+}
+
 fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     let (scheme, token) = value.split_once(' ')?;
@@ -226,5 +274,154 @@ mod tests {
         assert_eq!(bearer_token(&headers), None);
         headers.insert(header::AUTHORIZATION, "Bearer ".parse().unwrap());
         assert_eq!(bearer_token(&headers), None);
+    }
+
+    /// "What I watch" over HTTP: the list, the veto and "only on my
+    /// machine", each only for the person it belongs to.
+    #[tokio::test]
+    async fn the_watch_list_can_be_read_and_changed_by_its_owner_only() {
+        use crate::proactive::test_support::{install_fixture, test_app};
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+
+        let app = test_app().await;
+        let fixture = install_fixture(&app, "tallybook").await;
+        fixture.set_up(&app).await;
+        crate::providers::watch::reconcile(&app.state)
+            .await
+            .unwrap();
+        let source_id = fixture
+            .source_id(&app, &fixture.text("/watchers/0/id"))
+            .await
+            .unwrap();
+        let db = &app.state.db;
+        sqlx::query("INSERT INTO users (id, username, display_name, password_hash) VALUES ('other', 'other', 'Other', 'x')")
+            .execute(db)
+            .await
+            .unwrap();
+        let mine = crate::services::auth::create_session(db, &app.user_id)
+            .await
+            .unwrap();
+        let theirs = crate::services::auth::create_session(db, "other")
+            .await
+            .unwrap();
+        let service = router().with_state(app.state.clone());
+        let call =
+            |method: &'static str, uri: String, session: Option<String>, body: Option<Value>| {
+                let service = service.clone();
+                async move {
+                    let mut request = axum::http::Request::builder().method(method).uri(uri);
+                    if let Some(session) = session {
+                        request = request.header(
+                            "cookie",
+                            format!("{}={session}", crate::services::auth::SESSION_COOKIE),
+                        );
+                    }
+                    let body = match body {
+                        Some(body) => {
+                            request = request.header("content-type", "application/json");
+                            axum::body::Body::from(body.to_string())
+                        }
+                        None => axum::body::Body::empty(),
+                    };
+                    let response = service.oneshot(request.body(body).unwrap()).await.unwrap();
+                    let status = response.status();
+                    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+                    (
+                        status,
+                        serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+                    )
+                }
+            };
+
+        let (status, _) = call("GET", "/api/v1/watching".into(), None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, body) = call("GET", "/api/v1/watching".into(), Some(mine.clone()), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let group = &body["watching"][0];
+        let mut keys: Vec<&str> = group["provider"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "id",
+                "name",
+                "needs_newer_selu",
+                "origin",
+                "problems",
+                "status"
+            ]
+        );
+        assert_eq!(group["provider"]["origin"], "skill");
+        let item = &group["items"][0];
+        let mut keys: Vec<&str> = item
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "added_by_selu",
+                "arrives",
+                "every_seconds",
+                "how_often",
+                "id",
+                "last_checked_at",
+                "name",
+                "only_on_my_machine",
+                "pace",
+                "problem",
+                "reason",
+                "state",
+                "stopped_by_user",
+                "very_busy"
+            ]
+        );
+        assert_eq!(item["id"], source_id.as_str());
+        assert_eq!(item["arrives"], "polled");
+
+        let uri = format!("/api/v1/sources/{source_id}");
+        let (status, body) = call(
+            "PATCH",
+            uri.clone(),
+            Some(mine.clone()),
+            Some(json!({ "stopped": true, "only_on_my_machine": true })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["item"]["state"], "stopped");
+        assert_eq!(body["item"]["stopped_by_user"], true);
+        assert_eq!(body["item"]["only_on_my_machine"], true);
+        let (_, body) = call(
+            "PATCH",
+            uri.clone(),
+            Some(mine),
+            Some(json!({ "stopped": false })),
+        )
+        .await;
+        assert_eq!(body["item"]["stopped_by_user"], false);
+        assert_eq!(body["item"]["only_on_my_machine"], true);
+
+        // Someone else sees the skill, nothing of this user's, and cannot change it.
+        let (_, body) = call("GET", "/api/v1/watching".into(), Some(theirs.clone()), None).await;
+        assert_eq!(body["watching"][0]["items"], json!([]));
+        let (status, body) =
+            call("PATCH", uri, Some(theirs), Some(json!({ "stopped": true }))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"]["code"], "source.not_found");
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .is_some_and(|m| !m.is_empty())
+        );
     }
 }

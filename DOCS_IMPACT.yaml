@@ -4896,3 +4896,149 @@ entries:
       `audio_route` (string or null) next to the read-only `capabilities` map
       for each device. `want` for a feed whose concept is not bound to a time
       window carries only `full`.
+
+  - id: 2026-12-14-skills-on-the-contract
+    date: 2026-12-14
+    pr:
+    area: capabilities
+    type: added
+    audience: both
+    summary: "Skills can let the Selu watch something: a `proactivity` block in manifest.yaml, `risk` on tools, the pace decided by core, and \"What I watch\" (`GET /api/v1/watching`)"
+    affected_files:
+      - crates/selu-orchestrator/src/capabilities/manifest.rs
+      - crates/selu-orchestrator/src/capabilities/mod.rs
+      - crates/selu-orchestrator/src/capabilities/egress_proxy.rs
+      - crates/selu-orchestrator/src/providers/contract.rs
+      - crates/selu-orchestrator/src/providers/declared.rs
+      - crates/selu-orchestrator/src/providers/envelope.rs
+      - crates/selu-orchestrator/src/providers/skills.rs
+      - crates/selu-orchestrator/src/providers/watch.rs
+      - crates/selu-orchestrator/src/proactive/watching.rs
+      - crates/selu-orchestrator/src/proactive/loop_tools.rs
+      - crates/selu-orchestrator/src/api/sources.rs
+      - crates/selu-orchestrator/migrations/0084_watching.sql
+    docs_sections:
+      - developer-guide/capabilities/manifests
+      - developer-guide/capabilities/container-guidelines
+      - developer-guide/built-in-tools/overview
+      - reference/manifest-yaml-schema
+      - reference/api
+      - user-guide/security/tool-policies
+    details: |
+      This is the first documentation of the proactivity contract for skills.
+
+      **manifest.yaml — `risk` on a tool.** Each entry of `tools` may say
+      `risk: read | write | external | destructive` (`write`: reversible and
+      private; `external`: visible to others). Absent or unreadable means
+      undeclared. Core only ever calls `read` tools on its own. Skills with
+      `tool_source: dynamic` cannot declare it yet.
+
+      **manifest.yaml — `proactivity`.** An optional block, read as plain YAML
+      and validated entry by entry. A problem in it never blocks the install
+      or the skill's tools: a bad entry is dropped alone and named with a
+      stable code; a `contract` newer than this Selu understands makes the
+      whole block wait ("needs a newer Selu") while the tools keep working.
+      Everything in it is paths (`$.a.b`, `$.a[*].b`) and templates
+      (`{{a.b}}`) — no logic.
+
+          proactivity:
+            contract: 1
+            label: { en: Ledger, de: Kassenbuch }       # both languages required
+            signals:                                     # kinds of thing it can report
+              - kind: booking                            # small letters, digits, - _ and dots
+                label: { en: New booking, de: Neue Buchung }
+                seen_in: { en: your ledger, de: deinem Kassenbuch }   # optional
+                description: Plain words for the model — all core knows about this kind.
+                importance: low | normal | high          # optional default hint
+                urgency: now | today | whenever          # optional default hint
+                sensitivity: normal | private            # private: only a model on the user's machine reads it
+                may_interrupt: false                     # only skips the queue when a lot comes in
+                coalesce_s: 0                            # report the same item again at most once per window
+                item:                                    # how to read one item
+                  id: $.booking_id                       # required (path or template)
+                  title: "{{counterparty.name}}: {{text}}"   # required
+                  occurred_at: $.booked_at
+                  people: [ { path: $.counterparty.email, type: email, name: $.counterparty.name, role: from } ]
+                  topic: [ $.text, $.category ]
+                  refs: [ $.invoice_no ]                 # scoped to this skill
+                  times: [ { path: $.value_date, role: due } ]
+                  hints: { importance: $.weight, urgency: $.when }   # per item, wins over the default
+                detail: { tool: get_booking, args: { booking_id: "{{booking_id}}" } }   # read-only tool for the whole item
+            watchers:                                    # tools core calls on a timer
+              - id: bookings
+                label: { en: New bookings, de: Neue Buchungen }
+                tool: list_bookings                      # must exist and be `risk: read`
+                args: { after: "{{cursor.after}}" }      # a string that renders empty is left out
+                items: $.bookings                        # where the items are; `$.items` when absent
+                emits: booking                           # a kind declared above
+                cursor: { after: $.newest }              # what to remember from one result for the next call
+                min_interval_s: 120                      # never below 60
+                max_interval_s: 3600
+            context:                                     # shared concepts kept up to date by a tool
+              - id: calendar
+                concept: event
+                tool: list_events                        # read-only; returns everything for its window
+                args: {}
+                items: $.events
+                map: { id: $.id, title: $.title, starts_at: $.start, ends_at: $.end }
+                min_interval_s: 900
+                max_interval_s: 21600
+
+      The provider's id is `skill:<capability id>`; a signal's kind is
+      `<provider id>.<kind>`. Kinds core raises itself (`event.`, `task.`,
+      `time.` …) cannot be declared. `listeners`, `serves` and `tools` are
+      accepted and kept, and not acted on yet.
+
+      Problem codes on a declaration (shown under "What I watch"):
+      `contract_too_new`, `tool_missing`, `tool_not_found`,
+      `tool_not_read_only`, `unknown_kind`, `kind_reserved`, `item_missing`,
+      `bad_value`, next to the existing `bad_id`, `bad_path`,
+      `label_missing_language`, `map_field_missing`, `unknown_key`, ….
+
+      **What happens with it.** Once a person has given a skill what it needs
+      (its credentials), each watcher and context feed becomes something the
+      Selu watches for them — nothing to switch on. Each poll is one tool call
+      made by the server with that person's credentials and network rules; a
+      container started for a poll is stopped right after it unless the next
+      poll is at most five minutes away. A tool the person set to "Block" is
+      not called. After three failures in a row a watch pauses for six hours.
+      More than 60 new items from one watch in an hour are kept for the next
+      briefing without asking a model (unless the kind says
+      `may_interrupt`). Stable poll error codes: `not_installed`,
+      `no_longer_declared`, `not_set_up`, `blocked`, `tool_failed`,
+      `bad_result`.
+
+      **Pace.** The Selu, not the skill and not a setting, decides how often
+      it looks, inside the declared bounds: `rest` (one look before the day
+      starts), `slow`, `normal`, `fast`. The floor comes from how proactive
+      the Selu is set to be (quiet → rest, balanced → slow, eager → normal);
+      a rule about one of the skill's kinds raises it to normal; an open loop
+      or the Selu's own decision can raise it further for as long as that
+      lasts. Inside a pace the interval halves when a look found something
+      new and doubles when not; during quiet hours it doubles unless the pace
+      is fast.
+
+      **Built-in tools.** New tool `watch_set {source?, pace?, reason?, until?}`
+      in chat and proactive runs: with no `source` it lists what can be
+      watched (`W1 · name · description`); with `source` (the number or id)
+      and `pace` (`fast|normal|slow`) it asks for that pace, with a reason
+      the user can read. `open_loop_add` gained `watch` (list of `W…`) and
+      `watch_reason`, and answers with what could be watched. Neither can restart something the user stopped.
+
+      **API.**
+      - `GET /api/v1/watching` →
+        `{"watching":[{"provider":{"id","origin":"skill|device|core","name","status":"ok|partial|ignored","needs_newer_selu":bool,"problems":[{"code","at"}]},"items":[{"id","name","arrives":"polled|device|inbound","state":"watching|resting|stopped|paused|busy","pace":"rest|slow|normal|fast"|null,"every_seconds":int|null,"how_often":string,"reason":string|null,"last_checked_at":string|null,"problem":{"code","message"}|null,"stopped_by_user":bool,"only_on_my_machine":bool,"added_by_selu":bool,"very_busy":bool}]}]}`.
+        `how_often`, `reason` and `problem.message` are sentences in the
+        person's language. Every installed skill that declares something is
+        listed, also before it is set up (then with no items).
+      - `PATCH /api/v1/sources/{id}` with `{"stopped"?: bool,
+        "only_on_my_machine"?: bool}` → `{"item": {…as above}}`; 404
+        `source.not_found`. Stopped things are never polled, and nothing but
+        the person can start them again. "Only on my machine" marks
+        everything from there as private.
+
+      **Network rules.** Plain HTTP requests from a skill's container that
+      carry no proxy token used to pass unchecked. Now a request with a token
+      is held to that container's rules (an unknown token is refused), and
+      one without is only let through to a host that some running
+      container's rules allow.

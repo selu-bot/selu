@@ -1,0 +1,4 @@
+id: halfright
+name: Halfright
+capabilities:
+  - id: halfright-box

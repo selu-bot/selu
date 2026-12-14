@@ -1,5 +1,7 @@
 pub mod discovery;
 pub mod egress_proxy;
+#[cfg(test)]
+pub mod fake;
 pub mod grpc;
 #[cfg(test)]
 mod grpc_tests;
@@ -70,6 +72,10 @@ pub struct CapabilityEngine {
     shared_semaphores: Arc<RwLock<HashMap<String, Arc<Semaphore>>>>,
     /// container key → when it was last used (for idle reaping).
     last_invoked: Arc<RwLock<HashMap<String, Instant>>>,
+    /// Tests only: capabilities answered by an in-process stand-in instead of
+    /// a container, by capability id.
+    #[cfg(test)]
+    stand_ins: Arc<RwLock<HashMap<String, CapabilityGrpcClient>>>,
 }
 
 const NETWORK_POLICY_CACHE_TTL: Duration = Duration::from_secs(30);
@@ -82,7 +88,22 @@ impl CapabilityEngine {
             network_policy_cache: Arc::new(RwLock::new(HashMap::new())),
             shared_semaphores: Arc::new(RwLock::new(HashMap::new())),
             last_invoked: Arc::new(RwLock::new(HashMap::new())),
+            #[cfg(test)]
+            stand_ins: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    /// Tests only: answer every call to a capability from an in-process
+    /// stand-in at `grpc_addr` instead of starting a container.
+    #[cfg(test)]
+    pub async fn attach_stand_in(&self, capability_id: &str, grpc_addr: &str) {
+        let client = CapabilityGrpcClient::connect(grpc_addr, capability_id)
+            .await
+            .expect("connect to the stand-in capability");
+        self.stand_ins
+            .write()
+            .await
+            .insert(capability_id.to_string(), client);
     }
 
     /// Return whether a capability image is present in Docker's local image store.
@@ -226,6 +247,66 @@ impl CapabilityEngine {
             }
         }
 
+        result
+    }
+
+    /// Call a tool for core itself, with nobody in a conversation: a poll of
+    /// something a skill lets the Selu watch. It runs with the user's own
+    /// credentials and egress rules, exactly as if they had asked in chat.
+    ///
+    /// The caller owns the container's life: unless `keep_warm`, a container
+    /// this call had to start is stopped right after it, instead of idling
+    /// until the reaper finds it. A shared container that was already
+    /// running, or is in use by someone else, is left alone.
+    pub async fn invoke_unattended(
+        &self,
+        manifests: &HashMap<String, CapabilityManifest>,
+        capability_id: &str,
+        tool_name: &str,
+        args: Value,
+        user_id: &str,
+        agent_id: &str,
+        cred_store: &CredentialStore,
+        db: &sqlx::SqlitePool,
+        keep_warm: bool,
+    ) -> Result<String> {
+        let manifest = manifests
+            .get(capability_id)
+            .ok_or_else(|| anyhow!("Unknown capability '{}'", capability_id))?;
+        let scope = unattended_scope(user_id);
+        let key = container_key(manifest, &scope);
+        let was_running = self.active.read().await.contains_key(&key);
+        let result = self
+            .invoke(
+                manifests,
+                &format!("{capability_id}__{tool_name}"),
+                args,
+                &scope,
+                user_id,
+                agent_id,
+                cred_store,
+                db,
+            )
+            .await;
+        if !keep_warm && !was_running {
+            let in_use = match key.strip_prefix(SHARED_KEY_PREFIX) {
+                Some(shared) => {
+                    let max = manifest
+                        .sharing_policy()
+                        .map_or(1, |policy| policy.max_concurrent.max(1));
+                    self.shared_semaphores
+                        .read()
+                        .await
+                        .get(shared)
+                        .is_some_and(|semaphore| semaphore.available_permits() < max as usize)
+                }
+                None => false,
+            };
+            if !in_use {
+                self.remove_active(&key).await;
+                self.last_invoked.write().await.remove(&key);
+            }
+        }
         result
     }
 
@@ -571,6 +652,10 @@ impl CapabilityEngine {
         let manifest = manifests
             .get(cap_id)
             .ok_or_else(|| anyhow!("Unknown capability '{}'", cap_id))?;
+        #[cfg(test)]
+        if let Some(client) = self.stand_ins.read().await.get(cap_id) {
+            return Ok(client.clone());
+        }
 
         // Normal invocations acquire exactly one shared lease before observing
         // active state. Staged discovery already runs under the caller's
@@ -749,6 +834,12 @@ fn container_key(manifest: &CapabilityManifest, thread_id: &str) -> String {
     } else {
         exclusive_key(thread_id, &manifest.id)
     }
+}
+
+/// The scope of calls core makes on its own for one user. It takes the place
+/// a conversation id has in a turn.
+pub fn unattended_scope(user_id: &str) -> String {
+    format!("watch-{user_id}")
 }
 
 /// Key of a container that belongs to one scope (a conversation, or the
@@ -1121,6 +1212,7 @@ mod tests {
             sharing: None,
             prompt: String::new(),
             localized_prompts: HashMap::new(),
+            proactivity: None,
         }
     }
 

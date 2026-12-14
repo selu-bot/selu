@@ -1,0 +1,182 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT s.id as \"id!\", s.name, s.mode, s.pace, s.pace_reason, s.poll_every_s, s.last_ok_at,\n                  s.last_error, s.paused_until, s.sensitivity, s.created_by,\n                  s.enabled as \"enabled: bool\", s.stopped_by_user as \"stopped: bool\",\n                  p.origin as \"origin?\"\n           FROM sources s LEFT JOIN providers p ON p.id = s.provider_id WHERE s.id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "mode",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "mode"
+          }
+        }
+      },
+      {
+        "name": "pace",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "pace"
+          }
+        }
+      },
+      {
+        "name": "pace_reason",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "pace_reason"
+          }
+        }
+      },
+      {
+        "name": "poll_every_s",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "poll_every_s"
+          }
+        }
+      },
+      {
+        "name": "last_ok_at",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "last_ok_at"
+          }
+        }
+      },
+      {
+        "name": "last_error",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "last_error"
+          }
+        }
+      },
+      {
+        "name": "paused_until",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "paused_until"
+          }
+        }
+      },
+      {
+        "name": "sensitivity",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "sensitivity"
+          }
+        }
+      },
+      {
+        "name": "created_by",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "created_by"
+          }
+        }
+      },
+      {
+        "name": "enabled: bool",
+        "ordinal": 11,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "enabled"
+          }
+        }
+      },
+      {
+        "name": "stopped: bool",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "stopped_by_user"
+          }
+        }
+      },
+      {
+        "name": "origin?",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "providers",
+            "name": "origin"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "2b82743903251320aafe25836074559df10412ed0d265cbb07b2f3ba6bfe6c89"
+}

@@ -33,6 +33,11 @@ pub struct CapabilityManifest {
     /// When `mode: shared`, a single container is reused across all conversations.
     #[serde(default)]
     pub sharing: Option<SharingPolicy>,
+    /// What this skill adds to proactivity (the provider contract). Kept as
+    /// written and validated on its own, entry by entry, so that a problem
+    /// in it can never stop the skill's tools from loading.
+    #[serde(default)]
+    pub proactivity: Option<serde_yaml::Value>,
     /// Contents of the co-located prompt.md, injected into agent context
     #[serde(skip_deserializing)]
     pub prompt: String,
@@ -83,6 +88,26 @@ pub struct ToolDefinition {
     /// follow-up call would just create a duplicate artifact.
     #[serde(default)]
     pub terminal_on_success: bool,
+    /// What calling this tool can do: `read`, `write` (reversible, private),
+    /// `external` (visible to others) or `destructive`. Core only ever calls
+    /// `read` tools on its own. Absent or unreadable means undeclared.
+    #[serde(default, deserialize_with = "deserialize_risk")]
+    pub risk: Option<String>,
+}
+
+pub const RISK_CLASSES: &[&str] = &["read", "write", "external", "destructive"];
+
+/// A risk class nobody knows is the same as none: it must never stop a
+/// skill's tools from loading.
+fn deserialize_risk<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_yaml::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .map(|risk| risk.trim().to_ascii_lowercase())
+        .filter(|risk| RISK_CLASSES.contains(&risk.as_str())))
 }
 
 impl ToolDefinition {

@@ -24,6 +24,7 @@ pub(crate) mod test_support;
 pub mod tools;
 pub mod triage;
 pub mod wakeups;
+pub mod watching;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -151,8 +152,18 @@ pub async fn tick(state: &AppState) {
         }
     };
 
+    // What installed skills declared becomes something each user's Selu can
+    // watch; nobody has to switch anything on.
+    if let Err(error) = crate::providers::watch::reconcile(state).await {
+        tracing::error!("Could not bring watched things in line with the skills: {error:#}");
+    }
+
     for user_id in &users {
         let tz = user_time_zone(&state.db, user_id).await;
+        // Core decides how often each thing is looked at.
+        if let Err(error) = watching::refresh(&state.db, user_id, tz, now).await {
+            tracing::error!(user_id, "Could not set how often to look: {error:#}");
+        }
         if let Err(error) = planner::refresh(&state.db, user_id, tz, now).await {
             tracing::error!(user_id, "Wake-up planning failed: {error:#}");
         }
@@ -174,6 +185,10 @@ pub async fn tick(state: &AppState) {
     // What the user asked to be reminded of is told by core, on time.
     if let Err(error) = wakeups::deliver_due_reminders(state, now).await {
         tracing::error!("Delivering reminders failed: {error:#}");
+    }
+    // Look at what is due. A poll calls a skill's tool, never a model.
+    if let Err(error) = crate::providers::watch::poll_due(state, now).await {
+        tracing::error!("Could not start the polls that are due: {error:#}");
     }
     if let Err(error) = planner::fire_due(&state.db, now).await {
         tracing::error!("Firing wake-ups failed: {error:#}");

@@ -1086,7 +1086,8 @@ mod tests {
                 "person_find",
                 "propose_card",
                 "schedule_wakeup",
-                "stay_quiet"
+                "stay_quiet",
+                "watch_set"
             ]
         );
 

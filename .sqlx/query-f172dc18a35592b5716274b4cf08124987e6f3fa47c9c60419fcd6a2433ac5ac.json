@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO watch_needs (id, user_id, source_id, pace, reason, ref_json, until)\n         VALUES (?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "f172dc18a35592b5716274b4cf08124987e6f3fa47c9c60419fcd6a2433ac5ac"
+}

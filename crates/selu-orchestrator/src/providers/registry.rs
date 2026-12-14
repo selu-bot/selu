@@ -7,6 +7,7 @@ use sqlx::SqlitePool;
 use uuid::Uuid;
 
 use crate::providers::contract::{self, Declaration, Origin, Problem, Validated, codes};
+use crate::providers::declared::Tools;
 use crate::services::digest::sha256_hex;
 
 pub fn provider_id(origin: Origin, id: &str) -> String {
@@ -30,7 +31,18 @@ pub async fn store_declaration(
     origin: Origin,
     raw: &Value,
 ) -> Result<Option<(String, Validated)>> {
-    let validated = contract::validate(origin, raw);
+    store_declaration_with_tools(db, origin, raw, None).await
+}
+
+/// The same for a provider that has tools on the server; what it declares
+/// for core to call is checked against them.
+pub async fn store_declaration_with_tools(
+    db: &SqlitePool,
+    origin: Origin,
+    raw: &Value,
+    tools: Tools<'_>,
+) -> Result<Option<(String, Validated)>> {
+    let validated = contract::validate_with_tools(origin, raw, tools);
     let raw_id = raw
         .get("id")
         .and_then(Value::as_str)
@@ -45,7 +57,18 @@ pub async fn store_declaration(
         return Ok(None);
     };
     let provider_id = provider_id(origin, id);
-    let hash = sha256_hex(serde_json::to_string(raw)?.as_bytes());
+    // The tools are part of what was validated: a tool that changes its risk
+    // class changes what the declaration may use.
+    let tools_stamp = tools
+        .map(|tools| {
+            tools
+                .iter()
+                .map(|tool| format!("{}={}", tool.name, tool.risk.as_deref().unwrap_or("-")))
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .unwrap_or_default();
+    let hash = sha256_hex(format!("{}|{tools_stamp}", serde_json::to_string(raw)?).as_bytes());
 
     let unchanged = sqlx::query_scalar!(
         "SELECT declaration_hash FROM providers WHERE id = ?",
@@ -134,6 +157,19 @@ pub async fn list(db: &SqlitePool, origin: Origin) -> Result<Vec<StoredProvider>
         .into_iter()
         .map(|row| stored_provider(row.id, &row.status, &row.declaration_json))
         .collect())
+}
+
+/// What one provider declared, if it is usable.
+pub async fn get_declaration(db: &SqlitePool, provider_id: &str) -> Result<Option<Declaration>> {
+    let row = sqlx::query!(
+        "SELECT status, declaration_json FROM providers WHERE id = ?",
+        provider_id
+    )
+    .fetch_optional(db)
+    .await?;
+    Ok(row.and_then(|row| {
+        stored_provider(provider_id.to_string(), &row.status, &row.declaration_json).declaration
+    }))
 }
 
 /// One thing one user's Selu watches.

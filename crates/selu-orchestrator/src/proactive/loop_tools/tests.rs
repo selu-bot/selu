@@ -21,7 +21,7 @@ async fn call(app: &TestApp, name: &str, args: Value) -> Value {
 }
 
 #[tokio::test]
-async fn every_run_has_the_same_five_tools_and_nothing_else_is_one_of_them() {
+async fn every_run_has_the_same_six_tools_and_nothing_else_is_one_of_them() {
     for proactive in [false, true] {
         let names: Vec<String> = tool_specs(proactive)
             .into_iter()
@@ -34,6 +34,7 @@ async fn every_run_has_the_same_five_tools_and_nothing_else_is_one_of_them() {
                 OPEN_LOOP_ADD,
                 OPEN_LOOP_CLOSE,
                 OPEN_LOOP_LIST,
+                WATCH_SET,
                 CARDS_RECENT
             ]
         );
@@ -197,4 +198,90 @@ async fn recent_cards_say_what_the_user_was_told_and_what_was_held() {
     assert!(told.contains(&("Told", "the user was notified")));
     assert!(told.contains(&("Held", "held for a briefing")));
     assert_eq!(recent["since_days"], 2);
+}
+
+/// The Selu is shown what it can keep an eye on and may ask for a pace —
+/// but never restarts what the user stopped.
+#[tokio::test]
+async fn the_selu_can_look_at_something_more_often_but_not_restart_what_was_stopped() {
+    use crate::proactive::test_support::install_fixture;
+    use crate::proactive::watching::{self, SourceChange};
+
+    let app = test_app().await;
+    let nothing = call(&app, WATCH_SET, json!({})).await;
+    assert_eq!(nothing["you_can_watch"], "");
+
+    let fixture = install_fixture(&app, "tallybook").await;
+    fixture.set_up(&app).await;
+    crate::providers::watch::reconcile(&app.state)
+        .await
+        .unwrap();
+    let source_id = fixture
+        .source_id(&app, &fixture.text("/watchers/0/id"))
+        .await
+        .unwrap();
+
+    let offered = call(&app, WATCH_SET, json!({})).await;
+    assert!(
+        offered["you_can_watch"]
+            .as_str()
+            .unwrap()
+            .starts_with("- W1 · "),
+        "{offered}"
+    );
+    let refused = call(&app, WATCH_SET, json!({ "source": "W1", "pace": "rest" })).await;
+    assert!(refused["error"].is_string());
+    let set = call(
+        &app,
+        WATCH_SET,
+        json!({ "source": "W1", "pace": "fast", "reason": "because the refund is due this week" }),
+    )
+    .await;
+    assert_eq!(set["pace"], "fast");
+    assert_eq!(set["note"], "done");
+    watching::refresh(&app.state.db, &app.user_id, chrono_tz::UTC, Utc::now())
+        .await
+        .unwrap();
+    let listed = watching::list(&app.state.db, &app.user_id, Utc::now())
+        .await
+        .unwrap();
+    let item = &listed["watching"][0]["items"][0];
+    assert_eq!(item["pace"], "fast");
+    assert_eq!(item["reason"], "because the refund is due this week");
+
+    // Opening a loop names what could answer it.
+    let opened = call(
+        &app,
+        OPEN_LOOP_ADD,
+        json!({ "title": "the refund", "kind": "waiting_on", "watch": ["W1"] }),
+    )
+    .await;
+    assert_eq!(opened["looking_more_often_at"], 1, "{opened}");
+    let needs: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM watch_needs WHERE json_extract(ref_json, '$.open_loop_id') IS NOT NULL",
+    )
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(needs, 1);
+
+    watching::change_source(
+        &app.state.db,
+        &app.user_id,
+        &source_id,
+        SourceChange {
+            stopped: Some(true),
+            only_on_my_machine: None,
+        },
+        Utc::now(),
+    )
+    .await
+    .unwrap();
+    let after = call(
+        &app,
+        WATCH_SET,
+        json!({ "source": source_id, "pace": "fast" }),
+    )
+    .await;
+    assert!(after["error"].is_string(), "{after}");
 }

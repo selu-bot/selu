@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT pace, reason FROM watch_needs WHERE user_id = ? AND source_id = ? ORDER BY created_at",
+  "describe": {
+    "columns": [
+      {
+        "name": "pace",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "watch_needs",
+            "name": "pace"
+          }
+        }
+      },
+      {
+        "name": "reason",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "watch_needs",
+            "name": "reason"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "ba496b11e0c2d3432bc1a12d1e817bb31accc23098673cfede2363a562e0fcd8"
+}

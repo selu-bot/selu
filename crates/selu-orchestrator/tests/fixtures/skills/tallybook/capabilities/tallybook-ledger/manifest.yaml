@@ -1,0 +1,71 @@
+id: tallybook-ledger
+class: tool
+image: fixture/tallybook-ledger:1
+credentials:
+  - name: ledger_key
+    scope: user
+    description: The key of your ledger
+tools:
+  - name: list_bookings
+    description: List the bookings of the ledger, newest first.
+    risk: read
+    recommended_policy: allow
+    input_schema:
+      type: object
+      properties:
+        after: { type: string }
+  - name: get_booking
+    description: Read one booking in full.
+    risk: read
+    recommended_policy: allow
+    input_schema:
+      type: object
+      properties:
+        booking_id: { type: string }
+      required: [booking_id]
+  - name: add_booking
+    description: Write a new booking into the ledger.
+    risk: write
+    recommended_policy: ask
+    input_schema:
+      type: object
+      properties:
+        text: { type: string }
+proactivity:
+  contract: 1
+  label: { en: Tallybook, de: Kassenbuch }
+  signals:
+    - kind: booking
+      label: { en: New booking, de: Neue Buchung }
+      seen_in: { en: your ledger, de: deinem Kassenbuch }
+      description: >
+        Money came in or went out. The amount is in cents; a negative amount
+        is money that left the account.
+      importance: normal
+      urgency: whenever
+      sensitivity: normal
+      item:
+        id: $.booking_id
+        title: "{{counterparty.name}}: {{text}}"
+        occurred_at: $.booked_at
+        people:
+          - { path: $.counterparty.email, type: email, name: $.counterparty.name, role: from }
+        topic: [$.text, $.category]
+        refs: [$.invoice_no]
+        times:
+          - { path: $.value_date, role: due }
+        hints:
+          importance: $.weight
+      detail:
+        tool: get_booking
+        args: { booking_id: "{{booking_id}}" }
+  watchers:
+    - id: bookings
+      label: { en: New bookings, de: Neue Buchungen }
+      tool: list_bookings
+      args: { after: "{{cursor.after}}" }
+      items: $.bookings
+      emits: booking
+      cursor: { after: $.newest }
+      min_interval_s: 120
+      max_interval_s: 3600

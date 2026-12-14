@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM watch_needs WHERE user_id = ? AND source_id = ? AND ref_json IS ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "e8d9e28aaf54b8e9f99737d7cc52a648e6a5d1f8f5b013ecbb3b5069f58adaf5"
+}

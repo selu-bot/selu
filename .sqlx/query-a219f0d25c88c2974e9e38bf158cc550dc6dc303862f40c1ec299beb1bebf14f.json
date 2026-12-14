@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM jobs\n         WHERE kind = ? AND updated_at < ?\n           AND status IN ('succeeded', 'failed', 'interrupted', 'cancelled')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "a219f0d25c88c2974e9e38bf158cc550dc6dc303862f40c1ec299beb1bebf14f"
+}

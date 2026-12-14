@@ -160,6 +160,7 @@ pub fn fixture_skill(
             requires_confirmation: false,
             recommended_policy: None,
             terminal_on_success: false,
+            risk: None,
         })
         .collect();
     manifest.prompt = capability_prompt.to_string();
@@ -308,4 +309,113 @@ pub async fn pass_on_signals(app: &TestApp) {
     .execute(&app.state.db)
     .await
     .unwrap();
+}
+
+// ── Fixture skills ───────────────────────────────────────────────────────────
+//
+// Skills core has never heard of, loaded from `tests/fixtures/skills/` by the
+// normal loader and served by an in-process stand-in. Tests read every name
+// (ids, tools, kinds) from the fixture's own files: none may appear in `src/`.
+
+pub fn fixture_skills_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/skills")
+}
+
+/// An installed fixture skill and the stand-in that answers its tools.
+pub struct Fixture {
+    pub skill_id: String,
+    pub capability_id: String,
+    /// The provider it becomes: `skill:<capability id>`.
+    pub provider_id: String,
+    /// The `proactivity` block as the package wrote it.
+    pub declared: Value,
+    pub fake: crate::capabilities::fake::FakeCapability,
+    credentials: Vec<String>,
+}
+
+impl Fixture {
+    /// A string of the declaration, by JSON pointer (`/watchers/0/tool`).
+    pub fn text(&self, pointer: &str) -> String {
+        self.declared
+            .pointer(pointer)
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("the fixture declares no {pointer}"))
+            .to_string()
+    }
+
+    /// A kind as signals carry it.
+    pub fn kind(&self, index: usize) -> String {
+        format!(
+            "{}.{}",
+            self.provider_id,
+            self.text(&format!("/signals/{index}/kind"))
+        )
+    }
+
+    /// Give the skill what it needs from the user, as finishing its set-up does.
+    pub async fn set_up(&self, app: &TestApp) {
+        for name in &self.credentials {
+            app.state
+                .credentials
+                .set_user(&app.user_id, &self.capability_id, name, "fixture-secret")
+                .await
+                .unwrap();
+        }
+    }
+
+    /// The user's source for one declared watcher or feed.
+    pub async fn source_id(&self, app: &TestApp, decl_id: &str) -> Option<String> {
+        sqlx::query_scalar(
+            "SELECT id FROM sources WHERE user_id = ? AND provider_id = ? AND decl_id = ?",
+        )
+        .bind(&app.user_id)
+        .bind(&self.provider_id)
+        .bind(decl_id)
+        .fetch_optional(&app.state.db)
+        .await
+        .unwrap()
+    }
+}
+
+/// Load a fixture skill from disk, make it part of the app, allow its tools
+/// as its package recommends and answer them from a stand-in.
+pub async fn install_fixture(app: &TestApp, name: &str) -> Fixture {
+    let skill = crate::agents::loader::load_one_strict(&fixture_skills_dir().join(name))
+        .await
+        .expect("the fixture skill loads");
+    let manifest = skill
+        .capability_manifests
+        .values()
+        .next()
+        .expect("the fixture has one capability")
+        .clone();
+    let (fake, address) = crate::capabilities::fake::FakeCapability::start().await;
+    app.state
+        .capabilities
+        .attach_stand_in(&manifest.id, &address)
+        .await;
+    sqlx::query("INSERT OR IGNORE INTO agents (id, display_name) VALUES (?, ?)")
+        .bind(&skill.id)
+        .bind(&skill.name)
+        .execute(&app.state.db)
+        .await
+        .ok();
+    let fixture = Fixture {
+        skill_id: skill.id.clone(),
+        capability_id: manifest.id.clone(),
+        provider_id: format!("skill:{}", manifest.id),
+        declared: manifest
+            .proactivity
+            .as_ref()
+            .and_then(|block| serde_json::to_value(block).ok())
+            .unwrap_or(Value::Null),
+        fake,
+        credentials: manifest
+            .credentials
+            .iter()
+            .map(|credential| credential.name.clone())
+            .collect(),
+    };
+    install_skill(app, skill);
+    fixture
 }

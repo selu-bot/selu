@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE sources SET stopped_by_user = 1 WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "cdbe6155d7bd4ce4f59bb90ea7f80c765de19e5f4d957f5b2fd757ed41a1fb0f"
+}

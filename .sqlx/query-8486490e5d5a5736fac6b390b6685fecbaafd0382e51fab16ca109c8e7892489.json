@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE sources SET poll_every_s = ?, next_poll_at = ?, last_ok_at = ?, last_error = NULL,\n                        failures = 0, paused_until = NULL\n                 WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "8486490e5d5a5736fac6b390b6685fecbaafd0382e51fab16ca109c8e7892489"
+}

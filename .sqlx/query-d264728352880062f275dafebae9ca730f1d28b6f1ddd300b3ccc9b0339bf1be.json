@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM watch_needs\n         WHERE user_id = ?1 AND (\n           (until IS NOT NULL AND until <= ?2)\n           OR (json_extract(ref_json, '$.open_loop_id') IS NOT NULL AND NOT EXISTS (\n                 SELECT 1 FROM open_loops l\n                 WHERE l.id = json_extract(watch_needs.ref_json, '$.open_loop_id') AND l.status = 'open'))\n           OR (json_extract(ref_json, '$.attention_rule_id') IS NOT NULL AND NOT EXISTS (\n                 SELECT 1 FROM attention_rules r\n                 WHERE r.id = json_extract(watch_needs.ref_json, '$.attention_rule_id') AND r.active = 1)))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "d264728352880062f275dafebae9ca730f1d28b6f1ddd300b3ccc9b0339bf1be"
+}

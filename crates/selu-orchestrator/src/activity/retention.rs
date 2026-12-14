@@ -12,6 +12,7 @@ use crate::services::timestamps::to_rfc3339_utc;
 
 pub const SIGNAL_DAYS: i64 = 30;
 const REMOVED_ITEM_HOURS: i64 = 24;
+const FINISHED_POLL_HOURS: i64 = 24;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Purged {
@@ -39,6 +40,17 @@ pub async fn purge(db: &SqlitePool, now: DateTime<Utc>) -> Result<Purged> {
     .execute(db)
     .await?
     .rows_affected();
+    // A poll is one background job; its record is of no use a day later.
+    let polls_before = to_rfc3339_utc(now - Duration::hours(FINISHED_POLL_HOURS));
+    sqlx::query!(
+        "DELETE FROM jobs
+         WHERE kind = ? AND updated_at < ?
+           AND status IN ('succeeded', 'failed', 'interrupted', 'cancelled')",
+        crate::providers::watch::JOB_KIND,
+        polls_before
+    )
+    .execute(db)
+    .await?;
     Ok(Purged {
         signals,
         context_items,

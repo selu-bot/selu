@@ -276,7 +276,7 @@ async fn proxy_request(
     if req.method() == Method::CONNECT {
         handle_connect_hyper(req, &ident, policy, &log_tx).await
     } else {
-        handle_http_hyper(req, &ident, policy, &log_tx).await
+        handle_http_hyper(req, &ident, policy, token.is_some(), &registry, &log_tx).await
     }
 }
 
@@ -393,6 +393,8 @@ async fn handle_http_hyper(
     req: Request<Incoming>,
     ident: &str,
     policy: Option<ContainerEgressPolicy>,
+    has_token: bool,
+    registry: &EgressRegistry,
     log_tx: &EgressLogSender,
 ) -> Result<Response<Full<Bytes>>, hyper::Error> {
     // Extract host from the request URI or Host header
@@ -417,21 +419,23 @@ async fn handle_http_hyper(
     let method = req.method().to_string();
     let (hostname, port) = parse_host_port(&host_str, 80);
 
-    // For plain HTTP requests without auth (e.g. OCSP/CRL certificate
-    // validation that Chromium sends through the proxy), we allow them
-    // through without a policy check. The security boundary is CONNECT.
-    let allowed = match &policy {
-        Some(_) => is_allowed(&hostname, port, ident, &policy),
-        None => {
-            // No policy means no auth was provided — this is a plain HTTP
-            // request from the browser's cert validator. Allow it.
-            debug!(
-                host = %host_str,
-                method = %method,
-                "Allowing unauthenticated plain HTTP request (likely cert/OCSP fetch)"
-            );
-            true
-        }
+    // Plain HTTP is checked against the policy like everything else. A
+    // request that names its container is held to that container's policy;
+    // a token nobody registered is refused. A request without a token —
+    // Chromium's certificate fetcher sends OCSP/CRL requests that way — cannot
+    // be tied to one container, so it may only go where at least one running
+    // container is allowed to go.
+    let allowed = if has_token {
+        is_allowed(&hostname, port, ident, &policy)
+    } else {
+        let allowed = allowed_without_token(&*registry.read().await, &hostname, port);
+        debug!(
+            host = %host_str,
+            method = %method,
+            allowed,
+            "Plain HTTP request without proxy credentials (likely cert/OCSP fetch)"
+        );
+        allowed
     };
 
     let cap_id = policy
@@ -549,6 +553,16 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD
         .decode(input.trim())
         .ok()
+}
+
+/// Whether a plain HTTP request that names no container may pass: only if
+/// some running container's policy allows the host.
+fn allowed_without_token(
+    registry: &HashMap<String, ContainerEgressPolicy>,
+    host: &str,
+    port: u16,
+) -> bool {
+    registry.values().any(|policy| policy.allows(host, port))
 }
 
 fn is_allowed(host: &str, port: u16, ident: &str, policy: &Option<ContainerEgressPolicy>) -> bool {
@@ -677,6 +691,36 @@ mod tests {
         let p = policy(NetworkMode::Allowlist, &["*.example.com"]);
         assert!(!p.allows("example.com", 443));
         assert!(p.allows("sub.example.com", 443));
+    }
+
+    #[test]
+    fn plain_http_without_a_token_only_goes_where_a_running_container_may() {
+        let mut registry = HashMap::new();
+        assert!(!allowed_without_token(&registry, "ocsp.example.test", 80));
+        registry.insert(
+            "t1".to_string(),
+            policy(NetworkMode::Allowlist, &["api.example.test"]),
+        );
+        assert!(allowed_without_token(&registry, "api.example.test", 80));
+        assert!(!allowed_without_token(
+            &registry,
+            "elsewhere.example.test",
+            80
+        ));
+        registry.insert("t2".to_string(), policy(NetworkMode::None, &[]));
+        assert!(!allowed_without_token(
+            &registry,
+            "elsewhere.example.test",
+            80
+        ));
+        registry.insert("t3".to_string(), policy(NetworkMode::Any, &[]));
+        assert!(allowed_without_token(
+            &registry,
+            "elsewhere.example.test",
+            80
+        ));
+        // A token nobody registered has no policy and is refused.
+        assert!(!is_allowed("api.example.test", 80, "stale", &None));
     }
 
     #[test]

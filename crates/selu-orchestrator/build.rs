@@ -3,7 +3,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let file_descriptor = protox::compile(["proto/capability.proto"], ["proto/"])?;
 
     tonic_prost_build::configure()
-        .build_server(false) // orchestrator is a gRPC client only
+        // The orchestrator is a gRPC client only; the server side is generated
+        // for the in-process stand-in the tests use instead of a container.
+        .build_server(true)
         .build_client(true)
         .compile_fds(file_descriptor)?;
 

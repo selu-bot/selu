@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE sources SET next_poll_at = ? WHERE id = ? AND next_poll_at <= ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "d123204c09aaa75b5c8be0718023613ee8f9830a2175cf31d534c8883ca79aba"
+}

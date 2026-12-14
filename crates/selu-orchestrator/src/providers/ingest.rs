@@ -268,6 +268,87 @@ pub async fn write_signal(
     Ok(id)
 }
 
+/// Write a signal a provider's declared kind reported. `private` marks it
+/// as something only a model on the user's machine should read, whatever the
+/// source says; `held_reason` keeps it for the next briefing without asking
+/// any model (a source that is very busy right now).
+pub async fn write_declared_signal(
+    db: &SqlitePool,
+    source: &Source,
+    envelope: &SignalEnvelope,
+    private: bool,
+    held_reason: Option<&str>,
+) -> Result<Option<String>> {
+    if !source.is_watched() {
+        return Ok(None);
+    }
+    let mut tx = db.begin().await?;
+    let mut target = source.target();
+    if private {
+        target.sensitivity = "private";
+    }
+    let id = insert_signal(&mut tx, target, envelope).await?;
+    if let (Some(id), Some(reason)) = (&id, held_reason) {
+        sqlx::query!(
+            "UPDATE signals SET status = 'held', tier = 0, reason = ? WHERE id = ?",
+            reason,
+            id
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// What became of one item a watcher returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemOutcome {
+    /// A new signal. `held_back`: its source is very busy right now, so it
+    /// waits for the briefing instead of the cheap model.
+    New { held_back: bool },
+    /// The same thing was already reported.
+    Known,
+    /// The item lacks the declared id or title.
+    Unreadable,
+}
+
+/// Take one item of a declared kind: read it into the envelope by the kind's
+/// `item` block and write the signal. Whoever returned the item, this is the
+/// only way it becomes a signal.
+pub async fn ingest_item(
+    db: &SqlitePool,
+    source: &Source,
+    kind: &crate::providers::envelope::CompiledKind,
+    item: &Value,
+    tz: Tz,
+    now: DateTime<Utc>,
+) -> Result<ItemOutcome> {
+    let Some(mut envelope) = kind.read(&source.provider_id, &source.id, item, tz, now) else {
+        return Ok(ItemOutcome::Unreadable);
+    };
+    // A kind that declares a debounce may report the same item again — but
+    // only once per window, however often it flaps inside it.
+    if kind.declared.coalesce_s > 0 {
+        let window = now.timestamp() / kind.declared.coalesce_s;
+        envelope.dedup_key = format!("{}:{window}", envelope.dedup_key);
+    }
+    let very_busy = crate::providers::watch::is_very_busy(db, &source.id, now).await?;
+    let held_back = very_busy && !kind.declared.may_interrupt;
+    let written = write_declared_signal(
+        db,
+        source,
+        &envelope,
+        kind.declared.sensitivity == "private",
+        held_back.then_some("a lot is coming in from there right now"),
+    )
+    .await?;
+    Ok(match written {
+        Some(_) => ItemOutcome::New { held_back },
+        None => ItemOutcome::Known,
+    })
+}
+
 /// Write a signal core raises itself (a wake-up that came due, a result).
 /// It has the same envelope and goes down the same path as any other.
 pub async fn write_core_signal(

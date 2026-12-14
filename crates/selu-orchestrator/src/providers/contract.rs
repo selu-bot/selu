@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::providers::concepts::{self, Concept, FieldKind};
+use crate::providers::declared::{self, SignalKind, Tools, Watcher};
 use crate::providers::paths::{Path, ValueSpec};
 
 /// Contract versions this core understands.
@@ -21,6 +22,8 @@ pub const CONTRACT_MAX: i64 = 1;
 /// Where a declaration came from. It decides how items arrive, nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
+    /// A skill on the server: declared in its package, items come from its tools.
+    Skill,
     Device,
     Core,
 }
@@ -28,6 +31,7 @@ pub enum Origin {
 impl Origin {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Skill => "skill",
             Self::Device => "device",
             Self::Core => "core",
         }
@@ -76,6 +80,13 @@ pub mod codes {
     pub const BAD_PATH: &str = "bad_path";
     pub const UNKNOWN_KEY: &str = "unknown_key";
     pub const DESCRIPTOR_MISSING: &str = "descriptor_missing";
+    pub const TOOL_MISSING: &str = "tool_missing";
+    pub const TOOL_NOT_FOUND: &str = "tool_not_found";
+    pub const TOOL_NOT_READ_ONLY: &str = "tool_not_read_only";
+    pub const UNKNOWN_KIND: &str = "unknown_kind";
+    pub const KIND_RESERVED: &str = "kind_reserved";
+    pub const ITEM_MISSING: &str = "item_missing";
+    pub const BAD_VALUE: &str = "bad_value";
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +134,16 @@ pub struct ContextFeed {
     pub map: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub people: Vec<PersonField>,
+    /// For a provider on the server: the read-only tool core calls for the
+    /// items, its arguments, and how often it may be called.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub args: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_interval_s: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_interval_s: Option<i64>,
 }
 
 /// The validated, normalised copy of a declaration that core stores.
@@ -133,6 +154,12 @@ pub struct Declaration {
     pub label: Label,
     #[serde(default)]
     pub context: Vec<ContextFeed>,
+    /// The kinds of thing this provider can report.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signals: Vec<SignalKind>,
+    /// Tools core polls for items of those kinds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watchers: Vec<Watcher>,
     /// Parts of the contract this core does not act on yet (`serves`, `tools`,
     /// …). Kept as sent so a later version can read them after re-validation.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
@@ -192,13 +219,31 @@ fn read_label(value: Option<&Value>) -> Option<Label> {
 }
 
 /// Keys of the contract that exist but are handled by later milestones.
-const LATER_KEYS: &[&str] = &["signals", "watchers", "listeners", "serves", "tools"];
-const KNOWN_KEYS: &[&str] = &["contract", "id", "label", "context"];
-const FEED_KEYS: &[&str] = &["id", "label", "concept", "sync", "items", "map"];
+const LATER_KEYS: &[&str] = &["listeners", "serves", "tools"];
+const KNOWN_KEYS: &[&str] = &["contract", "id", "label", "context", "signals", "watchers"];
+const FEED_KEYS: &[&str] = &[
+    "id",
+    "label",
+    "concept",
+    "sync",
+    "items",
+    "map",
+    "tool",
+    "args",
+    "min_interval_s",
+    "max_interval_s",
+];
 
 /// Validate a raw declaration. Nothing here can fail: the answer is always a
 /// status, the usable part of the declaration, and stable problem codes.
+#[cfg(test)]
 pub fn validate(origin: Origin, raw: &Value) -> Validated {
+    validate_with_tools(origin, raw, None)
+}
+
+/// Validate a declaration of a provider that has tools on the server: what
+/// core is to call on its own must be one of `tools` and read-only.
+pub fn validate_with_tools(origin: Origin, raw: &Value, tools: Tools<'_>) -> Validated {
     let Some(object) = raw.as_object() else {
         return Validated::ignored(0, codes::NOT_AN_OBJECT, "");
     };
@@ -254,7 +299,7 @@ pub fn validate(origin: Origin, raw: &Value) -> Validated {
         .unwrap_or_default();
     for (index, entry) in entries.iter().enumerate() {
         let at = format!("context[{index}]");
-        match validate_feed(origin, entry, &at, &mut problems) {
+        match validate_feed(origin, entry, tools, &at, &mut problems) {
             Ok(feed)
                 if context
                     .iter()
@@ -271,12 +316,57 @@ pub fn validate(origin: Origin, raw: &Value) -> Validated {
         }
     }
 
+    let entries_of = |key: &str| {
+        object
+            .get(key)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let mut signals: Vec<SignalKind> = Vec::new();
+    for (index, entry) in entries_of("signals").iter().enumerate() {
+        let at = format!("signals[{index}]");
+        match declared::validate_kind(entry, tools, &at, &mut problems) {
+            Ok(kind) if signals.iter().any(|known| known.kind == kind.kind) => {
+                problems.push(problem(codes::DUPLICATE_ID, &format!("{at}.kind")));
+                dropped = true;
+            }
+            Ok(kind) => signals.push(kind),
+            Err(found) => {
+                problems.push(found);
+                dropped = true;
+            }
+        }
+    }
+    let mut watchers: Vec<Watcher> = Vec::new();
+    for (index, entry) in entries_of("watchers").iter().enumerate() {
+        let at = format!("watchers[{index}]");
+        match declared::validate_watcher(entry, tools, &signals, &at, &mut problems) {
+            // A watcher and a context feed each become one watched thing:
+            // their ids share one space.
+            Ok(watcher)
+                if watchers.iter().any(|known| known.id == watcher.id)
+                    || context.iter().any(|feed| feed.id == watcher.id) =>
+            {
+                problems.push(problem(codes::DUPLICATE_ID, &format!("{at}.id")));
+                dropped = true;
+            }
+            Ok(watcher) => watchers.push(watcher),
+            Err(found) => {
+                problems.push(found);
+                dropped = true;
+            }
+        }
+    }
+
     Validated {
         declaration: Some(Declaration {
             contract,
             id: id.to_string(),
             label,
             context,
+            signals,
+            watchers,
             later,
         }),
         contract,
@@ -288,6 +378,7 @@ pub fn validate(origin: Origin, raw: &Value) -> Validated {
 fn validate_feed(
     origin: Origin,
     entry: &Value,
+    tools: Tools<'_>,
     at: &str,
     notes: &mut Vec<Problem>,
 ) -> Result<ContextFeed, Problem> {
@@ -319,6 +410,18 @@ fn validate_feed(
     let sync = text("sync").filter(|key| !key.is_empty());
     if origin == Origin::Device && sync.is_none() {
         return Err(problem(codes::SYNC_MISSING, &format!("{at}.sync")));
+    }
+    let tool = text("tool").filter(|tool| !tool.is_empty());
+    let mut args = Value::Null;
+    let mut bounds = (None, None);
+    if origin == Origin::Skill {
+        // Core fetches the items itself: with a tool of the skill that only reads.
+        let tool = tool.ok_or_else(|| problem(codes::TOOL_MISSING, &format!("{at}.tool")))?;
+        declared::check_read_tool(tools, tool, &format!("{at}.tool"))?;
+        args = object.get("args").cloned().unwrap_or(Value::Null);
+        declared::check_args(&args, &format!("{at}.args"))?;
+        let (min, max) = declared::intervals(object);
+        bounds = (Some(min), Some(max));
     }
     let items = match text("items") {
         None => None,
@@ -380,6 +483,10 @@ fn validate_feed(
         items,
         map,
         people,
+        tool: tool.filter(|_| origin == Origin::Skill).map(str::to_string),
+        args,
+        min_interval_s: bounds.0,
+        max_interval_s: bounds.1,
     })
 }
 
@@ -556,6 +663,7 @@ pub(crate) mod tests {
         assert_eq!(declaration.label.for_language("de"), "Kalender");
         assert_eq!(declaration.context.len(), 1);
         assert!(declaration.later.contains_key("serves"));
+        assert!(declaration.signals.is_empty() && declaration.watchers.is_empty());
         assert!(declaration.context[0].compile().is_some());
         // The stored copy reads back to the same declaration.
         let stored = serde_json::to_string(&declaration).unwrap();

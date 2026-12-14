@@ -272,6 +272,14 @@ struct ExtractedLoop {
     people: Vec<String>,
     #[serde(default)]
     due: Option<Value>,
+    /// What could bring the answer, by the names it was shown (`W1`, …).
+    #[serde(default)]
+    watch: Vec<String>,
+    /// The person is waiting for it now.
+    #[serde(default)]
+    soon: Option<bool>,
+    #[serde(default)]
+    watch_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -320,10 +328,22 @@ pub async fn notice_in_exchange(
             .collect::<Vec<_>>()
             .join("\n")
     };
+    // What can be watched is handed over only when there is something: the
+    // model names what could bring the answer, core decides the rest.
+    let language = crate::i18n::user_language(db, user_id).await;
+    let watchable = crate::proactive::watching::watchable(db, user_id, &language).await?;
+    let can_watch = if watchable.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n\nWhat the assistant can keep an eye on:\n{}\nFor a loop you open, if one of these could bring the answer, add to that loop \"watch\":[\"W1\"], \"soon\":true (false when it is not pressing) and \"watch_reason\": a short clause in the person's language saying why the assistant looks there more often, e.g. \"because you're waiting for the roofer's offer\". Leave them out otherwise.",
+            crate::proactive::watching::watchable_lines(&watchable)
+        )
+    };
     let messages = [
         ChatMessage::system(EXTRACT_SYSTEM),
         ChatMessage::user(format!(
-            "Now (the person's local time): {}\n\nPending now:\n{listed}\n\nThe exchange:\nPerson: {}\n\nAssistant: {}",
+            "Now (the person's local time): {}\n\nPending now:\n{listed}{can_watch}\n\nThe exchange:\nPerson: {}\n\nAssistant: {}",
             now.with_timezone(&tz).format("%a %Y-%m-%dT%H:%M"),
             user_message.chars().take(4000).collect::<String>(),
             assistant_reply.chars().take(4000).collect::<String>(),
@@ -353,7 +373,9 @@ pub async fn notice_in_exchange(
             .as_ref()
             .and_then(|due| crate::providers::concepts::parse_time(due, tz))
             .filter(|due| *due > now);
-        let (_, opened) = add(
+        let (watch, soon, watch_reason) = (found.watch, found.soon, found.watch_reason);
+        let title = found.title.clone();
+        let (loop_id, opened) = add(
             db,
             user_id,
             &NewLoop {
@@ -372,6 +394,20 @@ pub async fn notice_in_exchange(
         .await?;
         if opened {
             noticed.opened += 1;
+            if !watch.is_empty() {
+                crate::proactive::watching::need_for_loop(
+                    db,
+                    user_id,
+                    &loop_id,
+                    &title,
+                    &watchable,
+                    &watch,
+                    soon.unwrap_or(true),
+                    watch_reason.as_deref(),
+                    due,
+                )
+                .await?;
+            }
         }
     }
     for closing in extracted.close.into_iter().take(5) {
