@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { AlertTriangle, CloudDownload, PackagePlus, Star, Trash2 } from 'lucide-react'
 import { ApiError } from '../../api'
 import { useNotices } from '../../notices'
 import { Button, ConfirmDialog, EmptyState, Field, Input, SecretField, Select, StatusBadge } from '../../shared/ui'
 import { ManagementLoading, ManagementSheet } from '../management/Management'
+import { asLine } from '../selu/WhatIWatch'
+import { WATCHING_KEY, watchingApi, type WatchGroup } from '../selu/watchingApi'
 import { skillsApi, type CatalogueSkill, type Credential, type InstalledSkill, type Policy, type SkillPart, type Tool } from './api'
 import type { SkillCopy } from './messages'
-import { allCredentials, allTools, credentialKey, missingCredentials, partsToDownload, partsWithAddressList, policyOf, setupDefaults, setupPayload, skillProblem, toolKey, updatePhase, type SheetView } from './skills'
+import { allCredentials, allTools, credentialKey, declarationProblemKind, missingCredentials, partsToDownload, partsWithAddressList, policyOf, problemsToShow, setupDefaults, setupPayload, skillProblem, toolKey, updatePhase, watchGroupsOf, type DeclarationProblemKind, type SheetView } from './skills'
 
 export type SkillSheetProps = {
   view: SheetView
@@ -213,6 +216,8 @@ function UpdateView({ skill, jobId, copy, onBusy, onRefresh, onSetup, onEnded }:
 function DetailView({ skill, entry, copy, onClose, onRefresh, onSetup, onUpdateStarted }: { skill: InstalledSkill; entry: CatalogueSkill | null; copy: SkillCopy; onClose: () => void; onRefresh: () => Promise<unknown>; onSetup: (skillId: string, update: boolean) => void; onUpdateStarted: (skillId: string, jobId: string) => void }) {
   const notices = useNotices(), fail = useSkillFailure(copy), cache = useQueryClient()
   const detail = useQuery({ queryKey: ['skill', skill.id], queryFn: () => skillsApi.detail(skill.id), retry: false })
+  // What this skill can watch is part of the generated "What I watch" list; a skill that declares nothing is not in it.
+  const watching = useQuery({ queryKey: WATCHING_KEY, queryFn: watchingApi.list })
   const reload = () => cache.invalidateQueries({ queryKey: ['skill', skill.id] })
   const [removing, setRemoving] = useState(false)
   const root = useKeepFocusInSheet<HTMLDivElement>()
@@ -241,6 +246,8 @@ function DetailView({ skill, entry, copy, onClose, onRefresh, onSetup, onUpdateS
     <Section title={copy.permissions} description={copy.permissionsBody}>
       <Permissions skillId={skill.id} tools={allTools(data)} copy={copy} onChanged={reload} />
     </Section>
+
+    <CanWatch groups={watchGroupsOf(data, watching.data?.watching)} copy={copy} />
 
     {!data.is_bundled && <Section title={copy.updates}>
       <SwitchRow title={copy.autoUpdate} description={copy.autoUpdateBody} checked={data.auto_update} onChange={(next) => { if (!autoUpdate.isPending) autoUpdate.mutate(next) }} />
@@ -359,6 +366,41 @@ function Rating({ skillId, copy }: { skillId: string; copy: SkillCopy }) {
       disabled={rate.isPending}
       onClick={() => rate.mutate(value)}
     ><Star aria-hidden="true" /></button>)}</div>
+  </Section>
+}
+
+const PROBLEM_COPY: Record<DeclarationProblemKind, keyof SkillCopy> = {
+  tool: 'watchProblemTool', notReadOnly: 'watchProblemNotReadOnly', label: 'watchProblemLabel', path: 'watchProblemPath', concept: 'watchProblemConcept',
+  kind: 'watchProblemKind', name: 'watchProblemName', value: 'watchProblemValue', format: 'watchProblemFormat', other: 'watchProblemOther',
+}
+
+/**
+ * What the skill can watch, and what in its own description of that could not
+ * be used. Rendered from what the server lists; a skill that offers nothing to
+ * watch has no such section.
+ */
+function CanWatch({ groups, copy }: { groups: WatchGroup[]; copy: SkillCopy }) {
+  if (groups.length === 0) return null
+  const items = groups.flatMap((group) => group.items)
+  const needsNewer = groups.some((group) => group.provider.needs_newer_selu)
+  const unreadable = !needsNewer && items.length === 0 && groups.every((group) => group.provider.status === 'ignored')
+  const problems = groups.flatMap((group) => group.provider.needs_newer_selu ? [] : problemsToShow(group.provider.problems))
+  return <Section title={copy.canWatch} description={copy.canWatchBody}>
+    {needsNewer && <div className="final-callout" role="status"><strong>{copy.watchNeedsNewer}</strong><br />{copy.watchNeedsNewerBody}</div>}
+    {unreadable && <div className="final-callout" role="status">{copy.watchUnreadable}</div>}
+    {items.length > 0 && <div className="final-list">{items.map((item) => <div className="final-list-row" key={item.id}>
+      <div className="final-list-copy"><strong>{item.name}</strong><small>{asLine(item.how_often)}{item.problem && <><br />{item.problem.message}</>}</small></div>
+    </div>)}</div>}
+    {items.length === 0 && !needsNewer && !unreadable && <p className="management-muted">{copy.watchNothingYet}</p>}
+    {items.length > 0 && <div className="final-actions"><Link to="/app/your-selu" className="text-link">{copy.watchOpen}</Link></div>}
+    {problems.length > 0 && <div className="skill-left-out">
+      {/* When nothing at all could be used, the sentence above already says so; only the reasons follow. */}
+      {!unreadable && <><h4>{copy.watchLeftOut}</h4><p className="management-muted">{copy.watchLeftOutBody}</p></>}
+      <ul>{problems.map((problem, index) => <li key={`${problem.at}:${problem.code}:${index}`}>
+        <span>{copy[PROBLEM_COPY[declarationProblemKind(problem.code)]]}</span>
+        {problem.at && <small>{copy.watchProblemWhere.split('{where}')[0]}<code>{problem.at}</code>{copy.watchProblemWhere.split('{where}')[1]}</small>}
+      </li>)}</ul>
+    </div>}
   </Section>
 }
 

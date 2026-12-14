@@ -5322,3 +5322,47 @@ entries:
       is no longer forgotten; "Remove" deletes it after a confirmation
       (`DELETE /api/v1/memories/{id}`). With nothing noticed yet the group
       says so. Noticed notes are hints, not facts, and the group says that.
+
+  - id: 2026-12-14-web-skill-sheet-what-it-can-watch
+    date: 2026-12-14
+    pr:
+    area: web
+    type: added
+    audience: both
+    summary: "A skill's sheet shows what the skill can watch and what in its declaration could not be used"
+    affected_files:
+      - ui/src/features/skills/SkillSheet.tsx
+      - ui/src/features/skills/skills.ts
+      - ui/src/features/skills/messages.ts
+    docs_sections:
+      - user-guide/agents/installing
+      - developer-guide/capabilities/manifests
+      - reference/manifest-yaml-schema
+    details: |
+      The sheet of an installed skill under `/app/system/skills` has a new
+      section "What it can watch" / "Worauf es achten kann", between
+      Permissions and Updates. It only appears for a skill that declares
+      something to watch (a `proactivity` block in a capability's
+      `manifest.yaml`); the web app finds it in `GET /api/v1/watching` under
+      the provider id `skill:<capability id>` and has no text for any
+      particular skill.
+
+      For users: the things the skill lets the Selu keep an eye on, each with
+      its declared name, how often it is looked at and a problem if there is
+      one, plus a link to "What I watch" under Your Selu where each can be
+      stopped. A skill made for a newer version shows "Needs a newer Selu to
+      watch things for you"; its other abilities keep working.
+
+      For skill developers: entries of the declaration that were dropped are
+      listed under "Left out", one plain sentence per problem code and the
+      place in the declaration it was found (for example
+      `watchers[2].tool`). The codes are grouped as: `tool_not_found`,
+      `tool_missing` (points at something the skill cannot do);
+      `tool_not_read_only`; `label_missing_language`; `bad_path`,
+      `map_missing`, `map_field_missing`, `item_missing`, `sync_missing`
+      (does not say where to find what is needed); `unknown_concept`,
+      `concept_not_available_yet`; `unknown_kind`; `bad_id`, `duplicate_id`,
+      `kind_reserved`; `bad_value`; `not_an_object`, `contract_missing`,
+      `contract_unsupported`, `descriptor_missing` (not written the way Selu
+      expects). Any other code gets a general sentence. `unknown_key` is not
+      listed. A problem never stops the skill's other abilities.
