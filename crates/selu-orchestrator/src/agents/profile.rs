@@ -10,7 +10,6 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::llm::provider::{ChatMessage, LlmResponse};
-use crate::llm::registry::load_provider;
 use crate::permissions::store::CredentialStore;
 
 // ── Data types ───────────────────────────────────────────────────────────────
@@ -253,9 +252,16 @@ Respond ONLY with the JSON array, nothing else."#,
         lang = lang_name
     );
 
-    // Use the default agent's model for background tasks.
-    let resolved = crate::agents::model::resolve_model(db, "default").await?;
-    let provider = load_provider(db, &resolved.provider_id, &resolved.model_id, creds).await?;
+    // A helper call: the utility model, or the default agent's model while none is set.
+    let provider = crate::llm::usage::utility_provider(
+        db,
+        creds,
+        "default",
+        crate::llm::usage::purpose::PROFILE_DEDUPE,
+        Some(user_id),
+        None,
+    )
+    .await?;
 
     let messages = vec![
         ChatMessage::system(system_prompt),

@@ -1198,4 +1198,57 @@ mod tests {
         assert!(prompt[..close].contains("[removed]"));
         assert!(prompt.contains("briefing"));
     }
+
+    /// Usage accounting: every model call of a run leaves exactly one row.
+    #[tokio::test]
+    async fn every_model_call_of_a_run_is_recorded_in_llm_usage() {
+        let app = test_app().await;
+        two_overlapping_events(&app).await;
+        age_signals(&app).await;
+        app.model
+            .push_tool_call(
+                PROPOSE_CARD,
+                json!({
+                    "title": "Clash", "body_md": "Dentist and Quarterly review overlap.",
+                    "why": "They cannot both happen.", "importance": 80, "urgency": "today"
+                }),
+            )
+            .await;
+        app.model
+            .push(LlmResponse::Text("I told the user about the clash.".into()))
+            .await;
+        let run_id = run_for_user(&app.state, &app.user_id)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(app.model.calls().await.len(), 2, "the turn made two calls");
+        type UsageRow = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            String,
+            String,
+            String,
+            String,
+        );
+        let rows: Vec<UsageRow> = sqlx::query_as(
+            "SELECT user_id, run_id, thread_id, role, purpose, provider_id, model_id
+             FROM llm_usage ORDER BY rowid",
+        )
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 2, "one llm_usage row per model call");
+        for (user_id, run, thread_id, role, purpose, provider_id, model_id) in rows {
+            assert_eq!(user_id.as_deref(), Some(app.user_id.as_str()));
+            assert_eq!(run.as_deref(), Some(run_id.as_str()));
+            assert!(thread_id.is_some());
+            assert_eq!((role.as_str(), purpose.as_str()), ("main", "deliberate"));
+            assert_eq!(
+                (provider_id.as_str(), model_id.as_str()),
+                ("scripted", "scripted")
+            );
+        }
+    }
 }

@@ -10,7 +10,6 @@ use tracing::{debug, warn};
 
 use crate::agents::profile;
 use crate::llm::provider::{ChatMessage, LlmResponse};
-use crate::llm::registry::load_provider;
 use crate::permissions::store::CredentialStore;
 
 // ── Auto-extraction ───────────────────────────────────────────────────────────
@@ -45,9 +44,16 @@ pub async fn extract_from_conversation(
         .collect::<Vec<_>>()
         .join("\n");
 
-    // Resolve the model (same as the agent uses)
-    let resolved = crate::agents::model::resolve_model(db, agent_id).await?;
-    let provider = load_provider(db, &resolved.provider_id, &resolved.model_id, creds).await?;
+    // A helper call: the utility model, or the agent's main model while none is set.
+    let provider = crate::llm::usage::utility_provider(
+        db,
+        creds,
+        agent_id,
+        crate::llm::usage::purpose::EXTRACT,
+        Some(user_id),
+        None,
+    )
+    .await?;
 
     let lang_name = match user_language {
         "de" => "German",

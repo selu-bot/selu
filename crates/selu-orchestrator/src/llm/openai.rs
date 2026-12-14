@@ -9,7 +9,7 @@ use tracing::debug;
 
 use super::provider::{
     ChatMessage, ChunkStream, ImageConstraints, LlmProvider, LlmResponse, MessageContent,
-    StreamChunk, ToolCall, ToolSpec,
+    StreamChunk, TokenUsage, ToolCall, ToolSpec,
 };
 
 pub struct OpenAiProvider {
@@ -109,6 +109,13 @@ impl OpenAiProvider {
 
         if stream {
             body["stream"] = json!(true);
+            // Ask for the usage chunk at the end of the stream. Only OpenAI
+            // itself is known to accept the option; the compatible servers
+            // (Grok, local models) are left alone and their usage is read
+            // whenever they send it on their own.
+            if self.provider_id == "openai" {
+                body["stream_options"] = json!({"include_usage": true});
+            }
         }
 
         if !tools.is_empty() {
@@ -122,6 +129,53 @@ impl OpenAiProvider {
 
         body
     }
+}
+
+/// Read a Chat Completions `usage` object. `prompt_tokens` already includes
+/// the cached part. Servers that leave usage out yield zeros.
+fn parse_usage(usage: &Value) -> TokenUsage {
+    let details = &usage["prompt_tokens_details"];
+    TokenUsage {
+        input_tokens: usage["prompt_tokens"].as_u64().unwrap_or(0),
+        output_tokens: usage["completion_tokens"].as_u64().unwrap_or(0),
+        cache_read_tokens: details["cached_tokens"].as_u64().unwrap_or(0),
+        cache_write_tokens: details["cache_write_tokens"].as_u64().unwrap_or(0),
+    }
+}
+
+/// Turn one streamed `data:` payload into the chunks the tool loop
+/// understands. The usage chunk has an empty `choices` array; some compatible
+/// servers put usage on the last content chunk instead, so both are read.
+fn stream_data_chunks(payload: &str) -> Vec<StreamChunk> {
+    if payload == "[DONE]" {
+        return vec![StreamChunk::Done];
+    }
+    let Ok(data) = serde_json::from_str::<Value>(payload) else {
+        return vec![];
+    };
+    let mut chunks = Vec::new();
+    let delta = &data["choices"][0]["delta"];
+
+    if let Some(tool_calls) = delta["tool_calls"].as_array() {
+        if let Some(first) = tool_calls.first() {
+            chunks.push(StreamChunk::ToolCallDelta {
+                index: first["index"].as_u64().unwrap_or(0) as usize,
+                id: first["id"].as_str().map(|s| s.to_string()),
+                name: first["function"]["name"].as_str().map(|s| s.to_string()),
+                arguments_delta: first["function"]["arguments"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string(),
+            });
+        }
+    } else if let Some(text) = delta["content"].as_str() {
+        chunks.push(StreamChunk::Text(text.to_string()));
+    }
+
+    if data["usage"].is_object() {
+        chunks.push(StreamChunk::Usage(parse_usage(&data["usage"])));
+    }
+    chunks
 }
 
 /// Strip `<think>...</think>` blocks from text (safety net for non-streaming).
@@ -234,6 +288,15 @@ impl LlmProvider for OpenAiProvider {
         tools: &[ToolSpec],
         temperature: f32,
     ) -> Result<LlmResponse> {
+        Ok(self.chat_with_usage(messages, tools, temperature).await?.0)
+    }
+
+    async fn chat_with_usage(
+        &self,
+        messages: &[ChatMessage],
+        tools: &[ToolSpec],
+        temperature: f32,
+    ) -> Result<(LlmResponse, TokenUsage)> {
         debug!(provider = self.id(), "Sending chat request");
 
         let body = self.build_body(messages, tools, temperature, false);
@@ -275,9 +338,12 @@ impl LlmProvider for OpenAiProvider {
         #[derive(Deserialize)]
         struct Resp {
             choices: Vec<Choice>,
+            #[serde(default)]
+            usage: Value,
         }
 
         let parsed: Resp = resp.json().await?;
+        let usage = parse_usage(&parsed.usage);
         let choice = parsed
             .choices
             .into_iter()
@@ -297,7 +363,7 @@ impl LlmProvider for OpenAiProvider {
                     }
                 })
                 .collect();
-            return Ok(LlmResponse::ToolCalls(calls));
+            return Ok((LlmResponse::ToolCalls(calls), usage));
         }
 
         let text = choice.message.content.unwrap_or_default();
@@ -306,7 +372,7 @@ impl LlmProvider for OpenAiProvider {
         } else {
             text
         };
-        Ok(LlmResponse::Text(text))
+        Ok((LlmResponse::Text(text), usage))
     }
 
     async fn chat_stream(
@@ -331,44 +397,12 @@ impl LlmProvider for OpenAiProvider {
             return Err(anyhow!("{} API error {}: {}", self.id(), status, text));
         }
 
-        let stream = resp
-            .bytes_stream()
-            .eventsource()
-            .filter_map(|event| async move {
-                let event = event.ok()?;
-                if event.data == "[DONE]" {
-                    return Some(Ok(StreamChunk::Done));
-                }
-                let data: Value = serde_json::from_str(&event.data).ok()?;
-                let delta = &data["choices"][0]["delta"];
-
-                // Tool call delta
-                if let Some(tool_calls) = delta["tool_calls"].as_array() {
-                    if let Some(first) = tool_calls.first() {
-                        let index = first["index"].as_u64().unwrap_or(0) as usize;
-                        let id = first["id"].as_str().map(|s| s.to_string());
-                        let name = first["function"]["name"].as_str().map(|s| s.to_string());
-                        let args_delta = first["function"]["arguments"]
-                            .as_str()
-                            .unwrap_or("")
-                            .to_string();
-                        return Some(Ok(StreamChunk::ToolCallDelta {
-                            index,
-                            id,
-                            name,
-                            arguments_delta: args_delta,
-                        }));
-                    }
-                    return None;
-                }
-
-                // Text delta
-                if let Some(text) = delta["content"].as_str() {
-                    return Some(Ok(StreamChunk::Text(text.to_string())));
-                }
-
-                None
-            });
+        let stream = resp.bytes_stream().eventsource().flat_map(|event| {
+            let chunks = event
+                .map(|event| stream_data_chunks(&event.data))
+                .unwrap_or_default();
+            futures::stream::iter(chunks.into_iter().map(Ok))
+        });
 
         Ok(Box::pin(stream))
     }
@@ -389,5 +423,93 @@ mod tests {
         let configurable = OpenAiProvider::new("test-key", "gpt-4o");
         let configurable_body = configurable.build_body(&messages, &[], 0.7, false);
         assert!(configurable_body.get("temperature").is_some());
+    }
+
+    #[test]
+    fn parses_usage_from_a_recorded_response() {
+        let response: Value = serde_json::from_str(
+            r#"{"id":"chatcmpl-1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"Hi"},"finish_reason":"stop"}],
+                "usage":{"prompt_tokens":2006,"completion_tokens":300,"total_tokens":2306,
+                         "prompt_tokens_details":{"cached_tokens":1920,"audio_tokens":0},
+                         "completion_tokens_details":{"reasoning_tokens":0}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            parse_usage(&response["usage"]),
+            TokenUsage {
+                input_tokens: 2006,
+                output_tokens: 300,
+                cache_read_tokens: 1920,
+                cache_write_tokens: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn reads_the_usage_chunk_of_a_recorded_stream() {
+        let payloads = [
+            r#"{"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"Hel"}}],"usage":null}"#,
+            r#"{"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"lo"}}],"usage":null}"#,
+            r#"{"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":null}"#,
+            r#"{"id":"c1","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":19,"completion_tokens":10,"total_tokens":29,"prompt_tokens_details":{"cached_tokens":0}}}"#,
+            "[DONE]",
+        ];
+        let chunks: Vec<StreamChunk> = payloads
+            .iter()
+            .flat_map(|payload| stream_data_chunks(payload))
+            .collect();
+        assert_eq!(chunks.len(), 4);
+        assert!(matches!(&chunks[0], StreamChunk::Text(text) if text == "Hel"));
+        assert!(matches!(
+            &chunks[2],
+            StreamChunk::Usage(TokenUsage {
+                input_tokens: 19,
+                output_tokens: 10,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+            })
+        ));
+        assert!(matches!(chunks[3], StreamChunk::Done));
+    }
+
+    #[test]
+    fn a_compatible_server_without_usage_still_streams() {
+        let payloads = [
+            r#"{"choices":[{"index":0,"delta":{"content":"Hi"}}]}"#,
+            r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"lookup","arguments":"{}"}}]}}]}"#,
+            "not json",
+            "[DONE]",
+        ];
+        let chunks: Vec<StreamChunk> = payloads
+            .iter()
+            .flat_map(|payload| stream_data_chunks(payload))
+            .collect();
+        assert_eq!(chunks.len(), 3);
+        assert!(!chunks.iter().any(|c| matches!(c, StreamChunk::Usage(_))));
+        assert_eq!(parse_usage(&Value::Null), TokenUsage::default());
+    }
+
+    #[test]
+    fn only_openai_itself_is_asked_for_stream_usage() {
+        let messages = vec![ChatMessage::user("hello")];
+        let openai = OpenAiProvider::new("k", "gpt-4o").build_body(&messages, &[], 0.7, true);
+        assert_eq!(openai["stream_options"]["include_usage"], true);
+        let not_streaming =
+            OpenAiProvider::new("k", "gpt-4o").build_body(&messages, &[], 0.7, false);
+        assert!(not_streaming.get("stream_options").is_none());
+        let pico = OpenAiProvider::pico("http://localhost:8090", "m").build_body(
+            &messages,
+            &[],
+            0.7,
+            true,
+        );
+        assert!(pico.get("stream_options").is_none());
+        let grok = OpenAiProvider::grok("k", "https://api.x.ai", "grok-3").build_body(
+            &messages,
+            &[],
+            0.7,
+            true,
+        );
+        assert!(grok.get("stream_options").is_none());
     }
 }

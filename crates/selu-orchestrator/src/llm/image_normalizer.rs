@@ -232,6 +232,7 @@ mod tests {
             tool_call_id: None,
             tool_calls: vec![],
             is_error: false,
+            volatile: false,
         }];
 
         normalize_messages_for_provider(&mut messages, &TestProvider);
@@ -261,6 +262,7 @@ mod tests {
             tool_call_id: None,
             tool_calls: vec![],
             is_error: false,
+            volatile: false,
         }];
 
         normalize_messages_for_provider(&mut messages, &TinyLimitProvider);

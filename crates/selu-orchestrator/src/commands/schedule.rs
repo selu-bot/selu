@@ -221,17 +221,21 @@ pub async fn handle_delete(name_query: &str, ctx: &CommandContext<'_>) -> Comman
     }
 }
 
-/// Resolve the default LLM provider for command parsing.
+/// Resolve the model that parses the command, with its usage recorded.
 async fn resolve_provider(
     ctx: &CommandContext<'_>,
 ) -> Result<std::sync::Arc<dyn crate::llm::provider::LlmProvider>, String> {
     let lang = ctx.language;
 
-    let resolved = crate::agents::model::resolve_model(&ctx.state.db, "default")
+    // Parsing a time is a helper call: the utility model, or the main one
+    // while none is set.
+    let role = crate::agents::model::ModelRole::Utility;
+    let resolved = crate::agents::model::resolve_model_for_role(&ctx.state.db, "default", role)
         .await
         .map_err(|_| t(lang, "cmd.schedule.no_provider").to_string())?;
 
-    ctx.state
+    let provider = ctx
+        .state
         .provider_cache
         .get_or_load(
             &ctx.state.db,
@@ -240,7 +244,13 @@ async fn resolve_provider(
             &ctx.state.credentials,
         )
         .await
-        .map_err(|_| t(lang, "cmd.schedule.provider_error").to_string())
+        .map_err(|_| t(lang, "cmd.schedule.provider_error").to_string())?;
+    Ok(crate::llm::usage::metered(
+        provider,
+        &ctx.state.db,
+        crate::llm::usage::UsageContext::new(&resolved, role, crate::llm::usage::purpose::NL_PARSE)
+            .user(ctx.user_id),
+    ))
 }
 
 fn truncate(s: &str, max: usize) -> String {

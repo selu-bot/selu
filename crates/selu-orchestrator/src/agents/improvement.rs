@@ -594,10 +594,15 @@ Respond ONLY with the JSON array."#,
         },
     );
 
-    let resolved = crate::agents::model::resolve_model(db, agent_id).await?;
-    let provider =
-        crate::llm::registry::load_provider(db, &resolved.provider_id, &resolved.model_id, creds)
-            .await?;
+    let provider = crate::llm::usage::utility_provider(
+        db,
+        creds,
+        agent_id,
+        crate::llm::usage::purpose::REFLECT,
+        Some(user_id),
+        None,
+    )
+    .await?;
     use crate::llm::provider::{ChatMessage, LlmResponse};
 
     let response = provider

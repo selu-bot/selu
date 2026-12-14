@@ -23,6 +23,12 @@ pub struct ChatMessage {
     /// Skipped during serde so it doesn't affect DB persistence or LLM provider payloads.
     #[serde(skip)]
     pub is_error: bool,
+    /// Marks a system message whose text changes from turn to turn (the
+    /// current time, the user's location). Providers keep such messages
+    /// behind the cacheable prefix so the stable part of the prompt can be
+    /// reused. Never persisted and never sent as such.
+    #[serde(skip)]
+    pub volatile: bool,
 }
 
 impl ChatMessage {
@@ -33,6 +39,14 @@ impl ChatMessage {
             tool_call_id: None,
             tool_calls: vec![],
             is_error: false,
+            volatile: false,
+        }
+    }
+    /// A system message that changes every turn; see [`ChatMessage::volatile`].
+    pub fn volatile_system(content: impl Into<String>) -> Self {
+        Self {
+            volatile: true,
+            ..Self::system(content)
         }
     }
     pub fn user(content: impl Into<String>) -> Self {
@@ -42,6 +56,7 @@ impl ChatMessage {
             tool_call_id: None,
             tool_calls: vec![],
             is_error: false,
+            volatile: false,
         }
     }
     pub fn assistant(content: impl Into<String>) -> Self {
@@ -51,6 +66,7 @@ impl ChatMessage {
             tool_call_id: None,
             tool_calls: vec![],
             is_error: false,
+            volatile: false,
         }
     }
     /// An assistant message that contains one or more tool calls.
@@ -62,6 +78,7 @@ impl ChatMessage {
             tool_call_id: None,
             tool_calls: calls,
             is_error: false,
+            volatile: false,
         }
     }
     pub fn tool_result(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
@@ -71,6 +88,7 @@ impl ChatMessage {
             tool_call_id: Some(tool_call_id.into()),
             tool_calls: vec![],
             is_error: false,
+            volatile: false,
         }
     }
     /// A tool result that represents a failure (blocked, denied, dispatch error, etc.).
@@ -81,6 +99,7 @@ impl ChatMessage {
             tool_call_id: Some(tool_call_id.into()),
             tool_calls: vec![],
             is_error: true,
+            volatile: false,
         }
     }
 }
@@ -159,6 +178,20 @@ pub enum LlmResponse {
     ToolCalls(Vec<ToolCall>),
 }
 
+/// Token counts one model call reported, in one shape for every provider.
+///
+/// `input_tokens` is the whole prompt, including the parts read from or
+/// written to the provider's prompt cache; `cache_read_tokens` and
+/// `cache_write_tokens` are those parts. A provider that reports nothing
+/// leaves everything at zero.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TokenUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+}
+
 /// A streaming token chunk
 #[derive(Debug, Clone)]
 pub enum StreamChunk {
@@ -176,6 +209,9 @@ pub enum StreamChunk {
         /// Incremental JSON fragment for the arguments.
         arguments_delta: String,
     },
+    /// What the call cost so far. Providers send it at most a few times and
+    /// always before `Done`; the latest one is the total for the call.
+    Usage(TokenUsage),
     /// The stream has ended. If tool calls were being built, this signals
     /// that all deltas have been received and the caller can parse the
     /// accumulated argument strings.
@@ -214,6 +250,21 @@ pub trait LlmProvider: Send + Sync {
         tools: &[ToolSpec],
         temperature: f32,
     ) -> Result<LlmResponse>;
+
+    /// Non-streaming chat that also returns what the call cost. Providers
+    /// that can read usage from the response override this; the default
+    /// reports zeros, which still counts as one call.
+    async fn chat_with_usage(
+        &self,
+        messages: &[ChatMessage],
+        tools: &[ToolSpec],
+        temperature: f32,
+    ) -> Result<(LlmResponse, TokenUsage)> {
+        Ok((
+            self.chat(messages, tools, temperature).await?,
+            TokenUsage::default(),
+        ))
+    }
 
     /// Streaming chat — yields StreamChunk items
     async fn chat_stream(

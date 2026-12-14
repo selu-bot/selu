@@ -260,7 +260,7 @@ pub async fn normalize_timing(
                 "automation.timing_text_required",
                 "timing.text is required for natural-language timing.",
             )?;
-            let provider = resolve_provider(state, agent_id.unwrap_or("default")).await?;
+            let provider = resolve_provider(state, user_id, agent_id.unwrap_or("default")).await?;
             let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
             let parsed = nl_to_cron::parse_timing(&text, &provider, &now, &timezone)
                 .await
@@ -645,17 +645,22 @@ async fn load_automation(
     }))
 }
 
+/// The model that turns a spoken timing into a schedule: a helper call, so
+/// the utility model (or the agent's main model while none is set), with its
+/// usage recorded.
 async fn resolve_provider(
     state: &AppState,
+    user_id: &str,
     agent_id: &str,
 ) -> Result<Arc<dyn LlmProvider>, AutomationError> {
-    let resolved = model::resolve_model(&state.db, agent_id)
+    let role = model::ModelRole::Utility;
+    let resolved = model::resolve_model_for_role(&state.db, agent_id, role)
         .await
         .map_err(|error| AutomationError::Unavailable {
             code: "automation.timing_provider_unavailable",
             message: format!("No timing provider is configured: {error}"),
         })?;
-    state
+    let provider = state
         .provider_cache
         .get_or_load(
             &state.db,
@@ -667,7 +672,13 @@ async fn resolve_provider(
         .map_err(|error| AutomationError::Unavailable {
             code: "automation.timing_provider_unavailable",
             message: format!("The timing provider is unavailable: {error}"),
-        })
+        })?;
+    Ok(crate::llm::usage::metered(
+        provider,
+        &state.db,
+        crate::llm::usage::UsageContext::new(&resolved, role, crate::llm::usage::purpose::NL_PARSE)
+            .user(user_id),
+    ))
 }
 
 fn normalize_write(write: &mut AutomationWrite) -> Result<(), AutomationError> {

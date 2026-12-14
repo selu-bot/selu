@@ -27,7 +27,6 @@ use crate::capabilities::build_tool_specs;
 use crate::capabilities::discovery::{hydrate_dynamic_tools_for_agent, load_discovered_tools};
 use crate::capabilities::manifest::CapabilityManifest;
 use crate::llm::provider::{ChatMessage, ContentPart, LlmResponse, MessageContent, ToolSpec};
-use crate::llm::registry::load_provider;
 use crate::llm::tool_loop::{LoopEvent, LoopOutput, LoopSender, ToolDispatchResult, run_loop};
 use crate::permissions::approval_queue;
 use crate::permissions::tool_policy::{
@@ -433,6 +432,23 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
                 &state.credentials,
             )
             .await?;
+        // Every model call of this turn is recorded in `llm_usage`.
+        let provider = crate::llm::usage::metered(
+            provider,
+            &state.db,
+            crate::llm::usage::UsageContext::new(
+                &resolved,
+                crate::agents::model::ModelRole::Main,
+                if is_proactive {
+                    crate::llm::usage::purpose::DELIBERATE
+                } else {
+                    crate::llm::usage::purpose::CHAT
+                },
+            )
+            .user(user_id.clone())
+            .run(proactive.as_ref().map(|run| run.run_id.clone()))
+            .thread(thread_id.clone()),
+        );
         Ok::<_, anyhow::Error>((start.elapsed().as_millis(), provider, resolved.temperature))
     };
 
@@ -1557,8 +1573,10 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
                 let tid = tid.clone();
                 let msg = effective_text.clone();
                 let agent_id = agent.id.clone();
+                let uid = user_id.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = generate_thread_title(&db, &creds, &tid, &msg, &agent_id).await
+                    if let Err(e) =
+                        generate_thread_title(&db, &creds, &tid, &msg, &agent_id, &uid).await
                     {
                         debug!("Failed to generate thread title: {e}");
                     }
@@ -2178,9 +2196,17 @@ async fn generate_thread_title(
     thread_id: &str,
     first_message: &str,
     agent_id: &str,
+    user_id: &str,
 ) -> Result<()> {
-    let resolved = crate::agents::model::resolve_model(db, agent_id).await?;
-    let provider = load_provider(db, &resolved.provider_id, &resolved.model_id, creds).await?;
+    let provider = crate::llm::usage::utility_provider(
+        db,
+        creds,
+        agent_id,
+        crate::llm::usage::purpose::TITLE,
+        Some(user_id),
+        Some(thread_id),
+    )
+    .await?;
 
     let messages = vec![
         ChatMessage::system(
@@ -2712,6 +2738,7 @@ fn inject_multimodal_user_message(
         tool_call_id: None,
         tool_calls: Vec::new(),
         is_error: false,
+        volatile: false,
     });
 }
 

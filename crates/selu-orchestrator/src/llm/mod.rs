@@ -9,3 +9,4 @@ pub mod openai;
 pub mod provider;
 pub mod registry;
 pub mod tool_loop;
+pub mod usage;

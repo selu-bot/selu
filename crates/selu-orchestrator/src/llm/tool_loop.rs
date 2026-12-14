@@ -169,6 +169,11 @@ pub async fn run_loop(
     let loop_start = Instant::now();
     let initial_message_count = messages.len();
     let mut iteration: u32 = 0;
+    // Tool definitions are the very start of the prompt a provider caches.
+    // They are collected from maps, so pin their order: the same tools must
+    // produce the same bytes on every call.
+    let mut tools = tools;
+    tools.sort_by(|a, b| a.name.cmp(&b.name));
 
     loop {
         if max_iterations > 0 && iteration >= max_iterations {
@@ -346,6 +351,9 @@ pub async fn run_loop(
                                     last_progress_log = Instant::now();
                                 }
                             }
+                            // Accounting only; the metered provider
+                            // records it (see `llm::usage`).
+                            StreamChunk::Usage(_) => {}
                             StreamChunk::Done => {
                                 stream_reason = "completed";
                                 info!(

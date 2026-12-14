@@ -3510,3 +3510,90 @@ entries:
       follow the user's real day. A zone picked in settings (or by an admin)
       is never overwritten, including an explicit choice of UTC. Response
       shapes are unchanged.
+- id: 2026-12-14-usage-accounting-utility-model
+  date: 2026-12-14
+  pr:
+  area: llm
+  type: added
+  audience: both
+  summary: "Selu records how much each AI service is used, can use a second, cheaper model for small helper jobs, and reuses the stable part of the prompt (proactive Selu M2-S7)"
+  affected_files:
+    - crates/selu-orchestrator/migrations/0070_llm_usage.sql
+    - crates/selu-orchestrator/src/llm/usage.rs
+    - crates/selu-orchestrator/src/llm/provider.rs
+    - crates/selu-orchestrator/src/llm/anthropic.rs
+    - crates/selu-orchestrator/src/llm/openai.rs
+    - crates/selu-orchestrator/src/llm/bedrock.rs
+    - crates/selu-orchestrator/src/agents/model.rs
+    - crates/selu-orchestrator/src/agents/context.rs
+    - crates/selu-orchestrator/src/api/agents.rs
+  docs_sections:
+    - user-guide/llm-providers/anthropic
+    - user-guide/llm-providers/openai
+    - user-guide/llm-providers/bedrock
+    - user-guide/llm-providers/pico
+    - reference/api
+  details: |
+    Usage accounting. Every call to an AI service is recorded: which service and model, whether it
+    was the main model or the utility model, what it was for (chat, deliberate = Selu looking
+    around on its own, title, extract = remembering facts, reflect = learning from feedback,
+    profile_dedupe, nl_parse = understanding "every weekday at 7"), and the tokens used (prompt,
+    reply, and how much of the prompt was read from or written to the service's prompt cache).
+    Works with Anthropic, OpenAI, Grok, Amazon Bedrock and local OpenAI-compatible servers (Pico);
+    a server that reports no numbers is still counted as a call, with zero tokens. Prompts and
+    replies are not stored. Nothing to configure.
+
+    Utility model. Besides the main model there is now an optional utility model for small helper
+    jobs: naming a conversation, remembering facts after a chat, learning from feedback, tidying
+    the profile, understanding spoken times for schedules and reminders. It can be a cheaper or a
+    local model. While none is chosen, these jobs use the main model as before. Chat and
+    Selu's own proactive runs always use the main model. (The picker in the web UI follows in a
+    later change; the API is available now.)
+
+    API, admin only, additive:
+    - GET /api/v1/agents also returns default_utility_model { provider_id, model_id, temperature:
+      null }; empty ids mean "uses the main model".
+    - PATCH /api/v1/agents/defaults also accepts utility_provider_id and utility_model_id
+      (strings, set together; both empty clears the utility model). 204 on success, 400
+      invalid_request when only one of the two is sent.
+
+    Prompt caching. The system prompt is now ordered so the part that never changes comes first
+    and the current date, time and location come last, in their own section. On Anthropic the
+    tools and the stable part are marked for prompt caching; on Amazon Bedrock the same is done
+    for the Claude models AWS lists for prompt caching (other Bedrock models are sent unchanged);
+    OpenAI caches repeated prompt beginnings on its own. This lowers cost and waiting time for
+    longer conversations and needs no setting. Cached tokens show up in the usage summary.
+
+- id: 2026-12-14-usage-summary-endpoint
+  date: 2026-12-14
+  pr:
+  area: api
+  type: added
+  audience: developers
+  summary: "New admin endpoint GET /api/v1/usage summarises AI usage for today, the last 7 and the last 30 days (proactive Selu M2-S7)"
+  affected_files:
+    - crates/selu-orchestrator/src/api/usage.rs
+    - crates/selu-orchestrator/src/services/usage.rs
+  docs_sections:
+    - reference/api
+  details: |
+    GET /api/v1/usage — administrators only (401 without a session, 403 forbidden for other
+    users). Returns usage for everyone on this Selu:
+
+      {
+        "generated_at": "2026-12-14T10:42:00.000Z",
+        "today":        Period,   // since midnight in the administrator's time zone
+        "last_7_days":  Period,   // rolling, from now
+        "last_30_days": Period
+      }
+
+    Period = {
+      "since": RFC 3339 UTC string,
+      "totals": Counts,
+      "by_role":  [ { "role": "main" | "utility", ...Counts } ],   // always both, main first
+      "by_model": [ { "provider_id": string, "model_id": string, ...Counts } ]  // busiest first
+    }
+    Counts = { "calls", "input_tokens", "output_tokens", "cache_read_tokens",
+               "cache_write_tokens" } — all integers. input_tokens is the whole prompt;
+    cache_read_tokens and cache_write_tokens are the parts of it read from or written to the
+    provider's prompt cache.

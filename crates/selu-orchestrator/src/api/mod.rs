@@ -19,6 +19,7 @@ pub mod mobile;
 pub mod provider_admin;
 pub mod sources;
 pub mod system_updates;
+pub mod usage;
 
 pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
@@ -39,6 +40,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(automations::router())
         .nest("/api/v1", cache_admin::router())
         .merge(provider_admin::router())
+        .merge(usage::router())
         .route(
             "/api/artifacts/{artifact_id}/download",
             get(artifacts::download_artifact),

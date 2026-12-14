@@ -9,7 +9,7 @@ use tracing::debug;
 
 use super::provider::{
     ChatMessage, ChunkStream, ImageConstraints, LlmProvider, LlmResponse, MessageContent,
-    StreamChunk, ToolCall, ToolSpec,
+    StreamChunk, TokenUsage, ToolCall, ToolSpec,
 };
 
 pub struct AnthropicProvider {
@@ -42,6 +42,127 @@ impl AnthropicProvider {
 
 // ── Request / response shapes ─────────────────────────────────────────────────
 
+/// The default prompt-cache marker (five minutes, refreshed on every read).
+/// A prefix shorter than the model's minimum is simply not cached; the
+/// request still succeeds.
+fn cache_marker() -> Value {
+    json!({"type": "ephemeral"})
+}
+
+/// The system prompt as text blocks: the stable messages first, in their
+/// order, then the ones that change every turn. Cache markers go on the first
+/// stable block (the base prompt) and on the last stable block (profile and
+/// lessons included), so a changed profile still reuses the base prompt and
+/// nothing volatile sits in front of a marker.
+fn system_blocks(messages: &[ChatMessage]) -> Vec<Value> {
+    let system = |volatile: bool| {
+        messages
+            .iter()
+            .filter(move |m| m.role == "system" && m.volatile == volatile)
+            .map(|m| m.content.as_text())
+            .filter(|text| !text.trim().is_empty())
+            .map(|text| json!({"type": "text", "text": text}))
+    };
+    let mut blocks: Vec<Value> = system(false).collect();
+    let stable = blocks.len();
+    if stable > 0 {
+        blocks[0]["cache_control"] = cache_marker();
+        blocks[stable - 1]["cache_control"] = cache_marker();
+    }
+    blocks.extend(system(true));
+    blocks
+}
+
+/// Read a `usage` object of the Messages API. `input_tokens` there is only
+/// the part that was neither read from nor written to the cache, so the
+/// three are added up to the whole prompt.
+fn parse_usage(usage: &Value) -> TokenUsage {
+    let field = |name: &str| usage[name].as_u64().unwrap_or(0);
+    let cache_read = field("cache_read_input_tokens");
+    let cache_write = field("cache_creation_input_tokens");
+    TokenUsage {
+        input_tokens: field("input_tokens") + cache_read + cache_write,
+        output_tokens: field("output_tokens"),
+        cache_read_tokens: cache_read,
+        cache_write_tokens: cache_write,
+    }
+}
+
+/// Collects usage over a stream: `message_start` carries the input side,
+/// `message_delta` the running output count (and, on newer API versions, the
+/// input side again). A field that is present replaces the earlier value.
+#[derive(Default)]
+struct StreamUsage {
+    raw: serde_json::Map<String, Value>,
+}
+
+impl StreamUsage {
+    fn apply(&mut self, usage: &Value) {
+        if let Some(fields) = usage.as_object() {
+            for (name, value) in fields {
+                if value.is_u64() {
+                    self.raw.insert(name.clone(), value.clone());
+                }
+            }
+        }
+    }
+
+    fn total(&self) -> TokenUsage {
+        parse_usage(&Value::Object(self.raw.clone()))
+    }
+}
+
+/// Turn one server-sent event into the chunks the tool loop understands.
+fn stream_event_chunks(
+    data: &Value,
+    tool_call_index: &mut usize,
+    usage: &mut StreamUsage,
+) -> Vec<StreamChunk> {
+    match data["type"].as_str() {
+        Some("message_start") => {
+            usage.apply(&data["message"]["usage"]);
+            vec![]
+        }
+        Some("message_delta") => {
+            usage.apply(&data["usage"]);
+            vec![]
+        }
+        Some("content_block_delta") => match data["delta"]["type"].as_str() {
+            Some("text_delta") => data["delta"]["text"]
+                .as_str()
+                .map(|text| vec![StreamChunk::Text(text.to_string())])
+                .unwrap_or_default(),
+            Some("input_json_delta") => vec![StreamChunk::ToolCallDelta {
+                index: tool_call_index.saturating_sub(1),
+                id: None,
+                name: None,
+                arguments_delta: data["delta"]["partial_json"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string(),
+            }],
+            _ => vec![],
+        },
+        Some("content_block_start") => {
+            let block = &data["content_block"];
+            let name = block["name"].as_str().map(|s| s.to_string());
+            if block["type"].as_str() != Some("tool_use") || name.is_none() {
+                return vec![];
+            }
+            let index = *tool_call_index;
+            *tool_call_index += 1;
+            vec![StreamChunk::ToolCallDelta {
+                index,
+                id: block["id"].as_str().map(|s| s.to_string()),
+                name,
+                arguments_delta: String::new(),
+            }]
+        }
+        Some("message_stop") => vec![StreamChunk::Usage(usage.total()), StreamChunk::Done],
+        _ => vec![],
+    }
+}
+
 fn build_request(
     messages: &[ChatMessage],
     tools: &[ToolSpec],
@@ -49,13 +170,8 @@ fn build_request(
     temperature: f32,
     stream: bool,
 ) -> Value {
-    // Anthropic separates the system prompt from the messages array
-    let system_prompt = messages
-        .iter()
-        .filter(|m| m.role == "system")
-        .map(|m| m.content.as_text().to_string())
-        .collect::<Vec<_>>()
-        .join("\n\n");
+    // Anthropic separates the system prompt from the messages array.
+    let system_blocks = system_blocks(messages);
 
     let msgs: Vec<Value> = {
         let non_system: Vec<&ChatMessage> =
@@ -138,7 +254,7 @@ fn build_request(
         result
     };
 
-    let tools_json: Vec<Value> = tools
+    let mut tools_json: Vec<Value> = tools
         .iter()
         .map(|t| {
             json!({
@@ -148,6 +264,11 @@ fn build_request(
             })
         })
         .collect();
+    // Tools render first in the prompt: a marker on the last one lets the
+    // whole tool list be reused even when the system prompt changes.
+    if let Some(last) = tools_json.last_mut() {
+        last["cache_control"] = cache_marker();
+    }
 
     let mut req = json!({
         "model": model,
@@ -160,8 +281,8 @@ fn build_request(
         req["temperature"] = json!(temperature);
     }
 
-    if !system_prompt.is_empty() {
-        req["system"] = json!(system_prompt);
+    if !system_blocks.is_empty() {
+        req["system"] = json!(system_blocks);
     }
     if !tools_json.is_empty() {
         req["tools"] = json!(tools_json);
@@ -192,6 +313,15 @@ impl LlmProvider for AnthropicProvider {
         tools: &[ToolSpec],
         temperature: f32,
     ) -> Result<LlmResponse> {
+        Ok(self.chat_with_usage(messages, tools, temperature).await?.0)
+    }
+
+    async fn chat_with_usage(
+        &self,
+        messages: &[ChatMessage],
+        tools: &[ToolSpec],
+        temperature: f32,
+    ) -> Result<(LlmResponse, TokenUsage)> {
         let body = build_request(messages, tools, &self.model, temperature, false);
         debug!(provider = "anthropic", "Sending chat request");
 
@@ -223,9 +353,12 @@ impl LlmProvider for AnthropicProvider {
         #[derive(Deserialize)]
         struct Resp {
             content: Vec<ContentBlock>,
+            #[serde(default)]
+            usage: Value,
         }
 
         let parsed: Resp = resp.json().await?;
+        let usage = parse_usage(&parsed.usage);
 
         let tool_calls: Vec<ToolCall> = parsed
             .content
@@ -239,7 +372,7 @@ impl LlmProvider for AnthropicProvider {
             .collect();
 
         if !tool_calls.is_empty() {
-            return Ok(LlmResponse::ToolCalls(tool_calls));
+            return Ok((LlmResponse::ToolCalls(tool_calls), usage));
         }
 
         let text = parsed
@@ -250,7 +383,7 @@ impl LlmProvider for AnthropicProvider {
             .collect::<Vec<_>>()
             .join("");
 
-        Ok(LlmResponse::Text(text))
+        Ok((LlmResponse::Text(text), usage))
     }
 
     async fn chat_stream(
@@ -277,79 +410,15 @@ impl LlmProvider for AnthropicProvider {
         }
 
         let mut tool_call_index: usize = 0;
+        let mut usage = StreamUsage::default();
 
-        let stream = resp.bytes_stream().eventsource().filter_map(move |event| {
-            let event = match event {
-                Ok(e) => e,
-                Err(_) => return std::future::ready(None),
-            };
-            let data: Value = match serde_json::from_str(&event.data) {
-                Ok(v) => v,
-                Err(_) => return std::future::ready(None),
-            };
-            let event_type = match data["type"].as_str() {
-                Some(t) => t,
-                None => return std::future::ready(None),
-            };
-
-            match event_type {
-                "content_block_delta" => {
-                    let delta_type = match data["delta"]["type"].as_str() {
-                        Some(t) => t,
-                        None => return std::future::ready(None),
-                    };
-                    match delta_type {
-                        "text_delta" => {
-                            let text = match data["delta"]["text"].as_str() {
-                                Some(t) => t.to_string(),
-                                None => return std::future::ready(None),
-                            };
-                            std::future::ready(Some(Ok(StreamChunk::Text(text))))
-                        }
-                        "input_json_delta" => {
-                            let partial = data["delta"]["partial_json"]
-                                .as_str()
-                                .unwrap_or("")
-                                .to_string();
-                            std::future::ready(Some(Ok(StreamChunk::ToolCallDelta {
-                                index: tool_call_index.saturating_sub(1),
-                                id: None,
-                                name: None,
-                                arguments_delta: partial,
-                            })))
-                        }
-                        _ => std::future::ready(None),
-                    }
-                }
-                "content_block_start" => {
-                    let block_type = match data["content_block"]["type"].as_str() {
-                        Some(t) => t,
-                        None => return std::future::ready(None),
-                    };
-                    if block_type == "tool_use" {
-                        let name = data["content_block"]["name"]
-                            .as_str()
-                            .map(|s| s.to_string());
-                        let id = data["content_block"]["id"].as_str().map(|s| s.to_string());
-                        if name.is_some() {
-                            let idx = tool_call_index;
-                            tool_call_index += 1;
-                            std::future::ready(Some(Ok(StreamChunk::ToolCallDelta {
-                                index: idx,
-                                id,
-                                name,
-                                arguments_delta: String::new(),
-                            })))
-                        } else {
-                            std::future::ready(None)
-                        }
-                    } else {
-                        std::future::ready(None)
-                    }
-                }
-                "message_stop" => std::future::ready(Some(Ok(StreamChunk::Done))),
-                _ => std::future::ready(None),
-            }
+        let stream = resp.bytes_stream().eventsource().flat_map(move |event| {
+            let chunks = event
+                .ok()
+                .and_then(|event| serde_json::from_str::<Value>(&event.data).ok())
+                .map(|data| stream_event_chunks(&data, &mut tool_call_index, &mut usage))
+                .unwrap_or_default();
+            futures::stream::iter(chunks.into_iter().map(Ok))
         });
 
         Ok(Box::pin(stream))
@@ -369,5 +438,121 @@ mod tests {
 
         let sonnet = build_request(&messages, &[], "claude-sonnet-4-20250514", 0.7, false);
         assert!(sonnet.get("temperature").is_some());
+    }
+
+    #[test]
+    fn parses_usage_from_a_recorded_response() {
+        let response: Value = serde_json::from_str(
+            r#"{"id":"msg_01","type":"message","role":"assistant","model":"claude-sonnet-4-6",
+                "content":[{"type":"text","text":"Hi"}],"stop_reason":"end_turn",
+                "usage":{"input_tokens":21,"cache_creation_input_tokens":188,
+                         "cache_read_input_tokens":4096,"output_tokens":57,
+                         "cache_creation":{"ephemeral_5m_input_tokens":188,"ephemeral_1h_input_tokens":0}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            parse_usage(&response["usage"]),
+            TokenUsage {
+                input_tokens: 21 + 188 + 4096,
+                output_tokens: 57,
+                cache_read_tokens: 4096,
+                cache_write_tokens: 188,
+            }
+        );
+        assert_eq!(parse_usage(&Value::Null), TokenUsage::default());
+    }
+
+    #[test]
+    fn collects_usage_across_a_recorded_stream() {
+        let events = [
+            r#"{"type":"message_start","message":{"id":"msg_01","type":"message","role":"assistant","content":[],"usage":{"input_tokens":12,"cache_creation_input_tokens":0,"cache_read_input_tokens":2048,"output_tokens":1}}}"#,
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello"}}"#,
+            r#"{"type":"content_block_stop","index":0}"#,
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"lookup","input":{}}}"#,
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"q\":1}"}}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":34}}"#,
+            r#"{"type":"message_stop"}"#,
+        ];
+        let mut index = 0;
+        let mut usage = StreamUsage::default();
+        let chunks: Vec<StreamChunk> = events
+            .iter()
+            .flat_map(|event| {
+                stream_event_chunks(
+                    &serde_json::from_str(event).unwrap(),
+                    &mut index,
+                    &mut usage,
+                )
+            })
+            .collect();
+
+        assert!(matches!(&chunks[0], StreamChunk::Text(text) if text == "Hello"));
+        assert!(
+            matches!(&chunks[1], StreamChunk::ToolCallDelta { index: 0, name: Some(name), .. } if name == "lookup")
+        );
+        assert!(
+            matches!(&chunks[2], StreamChunk::ToolCallDelta { index: 0, name: None, arguments_delta, .. } if arguments_delta == "{\"q\":1}")
+        );
+        assert!(matches!(
+            &chunks[3],
+            StreamChunk::Usage(TokenUsage {
+                input_tokens: 2060,
+                output_tokens: 34,
+                cache_read_tokens: 2048,
+                cache_write_tokens: 0,
+            })
+        ));
+        assert!(matches!(chunks[4], StreamChunk::Done));
+        assert_eq!(chunks.len(), 5);
+    }
+
+    #[test]
+    fn marks_the_stable_prefix_and_keeps_volatile_text_behind_it() {
+        let messages = vec![
+            ChatMessage::system("base prompt"),
+            ChatMessage::system("profile"),
+            ChatMessage::volatile_system("it is 10:42"),
+            ChatMessage::user("hello"),
+        ];
+        let tools = vec![
+            ToolSpec {
+                name: "a".into(),
+                description: "first".into(),
+                parameters: json!({"type": "object"}),
+            },
+            ToolSpec {
+                name: "b".into(),
+                description: "second".into(),
+                parameters: json!({"type": "object"}),
+            },
+        ];
+        let request = build_request(&messages, &tools, "claude-sonnet-4-6", 0.7, true);
+
+        let system = request["system"].as_array().unwrap();
+        assert_eq!(system.len(), 3);
+        assert_eq!(system[0]["text"], "base prompt");
+        assert_eq!(system[0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(system[1]["cache_control"]["type"], "ephemeral");
+        assert_eq!(system[2]["text"], "it is 10:42");
+        assert!(system[2].get("cache_control").is_none());
+
+        let tools = request["tools"].as_array().unwrap();
+        assert!(tools[0].get("cache_control").is_none());
+        assert_eq!(tools[1]["cache_control"]["type"], "ephemeral");
+
+        // At most four markers are allowed per request.
+        let markers = request.to_string().matches("cache_control").count();
+        assert!(markers <= 4, "{markers} cache markers");
+
+        // A prompt with only a volatile system message gets no marker at all.
+        let only_volatile = build_request(
+            &[ChatMessage::volatile_system("now"), ChatMessage::user("hi")],
+            &[],
+            "claude-sonnet-4-6",
+            0.7,
+            false,
+        );
+        assert!(!only_volatile.to_string().contains("cache_control"));
     }
 }

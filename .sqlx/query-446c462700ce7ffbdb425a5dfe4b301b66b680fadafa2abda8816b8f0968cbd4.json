@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO default_model_config (id, provider_id, model_id, updated_at)\n         VALUES ('utility', ?, ?, datetime('now'))\n         ON CONFLICT(id) DO UPDATE SET provider_id = excluded.provider_id,\n             model_id = excluded.model_id, updated_at = excluded.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "446c462700ce7ffbdb425a5dfe4b301b66b680fadafa2abda8816b8f0968cbd4"
+}

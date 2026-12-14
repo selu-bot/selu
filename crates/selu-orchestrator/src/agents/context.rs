@@ -47,6 +47,14 @@ fn current_time_context_block(
     )
 }
 
+/// Manifests live in maps; sort them so the same skills always produce the
+/// same prompt text (a reordered prompt cannot be cached by the provider).
+fn in_stable_order(manifests: &HashMap<String, CapabilityManifest>) -> Vec<&CapabilityManifest> {
+    let mut sorted: Vec<&CapabilityManifest> = manifests.values().collect();
+    sorted.sort_by(|a, b| a.id.cmp(&b.id));
+    sorted
+}
+
 /// The system-prompt section of a proactive turn (`mode = proactive`): nobody
 /// sent a message, the Selu is looking at what its sources reported.
 pub(crate) const PROACTIVE_PROMPT: &str = "## Looking around on your own\n\
@@ -77,12 +85,18 @@ notified; you cannot override quiet hours or limits.\n\
 - `stay_quiet` — when nothing is worth saying, with a short reason. This is the normal outcome.\n\
 Do not write a reply for the user: only cards reach them.";
 
-/// Builds the LLM context window for a turn:
-///   [system prompt + capability prompts (own + inlined) + agent registry (delegated only)]
-///   [user profile (always available, shared across all agents)]
-///   [shared searchable notes (user-scoped, retrieved with memory tools)]
-///   [behavioral lessons (agent-scoped)]
+/// Builds the LLM context window for a turn, ordered so that a provider can
+/// reuse (cache) as much of it as possible — stable text first, text that
+/// changes every turn last:
+///   [system prompt + capability prompts (own + inlined) + agent registry (delegated only)
+///    + response language + the rules of the turn]                — stable
+///   [user profile (always available, shared across all agents)]  — changes slowly
+///   [behavioral lessons (agent-scoped)]                          — changes slowly
+///   [current date and time + user location]                      — volatile, marked as such
 ///   [recent N messages from this thread (or session/pipe if no thread)]
+///
+/// Shared searchable notes are not part of the window; they are retrieved
+/// with the memory tools.
 pub async fn build(
     db: &SqlitePool,
     agent: &AgentDefinition,
@@ -116,7 +130,7 @@ pub async fn build(
         inlined_manifests
     };
     let delegated_agents = delegated_agents.filter(|_| !proactive);
-    for manifest in own_manifests.values() {
+    for manifest in in_stable_order(own_manifests) {
         let prompt = manifest.localized_prompt(user_language);
         if !prompt.is_empty() {
             system.push_str("\n\n## Capability: ");
@@ -128,7 +142,7 @@ pub async fn build(
 
     // Append capability prompts from inlined agents — their tools are directly
     // available on this agent's tool list, so the LLM needs usage instructions.
-    for manifest in inlined_manifests.values() {
+    for manifest in in_stable_order(inlined_manifests) {
         let prompt = manifest.localized_prompt(user_language);
         if !prompt.is_empty() {
             system.push_str("\n\n## Capability: ");
@@ -147,29 +161,6 @@ pub async fn build(
             system.push_str("\n\n");
             system.push_str(&delegation::agent_registry_prompt(&agent.id, agents));
         }
-    }
-
-    // ── Current date & time (per-turn, user timezone) ──────────────────────
-    // Injected fresh every turn so the agent always knows the current date
-    // and time for THIS user — even when users in different timezones send
-    // messages at the same server clock time.
-    let user_timezone = sqlx::query_scalar::<_, String>("SELECT timezone FROM users WHERE id = ?")
-        .bind(user_id)
-        .fetch_optional(db)
-        .await?
-        .filter(|tz| !tz.trim().is_empty())
-        .unwrap_or_else(|| "UTC".to_string());
-    system.push_str("\n\n");
-    system.push_str(&current_time_context_block(
-        &user_timezone,
-        user_language,
-        Utc::now(),
-    ));
-
-    // ── User location (mobile only) ──────────────────────────────────────────
-    if let Some(loc) = location_context {
-        system.push_str("\n\n## Current user location\n");
-        system.push_str(loc);
     }
 
     // ── User language preference ──────────────────────────────────────────────
@@ -337,6 +328,27 @@ pub async fn build(
             debug!("Behavioral lessons loading failed (non-fatal): {e}");
         }
     }
+
+    // ── Current date & time (per-turn, user timezone) ──────────────────────
+    // Injected fresh every turn so the agent always knows the current date
+    // and time for THIS user — even when users in different timezones send
+    // messages at the same server clock time.
+    // It changes every minute, so it travels in its own message behind
+    // everything stable instead of in the middle of the system prompt.
+    let user_timezone = sqlx::query_scalar::<_, String>("SELECT timezone FROM users WHERE id = ?")
+        .bind(user_id)
+        .fetch_optional(db)
+        .await?
+        .filter(|tz| !tz.trim().is_empty())
+        .unwrap_or_else(|| "UTC".to_string());
+    let mut volatile = current_time_context_block(&user_timezone, user_language, Utc::now());
+
+    // ── User location (mobile only) ──────────────────────────────────────────
+    if let Some(loc) = location_context {
+        volatile.push_str("\n\n## Current user location\n");
+        volatile.push_str(loc);
+    }
+    messages.push(ChatMessage::volatile_system(volatile));
 
     // ── Conversation history ──────────────────────────────────────────────────
     // If a thread_id is provided, pull messages for that specific thread.

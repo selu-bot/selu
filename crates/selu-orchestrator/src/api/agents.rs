@@ -104,6 +104,8 @@ struct AgentsResponse {
     providers: Vec<ProviderResponse>,
     default_model: ModelSelectionResponse,
     default_image_model: ModelSelectionResponse,
+    /// The model for small helper jobs. Empty ids mean "use the main model".
+    default_utility_model: ModelSelectionResponse,
 }
 
 #[derive(Debug, Serialize)]
@@ -383,6 +385,10 @@ struct DefaultsRequest {
     temperature: Option<f32>,
     image_provider_id: Option<String>,
     image_model_id: Option<String>,
+    /// Set both to choose the utility model; send both empty to go back to
+    /// the main model for helper jobs.
+    utility_provider_id: Option<String>,
+    utility_model_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -592,6 +598,7 @@ async fn list(admin: ApiAdmin, State(state): State<AppState>) -> Response {
         .await
         .ok()
         .flatten();
+    let default_utility = model::get_utility_default(&state.db).await.ok().flatten();
     Json(AgentsResponse {
         installed,
         marketplace: marketplace_agents,
@@ -609,6 +616,17 @@ async fn list(admin: ApiAdmin, State(state): State<AppState>) -> Response {
                 temperature: Some(0.7),
             }),
         default_image_model: default_image
+            .map(|selection| ModelSelectionResponse {
+                provider_id: selection.provider_id,
+                model_id: selection.model_id,
+                temperature: None,
+            })
+            .unwrap_or(ModelSelectionResponse {
+                provider_id: String::new(),
+                model_id: String::new(),
+                temperature: None,
+            }),
+        default_utility_model: default_utility
             .map(|selection| ModelSelectionResponse {
                 provider_id: selection.provider_id,
                 model_id: selection.model_id,
@@ -1390,6 +1408,22 @@ async fn set_defaults(
             .into_response();
         }
     }
+    match (request.utility_provider_id, request.utility_model_id) {
+        (Some(provider_id), Some(model_id)) => {
+            if let Err(error) =
+                agent_service::set_default_utility_model(&state.db, &provider_id, &model_id).await
+            {
+                return ApiError(error).into_response();
+            }
+        }
+        (None, None) => {}
+        _ => {
+            return ApiError(agent_service::ServiceError::Validation(
+                "utility provider and model must be set together",
+            ))
+            .into_response();
+        }
+    }
     match (request.image_provider_id, request.image_model_id) {
         (Some(provider_id), Some(model_id)) => operation_response(
             agent_service::set_default_image_model(&state.db, &provider_id, &model_id).await,
@@ -2005,6 +2039,84 @@ mod tests {
             !builtin_tools("specialist")
                 .iter()
                 .any(|(name, _, _)| *name == "delegate_to_agent")
+        );
+    }
+
+    #[tokio::test]
+    async fn defaults_set_and_clear_the_utility_model() {
+        let app = crate::proactive::test_support::test_app().await;
+        let admin = || {
+            ApiAdmin(crate::api::auth::ApiPrincipal(
+                crate::services::auth::SessionUser {
+                    user_id: app.user_id.clone(),
+                    username: "admin".into(),
+                    display_name: "Admin".into(),
+                    is_admin: true,
+                    language: "en".into(),
+                    timezone: "UTC".into(),
+                },
+            ))
+        };
+        let request = |provider: Option<&str>, model: Option<&str>| DefaultsRequest {
+            provider_id: None,
+            model_id: None,
+            temperature: None,
+            image_provider_id: None,
+            image_model_id: None,
+            utility_provider_id: provider.map(str::to_string),
+            utility_model_id: model.map(str::to_string),
+        };
+
+        assert!(
+            model::get_utility_default(&app.state.db)
+                .await
+                .unwrap()
+                .is_none(),
+            "empty by default"
+        );
+
+        let response = set_defaults(
+            admin(),
+            State(app.state.clone()),
+            Json(request(Some("pico"), Some("small-local"))),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let utility = model::get_utility_default(&app.state.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (utility.provider_id.as_str(), utility.model_id.as_str()),
+            ("pico", "small-local")
+        );
+        // The main model is a different row and stays as it was.
+        let main = model::get_global_default(&app.state.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(main.model_id, "scripted");
+
+        let half = set_defaults(
+            admin(),
+            State(app.state.clone()),
+            Json(request(Some("pico"), None)),
+        )
+        .await;
+        assert_eq!(half.status(), StatusCode::BAD_REQUEST);
+
+        let cleared = set_defaults(
+            admin(),
+            State(app.state.clone()),
+            Json(request(Some(""), Some(""))),
+        )
+        .await;
+        assert_eq!(cleared.status(), StatusCode::NO_CONTENT);
+        assert!(
+            model::get_utility_default(&app.state.db)
+                .await
+                .unwrap()
+                .is_none()
         );
     }
 }

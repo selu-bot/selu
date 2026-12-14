@@ -279,6 +279,25 @@ pub async fn set_default_model(
         .map_err(ServiceError::operation)
 }
 
+/// Choose the model for small helper jobs (titles, fact extraction, …).
+/// Both values empty clears the choice: helper jobs use the main model again.
+pub async fn set_default_utility_model(
+    db: &SqlitePool,
+    provider_id: &str,
+    model_id: &str,
+) -> Result<(), ServiceError> {
+    let provider_id = provider_id.trim();
+    let model_id = model_id.trim();
+    if provider_id.is_empty() != model_id.is_empty() {
+        return Err(ServiceError::Validation(
+            "utility provider and model must be set together",
+        ));
+    }
+    model::set_utility_default(db, provider_id, model_id)
+        .await
+        .map_err(ServiceError::operation)
+}
+
 pub async fn set_default_image_model(
     db: &SqlitePool,
     provider_id: &str,

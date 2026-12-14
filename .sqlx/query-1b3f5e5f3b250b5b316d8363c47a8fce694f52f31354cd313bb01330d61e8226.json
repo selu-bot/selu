@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT provider_id, model_id, temperature FROM default_model_config WHERE id = 'utility'",
+  "describe": {
+    "columns": [
+      {
+        "name": "provider_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "default_model_config",
+            "name": "provider_id"
+          }
+        }
+      },
+      {
+        "name": "model_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "default_model_config",
+            "name": "model_id"
+          }
+        }
+      },
+      {
+        "name": "temperature",
+        "ordinal": 2,
+        "type_info": "Float",
+        "origin": {
+          "Table": {
+            "table": "default_model_config",
+            "name": "temperature"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "1b3f5e5f3b250b5b316d8363c47a8fce694f52f31354cd313bb01330d61e8226"
+}

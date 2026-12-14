@@ -24,7 +24,7 @@ use tracing::{debug, trace, warn};
 
 use super::provider::{
     ChatMessage, ChunkStream, ImageConstraints, LlmProvider, LlmResponse, MessageContent,
-    StreamChunk, ToolCall, ToolSpec,
+    StreamChunk, TokenUsage, ToolCall, ToolSpec,
 };
 
 const BEDROCK_MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
@@ -123,18 +123,145 @@ fn estimate_base64_decoded_len(data: &str) -> usize {
     (trimmed.len() / 4) * 3usize - padding.min(2)
 }
 
+/// Whether Converse accepts `cachePoint` blocks in `system` and `tools` for
+/// this model. Only the Claude models AWS lists for explicit prompt caching
+/// in all three fields are named; every other model (Nova, OpenAI, older
+/// Claude models, anything new) is sent without markers, because a model
+/// that does not know them answers with a validation error.
+fn supports_cache_points(model_id: &str) -> bool {
+    const FAMILIES: &[&str] = &[
+        "claude-fable-5",
+        "claude-mythos-5",
+        "claude-opus-5",
+        "claude-sonnet-5",
+        "claude-haiku-5-5",
+        "claude-opus-4-8",
+        "claude-opus-4-7",
+        "claude-opus-4-6",
+        "claude-opus-4-5",
+        "claude-sonnet-4-6",
+        "claude-haiku-4-5",
+    ];
+    // Inference profiles put a region prefix in front (`eu.anthropic.…`).
+    model_id
+        .split_once("anthropic.")
+        .is_some_and(|(_, name)| FAMILIES.iter().any(|family| name.starts_with(family)))
+}
+
+fn cache_point() -> Value {
+    json!({"cachePoint": {"type": "default"}})
+}
+
+/// Read the `usage` object of a Converse response or of the stream's
+/// `metadata` event. `inputTokens` there leaves out what was read from or
+/// written to the cache, so the three are added up to the whole prompt.
+fn parse_usage(usage: &Value) -> TokenUsage {
+    let field = |name: &str| usage[name].as_u64().unwrap_or(0);
+    let cache_read = field("cacheReadInputTokens");
+    let cache_write = field("cacheWriteInputTokens");
+    TokenUsage {
+        input_tokens: field("inputTokens") + cache_read + cache_write,
+        output_tokens: field("outputTokens"),
+        cache_read_tokens: cache_read,
+        cache_write_tokens: cache_write,
+    }
+}
+
+/// What one decoded stream event means for the tool loop.
+///
+/// `messageStop` is not passed on as `Done` right away: the `metadata` event
+/// with the usage comes after it, and the tool loop stops reading at `Done`.
+/// `stop_seen` remembers the stop so `Done` follows the usage, or is sent when
+/// the stream ends without one.
+fn stream_event_chunks(
+    event_type: Option<&str>,
+    payload: &Value,
+    tool_call_index: &mut usize,
+    stop_seen: &mut bool,
+) -> Vec<StreamChunk> {
+    match event_type {
+        Some("contentBlockDelta") => {
+            if let Some(text) = payload["delta"]["text"].as_str() {
+                return vec![StreamChunk::Text(text.to_string())];
+            }
+            // Tool-use input delta (JSON fragment)
+            if let Some(input_val) = payload["delta"]["toolUse"].get("input") {
+                let input_frag = match input_val {
+                    Value::String(s) => s.clone(),
+                    // Some Bedrock models/providers emit tool input
+                    // as structured JSON instead of a string fragment.
+                    // Serialize to preserve content for the tool loop.
+                    other => other.to_string(),
+                };
+                return vec![StreamChunk::ToolCallDelta {
+                    index: tool_call_index.saturating_sub(1),
+                    id: None,
+                    name: None,
+                    arguments_delta: input_frag,
+                }];
+            }
+            vec![]
+        }
+        Some("contentBlockStart") => {
+            let Some(tool_use) = payload["start"].get("toolUse") else {
+                return vec![];
+            };
+            let name = tool_use["name"].as_str().map(|s| s.to_string());
+            if name.is_none() {
+                return vec![];
+            }
+            let index = *tool_call_index;
+            *tool_call_index += 1;
+            vec![StreamChunk::ToolCallDelta {
+                index,
+                id: tool_use["toolUseId"].as_str().map(|s| s.to_string()),
+                name,
+                arguments_delta: String::new(),
+            }]
+        }
+        Some("messageStop") => {
+            *stop_seen = true;
+            vec![]
+        }
+        Some("metadata") => {
+            let mut chunks = vec![StreamChunk::Usage(parse_usage(&payload["usage"]))];
+            if std::mem::take(stop_seen) {
+                chunks.push(StreamChunk::Done);
+            }
+            chunks
+        }
+        // messageStart, contentBlockStop, etc. — skip
+        _ => vec![],
+    }
+}
+
 /// Build the Bedrock Converse request body from our internal message types.
 fn build_converse_body(
     messages: &[ChatMessage],
     tools: &[ToolSpec],
     temperature: Option<f32>,
+    cache_points: bool,
 ) -> Value {
-    // Extract system prompts
-    let system: Vec<Value> = messages
-        .iter()
-        .filter(|m| m.role == "system")
-        .map(|m| json!({"text": m.content.as_text()}))
-        .collect();
+    // System prompts: the stable ones first, then the ones that change every
+    // turn, so a cache point can sit between them.
+    let system_texts = |volatile: bool| {
+        messages
+            .iter()
+            .filter(move |m| m.role == "system" && m.volatile == volatile)
+            .map(|m| json!({"text": m.content.as_text()}))
+    };
+    let stable: Vec<Value> = system_texts(false).collect();
+    let mut system: Vec<Value> = Vec::new();
+    let stable_count = stable.len();
+    for (index, block) in stable.into_iter().enumerate() {
+        system.push(block);
+        // After the base prompt and after the last stable block (profile and
+        // lessons included): a changed profile still reuses the base prompt.
+        if cache_points && (index == 0 || index + 1 == stable_count) {
+            system.push(cache_point());
+        }
+    }
+    system.extend(system_texts(true));
 
     // Convert messages to Bedrock format, merging consecutive tool-result
     // messages into a single "user" message (Bedrock requires all toolResult
@@ -240,7 +367,7 @@ fn build_converse_body(
     }
 
     if !tools.is_empty() {
-        let tool_defs: Vec<Value> = tools
+        let mut tool_defs: Vec<Value> = tools
             .iter()
             .map(|t| {
                 json!({
@@ -254,6 +381,9 @@ fn build_converse_body(
                 })
             })
             .collect();
+        if cache_points {
+            tool_defs.push(cache_point());
+        }
         body["toolConfig"] = json!({"tools": tool_defs});
     }
 
@@ -285,20 +415,143 @@ mod tests {
             tool_call_id: None,
             tool_calls: vec![],
             is_error: false,
+            volatile: false,
         }];
-        let body = build_converse_body(&messages, &[], Some(0.2));
+        let body = build_converse_body(&messages, &[], Some(0.2), false);
         let content = &body["messages"][0]["content"];
         assert_eq!(content.as_array().map(|a| a.len()), Some(0));
+    }
+
+    #[test]
+    fn parses_usage_from_a_recorded_response() {
+        let response: Value = serde_json::from_str(
+            r#"{"output":{"message":{"role":"assistant","content":[{"text":"Hi"}]}},"stopReason":"end_turn",
+                "usage":{"inputTokens":30,"outputTokens":120,"totalTokens":4246,
+                         "cacheReadInputTokens":4000,"cacheWriteInputTokens":96},
+                "metrics":{"latencyMs":812}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            parse_usage(&response["usage"]),
+            TokenUsage {
+                input_tokens: 30 + 4000 + 96,
+                output_tokens: 120,
+                cache_read_tokens: 4000,
+                cache_write_tokens: 96,
+            }
+        );
+        assert_eq!(parse_usage(&Value::Null), TokenUsage::default());
+    }
+
+    #[test]
+    fn usage_from_the_metadata_event_comes_before_done() {
+        let events = [
+            ("messageStart", r#"{"role":"assistant"}"#),
+            (
+                "contentBlockDelta",
+                r#"{"contentBlockIndex":0,"delta":{"text":"Hello"}}"#,
+            ),
+            ("contentBlockStop", r#"{"contentBlockIndex":0}"#),
+            ("messageStop", r#"{"stopReason":"end_turn"}"#),
+            (
+                "metadata",
+                r#"{"usage":{"inputTokens":25,"outputTokens":7,"totalTokens":32},"metrics":{"latencyMs":400}}"#,
+            ),
+        ];
+        let mut index = 0;
+        let mut stop_seen = false;
+        let chunks: Vec<StreamChunk> = events
+            .iter()
+            .flat_map(|(event_type, payload)| {
+                stream_event_chunks(
+                    Some(event_type),
+                    &serde_json::from_str(payload).unwrap(),
+                    &mut index,
+                    &mut stop_seen,
+                )
+            })
+            .collect();
+        assert_eq!(chunks.len(), 3);
+        assert!(matches!(&chunks[0], StreamChunk::Text(text) if text == "Hello"));
+        assert!(matches!(
+            &chunks[1],
+            StreamChunk::Usage(TokenUsage {
+                input_tokens: 25,
+                output_tokens: 7,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+            })
+        ));
+        assert!(matches!(chunks[2], StreamChunk::Done));
+        assert!(!stop_seen, "Done was sent, nothing is left for the tail");
+    }
+
+    #[test]
+    fn a_stop_without_metadata_is_left_for_the_end_of_the_stream() {
+        let mut index = 0;
+        let mut stop_seen = false;
+        let chunks = stream_event_chunks(
+            Some("messageStop"),
+            &json!({"stopReason": "end_turn"}),
+            &mut index,
+            &mut stop_seen,
+        );
+        assert!(chunks.is_empty());
+        assert!(stop_seen);
+    }
+
+    #[test]
+    fn cache_points_only_for_models_known_to_accept_them() {
+        assert!(supports_cache_points("anthropic.claude-sonnet-4-6"));
+        assert!(supports_cache_points(
+            "eu.anthropic.claude-haiku-4-5-20251001-v1:0"
+        ));
+        assert!(supports_cache_points("global.anthropic.claude-fable-5-2"));
+        assert!(!supports_cache_points(
+            "anthropic.claude-3-5-sonnet-20241022-v2:0"
+        ));
+        assert!(!supports_cache_points("amazon.nova-pro-v1:0"));
+        assert!(!supports_cache_points("openai.gpt-5.5"));
+        assert!(!supports_cache_points(""));
+
+        let messages = vec![
+            ChatMessage::system("base prompt"),
+            ChatMessage::system("profile"),
+            ChatMessage::volatile_system("it is 10:42"),
+            ChatMessage::user("hello"),
+        ];
+        let tools = vec![ToolSpec {
+            name: "lookup".into(),
+            description: "Look something up".into(),
+            parameters: json!({"type": "object"}),
+        }];
+
+        let marked = build_converse_body(&messages, &tools, None, true);
+        let system = marked["system"].as_array().unwrap();
+        assert_eq!(system.len(), 5);
+        assert_eq!(system[0]["text"], "base prompt");
+        assert_eq!(system[1]["cachePoint"]["type"], "default");
+        assert_eq!(system[2]["text"], "profile");
+        assert_eq!(system[3]["cachePoint"]["type"], "default");
+        assert_eq!(system[4]["text"], "it is 10:42");
+        let tool_entries = marked["toolConfig"]["tools"].as_array().unwrap();
+        assert_eq!(tool_entries.len(), 2);
+        assert_eq!(tool_entries[1]["cachePoint"]["type"], "default");
+
+        let plain = build_converse_body(&messages, &tools, None, false);
+        assert!(!plain.to_string().contains("cachePoint"));
+        assert_eq!(plain["system"].as_array().unwrap().len(), 3);
+        assert_eq!(plain["system"][2]["text"], "it is 10:42");
     }
 
     #[test]
     fn optional_temperature_is_omitted_from_inference_config() {
         let messages = vec![ChatMessage::user("hello")];
 
-        let managed = build_converse_body(&messages, &[], None);
+        let managed = build_converse_body(&messages, &[], None, false);
         assert!(managed["inferenceConfig"].get("temperature").is_none());
 
-        let configurable = build_converse_body(&messages, &[], Some(0.7));
+        let configurable = build_converse_body(&messages, &[], Some(0.7), false);
         let temperature = configurable["inferenceConfig"]["temperature"]
             .as_f64()
             .expect("temperature should be numeric");
@@ -328,10 +581,24 @@ impl LlmProvider for BedrockProvider {
         tools: &[ToolSpec],
         temperature: f32,
     ) -> Result<LlmResponse> {
+        Ok(self.chat_with_usage(messages, tools, temperature).await?.0)
+    }
+
+    async fn chat_with_usage(
+        &self,
+        messages: &[ChatMessage],
+        tools: &[ToolSpec],
+        temperature: f32,
+    ) -> Result<(LlmResponse, TokenUsage)> {
         let temperature =
             super::model_capabilities::supports_configurable_temperature("bedrock", &self.model_id)
                 .then_some(temperature);
-        let body = build_converse_body(messages, tools, temperature);
+        let body = build_converse_body(
+            messages,
+            tools,
+            temperature,
+            supports_cache_points(&self.model_id),
+        );
         debug!(provider = "bedrock", model = %self.model_id, "Sending converse request");
 
         let resp = self
@@ -360,6 +627,7 @@ impl LlmProvider for BedrockProvider {
         }
 
         let resp_json: Value = resp.json().await?;
+        let usage = parse_usage(&resp_json["usage"]);
 
         // Extract content blocks from output.message.content
         let content_blocks = resp_json["output"]["message"]["content"]
@@ -386,7 +654,7 @@ impl LlmProvider for BedrockProvider {
         }
 
         if !tool_calls.is_empty() {
-            return Ok(LlmResponse::ToolCalls(tool_calls));
+            return Ok((LlmResponse::ToolCalls(tool_calls), usage));
         }
 
         let text = text_parts.join("");
@@ -397,7 +665,7 @@ impl LlmProvider for BedrockProvider {
             ));
         }
 
-        Ok(LlmResponse::Text(text))
+        Ok((LlmResponse::Text(text), usage))
     }
 
     async fn chat_stream(
@@ -409,7 +677,12 @@ impl LlmProvider for BedrockProvider {
         let temperature =
             super::model_capabilities::supports_configurable_temperature("bedrock", &self.model_id)
                 .then_some(temperature);
-        let body = build_converse_body(messages, tools, temperature);
+        let body = build_converse_body(
+            messages,
+            tools,
+            temperature,
+            supports_cache_points(&self.model_id),
+        );
         debug!(provider = "bedrock", model = %self.model_id, "Sending converse-stream request");
 
         let resp = self
@@ -432,6 +705,9 @@ impl LlmProvider for BedrockProvider {
         // and a JSON payload. We use aws-smithy-eventstream to parse the binary
         // framing and extract text deltas, tool call deltas, and message stops.
         //
+        // The `metadata` event with the token usage arrives after
+        // `messageStop`, so `Done` is held back until then.
+        //
         // Tool calls arrive as:
         //   contentBlockStart  → { start: { toolUse: { toolUseId, name } } }
         //   contentBlockDelta  → { delta: { toolUse: { input: "<json-fragment>" } } }
@@ -444,6 +720,10 @@ impl LlmProvider for BedrockProvider {
         let mut decoder = MessageFrameDecoder::new();
         let mut buf = BytesMut::new();
         let mut tool_call_index: usize = 0;
+        // Shared with the tail below: a stop that was never followed by the
+        // usage event still has to end the stream with `Done`.
+        let stop_seen = std::sync::Arc::new(std::sync::Mutex::new(false));
+        let stop_at_end = stop_seen.clone();
 
         let stream = resp.bytes_stream().flat_map(move |chunk| {
             let chunk = match chunk {
@@ -507,58 +787,16 @@ impl LlmProvider for BedrockProvider {
                             }
                         };
 
-                        match event_type.as_deref() {
-                            Some("contentBlockDelta") => {
-                                // Text delta
-                                if let Some(text) = payload["delta"]["text"].as_str() {
-                                    events.push(Ok(StreamChunk::Text(text.to_string())));
-                                    continue;
-                                }
-                                // Tool-use input delta (JSON fragment)
-                                if let Some(input_val) = payload["delta"]["toolUse"].get("input") {
-                                    let input_frag = match input_val {
-                                        Value::String(s) => s.clone(),
-                                        // Some Bedrock models/providers emit tool input
-                                        // as structured JSON instead of a string fragment.
-                                        // Serialize to preserve content for the tool loop.
-                                        other => other.to_string(),
-                                    };
-                                    events.push(Ok(StreamChunk::ToolCallDelta {
-                                        index: tool_call_index.saturating_sub(1),
-                                        id: None,
-                                        name: None,
-                                        arguments_delta: input_frag,
-                                    }));
-                                    continue;
-                                }
-                                continue;
-                            }
-                            Some("contentBlockStart") => {
-                                if let Some(tool_use) = payload["start"].get("toolUse") {
-                                    let name = tool_use["name"].as_str().map(|s| s.to_string());
-                                    let id = tool_use["toolUseId"].as_str().map(|s| s.to_string());
-                                    if name.is_some() {
-                                        let idx = tool_call_index;
-                                        tool_call_index += 1;
-                                        events.push(Ok(StreamChunk::ToolCallDelta {
-                                            index: idx,
-                                            id,
-                                            name,
-                                            arguments_delta: String::new(),
-                                        }));
-                                    }
-                                }
-                                continue;
-                            }
-                            Some("messageStop") => {
-                                events.push(Ok(StreamChunk::Done));
-                                break;
-                            }
-                            _ => {
-                                // messageStart, contentBlockStop, metadata, etc. — skip
-                                continue;
-                            }
-                        }
+                        events.extend(
+                            stream_event_chunks(
+                                event_type.as_deref(),
+                                &payload,
+                                &mut tool_call_index,
+                                &mut *stop_seen.lock().expect("bedrock stream state"),
+                            )
+                            .into_iter()
+                            .map(Ok),
+                        );
                     }
                     Ok(DecodedFrame::Incomplete) => {
                         // Need more data — wait for next chunk
@@ -574,7 +812,12 @@ impl LlmProvider for BedrockProvider {
 
             stream::iter(events)
         });
+        let tail = stream::once(async move {
+            let pending = std::mem::take(&mut *stop_at_end.lock().expect("bedrock stream state"));
+            stream::iter(pending.then_some(Ok(StreamChunk::Done)))
+        })
+        .flatten();
 
-        Ok(Box::pin(stream))
+        Ok(Box::pin(stream.chain(tail)))
     }
 }

@@ -1,0 +1,85 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT role, provider_id, model_id,\n                  COUNT(*) AS \"calls!: i64\",\n                  COALESCE(SUM(input_tokens), 0) AS \"input_tokens!: i64\",\n                  COALESCE(SUM(output_tokens), 0) AS \"output_tokens!: i64\",\n                  COALESCE(SUM(cached_input_tokens), 0) AS \"cache_read_tokens!: i64\",\n                  COALESCE(SUM(cache_write_tokens), 0) AS \"cache_write_tokens!: i64\"\n           FROM llm_usage\n           WHERE created_at >= ?\n           GROUP BY role, provider_id, model_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "role",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "llm_usage",
+            "name": "role"
+          }
+        }
+      },
+      {
+        "name": "provider_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "llm_usage",
+            "name": "provider_id"
+          }
+        }
+      },
+      {
+        "name": "model_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "llm_usage",
+            "name": "model_id"
+          }
+        }
+      },
+      {
+        "name": "calls!: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "input_tokens!: i64",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "output_tokens!: i64",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "cache_read_tokens!: i64",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "cache_write_tokens!: i64",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "f54e75aa206060711ff33bd9e4c30e15bc9e62568013789d8a0be7cfaa53d77f"
+}
