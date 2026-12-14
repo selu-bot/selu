@@ -8,6 +8,9 @@
   .selu-chat-status.is-link { color: var(--coral-deep); font-weight: 650; cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--coral) 40%, transparent); text-underline-offset: 3px; }
   .selu-chat-status.is-link:hover { text-decoration-color: currentColor; }
   .selu-chat-status.is-link:focus-visible { border-radius: 6px; outline: 2px solid var(--coral); outline-offset: 3px; }
+  .selu-chat-quiet { overflow: hidden; max-width: 100%; color: var(--muted); font-size: 12px; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
+  .selu-chat-quiet:hover { color: var(--ink-soft); text-decoration: underline; text-underline-offset: 3px; }
+  .selu-chat-quiet:focus-visible { border-radius: 6px; outline: 2px solid var(--coral); outline-offset: 3px; }
   .selu-chat-welcome { display: grid; max-width: 460px; gap: 8px; margin: auto; padding: 24px 0; text-align: center; }
   .selu-chat-welcome h2 { margin: 0; color: var(--ink); font-size: 22px; letter-spacing: -.035em; }
   .selu-chat-welcome p { margin: 0; color: var(--ink-soft); font-size: 14px; line-height: 1.6; }

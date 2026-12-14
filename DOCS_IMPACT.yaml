@@ -5147,3 +5147,100 @@ entries:
       policies apply as in chat: a read tool set to "Block" is refused.
       Skill authors: declare `risk: read` on tools that only read, or the
       Selu cannot use them on its own.
+
+  - id: 2026-12-14-web-full-card
+    date: 2026-12-14
+    pr:
+    area: web
+    type: changed
+    audience: users
+    summary: "Cards on the web have buttons, feedback, \"Later\" and a quiet line; what was left of schedules is gone from the web app"
+    affected_files:
+      - ui/src/features/home/CardView.tsx
+      - ui/src/features/home/ForYou.tsx
+      - ui/src/features/home/QuietLine.tsx
+      - ui/src/features/home/snooze.ts
+      - ui/src/features/home/forYouApi.ts
+      - ui/src/features/seluchat/SeluChatPage.tsx
+      - ui/src/components/ConversationList.tsx
+      - ui/src/features/chat/ChatPage.tsx
+    docs_sections:
+      - user-guide/channels/web-chat
+      - getting-started/first-conversation
+    details: |
+      A card looks and works the same under "For you" on Today and inline in
+      the Selu chat:
+
+      - Title, text and "Why you're seeing this".
+      - Up to three buttons of its own, with the words the Selu chose. A
+        button the Selu carries out (`POST /api/v1/cards/{id}/actions/{action_id}`)
+        continues in the Selu chat: from Today the browser goes there, and the
+        button's words appear as the person's request. A button that asks for
+        an answer, and the general "Reply", open the Selu chat at that card
+        with the cursor in the message field.
+      - "Useful" and "Less like this" (`POST /api/v1/cards/{id}/feedback` with
+        `useful` / `less_like_this`); the chosen one stays marked and a short
+        line confirms it. Feedback can also be given on a card that is no
+        longer open.
+      - "Later": in an hour, this evening (offered until 17:00), tomorrow
+        morning (08:00) or in a week (08:00), in the person's own timezone.
+        The card leaves "For you" and comes back by itself; in the Selu chat it
+        stays in place and says when it comes back.
+      - "Got it" (while new) and "Dismiss" as before.
+      - In the Selu chat a card that is no longer open says what became of it:
+        taken care of, dismissed, comes back at …, or no longer current.
+
+      "For you" is now read from `GET /api/v1/home`, so cards that wait for an
+      answer come first. When nothing is open it shows the quiet line: the
+      Selu's own sentence ("All quiet."), the last thing it looked at and left
+      alone with the reason, and a link to Activity under Your Selu. The same
+      line sits under the Selu's name in the Selu chat while nothing is going
+      on; the status there uses the server's sentence ("I need an answer from
+      you.").
+
+      Removed from the web app: the "Scheduled runs" group in the conversation
+      list, the "Schedule" badge and hint in a conversation, and the "Scheduled
+      result" label on Today. Conversations an old schedule left behind are
+      listed like any other. There is no Automations page, route or API client
+      any more.
+
+      Errors: the client reads both `{"error": {"code", "message"}}` and the
+      older bare `{"code"}`; `card.not_open`, `card.not_found`,
+      `card.action_unknown` and `card.snooze_invalid` have their own plain
+      sentences in English and German.
+
+  - id: 2026-12-14-web-activity-and-phones
+    date: 2026-12-14
+    pr:
+    area: web
+    type: added
+    audience: users
+    summary: "Your Selu shows Activity (what the Selu did and why) and, per paired phone, what it shares"
+    affected_files:
+      - ui/src/features/selu/Activity.tsx
+      - ui/src/features/selu/OnYourPhone.tsx
+      - ui/src/features/selu/activityApi.ts
+      - ui/src/features/selu/YourSeluPage.tsx
+    docs_sections:
+      - user-guide/personality
+      - user-guide/channels/web-chat
+      - user-guide/security/tool-policies
+    details: |
+      Two new sections on `/app/your-selu`.
+
+      "Activity" (`GET /api/v1/activity`, 20 entries at a time, "Show older"
+      for more) lists what the Selu did on its own, newest first and grouped
+      by day in the person's timezone: what it looked through, what it did not
+      pass on and why, what it told the person, and what it kept for the next
+      briefing. Each entry is the server's own sentence with its reason and
+      the time; an entry that belongs to a card has "Show it", which opens the
+      Selu chat at that card. `/app/your-selu#activity` opens the page at this
+      section; the quiet line on Today and in the Selu chat links there.
+
+      "On your phone" (`GET /api/v1/devices`) is read-only: one card per
+      paired phone with its name, when it last shared anything, and one row
+      per thing it can share with its state — On, Some, Not connected, Not
+      allowed on the phone, Not available on this phone — plus Notifications.
+      Changing any of it happens on the phone, in the Selu app under "On this
+      device". With no phone paired the section says so and points to the
+      "Phone" card further down.

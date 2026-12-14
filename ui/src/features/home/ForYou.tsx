@@ -1,14 +1,14 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, Copy, DoorOpen, Reply, Sparkles, Trash2, X } from 'lucide-react'
-import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
+import { Copy, DoorOpen, Trash2 } from 'lucide-react'
 import { defineTranslations, useLanguage, useTranslations } from '../../i18n'
 import { useNotices } from '../../notices'
 import { formatInTimeZone } from '../../shared/dateTime'
 import { Button, ConfirmDialog, Field, Input } from '../../shared/ui'
 import { ManagementSheet } from '../management/Management'
-import { OPEN_CARDS_KEY, forYouApi, isOpenCard, openCardEvents, showCardEverywhere, type Card, type CreatedDoor, type InboundDoor } from './forYouApi'
+import { CardView, useCardControls } from './CardView'
+import { HOME_KEY, forYouApi, openCardEvents, showCardEverywhere, type CreatedDoor, type InboundDoor } from './forYouApi'
+import { QuietLine } from './QuietLine'
 import './ForYou.css'
 
 const messages = defineTranslations(
@@ -18,12 +18,6 @@ const messages = defineTranslations(
     empty: 'Nothing needs you right now. Selu will put it here when something does.',
     loadError: 'Couldn’t load what Selu noticed.',
     retry: 'Try again',
-    why: 'Why you’re seeing this',
-    gotIt: 'Got it',
-    dismiss: 'Dismiss',
-    reply: 'Reply',
-    seen: 'Seen',
-    updateError: 'Couldn’t update this',
     letThingsIn: 'Let things in from outside',
     doorTitle: 'Let things in from outside',
     doorDescription: 'Give another app or device a way to tell Selu when something happens — a washing machine that has finished, a door that opened. Selu looks at it and only tells you when it is worth it.',
@@ -62,12 +56,6 @@ const messages = defineTranslations(
     empty: 'Gerade braucht dich nichts. Selu legt es hier ab, sobald sich das ändert.',
     loadError: 'Was Selu bemerkt hat, konnte nicht geladen werden.',
     retry: 'Erneut versuchen',
-    why: 'Warum du das siehst',
-    gotIt: 'Verstanden',
-    dismiss: 'Ausblenden',
-    reply: 'Antworten',
-    seen: 'Gesehen',
-    updateError: 'Das konnte nicht geändert werden',
     letThingsIn: 'Dinge von außen hereinlassen',
     doorTitle: 'Dinge von außen hereinlassen',
     doorDescription: 'Gib einer anderen App oder einem Gerät einen Weg, Selu Bescheid zu geben, wenn etwas passiert – eine fertige Waschmaschine, eine geöffnete Tür. Selu schaut es sich an und meldet sich nur, wenn es sich lohnt.',
@@ -103,12 +91,8 @@ const messages = defineTranslations(
 )
 
 type CopyText = ReturnType<typeof useTranslations<typeof messages.en>>
-export type CardCopy = Pick<CopyText, 'why' | 'gotIt' | 'seen' | 'reply' | 'dismiss' | 'updateError'>
-/** The words on a card, for the places that show one outside "For you". */
-export const useCardCopy = (): CardCopy => useTranslations(messages)
 
 const DOORS_KEY = ['inbound-doors'] as const
-const REMARK_PLUGINS = [remarkGfm]
 const EXAMPLE_BODY = '{ "kind": "appliance.finished", "title": "The washing machine has finished" }'
 
 /** "For you": what Selu noticed on its own, live from the events stream. */
@@ -116,27 +100,23 @@ export function ForYou({ timezone, onReply }: { timezone: string; onReply: (card
   const copy = useTranslations(messages)
   const language = useLanguage()
   const cache = useQueryClient()
-  const notices = useNotices()
   const [doorOpen, setDoorOpen] = useState(false)
-  const cards = useQuery({ queryKey: OPEN_CARDS_KEY, queryFn: forYouApi.cards })
-  const cursor = cards.data?.event_cursor
+  const home = useQuery({ queryKey: HOME_KEY, queryFn: forYouApi.home })
+  const cursor = home.data?.event_cursor
 
   useEffect(() => {
     if (cursor === undefined) return
     const source = openCardEvents(
       cursor,
       (card) => showCardEverywhere(cache, card),
-      () => void cache.invalidateQueries({ queryKey: OPEN_CARDS_KEY }),
+      () => void cache.invalidateQueries({ queryKey: HOME_KEY }),
     )
     return () => source.close()
   }, [cache, cursor])
 
-  const setState = useMutation({
-    mutationFn: ({ id, state }: { id: string; state: 'seen' | 'dismissed' }) => forYouApi.setCardState(id, state),
-    onSuccess: (card) => showCardEverywhere(cache, card),
-    onError: (error) => notices.error(error, copy.updateError),
-  })
-  const items = cards.data?.cards ?? []
+  // A button the Selu carries out continues in the Selu chat, like a reply.
+  const controls = useCardControls({ timezone, inChat: false, onReply, onStarted: (done) => onReply(done.card.id) })
+  const items = home.data?.cards ?? []
   const locale = language === 'de' ? 'de-DE' : 'en-US'
 
   return <section className="for-you" aria-labelledby="for-you-title">
@@ -149,54 +129,20 @@ export function ForYou({ timezone, onReply }: { timezone: string; onReply: (card
         <DoorOpen aria-hidden="true" />{copy.letThingsIn}
       </button>
     </header>
-    <div className="for-you-list" aria-live="polite" aria-busy={cards.isPending || undefined}>
-      {items.map((card) => <ForYouCard
+    <div className="for-you-list" aria-live="polite" aria-busy={home.isPending || undefined}>
+      {items.map((card) => <CardView
         key={card.id}
         card={card}
-        copy={copy}
+        controls={controls}
         time={formatInTimeZone(card.created_at, locale, timezone, { hour: 'numeric', minute: '2-digit' })}
-        busy={setState.isPending && setState.variables?.id === card.id}
-        onSeen={() => setState.mutate({ id: card.id, state: 'seen' })}
-        onDismiss={() => setState.mutate({ id: card.id, state: 'dismissed' })}
-        onReply={() => onReply(card.id)}
       />)}
-      {cards.isError && items.length === 0 && <p className="for-you-quiet" role="status">
-        {copy.loadError} <button type="button" className="text-link" onClick={() => void cards.refetch()}>{copy.retry}</button>
+      {home.isError && items.length === 0 && <p className="for-you-quiet" role="status">
+        {copy.loadError} <button type="button" className="text-link" onClick={() => void home.refetch()}>{copy.retry}</button>
       </p>}
-      {cards.isSuccess && items.length === 0 && <p className="for-you-quiet">{copy.empty}</p>}
+      {home.data && items.length === 0 && <QuietLine home={home.data} timezone={timezone} fallback={copy.empty} />}
     </div>
     <InboundDoorSheet open={doorOpen} copy={copy} locale={locale} timezone={timezone} onClose={() => setDoorOpen(false)} />
   </section>
-}
-
-/** One card: what Selu noticed, why, and what to do with it. Shown under "For you" and inline in the Selu chat. */
-export function ForYouCard({ card, copy, time, busy, onSeen, onDismiss, onReply, highlighted = false }: {
-  card: Card; copy: CardCopy; time: string; busy: boolean; onSeen: () => void; onDismiss: () => void; onReply?: () => void; highlighted?: boolean
-}) {
-  const isNew = card.status === 'pending' || card.status === 'delivered'
-  const open = isOpenCard(card)
-  return <article className={`for-you-card${isNew ? ' is-new' : ''}${open ? '' : ' is-closed'}${highlighted ? ' is-highlighted' : ''}`} aria-labelledby={`card-${card.id}`}>
-    <span className="for-you-card-icon" aria-hidden="true"><Sparkles /></span>
-    <div className="for-you-card-copy">
-      <header>
-        <h3 id={`card-${card.id}`}>{card.title}</h3>
-        <time dateTime={card.created_at}>{time}</time>
-      </header>
-      <div className="for-you-card-body">
-        <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={{
-          a: ({ href, children }) => <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>,
-        }}>{card.body_md}</ReactMarkdown>
-      </div>
-      {card.why && <details className="for-you-card-why"><summary>{copy.why}</summary><p>{card.why}</p></details>}
-      <footer>
-        {isNew
-          ? <Button size="sm" variant="primary" leadingIcon={<Check />} disabled={busy} onClick={onSeen}>{copy.gotIt}</Button>
-          : <span className="for-you-card-seen"><Check aria-hidden="true" />{copy.seen}</span>}
-        {onReply && <Button size="sm" variant="secondary" leadingIcon={<Reply />} onClick={onReply}>{copy.reply}</Button>}
-        {open && <Button size="sm" variant="ghost" leadingIcon={<X />} disabled={busy} onClick={onDismiss}>{copy.dismiss}</Button>}
-      </footer>
-    </div>
-  </article>
 }
 
 function InboundDoorSheet({ open, copy, locale, timezone, onClose }: {

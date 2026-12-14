@@ -211,8 +211,6 @@
 
   .message-viewport { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
   .message-column { display: flex; width: min(800px, calc(100% - 56px)); min-height: 100%; flex-direction: column; gap: 22px; margin: 0 auto; padding: 40px 0 42px; }
-  .conversation-intro { display: flex; align-items: center; justify-content: center; gap: 7px; margin: 4px 0 16px; color: var(--muted); font-size: 11px; letter-spacing: .03em; }
-  .conversation-intro svg { width: 14px; height: 14px; flex: 0 0 auto; }
   .message-row { display: flex; align-items: flex-start; gap: 12px; }
   .message-row.is-entering { animation: message-arrive .38s cubic-bezier(.18, .8, .25, 1) both; }
   .message-row.is-user { justify-content: flex-end; }
@@ -381,15 +379,9 @@
   .message-skeleton span { display: grid; width: 60%; gap: 9px; }
   .message-skeleton b { height: 10px; } .message-skeleton b:nth-child(2) { width: 90%; } .message-skeleton b:nth-child(3) { width: 62%; }
 
-  .conversation-group-label { display: flex; align-items: center; gap: 6px; margin: 16px 10px 6px; color: var(--muted); font-size: 10px; font-weight: 720; letter-spacing: .12em; text-transform: uppercase; }
-  .conversation-group-label svg { width: 12px; height: 12px; }
-  .conversation-item.is-schedule .conversation-glyph { color: var(--ink-soft); background: linear-gradient(145deg, color-mix(in srgb, var(--sunny) 22%, var(--canvas-elevated)), color-mix(in srgb, var(--amber) 12%, var(--canvas-elevated))); }
-  .conversation-item.is-schedule .conversation-glyph svg { width: 16px; height: 16px; stroke-width: 1.9; }
   .load-more { display: block; width: calc(100% - 20px); margin: 14px 10px 0; padding: 10px 12px; border: 1px dashed var(--line-strong); border-radius: 13px; color: var(--ink-soft); background: transparent; font-size: 12px; font-weight: 650; cursor: pointer; transition: background .18s ease, color .18s ease; }
   .load-more:hover { color: var(--ink); background: var(--hover); }
   .load-more:disabled { cursor: wait; opacity: .6; }
-  .kind-badge { display: inline-flex; align-items: center; gap: 4px; margin-right: 8px; padding: 2px 7px; border-radius: 999px; color: var(--coral-deep); background: color-mix(in srgb, var(--amber) 16%, var(--canvas-elevated)); font-size: 9px; letter-spacing: .1em; }
-  .kind-badge svg { width: 11px; height: 11px; }
 
   .conversation-menu { position: relative; }
   .menu-popover { position: absolute; z-index: 25; top: calc(100% + 6px); right: 0; display: grid; min-width: 210px; padding: 6px; border: 1px solid var(--line); border-radius: 15px; background: var(--canvas-elevated); box-shadow: var(--shadow); animation: message-arrive .18s both; }
@@ -462,7 +454,6 @@
     .presence-pill span { display: none; }
     .presence-pill { padding: 9px; }
     .message-column { width: calc(100% - 28px); padding: 25px 0 30px; gap: 18px; }
-    .conversation-intro { margin-bottom: 14px; }
     .message-row.is-user .message-content { max-width: 88%; }
     .message-avatar { width: 28px; }
     .message-avatar .brand-face { width: 27px; height: 27px; }
@@ -540,14 +531,11 @@
   .dayline-empty .timeline-rail i { width: 6px; height: 6px; background: var(--line-strong); box-shadow: none; }
   .dayline-empty.is-future .timeline-icon { color: #a86721; background: color-mix(in srgb, var(--sunny) 11%, var(--panel-solid)); }
   .timeline-entry { position: relative; display: grid; grid-template-columns: 18px 42px minmax(0, 1fr) 128px; align-items: center; gap: 11px; min-height: 92px; padding: 13px 4px; }
-  .timeline-entry.is-schedule .timeline-copy, .timeline-entry.is-upcoming .timeline-copy { grid-column: 3 / -1; }
   .timeline-rail { position: absolute; top: 0; bottom: 0; left: 12px; width: 1px; background: var(--line-strong); }
   .timeline-entry:first-child .timeline-rail { top: 50%; }
   .timeline-entry:last-child .timeline-rail { bottom: 50%; }
   .timeline-rail i { position: absolute; z-index: 1; top: 50%; left: 50%; width: 8px; height: 8px; border: 2px solid var(--canvas); border-radius: 50%; background: var(--coral); box-shadow: 0 0 0 2px color-mix(in srgb, var(--coral) 24%, transparent); transform: translate(-50%, -50%); }
-  .timeline-entry.is-schedule .timeline-rail i, .timeline-entry.is-upcoming .timeline-rail i { background: var(--sunny); box-shadow: 0 0 0 2px color-mix(in srgb, var(--sunny) 30%, transparent); }
   .timeline-icon { grid-column: 2; display: grid; width: 42px; height: 42px; place-items: center; border: 1px solid var(--line); border-radius: 14px; color: var(--coral-deep); background: var(--panel-solid); box-shadow: var(--shadow-soft); }
-  .timeline-entry.is-schedule .timeline-icon, .timeline-entry.is-upcoming .timeline-icon { color: #a86721; background: color-mix(in srgb, var(--sunny) 11%, var(--panel-solid)); }
   .timeline-icon svg { width: 18px; }
   .timeline-copy { grid-column: 3; display: grid; min-width: 0; gap: 5px; padding: 7px 6px; border-radius: 12px; text-decoration: none; }
   .timeline-copy:hover { background: var(--hover); }
@@ -848,11 +836,6 @@
     transform: translate(-50%, -50%);
   }
   .timeline-rail i svg { width: 12px; height: 12px; stroke-width: 2; }
-  .timeline-entry.is-schedule .timeline-rail i {
-    color: color-mix(in srgb, var(--amber) 68%, var(--ink));
-    background: color-mix(in srgb, var(--canvas) 80%, var(--amber) 20%);
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--amber) 48%, var(--line));
-  }
   .timeline-copy {
     position: relative;
     grid-column: 3;
@@ -874,7 +857,6 @@
   .timeline-meta:empty { display: none; }
   .timeline-meta small { display: inline-flex; align-items: center; gap: 4px; padding: 0; border-radius: 0; color: var(--muted); background: transparent; font-size: 9px; font-weight: 740; letter-spacing: .04em; }
   .timeline-meta small::before { width: 5px; height: 5px; border-radius: 50%; background: currentColor; content: ''; }
-  .timeline-meta small.is-schedule-state { color: color-mix(in srgb, var(--amber) 68%, var(--ink)); }
   .timeline-meta small.is-saved-state { color: var(--coral-deep); }
   .timeline-meta small.is-saved-state::before { content: none; }
   .timeline-meta small.is-saved-state svg { width: 10px; height: 10px; }

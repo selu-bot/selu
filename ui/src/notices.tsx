@@ -125,6 +125,10 @@ const KNOWN_CODES: Record<string, TranslationKey> = {
   'conversation.photo_too_large': 'errorPhotoTooLarge',
   'conversation.too_many_photos': 'errorTooManyPhotos',
   'conversation.photo_command': 'errorPhotoCommand',
+  'card.not_open': 'errorCardNotOpen',
+  'card.not_found': 'errorCardGone',
+  'card.action_unknown': 'errorCardActionGone',
+  'card.snooze_invalid': 'errorCardSnooze',
   'session.expired': 'errorSessionExpired',
 }
 

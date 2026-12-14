@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { ArrowUp, Bookmark, CalendarClock, ChevronRight, Clock3, Menu, MessageCircle, Search, Sparkles } from 'lucide-react'
+import { ArrowUp, Bookmark, ChevronRight, Clock3, Menu, MessageCircle, Search, Sparkles } from 'lucide-react'
 import { api, type Conversation, type Message, type PhotoUpload, type Snapshot } from '../../api'
 import { BrandMark } from '../../components/BrandMark'
 import { SaveTopicDialog } from '../../components/ConversationActions'
@@ -274,18 +274,16 @@ export function TodayPage() {
 }
 
 export function canSaveTopic(conversation: Conversation) {
-  return conversation.kind !== 'schedule' && (conversation.can_save ?? true)
+  return conversation.can_save ?? true
 }
 
 export function TimelineEntry({ conversation, timezone, onSave, onUnsave }: { conversation: Conversation; timezone: string; onSave?: () => void; onUnsave?: () => void }) {
-  const schedule = conversation.kind === 'schedule'
   const canSave = canSaveTopic(conversation)
-  return <article className={`timeline-entry${schedule ? ' is-schedule' : ''}`}>
+  return <article className="timeline-entry">
     <time className="timeline-time" dateTime={conversation.last_activity_at}>{formatTime(conversation.last_activity_at, timezone)}</time>
-    <span className="timeline-rail" aria-hidden="true"><i>{schedule ? <CalendarClock /> : <MessageCircle />}</i></span>
+    <span className="timeline-rail" aria-hidden="true"><i><MessageCircle /></i></span>
     <Link to="/app/conversations/$conversationId" params={{ conversationId: conversation.id }} className="timeline-copy" aria-label={`${t('openConversation')}: ${conversation.title ?? t('newConversation')}`}>
       <span className="timeline-meta">
-        {schedule && <small className="is-schedule-state">{t('scheduledResult')}</small>}
         {conversation.saved_at && <small className="is-saved-state"><Bookmark aria-hidden="true" />{t('savedTopic')}</small>}
         {conversation.active_run_id && <small className="is-live">{t('working')}</small>}
       </span>

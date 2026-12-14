@@ -7,7 +7,7 @@ import { isToolCallPlaceholder } from '../../components/ConversationMessage'
 import { removeConversation, type ConversationPages } from '../../shared/conversations'
 import { photoUploadPayload, preparePhotoFiles, type SelectedPhoto } from '../../shared/photoUploads'
 import { failedSendQueryKey, messageIdForSend, type RetryableSend } from '../../shared/sendRetry'
-import { cardFromEvent, showCardEverywhere } from '../home/forYouApi'
+import { HOME_KEY, cardFromEvent, showCardEverywhere } from '../home/forYouApi'
 
 const ACTIVE_RUN_STATUSES = ['queued', 'running', 'waiting_for_approval', 'cancelling']
 const TERMINAL_RUN_STATUSES = ['completed', 'failed', 'cancelled', 'interrupted']
@@ -215,6 +215,6 @@ function applyEvent(cache: QueryClient, event: ConversationEvent) {
   })
   if (event.type.startsWith('run.') || event.type === 'conversation.changed') void cache.invalidateQueries({ queryKey: ['conversations'] })
   // A card that arrived is also a message in the Selu chat.
-  if (event.type === 'conversation.changed' && event.payload.source === 'card') void cache.invalidateQueries({ queryKey: ['cards'] })
+  if (event.type === 'conversation.changed' && event.payload.source === 'card') { void cache.invalidateQueries({ queryKey: ['cards'] }); void cache.invalidateQueries({ queryKey: HOME_KEY }) }
   if (runEnded || ['run.output_finished', 'run.error', 'conversation.changed', 'approval.requested'].includes(event.type)) void cache.invalidateQueries({ queryKey: ['conversation', event.conversation_id] })
 }

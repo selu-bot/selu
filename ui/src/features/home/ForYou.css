@@ -24,9 +24,31 @@
 .for-you-card-why p { margin: 4px 0 0; }
 .for-you-card.is-closed { background: transparent; }
 .for-you-card.is-highlighted { border-color: var(--coral); box-shadow: var(--focus); }
-.for-you-card-copy > footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
-.for-you-card-seen { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11px; font-weight: 700; }
-.for-you-card-seen svg { width: 13px; }
+.for-you-card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.for-you-card-actions .selu-ui-button { max-width: 100%; white-space: normal; text-align: left; line-height: 1.25; padding-block: 8px; }
+.for-you-card-copy > footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--line); }
+.for-you-card-feedback, .for-you-card-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
+.for-you-card-feedback { margin-left: -8px; }
+.for-you-card-tools { margin-right: -8px; }
+.for-you-card-vote, .for-you-card-later .selu-ui-menu-trigger { display: inline-flex; width: auto; height: auto; min-height: 36px; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid transparent; border-radius: 11px; color: var(--ink-soft); background: transparent; font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; transition: color .18s ease, background .18s ease; }
+.for-you-card-vote svg, .for-you-card-later .selu-ui-menu-trigger svg { width: 15px; height: 15px; }
+.for-you-card-vote:hover, .for-you-card-later .selu-ui-menu-trigger:hover { color: var(--ink); background: var(--hover); }
+.for-you-card-vote:focus-visible, .for-you-card-later .selu-ui-menu-trigger:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; }
+.for-you-card-vote[aria-pressed="true"] { color: var(--coral-deep); background: color-mix(in srgb, var(--coral) 11%, var(--panel-solid)); }
+.for-you-card-later .selu-ui-menu-popover { min-width: 250px; }
+.for-you-later-choice { display: flex; flex: 1; align-items: baseline; justify-content: space-between; gap: 14px; }
+.for-you-later-choice span, .for-you-later-choice small { white-space: nowrap; }
+.for-you-later-choice small { color: var(--muted); font-size: 11px; font-weight: 600; }
+.for-you-card-closed { color: var(--muted); font-size: 11px; font-weight: 700; }
+.for-you-card-thanks { flex-basis: 100%; margin: 0; color: var(--muted); font-size: 11px; line-height: 1.4; }
+.for-you-card-thanks:empty { display: none; }
+
+.quiet-line { display: grid; gap: 4px; padding: 12px 4px 14px; }
+.quiet-line p { margin: 0; }
+.quiet-line-status { color: var(--ink); font-size: 15px; font-weight: 700; letter-spacing: -.015em; }
+.quiet-line-entry { color: var(--ink-soft); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.quiet-line-why { display: block; color: var(--muted); }
+.quiet-line-more { width: max-content; min-height: 0; margin-top: 2px; font-size: 12px; }
 
 .for-you-door-receipt { display: grid; gap: 13px; padding: 17px; border: 1px solid color-mix(in srgb, #63bf8d 35%, var(--line)); border-radius: 17px; background: color-mix(in srgb, #63bf8d 8%, var(--panel)); }
 .for-you-door-receipt > div > strong { font-size: 13px; }
@@ -44,4 +66,7 @@
   .for-you .today-section-heading { align-items: flex-start; flex-direction: column; gap: 4px; }
   .for-you-card { grid-template-columns: 1fr; padding: 14px; }
   .for-you-card-icon { display: none; }
+  .for-you-card-actions .selu-ui-button { flex: 1 1 auto; }
+  .for-you-card-vote, .for-you-card-later .selu-ui-menu-trigger { min-height: 44px; }
+  .for-you-card-later .selu-ui-menu-popover.is-end { right: auto; left: 0; }
 }

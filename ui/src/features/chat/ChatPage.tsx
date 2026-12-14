@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { CalendarClock, Menu, Sparkles } from 'lucide-react'
+import { Menu, Sparkles } from 'lucide-react'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { api, type Snapshot } from '../../api'
@@ -68,7 +68,6 @@ export function ChatPage({ conversationId }: { conversationId: string | null }) 
     renameConversation.reset(); deleteConversation.reset(); setDialogState(next)
   }
   const conversation = snapshot.data?.conversation ?? conversationItems.find((item) => item.id === selected)
-  const isSchedule = conversation?.kind === 'schedule'
   const title = conversation?.title ?? t('newConversation')
   useQueryErrorNotice(session.error ?? conversations.error ?? snapshot.error)
   const conversationTitleRef = useRef<string>(title)
@@ -89,7 +88,7 @@ export function ChatPage({ conversationId }: { conversationId: string | null }) 
       <header className="chat-header">
         <MobileBackButton onClick={() => void navigate({ to: '/app/conversations' })} />
         <button className="icon-button mobile-menu chat-menu" onClick={openMobileNavigation} aria-label={t('openNavigation')}><Menu /></button>
-        <div className="chat-heading"><span className="eyebrow">{isSchedule && <span className="kind-badge"><CalendarClock />{t('schedule')}</span>}{conversation?.channel_name ?? t('personalAgent')}</span><h1>{title}</h1></div>
+        <div className="chat-heading"><span className="eyebrow">{conversation?.channel_name ?? t('personalAgent')}</span><h1>{title}</h1></div>
         <div className={`presence-pill${active ? ' is-active' : ''}`}><span>{active ? t('working') : t('ready')}</span><i /></div>
         {selected && <ConversationMenu onRename={() => setDialog({ kind: 'rename' })} onDelete={() => setDialog({ kind: 'delete' })} />}
       </header>
@@ -100,7 +99,6 @@ export function ChatPage({ conversationId }: { conversationId: string | null }) 
           timezone={session.data?.timezone ?? 'UTC'}
           supportsPhotoUploads={session.data?.supports_photo_uploads === true}
           commands={commands.data?.commands ?? []}
-          intro={isSchedule && <div className="conversation-intro"><CalendarClock /><span>{t('scheduleHint')}</span></div>}
         />
       </>}
       {dialog?.kind === 'rename' && selected && <RenameConversationDialog initialTitle={conversation?.title ?? ''} busy={renameConversation.isPending} error={renameConversation.error ? describeError(renameConversation.error).body : null} onCancel={() => setDialog(null)} onSave={(next) => renameConversation.mutate({ id: selected, title: next })} />}

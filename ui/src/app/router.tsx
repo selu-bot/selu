@@ -48,7 +48,6 @@ const setupRoute = createRoute({ getParentRoute: () => appRoute, path: 'setup', 
 const seluRoute = createRoute({ getParentRoute: () => appRoute, path: 'selu', validateSearch: (search: Record<string, unknown>): { card?: string } => typeof search.card === 'string' && search.card ? { card: search.card } : {}, component: SeluChatRoute })
 const todayRoute = createRoute({ getParentRoute: () => appRoute, path: 'today', component: TodayPage })
 const conversationsRoute = createRoute({ getParentRoute: () => appRoute, path: 'conversations', component: () => <ChatPage conversationId={null} /> })
-// Schedules stay reachable from Today until wake-ups replace them.
 const yourSeluRoute = createRoute({ getParentRoute: () => appRoute, path: 'your-selu', component: lazyRouteComponent(() => import('../features/selu/YourSeluPage'), 'YourSeluPage') })
 const feedbackRoute = createRoute({ getParentRoute: () => appRoute, path: 'feedback', component: lazyRouteComponent(() => import('../features/feedback/FeedbackPage'), 'FeedbackPage') })
 const systemRoute = createRoute({ getParentRoute: () => appRoute, path: 'system', component: lazyRouteComponent(() => import('../features/system/SystemPage'), 'SystemPage') })

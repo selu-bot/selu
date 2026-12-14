@@ -1,0 +1,50 @@
+@layer components {
+  .activity-anchor { scroll-margin-top: 18px; outline: none; }
+  .activity-note { margin: 0; color: var(--ink-soft); font-size: 13px; line-height: 1.5; }
+  .activity-retry { padding: 0; border: 0; color: var(--coral-deep); background: none; font-weight: 700; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+  .activity-retry:focus-visible { border-radius: 6px; outline: 2px solid var(--coral); outline-offset: 2px; }
+  .activity-empty { display: grid; gap: 4px; padding: 18px 20px; border: 1px dashed var(--line-strong); border-radius: 18px; }
+  .activity-empty strong { color: var(--ink); font-size: 14px; }
+  .activity-empty p { margin: 0; color: var(--ink-soft); font-size: 13px; line-height: 1.5; }
+
+  .activity-list { display: grid; gap: 20px; }
+  .activity-day h3 { margin: 0 0 8px; color: var(--muted); font-size: 11px; font-weight: 760; letter-spacing: .1em; text-transform: uppercase; }
+  .activity-day ol { display: grid; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 18px; background: var(--panel); list-style: none; }
+  .activity-entry { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: start; gap: 12px; padding: 13px 16px; }
+  .activity-entry + .activity-entry { border-top: 1px solid var(--line); }
+  .activity-icon { display: grid; width: 34px; height: 34px; place-items: center; border-radius: 11px; color: var(--ink-soft); background: color-mix(in srgb, var(--ink) 5%, var(--panel-solid)); }
+  .activity-icon svg { width: 16px; height: 16px; }
+  .activity-entry.is-told .activity-icon { color: var(--coral-deep); background: color-mix(in srgb, var(--coral) 12%, var(--panel-solid)); }
+  .activity-entry.is-held .activity-icon { color: color-mix(in srgb, var(--amber) 62%, var(--ink)); background: color-mix(in srgb, var(--amber) 14%, var(--panel-solid)); }
+  .activity-copy { display: grid; min-width: 0; gap: 3px; padding-top: 2px; }
+  .activity-copy p { margin: 0; color: var(--ink); font-size: 13px; font-weight: 620; line-height: 1.45; overflow-wrap: anywhere; }
+  .activity-copy small { color: var(--ink-soft); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+  .activity-card-link { width: max-content; min-height: 0; margin-top: 2px; color: var(--coral-deep); font-size: 12px; }
+  .activity-card-link:focus-visible { border-radius: 6px; outline: 2px solid var(--coral); outline-offset: 2px; }
+  .activity-entry time { padding-top: 4px; color: var(--muted); font-size: 11px; font-weight: 620; white-space: nowrap; }
+  .activity-more { display: flex; justify-content: center; margin-top: 16px; }
+
+  .phone-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+  .phone-card { display: grid; align-content: start; gap: 12px; padding: 18px; border: 1px solid var(--line); border-radius: 18px; background: var(--panel); }
+  .phone-card > header { display: flex; min-width: 0; align-items: center; gap: 12px; }
+  .phone-card > header > div { min-width: 0; }
+  .phone-icon { display: grid; width: 40px; height: 40px; flex: none; place-items: center; border-radius: 13px; color: var(--coral-deep); background: color-mix(in srgb, var(--coral) 12%, var(--panel-solid)); }
+  .phone-icon svg { width: 19px; height: 19px; }
+  .phone-card h3 { overflow: hidden; margin: 0; color: var(--ink); font-size: 15px; letter-spacing: -.02em; text-overflow: ellipsis; white-space: nowrap; }
+  .phone-card header p, .phone-nothing { margin: 2px 0 0; color: var(--ink-soft); font-size: 12px; line-height: 1.45; }
+  .phone-card ul { display: grid; margin: 0; padding: 0; list-style: none; }
+  .phone-card li { display: flex; min-height: 40px; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; border-top: 1px solid var(--line); color: var(--ink); font-size: 13px; font-weight: 620; }
+  .phone-card li > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+  .phone-card li .selu-ui-status { flex: none; }
+}
+
+@layer responsive {
+  @media (max-width: 640px) {
+    .activity-entry { grid-template-columns: 30px minmax(0, 1fr); gap: 10px; padding: 12px; }
+    .activity-icon { width: 30px; height: 30px; }
+    .activity-entry time { grid-column: 2; grid-row: 1; padding-top: 0; }
+    .activity-copy { grid-column: 2; }
+    .activity-icon { grid-row: 1 / span 2; }
+    .phone-card li { flex-wrap: wrap; gap: 4px 12px; }
+  }
+}

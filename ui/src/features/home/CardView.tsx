@@ -1,0 +1,219 @@
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { Check, Clock3, Reply, Sparkles, ThumbsDown, ThumbsUp, X } from 'lucide-react'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import { defineTranslations, useLanguage, useTranslations } from '../../i18n'
+import { useNotices } from '../../notices'
+import { formatInTimeZone } from '../../shared/dateTime'
+import { Button, Menu } from '../../shared/ui'
+import { HOME_KEY, cardActions, forYouApi, isOpenCard, showCardEverywhere, type ActionDone, type Card, type CardAction, type CardFeedback } from './forYouApi'
+import { snoozeChoices, type SnoozeChoice } from './snooze'
+import './ForYou.css'
+
+const messages = defineTranslations(
+  {
+    why: 'Why you’re seeing this',
+    gotIt: 'Got it',
+    dismiss: 'Dismiss',
+    reply: 'Reply',
+    updateError: 'Couldn’t update this',
+    actionError: 'Couldn’t do that',
+    feedbackLabel: 'Was this worth your time?',
+    useful: 'Useful',
+    lessLikeThis: 'Less like this',
+    thanksUseful: 'Thanks — I’ll remember that.',
+    thanksLess: 'Okay — fewer of these.',
+    feedbackError: 'Couldn’t save what you said',
+    later: 'Later',
+    laterHour: 'In an hour',
+    laterEvening: 'This evening',
+    laterTomorrow: 'Tomorrow morning',
+    laterWeek: 'In a week',
+    putAway: 'Put away for now',
+    snoozeError: 'Couldn’t put this away',
+    comesBack: 'Comes back: {time}',
+    statusActed: 'Taken care of',
+    statusDismissed: 'Dismissed',
+    statusExpired: 'No longer current',
+  },
+  {
+    why: 'Warum du das siehst',
+    gotIt: 'Verstanden',
+    dismiss: 'Ausblenden',
+    reply: 'Antworten',
+    updateError: 'Das konnte nicht geändert werden',
+    actionError: 'Das hat nicht geklappt',
+    feedbackLabel: 'War das deine Zeit wert?',
+    useful: 'Hilfreich',
+    lessLikeThis: 'Weniger davon',
+    thanksUseful: 'Danke – das merke ich mir.',
+    thanksLess: 'In Ordnung – davon gibt es weniger.',
+    feedbackError: 'Deine Rückmeldung wurde nicht gespeichert',
+    later: 'Später',
+    laterHour: 'In einer Stunde',
+    laterEvening: 'Heute Abend',
+    laterTomorrow: 'Morgen früh',
+    laterWeek: 'In einer Woche',
+    putAway: 'Für jetzt weggelegt',
+    snoozeError: 'Das konnte nicht weggelegt werden',
+    comesBack: 'Kommt wieder: {time}',
+    statusActed: 'Erledigt',
+    statusDismissed: 'Ausgeblendet',
+    statusExpired: 'Nicht mehr aktuell',
+  },
+)
+
+type Copy = { [K in keyof typeof messages.en]: string }
+const REMARK_PLUGINS = [remarkGfm]
+const LATER_LABEL: Record<SnoozeChoice['id'], keyof Copy> = { hour: 'laterHour', evening: 'laterEvening', tomorrow: 'laterTomorrow', week: 'laterWeek' }
+const BACK_AT: Intl.DateTimeFormatOptions = { weekday: 'short', hour: 'numeric', minute: '2-digit' }
+
+/** Which of the two answers a stored feedback counts as. */
+export function feedbackSide(feedback: Card['feedback']): 'useful' | 'less' | null {
+  if (feedback === 'useful' || feedback === 'more_like_this') return 'useful'
+  if (feedback === 'less_like_this' || feedback === 'not_useful') return 'less'
+  return null
+}
+
+/** The one line a card that is no longer open carries instead of its buttons. */
+export function closedLine(card: Card, copy: Pick<Copy, 'comesBack' | 'statusActed' | 'statusDismissed' | 'statusExpired'>, formatTime: (value: string) => string): string | null {
+  switch (card.status) {
+    case 'acted': return copy.statusActed
+    case 'dismissed': return copy.statusDismissed
+    case 'expired': return copy.statusExpired
+    case 'snoozed': return card.snoozed_until ? copy.comesBack.replace('{time}', formatTime(card.snoozed_until)) : null
+    default: return null
+  }
+}
+
+export type CardControls = ReturnType<typeof useCardControls>
+
+/**
+ * Everything a person can do with a card, wherever it is shown: mark it seen,
+ * dismiss it, put it away for later, say whether it was useful, use one of its
+ * buttons, or reply. A reply and a button the Selu carries out both continue
+ * in the Selu chat.
+ */
+export function useCardControls({ timezone, inChat, onReply, onStarted }: {
+  timezone: string
+  /** In the Selu chat a card stays where it arrived, so what happened to it is on screen. */
+  inChat: boolean
+  /** Take the person to the Selu chat at this card, ready to write. */
+  onReply: (cardId: string) => void
+  /** The Selu has started doing what a button said. */
+  onStarted: (done: ActionDone) => void
+}) {
+  const copy = useTranslations(messages)
+  const locale = useLanguage() === 'de' ? 'de-DE' : 'en-US'
+  const cache = useQueryClient()
+  const notices = useNotices()
+  // Someone else, or another device, may have got there first.
+  const readAgain = () => {
+    void cache.invalidateQueries({ queryKey: ['cards'] })
+    void cache.invalidateQueries({ queryKey: HOME_KEY })
+  }
+  const formatBackAt = (value: string | Date) => formatInTimeZone(value, locale, timezone, BACK_AT)
+
+  const setState = useMutation({
+    mutationFn: ({ card, state }: { card: Card; state: 'seen' | 'opened' | 'dismissed' }) => forYouApi.setCardState(card.id, state),
+    onSuccess: (card) => showCardEverywhere(cache, card),
+    onError: (error) => { notices.error(error, copy.updateError); readAgain() },
+  })
+  const snooze = useMutation({
+    mutationFn: ({ card, until }: { card: Card; until: Date }) => forYouApi.snoozeCard(card.id, until),
+    onSuccess: (card, { until }) => {
+      showCardEverywhere(cache, card)
+      // Under "For you" the card is gone now; say where it went.
+      if (!inChat) notices.success(copy.putAway, copy.comesBack.replace('{time}', formatBackAt(card.snoozed_until ?? until)))
+    },
+    onError: (error) => { notices.error(error, copy.snoozeError); readAgain() },
+  })
+  const feedback = useMutation({
+    mutationFn: ({ card, value }: { card: Card; value: CardFeedback }) => forYouApi.giveFeedback(card.id, value),
+    onMutate: ({ card, value }) => showCardEverywhere(cache, { ...card, feedback: value }, false),
+    onSuccess: (card) => showCardEverywhere(cache, card, false),
+    onError: (error, { card }) => {
+      showCardEverywhere(cache, card, false)
+      notices.error(error, copy.feedbackError)
+    },
+  })
+  const act = useMutation({
+    mutationFn: ({ card, action }: { card: Card; action: CardAction }) => forYouApi.performAction(card.id, action.id),
+    onSuccess: (done, { action }) => {
+      showCardEverywhere(cache, done.card)
+      if (action.kind === 'reply') onReply(done.card.id)
+      else onStarted(done)
+    },
+    onError: (error) => { notices.error(error, copy.actionError); readAgain() },
+  })
+  const busyId = [setState, snooze, act].find((mutation) => mutation.isPending)?.variables?.card.id ?? null
+
+  return {
+    copy, locale, timezone, busyId, formatBackAt,
+    seen: (card: Card) => setState.mutate({ card, state: 'seen' }),
+    opened: (card: Card) => setState.mutate({ card, state: 'opened' }),
+    dismiss: (card: Card) => setState.mutate({ card, state: 'dismissed' }),
+    snooze: (card: Card, until: Date) => snooze.mutate({ card, until }),
+    feedback: (card: Card, value: CardFeedback) => feedback.mutate({ card, value }),
+    act: (card: Card, action: CardAction) => act.mutate({ card, action }),
+    reply: onReply,
+  }
+}
+
+/**
+ * One card: what the Selu noticed, why, and what to do with it. The same card
+ * is stacked under "For you" on Today and sits inline in the Selu chat.
+ */
+export function CardView({ card, controls, time, highlighted = false }: { card: Card; controls: CardControls; time: string; highlighted?: boolean }) {
+  const { copy } = controls
+  const isNew = card.status === 'pending' || card.status === 'delivered'
+  const open = isOpenCard(card)
+  const busy = controls.busyId === card.id
+  const actions = open ? cardActions(card) : []
+  const offersReply = actions.some((action) => action.kind === 'reply')
+  const side = feedbackSide(card.feedback)
+  const closed = open ? null : closedLine(card, copy, controls.formatBackAt)
+  // The first thing the card offers leads; a question is answered by replying.
+  const leading = actions[0]?.id ?? (card.kind === 'question' ? 'reply' : null)
+
+  return <article className={`for-you-card${isNew ? ' is-new' : ''}${open ? '' : ' is-closed'}${highlighted ? ' is-highlighted' : ''}`} aria-labelledby={`card-${card.id}`}>
+    <span className="for-you-card-icon" aria-hidden="true"><Sparkles /></span>
+    <div className="for-you-card-copy">
+      <header>
+        <h3 id={`card-${card.id}`}>{card.title}</h3>
+        <time dateTime={card.created_at}>{time}</time>
+      </header>
+      <div className="for-you-card-body">
+        <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={{
+          a: ({ href, children }) => <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>,
+        }}>{card.body_md}</ReactMarkdown>
+      </div>
+      {card.why && <details className="for-you-card-why"><summary>{copy.why}</summary><p>{card.why}</p></details>}
+      {open && <div className="for-you-card-actions">
+        {actions.map((action) => <Button key={action.id} size="sm" variant={action.id === leading ? 'primary' : 'secondary'}
+          leadingIcon={action.kind === 'reply' ? <Reply /> : undefined} disabled={busy} onClick={() => controls.act(card, action)}>{action.label}</Button>)}
+        {!offersReply && <Button size="sm" variant={leading === 'reply' ? 'primary' : 'secondary'} leadingIcon={<Reply />} disabled={busy} onClick={() => controls.reply(card.id)}>{copy.reply}</Button>}
+      </div>}
+      <footer>
+        <div className="for-you-card-feedback" role="group" aria-label={copy.feedbackLabel}>
+          <button type="button" className="for-you-card-vote" aria-pressed={side === 'useful'} onClick={() => side !== 'useful' && controls.feedback(card, 'useful')}><ThumbsUp aria-hidden="true" />{copy.useful}</button>
+          <button type="button" className="for-you-card-vote" aria-pressed={side === 'less'} onClick={() => side !== 'less' && controls.feedback(card, 'less_like_this')}><ThumbsDown aria-hidden="true" />{copy.lessLikeThis}</button>
+        </div>
+        {open ? <div className="for-you-card-tools">
+          {isNew && <Button size="sm" variant="ghost" leadingIcon={<Check />} disabled={busy} onClick={() => controls.seen(card)}>{copy.gotIt}</Button>}
+          <Menu label={copy.later} className="for-you-card-later" trigger={<><Clock3 aria-hidden="true" /><span>{copy.later}</span></>}
+            items={snoozeChoices(Date.now(), controls.timezone).map((choice) => ({
+              id: choice.id,
+              label: <span className="for-you-later-choice"><span>{copy[LATER_LABEL[choice.id]]}</span><small>{controls.formatBackAt(choice.until)}</small></span>,
+              textValue: copy[LATER_LABEL[choice.id]],
+              disabled: busy,
+              // The moment is worked out when it is chosen, not when the card was drawn.
+              onSelect: () => controls.snooze(card, snoozeChoices(Date.now(), controls.timezone).find((fresh) => fresh.id === choice.id)?.until ?? choice.until),
+            }))} />
+          <Button size="sm" variant="ghost" leadingIcon={<X />} disabled={busy} onClick={() => controls.dismiss(card)}>{copy.dismiss}</Button>
+        </div> : closed && <span className="for-you-card-closed">{closed}</span>}
+        <p className="for-you-card-thanks" role="status">{side === 'useful' ? copy.thanksUseful : side === 'less' ? copy.thanksLess : ''}</p>
+      </footer>
+    </div>
+  </article>
+}
