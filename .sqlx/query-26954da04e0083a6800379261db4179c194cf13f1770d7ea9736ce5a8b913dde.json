@@ -1,0 +1,59 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT purpose, model_id, COUNT(*) as \"calls!: i64\",\n                  COALESCE(SUM(input_tokens), 0) as \"input!: i64\",\n                  COALESCE(SUM(output_tokens), 0) as \"output!: i64\"\n           FROM llm_usage\n           WHERE user_id IN (SELECT value FROM json_each(?)) AND created_at >= datetime(?)\n           GROUP BY purpose, model_id ORDER BY purpose",
+  "describe": {
+    "columns": [
+      {
+        "name": "purpose",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "llm_usage",
+            "name": "purpose"
+          }
+        }
+      },
+      {
+        "name": "model_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "llm_usage",
+            "name": "model_id"
+          }
+        }
+      },
+      {
+        "name": "calls!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "input!: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "output!: i64",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "26954da04e0083a6800379261db4179c194cf13f1770d7ea9736ce5a8b913dde"
+}

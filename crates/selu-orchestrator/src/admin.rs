@@ -6,7 +6,11 @@ use std::io::{self, BufRead};
 
 pub enum AdminCommand {
     Help,
-    ResetPassword { username: String },
+    ResetPassword {
+        username: String,
+    },
+    /// Play a recorded day through the proactive funnel in a scratch database.
+    Replay(crate::proactive::replay::Options),
 }
 
 pub fn parse(args: &[String]) -> Result<Option<AdminCommand>> {
@@ -21,6 +25,7 @@ pub async fn run(cmd: AdminCommand, db: &SqlitePool) -> Result<()> {
     match cmd {
         AdminCommand::Help => Ok(()),
         AdminCommand::ResetPassword { username } => reset_password(db, &username).await,
+        AdminCommand::Replay(_) => bail!("a replay runs on its own scratch database"),
     }
 }
 
@@ -35,6 +40,10 @@ fn parse_args(args: &[String]) -> Result<AdminCommand> {
 
     if args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
         return Ok(AdminCommand::Help);
+    }
+
+    if args[0] == "proactive" {
+        return parse_proactive(&args[1..]);
     }
 
     if args[0] != "reset-password" {
@@ -74,12 +83,64 @@ fn parse_args(args: &[String]) -> Result<AdminCommand> {
     Ok(AdminCommand::ResetPassword { username })
 }
 
+fn parse_proactive(args: &[String]) -> Result<AdminCommand> {
+    if args.first().map(String::as_str) != Some("replay") {
+        bail!(usage());
+    }
+    let mut options = crate::proactive::replay::Options::default();
+    let mut fixture: Option<String> = None;
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--live" => options.live = true,
+            "--no-closer-look" => options.no_closer_look = true,
+            "--all" => options.all = true,
+            "--keep" => options.keep = true,
+            "--user" => {
+                i += 1;
+                let Some(user) = args.get(i) else {
+                    bail!("Missing value for --user\n\n{}", usage());
+                };
+                options.user = Some(user.trim().to_string());
+            }
+            "--limit" => {
+                i += 1;
+                let limit = args
+                    .get(i)
+                    .and_then(|limit| limit.parse::<usize>().ok())
+                    .filter(|limit| *limit > 0);
+                let Some(limit) = limit else {
+                    bail!("--limit needs a number above zero\n\n{}", usage());
+                };
+                options.limit = Some(limit);
+            }
+            "--help" | "-h" => return Ok(AdminCommand::Help),
+            other if other.starts_with("--") => bail!("Unknown option: {other}\n\n{}", usage()),
+            path if fixture.is_none() => fixture = Some(path.to_string()),
+            other => bail!("Unexpected argument: {other}\n\n{}", usage()),
+        }
+        i += 1;
+    }
+    let Some(fixture) = fixture else {
+        bail!("Missing the fixture file\n\n{}", usage());
+    };
+    options.fixture = fixture.into();
+    Ok(AdminCommand::Replay(options))
+}
+
 fn usage() -> &'static str {
     "Usage:
   selu-orchestrator reset-password --username <username> --password-stdin
+  selu-orchestrator proactive replay <fixture.json> [--live] [--no-closer-look]
+                                     [--user <name>] [--limit <n>] [--all] [--keep]
 
-Example:
-  echo 'new-very-long-password' | selu-orchestrator reset-password --username alice --password-stdin"
+Examples:
+  echo 'new-very-long-password' | selu-orchestrator reset-password --username alice --password-stdin
+
+  # Play recorded signals through triage and the closer look. Nothing is sent
+  # and the real database is not changed. Without --live no AI service is asked.
+  selu-orchestrator proactive replay tests/fixtures/replay/s5-triage.json
+  selu-orchestrator proactive replay day.json --live --user maya --limit 30"
 }
 
 async fn reset_password(db: &SqlitePool, username: &str) -> Result<()> {
@@ -156,6 +217,49 @@ mod tests {
         Argon2,
         password_hash::{PasswordVerifier, phc::PasswordHash},
     };
+
+    #[test]
+    fn parse_proactive_replay_args() {
+        let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        let Ok(super::AdminCommand::Replay(options)) = parse_args(&args(&[
+            "proactive",
+            "replay",
+            "day.json",
+            "--live",
+            "--user",
+            "maya",
+            "--limit",
+            "30",
+            "--no-closer-look",
+            "--all",
+            "--keep",
+        ])) else {
+            panic!("a replay command");
+        };
+        assert_eq!(options.fixture, std::path::PathBuf::from("day.json"));
+        assert!(options.live && options.no_closer_look && options.all && options.keep);
+        assert_eq!(options.user.as_deref(), Some("maya"));
+        assert_eq!(options.limit, Some(30));
+
+        // The plain form asks no AI service and plays everything.
+        let Ok(super::AdminCommand::Replay(plain)) =
+            parse_args(&args(&["proactive", "replay", "day.json"]))
+        else {
+            panic!("a replay command");
+        };
+        assert!(!plain.live && !plain.no_closer_look && plain.limit.is_none());
+
+        for bad in [
+            &["proactive"][..],
+            &["proactive", "replay"],
+            &["proactive", "replay", "a.json", "b.json"],
+            &["proactive", "replay", "a.json", "--limit", "0"],
+            &["proactive", "replay", "a.json", "--user"],
+            &["proactive", "replay", "a.json", "--send"],
+        ] {
+            assert!(parse_args(&args(bad)).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn password_hashes_remain_verifiable_and_use_random_salts() {

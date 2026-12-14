@@ -63,15 +63,9 @@ impl ProviderCache {
         Ok(provider)
     }
 
-    /// Put a provider into the cache directly, so a test can run real turns
-    /// against a scripted model.
-    #[cfg(test)]
-    pub async fn insert_for_test(
-        &self,
-        provider_id: &str,
-        model_id: &str,
-        provider: Arc<dyn LlmProvider>,
-    ) {
+    /// Put a provider into the cache directly, so real turns can run against
+    /// a scripted model (tests) or a recorded one (the replay harness).
+    pub async fn put(&self, provider_id: &str, model_id: &str, provider: Arc<dyn LlmProvider>) {
         self.inner
             .lock()
             .await

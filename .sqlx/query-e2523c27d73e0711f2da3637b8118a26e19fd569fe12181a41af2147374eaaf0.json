@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO cards (id, user_id, kind, title, body_md, why, topic_key, importance, urgency,\n                                decision, status, created_at)\n             VALUES (?, ?, 'heads_up', ?, '', '', ?, 70, 'today', 'notify', 'seen', ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "e2523c27d73e0711f2da3637b8118a26e19fd569fe12181a41af2147374eaaf0"
+}

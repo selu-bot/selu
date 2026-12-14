@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO user_profile (id, user_id, fact_text, category) VALUES (?, ?, ?, 'interests')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "3775ec5e3d39970535fe0d5fcdd10b51437cd0e631c085251919640dae9dbd95"
+}

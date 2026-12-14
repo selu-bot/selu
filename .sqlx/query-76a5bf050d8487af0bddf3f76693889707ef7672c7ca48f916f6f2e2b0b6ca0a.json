@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO signals (id, user_id, provider_id, kind, dedup_key, title, people_json, refs_json,\n                                  hint_importance, hint_urgency, recall_json, payload_json,\n                                  occurred_at, received_at)\n             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 14
+    },
+    "nullable": []
+  },
+  "hash": "76a5bf050d8487af0bddf3f76693889707ef7672c7ca48f916f6f2e2b0b6ca0a"
+}

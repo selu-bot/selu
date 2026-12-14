@@ -232,7 +232,7 @@ pub async fn test_app() -> TestApp {
     .unwrap();
     state
         .provider_cache
-        .insert_for_test(SCRIPTED, SCRIPTED, model.clone())
+        .put(SCRIPTED, SCRIPTED, model.clone())
         .await;
 
     let user_id = uuid::Uuid::new_v4().to_string();

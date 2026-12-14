@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO attention_stats (user_id, topic_key, delivered, opened, dismissed) VALUES (?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "ee474d4072042b9ee1039ca01211a566a93ac2e63f7606f797958caec0dc560d"
+}

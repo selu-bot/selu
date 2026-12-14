@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO providers (id, origin, contract, declaration_json, declaration_hash, status)\n             VALUES (?, 'skill', 1, ?, 'replay', 'ok')\n             ON CONFLICT(id) DO UPDATE SET declaration_json = excluded.declaration_json, status = 'ok'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "fd533065270788c9935dfca7872578ad17f90567fc3f632b2712ce588986ee30"
+}

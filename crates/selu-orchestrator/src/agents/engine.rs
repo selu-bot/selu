@@ -473,6 +473,7 @@ async fn build_model_input(
             &turn.user_language,
             location_context,
             is_proactive,
+            state.proactive.now(),
         )
         .await;
         (start.elapsed().as_millis(), result)

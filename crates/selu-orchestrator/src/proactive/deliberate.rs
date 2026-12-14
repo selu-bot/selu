@@ -347,7 +347,7 @@ async fn one_turn(state: &AppState, run: &Run, message: String) -> Result<()> {
 /// `None` when there was nothing to look at.
 pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<String>> {
     let db = &state.db;
-    let now = Utc::now();
+    let now = state.proactive.now();
     let tz = user_time_zone(db, user_id).await;
     let signals = load_signals(db, user_id, tz, now).await?;
     if signals.is_empty() {
@@ -547,7 +547,7 @@ pub async fn accept_proposal(
     turn: &ProactiveTurn,
     proposal: &Proposal,
 ) -> Result<Accepted> {
-    accept_proposal_at(state, user_id, turn, proposal, Utc::now()).await
+    accept_proposal_at(state, user_id, turn, proposal, state.proactive.now()).await
 }
 
 async fn accept_proposal_at(

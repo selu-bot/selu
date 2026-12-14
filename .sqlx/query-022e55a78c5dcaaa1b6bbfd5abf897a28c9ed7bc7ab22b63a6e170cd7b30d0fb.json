@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO people (id, user_id, name, relation, importance, source) VALUES (?, ?, ?, ?, ?, 'replay')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "022e55a78c5dcaaa1b6bbfd5abf897a28c9ed7bc7ab22b63a6e170cd7b30d0fb"
+}

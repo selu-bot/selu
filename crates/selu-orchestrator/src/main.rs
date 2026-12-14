@@ -35,20 +35,33 @@ use state::AppState;
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // A replay prints a report: only warnings belong beside it, unless the
+    // log level is set explicitly.
+    let default_filter = if args.first().map(String::as_str) == Some("proactive") {
+        "selu_orchestrator=warn"
+    } else {
+        "selu_orchestrator=info,tower_http=info"
+    };
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "selu_orchestrator=info,tower_http=info".into()),
+                .unwrap_or_else(|_| default_filter.into()),
         )
         .with(tracing_subscriber::fmt::layer())
         .init();
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let cfg = config::AppConfig::load()?;
 
     if let Some(cmd) = admin::parse(&args)? {
         if matches!(cmd, admin::AdminCommand::Help) {
             admin::print_usage();
+            return Ok(());
+        }
+        if let admin::AdminCommand::Replay(options) = &cmd {
+            // A replay works on its own scratch database.
+            let report = proactive::replay::run(&cfg, options).await?;
+            println!("{}", report.render(options.all));
             return Ok(());
         }
         let db = persistence::db::connect(&cfg.database.url).await?;

@@ -16,6 +16,7 @@ pub mod digest;
 pub mod loop_tools;
 pub mod open_loops;
 pub mod planner;
+pub mod replay;
 pub mod rules_cel;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -48,6 +49,9 @@ pub struct ProactiveRuntime {
     /// Users for whom the cheap model could not be reached: when to try
     /// again, and how long the pause was.
     triage_pause: Arc<Mutex<HashMap<String, (DateTime<Utc>, i64)>>>,
+    /// Set only by the replay harness: the moment a recorded day is played
+    /// back at, instead of the wall clock.
+    fixed_now: Arc<std::sync::RwLock<Option<DateTime<Utc>>>>,
 }
 
 /// The first pause after the cheap model could not be reached; every further
@@ -56,6 +60,24 @@ const TRIAGE_PAUSE_SECONDS: i64 = 60;
 const TRIAGE_PAUSE_MAX_SECONDS: i64 = 15 * 60;
 
 impl ProactiveRuntime {
+    /// The moment proactive decisions are taken at: now — or, in a replay,
+    /// the moment of the recorded day.
+    pub fn now(&self) -> DateTime<Utc> {
+        self.fixed_now
+            .read()
+            .ok()
+            .and_then(|fixed| *fixed)
+            .unwrap_or_else(Utc::now)
+    }
+
+    /// Play back at a fixed moment. Only the replay harness calls this, on
+    /// its own scratch state.
+    pub fn fix_now(&self, at: DateTime<Utc>) {
+        if let Ok(mut fixed) = self.fixed_now.write() {
+            *fixed = Some(at);
+        }
+    }
+
     async fn try_begin_triage(&self, user_id: &str, now: DateTime<Utc>) -> bool {
         if self
             .triage_pause

@@ -4585,3 +4585,47 @@ entries:
       `actions` (at most three, `{ kind: "tool" | "reply", label }`, label at
       most 60 characters). There are no hidden instructions behind a button:
       the label is the request.
+
+  - id: 2026-12-14-proactive-replay
+    date: 2026-12-14
+    pr:
+    area: proactive
+    type: added
+    audience: developers
+    summary: "New command `selu-orchestrator proactive replay <fixture.json>` plays recorded signals through triage and the closer look without sending anything"
+    affected_files:
+      - crates/selu-orchestrator/src/proactive/replay.rs
+      - crates/selu-orchestrator/src/admin.rs
+      - crates/selu-orchestrator/src/main.rs
+      - crates/selu-orchestrator/tests/fixtures/replay/s5-triage.json
+    docs_sections:
+      - user-guide/self-hosting/docker
+      - reference/api
+    details: |
+      `selu-orchestrator proactive replay <fixture.json> [--live]
+      [--no-closer-look] [--user <name>] [--limit <n>] [--all] [--keep]`
+      loads recorded signals and the picture of their user (open loops,
+      people, rules, what was told lately) into a scratch database and runs
+      them through the same code as the server: the rule tier, the cheap
+      model, the closer look and the delivery policy — at the moment the
+      fixture says it is. It prints what was decided for each signal, how
+      that compares with the fixture's labels (acceptable / wrong drops /
+      open loops recognised), which cards a closer look made and what would
+      have happened to them ("would notify", "held for the briefing"), and
+      how many model calls and tokens it took.
+
+      Nothing is ever sent: the users of a replay have no phone and no
+      messaging channel. Without `--live` no AI service is asked — the cheap
+      model's answers (`recorded`) and the closer looks (`closer_look`) come
+      from the fixture, and the instance's database is not even opened. With
+      `--live` the instance's own models are asked (this costs what the
+      calls cost); the scratch database is then a copy of the instance's
+      database, read through a read-only connection, and is deleted
+      afterwards unless `--keep` is given. `--user` and `--limit` keep a live
+      run short; `--all` lists every signal instead of only those that
+      disagree with their label.
+
+      The fixture format (`"version": 1`: `kinds`, `users`, `signals` with
+      optional `expected`, `recorded` and `closer_look`) is described at the
+      top of `src/proactive/replay.rs`; the first fixture is the 172
+      hand-labelled signals of the triage spike.

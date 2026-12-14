@@ -158,6 +158,7 @@ pub async fn build(
     user_language: &str,
     location_context: Option<&str>,
     proactive: bool,
+    now: chrono::DateTime<Utc>,
 ) -> Result<Vec<ChatMessage>> {
     let mut messages = Vec::new();
     // ── System prompt ─────────────────────────────────────────────────────────
@@ -320,7 +321,7 @@ pub async fn build(
         .await?
         .filter(|tz| !tz.trim().is_empty())
         .unwrap_or_else(|| "UTC".to_string());
-    let mut volatile = current_time_context_block(&user_timezone, user_language, Utc::now());
+    let mut volatile = current_time_context_block(&user_timezone, user_language, now);
 
     // ── User location (mobile only) ──────────────────────────────────────────
     if let Some(loc) = location_context {
