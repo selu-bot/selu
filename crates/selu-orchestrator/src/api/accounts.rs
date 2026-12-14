@@ -23,24 +23,14 @@ use crate::{
 struct AccountsApiState {
     db: SqlitePool,
     marketplace_url: String,
-    agent_ids: Vec<String>,
     client: reqwest::Client,
 }
 
 impl FromRef<AppState> for AccountsApiState {
     fn from_ref(state: &AppState) -> Self {
-        let mut agent_ids = state
-            .agents
-            .load()
-            .keys()
-            .filter(|id| id.as_str() != "default")
-            .cloned()
-            .collect::<Vec<_>>();
-        agent_ids.sort();
         Self {
             db: state.db.clone(),
             marketplace_url: state.config.marketplace_url.clone(),
-            agent_ids,
             client: reqwest::Client::new(),
         }
     }
@@ -84,7 +74,6 @@ where
             "/users/{user_id}",
             get(get_user).patch(patch_user).delete(delete_user),
         )
-        .route("/users/{user_id}/agent-access", put(set_agent_access))
         .route("/feedback", post(submit_feedback))
 }
 
@@ -323,25 +312,6 @@ async fn delete_user(
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct AgentAccessRequest {
-    agent_ids: Vec<String>,
-}
-
-async fn set_agent_access(
-    _admin: ApiAdmin,
-    State(state): State<AccountsApiState>,
-    Path(user_id): Path<String>,
-    ApiJson(request): ApiJson<AgentAccessRequest>,
-) -> Response {
-    match accounts::set_agent_access(&state.db, &user_id, &request.agent_ids, &state.agent_ids)
-        .await
-    {
-        Ok(access) => Json(access).into_response(),
-        Err(error) => account_error(error),
-    }
-}
-
 async fn list_my_profile_facts(
     principal: ApiPrincipal,
     State(state): State<AccountsApiState>,
@@ -475,7 +445,6 @@ mod tests {
         AccountsApiState {
             db,
             marketplace_url: "https://selu.bot/api/marketplace/agents".to_string(),
-            agent_ids: vec!["alpha".to_string(), "beta".to_string()],
             client: reqwest::Client::new(),
         }
     }

@@ -146,17 +146,15 @@ pub fn metered(
 }
 
 /// Everything a helper call (titles, extraction, reflection, …) needs: the
-/// utility model resolved for `agent_id`, its provider, metered.
+/// utility model (or the main model while none is chosen), its provider, metered.
 pub async fn utility_provider(
     db: &SqlitePool,
     creds: &CredentialStore,
-    agent_id: &str,
     purpose: &'static str,
     user_id: Option<&str>,
     thread_id: Option<&str>,
 ) -> Result<Arc<dyn LlmProvider>> {
-    let resolved =
-        crate::agents::model::resolve_model_for_role(db, agent_id, ModelRole::Utility).await?;
+    let resolved = crate::agents::model::resolve_model_for_role(db, ModelRole::Utility).await?;
     let provider =
         super::registry::load_provider(db, &resolved.provider_id, &resolved.model_id, creds)
             .await?;
@@ -569,16 +567,13 @@ mod tests {
             TurnParams {
                 pipe_id,
                 user_id: app.user_id.clone(),
-                agent_id: Some("default".into()),
                 message: "What do you know about my garden?".into(),
                 thread_id: None,
-                chain_depth: 0,
                 channel_kind: ChannelKind::NonInteractive,
                 skip_user_persist: false,
                 client_message_id: None,
                 enable_streaming: false,
                 inbound_attachments: Vec::new(),
-                delegation_trace: Vec::new(),
                 location_context: None,
                 proactive: None,
             },

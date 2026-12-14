@@ -74,7 +74,6 @@ pub async fn dispatch_generate(
     db: &sqlx::SqlitePool,
     credentials: &CredentialStore,
     artifact_store: &ArtifactStore,
-    agent_id: &str,
     user_id: &str,
     session_id: &str,
     args: &serde_json::Value,
@@ -83,9 +82,9 @@ pub async fn dispatch_generate(
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("image_generate: missing 'prompt' string"))?;
 
-    let image_model = crate::agents::model::resolve_image_model(db, agent_id)
+    let image_model = crate::agents::model::resolve_image_model(db)
         .await?
-        .ok_or_else(|| anyhow::anyhow!("No image model configured for this agent"))?;
+        .ok_or_else(|| anyhow::anyhow!("No image model is configured"))?;
 
     let provider = load_image_provider(
         db,
@@ -115,7 +114,6 @@ pub async fn dispatch_edit(
     db: &sqlx::SqlitePool,
     credentials: &CredentialStore,
     artifact_store: &ArtifactStore,
-    agent_id: &str,
     user_id: &str,
     session_id: &str,
     args: &serde_json::Value,
@@ -162,9 +160,9 @@ pub async fn dispatch_edit(
         .to_string());
     }
 
-    let image_model = crate::agents::model::resolve_image_model(db, agent_id)
+    let image_model = crate::agents::model::resolve_image_model(db)
         .await?
-        .ok_or_else(|| anyhow::anyhow!("No image model configured for this agent"))?;
+        .ok_or_else(|| anyhow::anyhow!("No image model is configured"))?;
 
     let provider = load_image_provider(
         db,

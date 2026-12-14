@@ -252,11 +252,10 @@ Respond ONLY with the JSON array, nothing else."#,
         lang = lang_name
     );
 
-    // A helper call: the utility model, or the default agent's model while none is set.
+    // A helper call: the utility model, or the main model while none is set.
     let provider = crate::llm::usage::utility_provider(
         db,
         creds,
-        "default",
         crate::llm::usage::purpose::PROFILE_DEDUPE,
         Some(user_id),
         None,

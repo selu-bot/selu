@@ -16,10 +16,10 @@ use crate::permissions::store::CredentialStore;
 
 /// Extract personality facts from a conversation exchange.
 ///
-/// Called as a background task after each agent turn. Uses the same LLM
-/// provider as the agent to analyse the conversation and extract new facts.
+/// Called as a background task after each turn. Uses the utility model
+/// to analyse the conversation and extract new facts.
 ///
-/// This is best-effort: failures are logged but never block the agent turn.
+/// This is best-effort: failures are logged but never block the turn.
 pub async fn extract_from_conversation(
     db: &SqlitePool,
     creds: &CredentialStore,
@@ -44,11 +44,10 @@ pub async fn extract_from_conversation(
         .collect::<Vec<_>>()
         .join("\n");
 
-    // A helper call: the utility model, or the agent's main model while none is set.
+    // A helper call: the utility model, or the main model while none is set.
     let provider = crate::llm::usage::utility_provider(
         db,
         creds,
-        agent_id,
         crate::llm::usage::purpose::EXTRACT,
         Some(user_id),
         None,

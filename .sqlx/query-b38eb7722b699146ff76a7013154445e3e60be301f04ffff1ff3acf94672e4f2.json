@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT capability_id, tool_name, policy FROM global_tool_policies",
+  "describe": {
+    "columns": [
+      {
+        "name": "capability_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "global_tool_policies",
+            "name": "capability_id"
+          }
+        }
+      },
+      {
+        "name": "tool_name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "global_tool_policies",
+            "name": "tool_name"
+          }
+        }
+      },
+      {
+        "name": "policy",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "global_tool_policies",
+            "name": "policy"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "b38eb7722b699146ff76a7013154445e3e60be301f04ffff1ff3acf94672e4f2"
+}

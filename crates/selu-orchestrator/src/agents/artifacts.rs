@@ -54,7 +54,7 @@ pub fn new_store() -> ArtifactStore {
 /// List artifacts scoped to a specific thread.
 ///
 /// When `thread_id` is `Some`, only artifacts that belong to that thread (or
-/// have no thread affinity — e.g. delegation-produced artifacts) are returned.
+/// have no thread affinity) are returned.
 /// This prevents artifacts uploaded in Thread A from leaking into Thread B's
 /// context.
 pub async fn list_session_artifacts_scoped(
@@ -73,11 +73,11 @@ pub async fn list_session_artifacts_scoped(
             }
             // Thread isolation: when a thread_id filter is provided, only
             // include artifacts that either belong to that thread or have no
-            // thread affinity (thread_id == None, e.g. delegation results).
+            // thread affinity (thread_id == None).
             if let Some(tid) = thread_id {
                 match &a.thread_id {
                     Some(artifact_tid) => artifact_tid == tid,
-                    None => true, // thread-agnostic artifact (e.g. from delegation)
+                    None => true, // thread-agnostic artifact
                 }
             } else {
                 true
@@ -635,10 +635,8 @@ where
 
 /// Retrieve an artifact after verifying it belongs to `user_id`.
 ///
-/// `session_id` is intentionally **not** checked: delegation chains may span
-/// multiple sessions (the orchestrator and a specialist agent each have their
-/// own session), so artifacts must be accessible across sessions for the same
-/// user.
+/// `session_id` is intentionally **not** checked: artifacts must be
+/// accessible across sessions for the same user.
 async fn get_authorized(
     store: &ArtifactStore,
     artifact_id: &str,

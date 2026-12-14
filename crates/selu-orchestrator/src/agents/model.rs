@@ -1,8 +1,5 @@
-/// Per-agent model resolution with global default fallback.
-///
-/// Each installed agent can optionally have a provider/model override in the
-/// `agents` table. If not set, the global default from `default_model_config`
-/// is used.
+/// Model resolution. There is one assistant and it has one main model: the
+/// global default from `default_model_config`.
 ///
 /// Models come in two roles: the main model answers the user and runs
 /// proactive turns; the utility model does the small helper jobs (titles,
@@ -30,14 +27,14 @@ impl ModelRole {
     }
 }
 
-/// Resolved model configuration for an agent turn.
+/// Resolved model configuration for a turn.
 pub struct ResolvedModel {
     pub provider_id: String,
     pub model_id: String,
     pub temperature: f32,
 }
 
-/// Resolved optional image model configuration for an agent turn.
+/// Resolved optional image model configuration for a turn.
 ///
 /// Image features are optional in Selu. `None` means no image model is
 /// configured and image generation/editing should be disabled gracefully.
@@ -47,70 +44,24 @@ pub struct ResolvedImageModel {
     pub model_id: String,
 }
 
-/// Resolve the model to use for a given agent.
-///
-/// Precedence:
-///   1. Per-agent override in the `agents` table (provider_id IS NOT NULL)
-///   2. Global default from `default_model_config`
-pub async fn resolve_model(db: &SqlitePool, agent_id: &str) -> Result<ResolvedModel> {
-    // 1. Check per-agent override
-    let agent_row = sqlx::query_as::<_, (Option<String>, Option<String>, f64)>(
-        "SELECT provider_id, model_id, temperature FROM agents WHERE id = ?",
-    )
-    .bind(agent_id)
-    .fetch_optional(db)
-    .await
-    .context("Failed to query agent model config")?;
-
-    if let Some((Some(provider), Some(model), temp)) = agent_row {
-        if !provider.is_empty() && !model.is_empty() {
-            return Ok(ResolvedModel {
-                provider_id: provider,
-                model_id: model,
-                temperature: temp as f32,
-            });
-        }
-    }
-
-    // 2. Fall back to global default
-    let global = sqlx::query_as::<_, (String, String, f64)>(
-        "SELECT provider_id, model_id, temperature FROM default_model_config WHERE id = 'global'",
-    )
-    .fetch_optional(db)
-    .await
-    .context("Failed to query global default model config")?;
-
-    match global {
-        Some((provider, model, temp)) if !provider.is_empty() && !model.is_empty() => {
-            Ok(ResolvedModel {
-                provider_id: provider,
-                model_id: model,
-                temperature: temp as f32,
-            })
-        }
-        _ => Err(anyhow::anyhow!(
-            "No model configured for agent '{}' and no global default model set. \
-             Please configure a default model in Settings or assign a model to this agent.",
-            agent_id
-        )),
-    }
+/// Resolve the main model: the global default from `default_model_config`.
+pub async fn resolve_model(db: &SqlitePool) -> Result<ResolvedModel> {
+    get_global_default(db).await?.ok_or_else(|| {
+        anyhow::anyhow!("No default model is set. Please choose a default model in Settings.")
+    })
 }
 
 /// Resolve the model for a call in the given role.
 ///
 /// `Main` is [`resolve_model`]. `Utility` is the utility model when one is
-/// configured; otherwise it falls back to the main model the agent would use.
-pub async fn resolve_model_for_role(
-    db: &SqlitePool,
-    agent_id: &str,
-    role: ModelRole,
-) -> Result<ResolvedModel> {
+/// configured; otherwise it falls back to the main model.
+pub async fn resolve_model_for_role(db: &SqlitePool, role: ModelRole) -> Result<ResolvedModel> {
     if role == ModelRole::Utility {
         if let Some(utility) = get_utility_default(db).await? {
             return Ok(utility);
         }
     }
-    resolve_model(db, agent_id).await
+    resolve_model(db).await
 }
 
 /// The configured utility model, or `None` while helper calls use the main
@@ -192,52 +143,13 @@ pub async fn set_global_default(
     Ok(())
 }
 
-/// Resolve the optional image model to use for a given agent.
-///
-/// Precedence:
-///   1. Per-agent override in the `agents` table (image_provider_id IS NOT NULL)
-///   2. Global default from `default_image_model_config`
-///   3. None (image features disabled)
-pub async fn resolve_image_model(
-    db: &SqlitePool,
-    agent_id: &str,
-) -> Result<Option<ResolvedImageModel>> {
-    // 1. Check per-agent override
-    let agent_row = sqlx::query_as::<_, (Option<String>, Option<String>)>(
-        "SELECT image_provider_id, image_model_id FROM agents WHERE id = ?",
-    )
-    .bind(agent_id)
-    .fetch_optional(db)
-    .await
-    .context("Failed to query agent image model config")?;
-
-    if let Some((Some(provider), Some(model))) = agent_row {
-        if !provider.is_empty() && !model.is_empty() {
-            return Ok(Some(ResolvedImageModel {
-                provider_id: provider,
-                model_id: model,
-            }));
-        }
-    }
-
-    // 2. Fall back to global default
-    let global = sqlx::query_as::<_, (String, String)>(
-        "SELECT provider_id, model_id FROM default_image_model_config WHERE id = 'global'",
-    )
-    .fetch_optional(db)
-    .await
-    .context("Failed to query global default image model config")?;
-
-    Ok(global
-        .filter(|(provider, model)| !provider.is_empty() && !model.is_empty())
-        .map(|(provider_id, model_id)| ResolvedImageModel {
-            provider_id,
-            model_id,
-        }))
+/// Resolve the optional image model: the global default from
+/// `default_image_model_config`, or `None` (image features disabled).
+pub async fn resolve_image_model(db: &SqlitePool) -> Result<Option<ResolvedImageModel>> {
+    get_global_image_default(db).await
 }
 
 /// Get the current global default image model config.
-#[allow(dead_code)]
 pub async fn get_global_image_default(db: &SqlitePool) -> Result<Option<ResolvedImageModel>> {
     let row = sqlx::query_as::<_, (String, String)>(
         "SELECT provider_id, model_id FROM default_image_model_config WHERE id = 'global'",
@@ -276,70 +188,6 @@ pub async fn set_global_image_default(
     Ok(())
 }
 
-/// Set the model override for a specific agent.
-pub async fn set_agent_model(
-    db: &SqlitePool,
-    agent_id: &str,
-    provider_id: &str,
-    model_id: &str,
-    temperature: f32,
-) -> Result<()> {
-    sqlx::query("UPDATE agents SET provider_id = ?, model_id = ?, temperature = ? WHERE id = ?")
-        .bind(provider_id)
-        .bind(model_id)
-        .bind(temperature as f64)
-        .bind(agent_id)
-        .execute(db)
-        .await
-        .context("Failed to set agent model")?;
-
-    Ok(())
-}
-
-/// Set the image model override for a specific agent.
-#[allow(dead_code)]
-pub async fn set_agent_image_model(
-    db: &SqlitePool,
-    agent_id: &str,
-    provider_id: &str,
-    model_id: &str,
-) -> Result<()> {
-    sqlx::query("UPDATE agents SET image_provider_id = ?, image_model_id = ? WHERE id = ?")
-        .bind(provider_id)
-        .bind(model_id)
-        .bind(agent_id)
-        .execute(db)
-        .await
-        .context("Failed to set agent image model")?;
-
-    Ok(())
-}
-
-/// Clear the model override for a specific agent (revert to global default).
-#[allow(dead_code)]
-pub async fn clear_agent_model(db: &SqlitePool, agent_id: &str) -> Result<()> {
-    sqlx::query("UPDATE agents SET provider_id = NULL, model_id = NULL WHERE id = ?")
-        .bind(agent_id)
-        .execute(db)
-        .await
-        .context("Failed to clear agent model")?;
-
-    Ok(())
-}
-
-/// Clear the image model override for a specific agent (revert to global
-/// optional image default).
-#[allow(dead_code)]
-pub async fn clear_agent_image_model(db: &SqlitePool, agent_id: &str) -> Result<()> {
-    sqlx::query("UPDATE agents SET image_provider_id = NULL, image_model_id = NULL WHERE id = ?")
-        .bind(agent_id)
-        .execute(db)
-        .await
-        .context("Failed to clear agent image model")?;
-
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,20 +196,6 @@ mod tests {
         let db = SqlitePool::connect("sqlite::memory:")
             .await
             .expect("connect sqlite memory db");
-
-        sqlx::query(
-            "CREATE TABLE agents (
-                id TEXT PRIMARY KEY,
-                provider_id TEXT,
-                model_id TEXT,
-                temperature REAL NOT NULL DEFAULT 0.7,
-                image_provider_id TEXT,
-                image_model_id TEXT
-            )",
-        )
-        .execute(&db)
-        .await
-        .expect("create agents");
 
         sqlx::query(
             "CREATE TABLE default_image_model_config (
@@ -402,43 +236,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolve_image_model_prefers_agent_override() {
+    async fn resolve_image_model_uses_the_global_default() {
         let db = setup_test_db().await;
-        sqlx::query("INSERT INTO agents (id, image_provider_id, image_model_id) VALUES (?, ?, ?)")
-            .bind("agent-1")
-            .bind("grok")
-            .bind("grok-imagine-fast")
-            .execute(&db)
-            .await
-            .expect("insert agent");
-
         set_global_image_default(&db, "openai", "gpt-image-1")
             .await
             .expect("set global image default");
 
-        let resolved = resolve_image_model(&db, "agent-1")
-            .await
-            .expect("resolve image model")
-            .expect("some image model");
-
-        assert_eq!(resolved.provider_id, "grok");
-        assert_eq!(resolved.model_id, "grok-imagine-fast");
-    }
-
-    #[tokio::test]
-    async fn resolve_image_model_falls_back_to_global() {
-        let db = setup_test_db().await;
-        sqlx::query("INSERT INTO agents (id) VALUES (?)")
-            .bind("agent-2")
-            .execute(&db)
-            .await
-            .expect("insert agent");
-
-        set_global_image_default(&db, "openai", "gpt-image-1")
-            .await
-            .expect("set global image default");
-
-        let resolved = resolve_image_model(&db, "agent-2")
+        let resolved = resolve_image_model(&db)
             .await
             .expect("resolve image model")
             .expect("some image model");
@@ -450,17 +254,15 @@ mod tests {
     #[tokio::test]
     async fn resolve_image_model_returns_none_when_unconfigured() {
         let db = setup_test_db().await;
-        sqlx::query("INSERT INTO agents (id) VALUES (?)")
-            .bind("agent-3")
-            .execute(&db)
-            .await
-            .expect("insert agent");
-
-        let resolved = resolve_image_model(&db, "agent-3")
-            .await
-            .expect("resolve image model");
+        let resolved = resolve_image_model(&db).await.expect("resolve image model");
 
         assert!(resolved.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_main_model_is_required() {
+        let db = setup_test_db().await;
+        assert!(resolve_model(&db).await.is_err(), "nothing chosen yet");
     }
 
     #[tokio::test]
@@ -471,29 +273,11 @@ mod tests {
             .expect("set main model");
 
         assert!(get_utility_default(&db).await.unwrap().is_none());
-        let utility = resolve_model_for_role(&db, "default", ModelRole::Utility)
+        let utility = resolve_model_for_role(&db, ModelRole::Utility)
             .await
             .expect("resolve utility");
         assert_eq!(utility.provider_id, "anthropic");
         assert_eq!(utility.model_id, "claude-main");
-    }
-
-    #[tokio::test]
-    async fn utility_fallback_keeps_the_agents_own_model() {
-        let db = setup_test_db().await;
-        set_global_default(&db, "anthropic", "claude-main", 0.7)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO agents (id, provider_id, model_id) VALUES ('a', 'openai', 'gpt')")
-            .execute(&db)
-            .await
-            .unwrap();
-
-        let utility = resolve_model_for_role(&db, "a", ModelRole::Utility)
-            .await
-            .unwrap();
-        assert_eq!(utility.provider_id, "openai");
-        assert_eq!(utility.model_id, "gpt");
     }
 
     #[tokio::test]
@@ -506,15 +290,13 @@ mod tests {
             .await
             .unwrap();
 
-        let utility = resolve_model_for_role(&db, "default", ModelRole::Utility)
+        let utility = resolve_model_for_role(&db, ModelRole::Utility)
             .await
             .unwrap();
         assert_eq!(utility.provider_id, "pico");
         assert_eq!(utility.model_id, "small-local");
 
-        let main = resolve_model_for_role(&db, "default", ModelRole::Main)
-            .await
-            .unwrap();
+        let main = resolve_model_for_role(&db, ModelRole::Main).await.unwrap();
         assert_eq!(main.model_id, "claude-main");
         assert_eq!(
             get_global_default(&db).await.unwrap().unwrap().model_id,
@@ -524,7 +306,7 @@ mod tests {
 
         // Clearing it sends helper calls back to the main model.
         set_utility_default(&db, "", "").await.unwrap();
-        let utility = resolve_model_for_role(&db, "default", ModelRole::Utility)
+        let utility = resolve_model_for_role(&db, ModelRole::Utility)
             .await
             .unwrap();
         assert_eq!(utility.model_id, "claude-main");

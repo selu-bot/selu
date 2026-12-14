@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, user_id, agent_id, name, prompt, cron_expression, one_shot, timezone\n           FROM schedules\n           WHERE active = 1 AND next_run_at <= ?",
+  "query": "SELECT id, user_id, name, prompt, cron_expression, one_shot, timezone\n           FROM schedules\n           WHERE active = 1 AND next_run_at <= ?",
   "describe": {
     "columns": [
       {
@@ -26,19 +26,8 @@
         }
       },
       {
-        "name": "agent_id",
-        "ordinal": 2,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "schedules",
-            "name": "agent_id"
-          }
-        }
-      },
-      {
         "name": "name",
-        "ordinal": 3,
+        "ordinal": 2,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -49,7 +38,7 @@
       },
       {
         "name": "prompt",
-        "ordinal": 4,
+        "ordinal": 3,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -60,7 +49,7 @@
       },
       {
         "name": "cron_expression",
-        "ordinal": 5,
+        "ordinal": 4,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -71,7 +60,7 @@
       },
       {
         "name": "one_shot",
-        "ordinal": 6,
+        "ordinal": 5,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -82,7 +71,7 @@
       },
       {
         "name": "timezone",
-        "ordinal": 7,
+        "ordinal": 6,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -98,7 +87,6 @@
     "nullable": [
       true,
       false,
-      true,
       false,
       false,
       false,
@@ -106,5 +94,5 @@
       false
     ]
   },
-  "hash": "67022c5dcdf031777b0711e8563af68a3844f88e550c4dcb704f8fa1edcbd69d"
+  "hash": "49a7304ff8b784763a1ba2a19a143166c5f32db44b7406ad66b4f7f704e2dfa4"
 }

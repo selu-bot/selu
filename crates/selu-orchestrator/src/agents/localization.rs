@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use tokio::fs;
 
-use crate::agents::loader::{AgentDefinition, AgentSchedulePreset, InstallStep};
+use crate::agents::loader::{AgentSchedulePreset, InstallStep, SkillDefinition};
 
 fn default_locale() -> String {
     "en".to_string()
@@ -226,7 +226,7 @@ pub fn language_candidates(requested: &str, default_locale: &str) -> Vec<String>
 }
 
 fn find_locale_bundle<'a>(
-    agent: &'a AgentDefinition,
+    agent: &'a SkillDefinition,
     requested: &str,
 ) -> Option<&'a AgentLocaleBundle> {
     for candidate in language_candidates(requested, &agent.i18n.default_locale) {
@@ -311,7 +311,7 @@ fn find_approval_tool<'a>(
     None
 }
 
-impl AgentDefinition {
+impl SkillDefinition {
     pub fn localized_name(&self, requested: &str) -> String {
         first_non_empty(&[
             find_locale_bundle(self, requested).and_then(|bundle| bundle.agent.name.as_ref()),
@@ -331,7 +331,7 @@ impl AgentDefinition {
 }
 
 pub fn localized_install_step_label(
-    agent: &AgentDefinition,
+    agent: &SkillDefinition,
     step: &InstallStep,
     requested: &str,
 ) -> String {
@@ -345,7 +345,7 @@ pub fn localized_install_step_label(
 }
 
 pub fn localized_install_step_description(
-    agent: &AgentDefinition,
+    agent: &SkillDefinition,
     step: &InstallStep,
     requested: &str,
 ) -> String {
@@ -359,7 +359,7 @@ pub fn localized_install_step_description(
 }
 
 pub fn localized_schedule_label(
-    agent: &AgentDefinition,
+    agent: &SkillDefinition,
     schedule: &AgentSchedulePreset,
     requested: &str,
 ) -> String {
@@ -373,7 +373,7 @@ pub fn localized_schedule_label(
 }
 
 pub fn localized_schedule_prompt(
-    agent: &AgentDefinition,
+    agent: &SkillDefinition,
     schedule: &AgentSchedulePreset,
     requested: &str,
 ) -> String {
@@ -387,7 +387,7 @@ pub fn localized_schedule_prompt(
 }
 
 pub fn localized_schedule_cron_description(
-    agent: &AgentDefinition,
+    agent: &SkillDefinition,
     schedule: &AgentSchedulePreset,
     requested: &str,
 ) -> String {
@@ -401,7 +401,7 @@ pub fn localized_schedule_cron_description(
 }
 
 pub fn localized_tool_display_name(
-    agent: &AgentDefinition,
+    agent: &SkillDefinition,
     capability_id: &str,
     tool_name: &str,
     fallback: &str,
@@ -421,7 +421,7 @@ pub fn localized_tool_display_name(
 }
 
 pub fn localized_tool_description(
-    agent: &AgentDefinition,
+    agent: &SkillDefinition,
     capability_id: &str,
     tool_name: &str,
     fallback: &str,
@@ -435,7 +435,7 @@ pub fn localized_tool_description(
 }
 
 pub fn localized_credential_description(
-    agent: &AgentDefinition,
+    agent: &SkillDefinition,
     capability_id: &str,
     credential_name: &str,
     fallback: &str,
@@ -449,7 +449,7 @@ pub fn localized_credential_description(
 }
 
 pub fn localized_approval_label(
-    agent: &AgentDefinition,
+    agent: &SkillDefinition,
     capability_id: &str,
     tool_name: &str,
     fallback: &str,
@@ -459,7 +459,7 @@ pub fn localized_approval_label(
 }
 
 pub fn localized_approval_message(
-    agent: &AgentDefinition,
+    agent: &SkillDefinition,
     capability_id: &str,
     tool_name: &str,
     requested: &str,
@@ -475,9 +475,7 @@ mod tests {
         AgentI18nConfig, AgentLocaleBundle, AgentLocaleText, ApprovalLocaleText,
         ApprovalToolLocaleText, language_candidates, localized_approval_label,
     };
-    use crate::agents::loader::{
-        AgentAutomationConfig, AgentDefinition, ModelConfig, RoutingMode, SessionConfig,
-    };
+    use crate::agents::loader::{AgentAutomationConfig, SkillDefinition};
     use std::collections::HashMap;
 
     #[test]
@@ -516,20 +514,13 @@ mod tests {
             },
         );
 
-        let agent = AgentDefinition {
+        let agent = SkillDefinition {
             id: "weather".to_string(),
             name: "Weather Assistant".to_string(),
             i18n: AgentI18nConfig {
                 default_locale: "en".to_string(),
                 supported_locales: vec!["en".to_string(), "de".to_string()],
             },
-            model: Some(ModelConfig {
-                provider: "openai".to_string(),
-                model_id: "gpt-5-mini".to_string(),
-                temperature: 0.7,
-            }),
-            routing: RoutingMode::default(),
-            session: SessionConfig::default(),
             system_prompt: String::new(),
             capabilities: vec![],
             capability_manifests: HashMap::new(),

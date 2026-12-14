@@ -310,8 +310,8 @@ pub async fn run_loop(
                                     // Emit a status event as soon as we know the tool name,
                                     // so the UI shows "Preparing X..." immediately — not just
                                     // after all arguments are fully accumulated.
-                                    // The labeler returns empty for tools that handle their
-                                    // own status (e.g. delegation emits "Asking <agent>...").
+                                    // The labeler may return empty for a tool that should
+                                    // not show a status line.
                                     if pending_tool_calls[index].1.is_empty() {
                                         info!(
                                             iteration,
@@ -582,8 +582,8 @@ pub async fn run_loop(
 
         // Send status events for tools that didn't already get one during streaming.
         // Tools that got an early streaming status (tracked in `status_sent`) are
-        // skipped to avoid duplicate UI entries. Tools with an empty label (e.g.
-        // delegation) handle their own status elsewhere.
+        // skipped to avoid duplicate UI entries. Tools with an empty label show
+        // no status line.
         for (idx, call) in calls.iter().enumerate() {
             let mut arg_keys: Vec<String> = call
                 .arguments

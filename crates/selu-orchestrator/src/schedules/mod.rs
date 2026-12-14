@@ -39,7 +39,6 @@ pub struct ScheduleRow {
 pub struct DueSchedule {
     pub id: String,
     pub user_id: String,
-    pub agent_id: Option<String>,
     pub name: String,
     pub prompt: String,
     pub cron_expression: String,
@@ -511,7 +510,7 @@ pub async fn find_by_name(
 pub async fn fetch_due_schedules(db: &SqlitePool) -> Result<Vec<DueSchedule>> {
     let now = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
     let rows = sqlx::query!(
-        r#"SELECT id, user_id, agent_id, name, prompt, cron_expression, one_shot, timezone
+        r#"SELECT id, user_id, name, prompt, cron_expression, one_shot, timezone
            FROM schedules
            WHERE active = 1 AND next_run_at <= ?"#,
         now,
@@ -534,7 +533,6 @@ pub async fn fetch_due_schedules(db: &SqlitePool) -> Result<Vec<DueSchedule>> {
         schedules.push(DueSchedule {
             id: schedule_id,
             user_id: r.user_id,
-            agent_id: r.agent_id,
             name: r.name,
             prompt: r.prompt,
             cron_expression: r.cron_expression,

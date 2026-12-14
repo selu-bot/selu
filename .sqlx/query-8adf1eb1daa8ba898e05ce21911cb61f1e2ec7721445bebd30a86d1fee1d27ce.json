@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO global_tool_policies (id, capability_id, tool_name, policy) VALUES (?, ?, ?, ?) ON CONFLICT(capability_id, tool_name) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "8adf1eb1daa8ba898e05ce21911cb61f1e2ec7721445bebd30a86d1fee1d27ce"
+}

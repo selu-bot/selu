@@ -113,7 +113,7 @@ async fn resolve_provider(
     // Parsing a time is a helper call: the utility model, or the main one
     // while none is set.
     let role = crate::agents::model::ModelRole::Utility;
-    let resolved = crate::agents::model::resolve_model_for_role(&ctx.state.db, "default", role)
+    let resolved = crate::agents::model::resolve_model_for_role(&ctx.state.db, role)
         .await
         .map_err(|_| t(lang, "cmd.schedule.no_provider").to_string())?;
 

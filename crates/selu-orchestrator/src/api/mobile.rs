@@ -604,8 +604,7 @@ async fn resolve_agent_names(
             continue;
         }
         let display_name: Option<String> =
-            sqlx::query_scalar("SELECT display_name FROM agents WHERE id = ?")
-                .bind(aid)
+            sqlx::query_scalar!("SELECT display_name FROM skills WHERE id = ?", aid)
                 .fetch_optional(db)
                 .await
                 .unwrap_or(None);

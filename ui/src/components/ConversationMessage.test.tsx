@@ -86,16 +86,16 @@ describe('ConversationMessage tool activity', () => {
   it('shows metadata-free tool placeholders as friendly activity rows', () => {
     const html = render({
       role: 'assistant',
-      content: '[calling web-browser__search]\n[calling delegate_to_agent]',
+      content: '[calling web-browser__search]\n[calling fixture_unknown_step]',
       tool_calls: undefined,
     })
 
     expect(html).toContain('role="list"')
     expect(html).toContain('Searched the web')
-    expect(html).toContain('Brought in additional help')
+    expect(html).toContain('Completed another step')
     expect(html).not.toContain('[calling')
     expect(html).not.toContain('web-browser__search')
-    expect(html).not.toContain('delegate_to_agent')
+    expect(html).not.toContain('fixture_unknown_step')
   })
 
   it('prefers structured tool names and safely labels unknown tools', () => {
@@ -130,13 +130,13 @@ describe('ConversationMessage localized tool activity', () => {
       const html = render({
         role: 'assistant',
         content: '[calling persisted_placeholder]',
-        tool_calls: [{ name: 'web-browser__search' }, { name: 'delegate_to_agent' }],
+        tool_calls: [{ name: 'web-browser__search' }, { name: 'fixture_unknown_step' }],
       })
 
       expect(html).toContain('Im Web gesucht')
-      expect(html).toContain('Weitere Unterstützung hinzugezogen')
+      expect(html).toContain('Einen weiteren Schritt erledigt')
       expect(html).not.toContain('web-browser__search')
-      expect(html).not.toContain('delegate_to_agent')
+      expect(html).not.toContain('fixture_unknown_step')
     } finally {
       setLanguage('en')
     }

@@ -597,7 +597,6 @@ Respond ONLY with the JSON array."#,
     let provider = crate::llm::usage::utility_provider(
         db,
         creds,
-        agent_id,
         crate::llm::usage::purpose::REFLECT,
         Some(user_id),
         None,
@@ -830,9 +829,9 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
-        let mut delegated = data.clone();
-        delegated.agent_id = "agent-2".into();
-        record_turn_signal(&db, &delegated).await.unwrap();
+        let mut other = data.clone();
+        other.agent_id = "agent-2".into();
+        record_turn_signal(&db, &other).await.unwrap();
 
         assert!(rate_turn(&db, "user-1", "thread-1", 5).await.unwrap());
         assert_eq!(

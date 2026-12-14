@@ -1066,7 +1066,7 @@ impl DockerStorage {
     async fn discover_installed_agents(&self) -> Result<Vec<DiscoveredAgent>> {
         let rows = sqlx::query!(
             "SELECT id AS \"id!\", version AS \"version!\"
-             FROM agents WHERE is_bundled = 0 ORDER BY id"
+             FROM skills WHERE is_bundled = 0 ORDER BY id"
         )
         .fetch_all(&self.db)
         .await
@@ -1990,7 +1990,7 @@ mod tests {
     async fn db_backed_agent_with_missing_manifest_blocks_discovery() {
         let db = migrated_db().await;
         sqlx::query(
-            "INSERT INTO agents (id, display_name, version, is_bundled, setup_complete)
+            "INSERT INTO skills (id, display_name, version, is_bundled, setup_complete)
              VALUES ('broken-agent', 'Broken', '1.0.0', 0, 0)",
         )
         .execute(&db)

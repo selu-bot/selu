@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT is_bundled, setup_complete FROM skills WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "is_bundled",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "skills",
+            "name": "is_bundled"
+          }
+        }
+      },
+      {
+        "name": "setup_complete",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "skills",
+            "name": "setup_complete"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "1b5be2dcb99e06b488cf4a316f25487385fa42aaf9fd536f759dbaeb04adda60"
+}

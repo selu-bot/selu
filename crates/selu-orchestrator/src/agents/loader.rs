@@ -8,141 +8,42 @@ use tokio::fs;
 use crate::agents::localization::{self, AgentI18nConfig, AgentLocaleBundle};
 use crate::capabilities::manifest::{CapabilityManifest, load_for_agent, load_for_agent_strict};
 
-// ── Routing mode ──────────────────────────────────────────────────────────────
+// ── Skill definition ──────────────────────────────────────────────────────────
 
-/// Controls how the default agent accesses this agent's tools.
+/// A skill package as loaded from disk: `agent.yaml`, `agent.md`, locale
+/// bundles and capability manifests.
 ///
-/// - `Inline`: Tools are exposed directly on the default agent's tool list,
-///   eliminating the delegation round-trip (2+ fewer LLM calls).
-/// - `Delegate`: Full delegation via `delegate_to_agent` (original behavior).
-///   The specialist gets its own LLM context with its own system prompt.
-/// - `Auto` (default): The runtime decides based on heuristics — simple agents
-///   with few tools are inlined, complex agents are delegated.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub enum RoutingMode {
-    Inline,
-    Delegate,
-    #[default]
-    Auto,
-}
-
-// ── Agent definition ──────────────────────────────────────────────────────────
-
-/// Parsed agent definition loaded from the installed agents directory.
+/// A skill is a pack of tools and instructions for the one assistant. It has
+/// no model, no session settings and no say in who answers; keys that older
+/// packages still carry for those (`routing`, `session`, `model`) are ignored
+/// like any other unknown key.
+///
+/// The bundled `default` definition has the same shape and is the assistant
+/// itself: its `agent.md` is the base system prompt.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AgentDefinition {
+pub struct SkillDefinition {
     pub id: String,
     pub name: String,
     #[serde(default)]
     pub i18n: AgentI18nConfig,
-    /// Model configuration is now optional — marketplace agents ship without a
-    /// model. The actual model is resolved at runtime via `agents::model::resolve_model()`.
-    #[serde(default)]
-    pub model: Option<ModelConfig>,
-    #[serde(default)]
-    pub routing: RoutingMode,
-    #[serde(default)]
-    pub session: SessionConfig,
-    /// System prompt loaded from agent.md
+    /// The skill's instructions, loaded from agent.md
     #[serde(skip_deserializing)]
     pub system_prompt: String,
     #[serde(default)]
     pub capabilities: Vec<CapabilityRef>,
-    /// Capability manifests loaded from the agent's capabilities/ subdirectory
+    /// Capability manifests loaded from the skill's capabilities/ subdirectory
     #[serde(skip)]
     pub capability_manifests: HashMap<String, CapabilityManifest>,
     /// Installation steps for the setup wizard (optional, defined in agent.yaml)
     #[serde(default)]
     pub install_steps: Vec<InstallStep>,
-    /// Optional agent-managed schedule presets (opt-in per user from settings).
+    /// Optional schedule presets the skill ships (opt-in per user from settings).
     #[serde(default)]
     pub automation: AgentAutomationConfig,
     #[serde(skip_deserializing, default)]
     pub locales: HashMap<String, AgentLocaleBundle>,
     #[serde(skip_deserializing, default)]
     pub localized_system_prompts: HashMap<String, String>,
-}
-
-impl AgentDefinition {
-    /// Resolve the effective routing mode, applying heuristics for `Auto`.
-    ///
-    /// An agent is inlined when **all** of:
-    /// - It has ≤ 3 tools across all capabilities
-    /// - It has no custom model override
-    /// - Its combined capability prompt text is < 2000 characters
-    ///
-    /// Otherwise it is delegated (preserving the full specialist context).
-    pub fn effective_routing(&self) -> RoutingMode {
-        match self.routing {
-            RoutingMode::Inline => RoutingMode::Inline,
-            RoutingMode::Delegate => RoutingMode::Delegate,
-            RoutingMode::Auto => {
-                let tool_count: usize = self
-                    .capability_manifests
-                    .values()
-                    .map(|m| m.tools.len())
-                    .sum();
-                let prompt_len: usize = self
-                    .capability_manifests
-                    .values()
-                    .map(|m| m.prompt.len())
-                    .sum();
-
-                if tool_count <= 3 && self.model.is_none() && prompt_len < 2000 {
-                    RoutingMode::Inline
-                } else {
-                    RoutingMode::Delegate
-                }
-            }
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ModelConfig {
-    pub provider: String,
-    pub model_id: String,
-    #[serde(default = "default_temperature")]
-    pub temperature: f32,
-}
-
-fn default_temperature() -> f32 {
-    0.7
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct SessionConfig {
-    #[serde(default = "default_trigger")]
-    pub trigger: String,
-    #[serde(default = "default_idle_timeout")]
-    pub idle_timeout_minutes: u32,
-    #[serde(default)]
-    pub isolation: SessionIsolationMode,
-}
-
-fn default_trigger() -> String {
-    "mention".to_string()
-}
-fn default_idle_timeout() -> u32 {
-    30
-}
-
-/// Controls whether sessions are shared across threads or isolated per thread.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub enum SessionIsolationMode {
-    /// Reuse the most recent active session for this user+agent when possible.
-    #[default]
-    Shared,
-    /// Always create/resume a dedicated session per thread.
-    PerThread,
-}
-
-impl SessionConfig {
-    pub fn requires_thread_isolation(&self) -> bool {
-        matches!(self.isolation, SessionIsolationMode::PerThread)
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -229,29 +130,28 @@ pub enum StepType {
 
 // ── Loading ───────────────────────────────────────────────────────────────────
 
-/// Load all installed agent definitions.
+/// Load all installed skill definitions.
 ///
-/// Reads the `agents` DB table to find installed agents with `setup_complete = 1`,
-/// then loads each agent's files from the `installed_dir`.
+/// Reads the `skills` DB table to find installed skills with `setup_complete = 1`,
+/// then loads each skill's files from the `installed_dir`.
 ///
-/// The bundled default agent is NOT loaded here — it is injected separately by
+/// The bundled default definition is NOT loaded here — it is injected separately by
 /// `agents::bundled::default_agent()`.
 pub async fn load_installed(
     db: &SqlitePool,
     installed_dir: &str,
-) -> Result<HashMap<String, AgentDefinition>> {
+) -> Result<HashMap<String, SkillDefinition>> {
     let mut agents = HashMap::new();
 
-    let rows = sqlx::query_as::<_, (String,)>(
-        "SELECT id FROM agents WHERE setup_complete = 1 AND is_bundled = 0",
-    )
-    .fetch_all(db)
-    .await
-    .context("Failed to query installed agents")?;
+    let rows =
+        sqlx::query_scalar!("SELECT id FROM skills WHERE setup_complete = 1 AND is_bundled = 0")
+            .fetch_all(db)
+            .await
+            .context("Failed to query installed skills")?;
 
     let dir = Path::new(installed_dir);
 
-    for (agent_id,) in rows {
+    for agent_id in rows.into_iter().flatten() {
         let agent_dir = dir.join(&agent_id);
         match load_one(&agent_dir).await {
             Ok(mut agent) => {
@@ -286,15 +186,15 @@ pub async fn load_installed(
 ///
 /// Public so that the marketplace installer can use it after extracting an
 /// agent archive.
-pub async fn load_one(dir: &Path) -> Result<AgentDefinition> {
+pub async fn load_one(dir: &Path) -> Result<SkillDefinition> {
     load_one_with_mode(dir, false).await
 }
 
-pub async fn load_one_strict(dir: &Path) -> Result<AgentDefinition> {
+pub async fn load_one_strict(dir: &Path) -> Result<SkillDefinition> {
     load_one_with_mode(dir, true).await
 }
 
-async fn load_one_with_mode(dir: &Path, strict_capabilities: bool) -> Result<AgentDefinition> {
+async fn load_one_with_mode(dir: &Path, strict_capabilities: bool) -> Result<SkillDefinition> {
     let yaml_path = dir.join("agent.yaml");
     let md_path = dir.join("agent.md");
 
@@ -302,7 +202,7 @@ async fn load_one_with_mode(dir: &Path, strict_capabilities: bool) -> Result<Age
         .await
         .with_context(|| format!("Missing agent.yaml in {}", dir.display()))?;
 
-    let mut agent: AgentDefinition = serde_yaml::from_str(&yaml_content)
+    let mut agent: SkillDefinition = serde_yaml::from_str(&yaml_content)
         .with_context(|| format!("Invalid agent.yaml in {}", dir.display()))?;
 
     if md_path.exists() {
@@ -329,13 +229,36 @@ async fn load_one_with_mode(dir: &Path, strict_capabilities: bool) -> Result<Age
 
 #[cfg(test)]
 mod tests {
-    use super::{SessionConfig, SessionIsolationMode, load_one, load_one_strict};
+    use super::{load_one, load_one_strict};
 
-    #[test]
-    fn session_config_defaults_to_shared_isolation() {
-        let cfg = SessionConfig::default();
-        assert_eq!(cfg.isolation, SessionIsolationMode::Shared);
-        assert!(!cfg.requires_thread_isolation());
+    #[tokio::test]
+    async fn keys_of_the_multi_agent_days_are_ignored() {
+        let dir = std::env::temp_dir().join(format!("selu-loader-test-{}", uuid::Uuid::new_v4()));
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        tokio::fs::write(
+            dir.join("agent.yaml"),
+            "id: fixture-ledger\n\
+             name: Fixture Ledger\n\
+             routing: inline\n\
+             model:\n  provider: someone\n  model_id: some-model\n  temperature: 0.2\n\
+             session:\n  trigger: mention\n  idle_timeout_minutes: 5\n  isolation: per_thread\n\
+             capabilities:\n  - id: ledger\n",
+        )
+        .await
+        .unwrap();
+        tokio::fs::write(dir.join("agent.md"), "Keep the ledger tidy.")
+            .await
+            .unwrap();
+
+        let skill = load_one_strict(&dir)
+            .await
+            .expect("a package with the old keys still loads");
+        assert_eq!(skill.id, "fixture-ledger");
+        assert_eq!(skill.name, "Fixture Ledger");
+        assert_eq!(skill.system_prompt, "Keep the ledger tidy.");
+        assert_eq!(skill.capabilities.len(), 1);
+
+        let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 
     #[tokio::test]
@@ -357,14 +280,5 @@ mod tests {
         assert!(load_one_strict(&dir).await.is_err());
 
         let _ = tokio::fs::remove_dir_all(&dir).await;
-    }
-
-    #[test]
-    fn session_config_per_thread_isolation_is_detected() {
-        let cfg = SessionConfig {
-            isolation: SessionIsolationMode::PerThread,
-            ..SessionConfig::default()
-        };
-        assert!(cfg.requires_thread_isolation());
     }
 }

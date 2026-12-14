@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT is_bundled FROM agents WHERE id = ?",
+  "query": "SELECT is_bundled FROM skills WHERE id = ?",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Integer",
         "origin": {
           "Table": {
-            "table": "agents",
+            "table": "skills",
             "name": "is_bundled"
           }
         }
@@ -22,5 +22,5 @@
       false
     ]
   },
-  "hash": "3816675e8bb5ea59d848da2e793be5b2a094317b50b40afbe13ee52dc8358556"
+  "hash": "f0147e9784d784fd438788f8b07918e51dc63f4f63ba6a0fcacd6441940fb939"
 }

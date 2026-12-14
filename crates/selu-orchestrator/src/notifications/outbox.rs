@@ -13,12 +13,13 @@ use sqlx::SqlitePool;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
+use crate::agents::bundled::SELU_ID;
 use crate::agents::thread as thread_mgr;
 use crate::channels::ChannelMessage;
 use crate::devices::registry as devices;
 use crate::notifications::relay::{DevicePush, RelayOutcome};
 use crate::proactive::cards::{self, Card};
-use crate::proactive::deliberate::{PROACTIVE_AGENT, home_pipe};
+use crate::proactive::deliberate::home_pipe;
 use crate::proactive::delivery::{Decision, POLICY};
 use crate::state::AppState;
 
@@ -78,8 +79,7 @@ pub async fn announce(state: &AppState, user_id: &str, card: &Card, decision: De
 pub async fn main_thread(db: &SqlitePool, user_id: &str) -> Result<(String, String)> {
     let pipe_id = home_pipe(db, user_id).await?;
     let thread_id =
-        thread_mgr::find_or_create_singleton_thread(db, &pipe_id, user_id, PROACTIVE_AGENT, "main")
-            .await?;
+        thread_mgr::find_or_create_singleton_thread(db, &pipe_id, user_id, SELU_ID, "main").await?;
     Ok((pipe_id, thread_id))
 }
 

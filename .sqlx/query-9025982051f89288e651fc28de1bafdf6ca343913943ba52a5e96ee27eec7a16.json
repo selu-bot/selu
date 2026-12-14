@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", version AS \"version!\"\n             FROM agents WHERE is_bundled = 0 ORDER BY id",
+  "query": "SELECT id AS \"id!\", version FROM skills\n           WHERE auto_update = 1 AND is_bundled = 0 AND setup_complete = 1",
   "describe": {
     "columns": [
       {
@@ -9,18 +9,18 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "agents",
+            "table": "skills",
             "name": "id"
           }
         }
       },
       {
-        "name": "version!",
+        "name": "version",
         "ordinal": 1,
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "agents",
+            "table": "skills",
             "name": "version"
           }
         }
@@ -34,5 +34,5 @@
       false
     ]
   },
-  "hash": "cf9b0222be7ff85c539c3d6b747861eaf61d6401839679b34dcb2d1676c830b5"
+  "hash": "9025982051f89288e651fc28de1bafdf6ca343913943ba52a5e96ee27eec7a16"
 }

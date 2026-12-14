@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{Mutex, oneshot};
 
-use crate::agents::loader::AgentDefinition;
+use crate::agents::loader::SkillDefinition;
 use crate::capabilities::CapabilityEngine;
 use crate::channels::ChannelRegistry;
 use crate::config::AppConfig;
@@ -13,9 +13,9 @@ use crate::llm::registry::ProviderCache;
 use crate::permissions::CredentialStore;
 use crate::services::conversations::ConversationEventBus;
 
-/// Agent map type alias: values are `Arc<AgentDefinition>` so that cloning
+/// Skill map type alias: values are `Arc<SkillDefinition>` so that cloning
 /// the map (or individual entries) only copies cheap `Arc` pointers.
-pub type AgentMap = HashMap<String, Arc<AgentDefinition>>;
+pub type SkillMap = HashMap<String, Arc<SkillDefinition>>;
 
 #[derive(Debug, Clone)]
 pub struct AgentUpdateJob {
@@ -43,13 +43,14 @@ pub struct AppState {
     /// URL path prefix for reverse-proxy sub-path deployments (e.g. "/selu").
     /// Empty string when not configured.  Computed once at startup from config.
     pub base_path: String,
-    /// Agent definitions loaded from disk at startup (refreshable).
+    /// Installed skills, plus the bundled `default` definition that is the
+    /// assistant itself. Loaded from disk at startup (refreshable).
     ///
-    /// Uses `ArcSwap` for lock-free reads: readers call `agents.load()`
-    /// which returns an `Arc<AgentMap>` via an atomic pointer load — no
+    /// Uses `ArcSwap` for lock-free reads: readers call `skills.load()`
+    /// which returns an `Arc<SkillMap>` via an atomic pointer load — no
     /// mutex, no allocation, no `.await`. Writers (rare: marketplace
-    /// install/uninstall) use `agents.store()` or `rcu()`.
-    pub agents: Arc<ArcSwap<AgentMap>>,
+    /// install/uninstall) use `skills.store()` or `rcu()`.
+    pub skills: Arc<ArcSwap<SkillMap>>,
     /// Pending tool-call confirmations keyed by confirmation_id.
     /// The oneshot sender is resolved when the user approves or denies.
     pub pending_confirmations: Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
@@ -93,7 +94,7 @@ impl AppState {
     pub fn new(
         db: SqlitePool,
         config: AppConfig,
-        agents: HashMap<String, AgentDefinition>,
+        skills: HashMap<String, SkillDefinition>,
         docker_storage: crate::services::docker_storage::DockerStorage,
         capabilities: CapabilityEngine,
         channel_registry: ChannelRegistry,
@@ -103,14 +104,14 @@ impl AppState {
         let push_relay: Arc<dyn crate::notifications::relay::PushRelay> = Arc::new(
             crate::notifications::relay::HttpRelay::new(&config.push.relay_url),
         );
-        // Wrap each AgentDefinition in Arc for cheap cloning
-        let arc_agents: AgentMap = agents.into_iter().map(|(k, v)| (k, Arc::new(v))).collect();
+        // Wrap each SkillDefinition in Arc for cheap cloning
+        let skills: SkillMap = skills.into_iter().map(|(k, v)| (k, Arc::new(v))).collect();
         Self {
             db,
             config: Arc::new(config),
             public_origin_override: Arc::new(ArcSwapOption::from(None)),
             base_path,
-            agents: Arc::new(ArcSwap::from_pointee(arc_agents)),
+            skills: Arc::new(ArcSwap::from_pointee(skills)),
             pending_confirmations: Arc::new(Mutex::new(HashMap::new())),
             conversation_confirmation_owners: Arc::new(Mutex::new(HashMap::new())),
             pending_approvals: Arc::new(Mutex::new(HashMap::new())),

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT policy FROM global_tool_policies WHERE capability_id = ? AND tool_name = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "policy",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "global_tool_policies",
+            "name": "policy"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c1902562340449ebe71cb22376a7af7b0db7cbc8b8b153f514615b4fbee9743e"
+}

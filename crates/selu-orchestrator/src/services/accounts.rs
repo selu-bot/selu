@@ -11,7 +11,7 @@ use sqlx::SqlitePool;
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::agents::{access::NO_AGENTS_SENTINEL, profile};
+use crate::agents::profile;
 
 const MIN_PASSWORD_LEN: usize = 8;
 const MAX_DISPLAY_NAME_LEN: usize = 120;
@@ -75,7 +75,6 @@ pub struct UserAccount {
     pub language: String,
     pub timezone: String,
     pub created_at: String,
-    pub allowed_agent_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -108,13 +107,6 @@ pub struct UpdateUser {
 pub struct PasswordChangeReceipt {
     pub status: &'static str,
     pub other_sessions_revoked: u64,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct AgentAccess {
-    pub user_id: String,
-    /// Empty means unrestricted access; `["__none__"]` means explicitly none.
-    pub allowed_agent_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -171,14 +163,6 @@ pub async fn get_user(db: &SqlitePool, user_id: &str) -> Result<UserAccount, Acc
     .map_err(internal)?
     .ok_or(AccountError::UserNotFound)?;
 
-    let allowed_agent_ids = sqlx::query_scalar!(
-        "SELECT agent_id FROM user_agent_access WHERE user_id = ? ORDER BY agent_id",
-        user_id
-    )
-    .fetch_all(db)
-    .await
-    .map_err(internal)?;
-
     Ok(UserAccount {
         id: row.id.unwrap_or_default(),
         username: row.username,
@@ -187,7 +171,6 @@ pub async fn get_user(db: &SqlitePool, user_id: &str) -> Result<UserAccount, Acc
         language: row.language,
         timezone: row.timezone,
         created_at: row.created_at,
-        allowed_agent_ids,
     })
 }
 
@@ -573,78 +556,6 @@ pub async fn change_password(
     Ok(PasswordChangeReceipt {
         status: "password_changed",
         other_sessions_revoked: revoked,
-    })
-}
-
-pub async fn set_agent_access(
-    db: &SqlitePool,
-    target_user_id: &str,
-    selected_agent_ids: &[String],
-    all_agent_ids: &[String],
-) -> Result<AgentAccess, AccountError> {
-    if selected_agent_ids
-        .iter()
-        .any(|id| id == NO_AGENTS_SENTINEL || !all_agent_ids.contains(id))
-    {
-        return Err(AccountError::Invalid {
-            code: "invalid_agent_access",
-            message: "Agent access contains an unknown agent.",
-        });
-    }
-    let user_count = sqlx::query_scalar!("SELECT COUNT(*) FROM users WHERE id = ?", target_user_id)
-        .fetch_one(db)
-        .await
-        .map_err(internal)?;
-    if user_count == 0 {
-        return Err(AccountError::UserNotFound);
-    }
-
-    let all_selected = !all_agent_ids.is_empty()
-        && all_agent_ids
-            .iter()
-            .all(|id| selected_agent_ids.contains(id));
-    let mut tx = db.begin().await.map_err(internal)?;
-    sqlx::query!(
-        "DELETE FROM user_agent_access WHERE user_id = ?",
-        target_user_id
-    )
-    .execute(&mut *tx)
-    .await
-    .map_err(internal)?;
-
-    if selected_agent_ids.is_empty() && !all_agent_ids.is_empty() {
-        sqlx::query!(
-            "INSERT INTO user_agent_access (user_id, agent_id) VALUES (?, ?)",
-            target_user_id,
-            NO_AGENTS_SENTINEL
-        )
-        .execute(&mut *tx)
-        .await
-        .map_err(internal)?;
-    } else if !all_selected {
-        for agent_id in selected_agent_ids {
-            sqlx::query!(
-                "INSERT INTO user_agent_access (user_id, agent_id) VALUES (?, ?)",
-                target_user_id,
-                agent_id
-            )
-            .execute(&mut *tx)
-            .await
-            .map_err(internal)?;
-        }
-    }
-    tx.commit().await.map_err(internal)?;
-
-    let allowed_agent_ids = sqlx::query_scalar!(
-        "SELECT agent_id FROM user_agent_access WHERE user_id = ? ORDER BY agent_id",
-        target_user_id
-    )
-    .fetch_all(db)
-    .await
-    .map_err(internal)?;
-    Ok(AgentAccess {
-        user_id: target_user_id.to_string(),
-        allowed_agent_ids,
     })
 }
 
@@ -1096,21 +1007,6 @@ mod tests {
             Err(AccountError::ProfileFactNotFound)
         ));
         delete_profile_fact(&db, &owner.id, &fact_id).await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn agent_access_preserves_unrestricted_none_and_subset_semantics() {
-        let db = test_db().await;
-        let owner = create_user(&db, user("owner", true)).await.unwrap();
-        let all = vec!["alpha".to_string(), "beta".to_string()];
-        let none = set_agent_access(&db, &owner.id, &[], &all).await.unwrap();
-        assert_eq!(none.allowed_agent_ids, vec![NO_AGENTS_SENTINEL]);
-        let subset = set_agent_access(&db, &owner.id, &["alpha".to_string()], &all)
-            .await
-            .unwrap();
-        assert_eq!(subset.allowed_agent_ids, vec!["alpha"]);
-        let unrestricted = set_agent_access(&db, &owner.id, &all, &all).await.unwrap();
-        assert!(unrestricted.allowed_agent_ids.is_empty());
     }
 
     #[tokio::test]

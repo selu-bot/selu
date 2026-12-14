@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO skills (\n                id, display_name, version, source_url, is_bundled, setup_complete, auto_update\n             ) VALUES (?, ?, ?, ?, 0, 0, 1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "af0fa737f3698e53d04a3597d9f9295f1cb855d1f561243d01d938fd7c5f0170"
+}

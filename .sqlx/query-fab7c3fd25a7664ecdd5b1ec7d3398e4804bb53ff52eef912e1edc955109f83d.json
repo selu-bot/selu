@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT capability_id, tool_name, policy FROM tool_policies WHERE user_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "capability_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tool_policies",
+            "name": "capability_id"
+          }
+        }
+      },
+      {
+        "name": "tool_name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tool_policies",
+            "name": "tool_name"
+          }
+        }
+      },
+      {
+        "name": "policy",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tool_policies",
+            "name": "policy"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "fab7c3fd25a7664ecdd5b1ec7d3398e4804bb53ff52eef912e1edc955109f83d"
+}

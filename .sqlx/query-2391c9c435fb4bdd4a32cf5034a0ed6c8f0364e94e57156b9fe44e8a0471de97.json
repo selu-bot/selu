@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM global_tool_policies WHERE capability_id = ? AND tool_name = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "2391c9c435fb4bdd4a32cf5034a0ed6c8f0364e94e57156b9fe44e8a0471de97"
+}

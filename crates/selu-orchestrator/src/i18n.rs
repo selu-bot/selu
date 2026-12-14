@@ -42,11 +42,6 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
         );
         en.insert("chat.tool.using", "Using {tool}...");
         en.insert("chat.tool.preparing", "Preparing {tool}...");
-        en.insert("chat.tool.delegating", "Asking {agent}...");
-        en.insert(
-            "chat.tool.delegating_progress",
-            "Still working with {agent}...",
-        );
         en.insert("chat.thinking", "Thinking...");
         en.insert("artifact.generated_files", "Generated files:");
         en.insert("chat.image_only_sent", "[Image sent]");
@@ -200,11 +195,6 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
         );
         de.insert("chat.tool.using", "Nutze {tool}...");
         de.insert("chat.tool.preparing", "Bereite {tool} vor...");
-        de.insert("chat.tool.delegating", "Frage {agent}...");
-        de.insert(
-            "chat.tool.delegating_progress",
-            "Arbeite weiter mit {agent}...",
-        );
         de.insert("chat.thinking", "Denkt nach...");
         de.insert("artifact.generated_files", "Erstellte Dateien:");
         de.insert("chat.image_only_sent", "[Bild gesendet]");
@@ -365,12 +355,6 @@ pub fn t<'a>(lang: &str, key: &'a str) -> &'a str {
 pub fn t_with_tool(lang: &str, key: &str, tool_name: &str) -> String {
     let template = t(lang, key);
     template.replace("{tool}", tool_name)
-}
-
-/// Look up a translation and replace `{agent}` with the provided agent name.
-pub fn t_with_agent(lang: &str, key: &str, agent_name: &str) -> String {
-    let template = t(lang, key);
-    template.replace("{agent}", agent_name)
 }
 
 /// Look up a user's language preference from the database.

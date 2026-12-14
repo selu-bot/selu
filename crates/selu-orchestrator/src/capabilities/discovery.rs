@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::capabilities::manifest::{CapabilityManifest, ToolDefinition, ToolSource};
 use crate::permissions::CredentialStore;
-use crate::state::AgentMap;
+use crate::state::SkillMap;
 
 use super::CapabilityEngine;
 
@@ -71,21 +71,6 @@ pub async fn load_discovered_tools(
     }
 
     Ok(tools)
-}
-
-pub async fn hydrate_dynamic_tools_for_agent(
-    db: &SqlitePool,
-    agent_id: &str,
-    manifests: &mut HashMap<String, CapabilityManifest>,
-) -> Result<()> {
-    for (cap_id, manifest) in manifests.iter_mut() {
-        if manifest.tool_source != ToolSource::Dynamic {
-            continue;
-        }
-        manifest.tools = load_discovered_tools(db, agent_id, cap_id).await?;
-    }
-
-    Ok(())
 }
 
 pub async fn sync_dynamic_tools_for_agent(
@@ -204,7 +189,7 @@ pub async fn sync_dynamic_tools_for_all_agents(
     db: &SqlitePool,
     engine: &CapabilityEngine,
     cred_store: &CredentialStore,
-    agents: &AgentMap,
+    agents: &SkillMap,
 ) {
     for (agent_id, agent) in agents {
         sync_dynamic_tools_for_agent(
@@ -334,36 +319,34 @@ pub async fn sync_dynamic_tools_for_capability(
             .and_then(|t| normalize_policy(t.recommended_policy.as_deref()))
             .unwrap_or_else(|| "block".to_string());
 
-        sqlx::query(
-            "INSERT INTO global_tool_policies (id, agent_id, capability_id, tool_name, policy) \
-             VALUES (?, ?, ?, ?, ?) \
-             ON CONFLICT(agent_id, capability_id, tool_name) DO NOTHING",
+        let policy_id = Uuid::new_v4().to_string();
+        sqlx::query!(
+            "INSERT INTO global_tool_policies (id, capability_id, tool_name, policy) \
+             VALUES (?, ?, ?, ?) \
+             ON CONFLICT(capability_id, tool_name) DO NOTHING",
+            policy_id,
+            capability_id,
+            tool_name,
+            policy
         )
-        .bind(Uuid::new_v4().to_string())
-        .bind(agent_id)
-        .bind(capability_id)
-        .bind(tool_name)
-        .bind(policy)
         .execute(&mut *tx)
         .await?;
     }
 
     for tool_name in &removed {
-        sqlx::query(
-            "DELETE FROM global_tool_policies WHERE agent_id = ? AND capability_id = ? AND tool_name = ?",
+        sqlx::query!(
+            "DELETE FROM global_tool_policies WHERE capability_id = ? AND tool_name = ?",
+            capability_id,
+            tool_name
         )
-        .bind(agent_id)
-        .bind(capability_id)
-        .bind(tool_name)
         .execute(&mut *tx)
         .await?;
 
-        sqlx::query(
-            "DELETE FROM tool_policies WHERE agent_id = ? AND capability_id = ? AND tool_name = ?",
+        sqlx::query!(
+            "DELETE FROM tool_policies WHERE capability_id = ? AND tool_name = ?",
+            capability_id,
+            tool_name
         )
-        .bind(agent_id)
-        .bind(capability_id)
-        .bind(tool_name)
         .execute(&mut *tx)
         .await?;
 

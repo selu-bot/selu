@@ -1,10 +1,10 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT COUNT(*) FROM users WHERE id = ?",
+  "query": "SELECT 1 FROM skills WHERE id = ? AND setup_complete = 1 LIMIT 1",
   "describe": {
     "columns": [
       {
-        "name": "COUNT(*)",
+        "name": "1",
         "ordinal": 0,
         "type_info": "Integer",
         "origin": "Expression"
@@ -17,5 +17,5 @@
       false
     ]
   },
-  "hash": "f3b29e03531ec10047170e0f83d10394943f16793c3abaf2034e75e1e2d28f9b"
+  "hash": "45c16dd063f8ba7316f664b625613ae823f74539ebff8e5ce3db4282dce09841"
 }

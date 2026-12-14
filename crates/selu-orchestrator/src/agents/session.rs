@@ -1,6 +1,5 @@
 use anyhow::{Context, Result};
 use sqlx::{Row, SqlitePool};
-use std::collections::HashMap;
 use tracing::{debug, info};
 use uuid::Uuid;
 
@@ -359,18 +358,14 @@ pub async fn close_session(db: &SqlitePool, session_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Closes idle sessions whose last activity exceeds each agent's idle timeout.
+/// Closes sessions that have been idle for `idle_minutes` or longer.
 /// Called by the background maintenance task.
 ///
 /// Returns the IDs of sessions that were marked idle, so that the caller can
 /// tear down their capability containers.
-pub async fn close_idle_sessions(
-    db: &SqlitePool,
-    agent_idle_minutes: &HashMap<String, u32>,
-    default_idle_minutes: u32,
-) -> Result<Vec<String>> {
+pub async fn close_idle_sessions(db: &SqlitePool, idle_minutes: u32) -> Result<Vec<String>> {
     let rows = sqlx::query(
-        "SELECT id, agent_id,
+        "SELECT id,
                 CAST((julianday('now') - julianday(last_active_at)) * 1440 AS INTEGER) AS idle_minutes
          FROM sessions
          WHERE status = 'active'",
@@ -381,14 +376,8 @@ pub async fn close_idle_sessions(
     let mut ids = Vec::new();
     for row in rows {
         let id: String = row.get("id");
-        let agent_id: String = row.get("agent_id");
-        let idle_minutes: i64 = row.get("idle_minutes");
-
-        let timeout = agent_idle_minutes
-            .get(&agent_id)
-            .copied()
-            .unwrap_or(default_idle_minutes) as i64;
-        if idle_minutes >= timeout {
+        let idle: i64 = row.get("idle_minutes");
+        if idle >= i64::from(idle_minutes) {
             ids.push(id);
         }
     }
@@ -461,7 +450,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn close_idle_sessions_uses_per_agent_timeout() {
+    async fn close_idle_sessions_closes_what_was_idle_long_enough() {
         let db = setup_db().await;
 
         let s1 = Uuid::new_v4().to_string();
@@ -471,7 +460,7 @@ mod tests {
 
         sqlx::query(
             "INSERT INTO sessions (id, pipe_id, user_id, agent_id, status, last_active_at)
-             VALUES (?, ?, ?, 'fast-agent', 'active', datetime('now', '-40 minutes'))",
+             VALUES (?, ?, ?, 'default', 'active', datetime('now', '-40 minutes'))",
         )
         .bind(&s1)
         .bind(&pipe)
@@ -482,7 +471,7 @@ mod tests {
 
         sqlx::query(
             "INSERT INTO sessions (id, pipe_id, user_id, agent_id, status, last_active_at)
-             VALUES (?, ?, ?, 'slow-agent', 'active', datetime('now', '-40 minutes'))",
+             VALUES (?, ?, ?, 'default', 'active', datetime('now', '-20 minutes'))",
         )
         .bind(&s2)
         .bind(&pipe)
@@ -491,11 +480,7 @@ mod tests {
         .await
         .unwrap();
 
-        let mut idle_map = HashMap::new();
-        idle_map.insert("fast-agent".to_string(), 30);
-        idle_map.insert("slow-agent".to_string(), 90);
-
-        let idled = close_idle_sessions(&db, &idle_map, 30).await.unwrap();
+        let idled = close_idle_sessions(&db, 30).await.unwrap();
         assert_eq!(idled.len(), 1);
         assert_eq!(idled[0], s1);
 
@@ -698,7 +683,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn delegated_specialist_reuses_same_session_across_followups() {
+    async fn a_second_agent_reuses_its_session_across_followups() {
         let db = setup_db().await;
 
         let pipe = Uuid::new_v4().to_string();

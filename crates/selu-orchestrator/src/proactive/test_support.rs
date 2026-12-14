@@ -119,7 +119,51 @@ pub struct TestApp {
     pub user_id: String,
 }
 
-/// A full application state: migrated database, bundled default agent, one
+/// A made-up skill with one capability: `tools` by name, and `capability_prompt`
+/// as the capability's usage notes. Its own instructions are
+/// "Instructions of <id>.".
+pub fn fixture_skill(
+    id: &str,
+    capability_id: &str,
+    tools: &[&str],
+    capability_prompt: &str,
+) -> crate::agents::loader::SkillDefinition {
+    use crate::capabilities::manifest::{CapabilityManifest, ToolDefinition};
+
+    let mut manifest: CapabilityManifest = serde_yaml::from_str(&format!(
+        "id: {capability_id}\nclass: tool\nimage: fixture/{capability_id}:1\n"
+    ))
+    .expect("fixture capability manifest");
+    manifest.tools = tools
+        .iter()
+        .map(|name| ToolDefinition {
+            name: name.to_string(),
+            description: format!("Fixture tool {name}."),
+            input_schema: serde_json::json!({ "type": "object", "properties": {} }),
+            requires_confirmation: false,
+            recommended_policy: None,
+            terminal_on_success: false,
+        })
+        .collect();
+    manifest.prompt = capability_prompt.to_string();
+
+    let mut skill: crate::agents::loader::SkillDefinition =
+        serde_yaml::from_str(&format!("id: {id}\nname: {id}\n")).expect("fixture skill");
+    skill.system_prompt = format!("Instructions of {id}.");
+    skill
+        .capability_manifests
+        .insert(capability_id.to_string(), manifest);
+    skill
+}
+
+/// Make a skill part of the running app, as a finished installation would.
+pub fn install_skill(app: &TestApp, skill: crate::agents::loader::SkillDefinition) {
+    let mut skills = (**app.state.skills.load()).clone();
+    skills.insert(skill.id.clone(), Arc::new(skill));
+    app.state.skills.store(Arc::new(skills));
+}
+
+/// A full application state: migrated database, the bundled assistant, one
 /// user with a browser-chat pipe, and the scripted model as the default.
 pub async fn test_app() -> TestApp {
     let root = std::env::var_os("KIROCREW_SCRATCH")
@@ -145,7 +189,6 @@ pub async fn test_app() -> TestApp {
         installed_agents_dir: root.display().to_string(),
         encryption_key: String::new(),
         egress_proxy_addr: "127.0.0.1:0".into(),
-        max_tool_loop_iterations: 8,
         external_url: None,
         base_path: None,
         release_metadata_url: String::new(),
@@ -161,15 +204,15 @@ pub async fn test_app() -> TestApp {
         docker_storage.clone(),
     )
     .expect("capability runner");
-    let mut agents = std::collections::HashMap::new();
-    agents.insert(
-        "default".to_string(),
+    let mut skills = std::collections::HashMap::new();
+    skills.insert(
+        crate::agents::bundled::SELU_ID.to_string(),
         crate::agents::bundled::default_agent(),
     );
     let state = AppState::new(
         db.clone(),
         config,
-        agents,
+        skills,
         docker_storage,
         CapabilityEngine::new(runner),
         ChannelRegistry::new(),

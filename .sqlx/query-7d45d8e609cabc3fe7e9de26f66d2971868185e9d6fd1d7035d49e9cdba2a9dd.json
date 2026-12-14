@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE skills SET display_name = ?, version = ?, source_url = ?,\n                 setup_complete = 0 WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "7d45d8e609cabc3fe7e9de26f66d2971868185e9d6fd1d7035d49e9cdba2a9dd"
+}

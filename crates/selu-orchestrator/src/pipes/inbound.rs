@@ -11,8 +11,8 @@ use uuid::Uuid;
 
 use crate::agents::thread as thread_mgr;
 use crate::agents::{
+    bundled::SELU_ID,
     engine::{ChannelKind, TurnParams, noop_sender, run_turn},
-    router as agent_router,
 };
 use crate::channels::WebhookSender;
 use crate::permissions::approval_queue;
@@ -28,7 +28,6 @@ struct InboundPipe {
     inbound_token_encrypted: Option<String>,
     outbound_url: String,
     outbound_auth_encrypted: Option<String>,
-    default_agent_id: Option<String>,
     active: i64,
 }
 
@@ -117,7 +116,7 @@ async fn handle_inbound(
 
     let pipe = match sqlx::query_as::<_, InboundPipe>(
         "SELECT transport, inbound_token_encrypted, outbound_url, \
-                outbound_auth_encrypted, default_agent_id, active \
+                outbound_auth_encrypted, active \
          FROM pipes WHERE id = ?",
     )
     .bind(&pipe_id_str)
@@ -221,19 +220,7 @@ async fn handle_inbound(
             .map(|s: &str| s.to_string())
     };
 
-    // ── Route to agent ────────────────────────────────────────────────────────
-    let agents_snapshot = state.agents.load();
-    let user_agents =
-        crate::agents::access::visible_agents(&state.db, &resolved_user_id, &agents_snapshot).await;
-    let (agent_id, effective_text) = agent_router::route(
-        &envelope.text,
-        pipe.default_agent_id.as_deref(),
-        &user_agents,
-    );
-    let force_new_session = user_agents
-        .get(&agent_id)
-        .map(|a| a.session.requires_thread_isolation())
-        .unwrap_or(false);
+    let message_text = envelope.text.clone();
 
     let outbound_url = pipe.outbound_url.clone();
     let outbound_auth = match crate::api::connectors::domain::decrypt_optional(
@@ -274,8 +261,8 @@ async fn handle_inbound(
             &state.db,
             &pipe_id_str,
             &resolved_user_id,
-            &agent_id,
-            force_new_session,
+            SELU_ID,
+            false,
             origin_message_ref.as_deref(),
             reply_to_ref.as_deref(),
         )
@@ -367,16 +354,13 @@ async fn handle_inbound(
         let params = TurnParams {
             pipe_id: pipe_id_str,
             user_id: resolved_user_id.clone(),
-            agent_id: Some(agent_id),
-            message: effective_text,
+            message: message_text,
             thread_id: Some(thread_id.clone()),
-            chain_depth: 0,
             channel_kind,
             skip_user_persist: false,
             client_message_id: None,
             enable_streaming: true,
             inbound_attachments,
-            delegation_trace: Vec::new(),
             location_context: None,
             proactive: None,
         };

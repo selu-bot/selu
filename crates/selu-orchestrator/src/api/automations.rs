@@ -125,23 +125,14 @@ async fn create_automation(
         Ok(request) => request,
         Err(response) => return response,
     };
-    if let Err(error) =
-        automations::validate_agent_access(&state, &principal.user_id, request.agent_id.as_deref())
-            .await
-    {
+    if let Err(error) = automations::validate_agent_access(&state, request.agent_id.as_deref()) {
         return service_error(error);
     }
-    let timing = match automations::normalize_timing(
-        &state,
-        &principal.user_id,
-        request.agent_id.as_deref(),
-        request.timing,
-    )
-    .await
-    {
-        Ok(timing) => timing,
-        Err(error) => return service_error(error),
-    };
+    let timing =
+        match automations::normalize_timing(&state, &principal.user_id, request.timing).await {
+            Ok(timing) => timing,
+            Err(error) => return service_error(error),
+        };
     let write = AutomationWrite {
         name: request.name,
         prompt: request.prompt,
@@ -165,23 +156,14 @@ async fn update_automation(
         Ok(request) => request,
         Err(response) => return response,
     };
-    if let Err(error) =
-        automations::validate_agent_access(&state, &principal.user_id, request.agent_id.as_deref())
-            .await
-    {
+    if let Err(error) = automations::validate_agent_access(&state, request.agent_id.as_deref()) {
         return service_error(error);
     }
-    let timing = match automations::normalize_timing(
-        &state,
-        &principal.user_id,
-        request.agent_id.as_deref(),
-        request.timing,
-    )
-    .await
-    {
-        Ok(timing) => timing,
-        Err(error) => return service_error(error),
-    };
+    let timing =
+        match automations::normalize_timing(&state, &principal.user_id, request.timing).await {
+            Ok(timing) => timing,
+            Err(error) => return service_error(error),
+        };
     let write = AutomationWrite {
         name: request.name,
         prompt: request.prompt,

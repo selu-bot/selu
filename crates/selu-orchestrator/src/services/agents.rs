@@ -17,7 +17,6 @@ use crate::agents::{
     localization,
     marketplace::{self, MarketplaceEntry},
     model,
-    runtime_limits::{self, AutonomyLevel},
 };
 use crate::capabilities::discovery::sync_dynamic_tools_for_capability;
 use crate::capabilities::manifest::{CredentialScope, ToolSource};
@@ -99,7 +98,7 @@ pub async fn install_agent(
         &entry,
         &state.config.installed_agents_dir,
         &state.db,
-        &state.agents,
+        &state.skills,
         &docker,
         &state.capabilities,
         &state.credentials,
@@ -124,14 +123,16 @@ pub async fn complete_setup(
 
     // Setup is fail-closed: a retry or a discovery error must never leave a
     // previously loaded definition active while setup_complete says otherwise.
-    sqlx::query("UPDATE agents SET setup_complete = 0 WHERE id = ?")
-        .bind(agent_id)
-        .execute(&state.db)
-        .await?;
-    let current = state.agents.load();
+    sqlx::query!(
+        "UPDATE skills SET setup_complete = 0 WHERE id = ?",
+        agent_id
+    )
+    .execute(&state.db)
+    .await?;
+    let current = state.skills.load();
     let mut inactive = (**current).clone();
     inactive.remove(agent_id);
-    state.agents.store(std::sync::Arc::new(inactive));
+    state.skills.store(std::sync::Arc::new(inactive));
 
     let path = std::path::Path::new(&state.config.installed_agents_dir).join(agent_id);
     let definition = crate::agents::loader::load_one(&path)
@@ -192,6 +193,8 @@ pub async fn complete_setup(
         .map_err(ServiceError::operation)?;
     }
 
+    // Built-in tools belong to the assistant, not to this skill: their policies
+    // exist once and are not something a skill's setup may change.
     let mut policies = Vec::new();
     for key in values
         .keys()
@@ -210,10 +213,13 @@ pub async fn complete_setup(
                 tool_policy::ToolPolicy::from_str(value)
                     .map_err(|_| ServiceError::Validation("invalid tool policy"))
             })?;
+        if !definition.capability_manifests.contains_key(capability_id) {
+            continue;
+        }
         policies.push((capability_id.clone(), tool_name.clone(), policy));
     }
     if !policies.is_empty() {
-        tool_policy::set_global_policies(&state.db, agent_id, &policies)
+        tool_policy::set_global_policies(&state.db, &policies)
             .await
             .map_err(ServiceError::operation)?;
     }
@@ -222,49 +228,10 @@ pub async fn complete_setup(
         agent_id,
         &state.config.installed_agents_dir,
         &state.db,
-        &state.agents,
+        &state.skills,
     )
     .await
     .map_err(ServiceError::operation)
-}
-
-pub async fn set_agent_model(
-    db: &SqlitePool,
-    agent_id: &str,
-    provider_id: &str,
-    model_id: &str,
-    temperature: f32,
-) -> Result<(), ServiceError> {
-    validate_model(provider_id, model_id, temperature)?;
-    ensure_agent_exists(db, agent_id).await?;
-    model::set_agent_model(db, agent_id, provider_id, model_id, temperature)
-        .await
-        .map_err(ServiceError::operation)
-}
-
-pub async fn set_agent_image_model(
-    db: &SqlitePool,
-    agent_id: &str,
-    provider_id: &str,
-    model_id: &str,
-) -> Result<(), ServiceError> {
-    ensure_agent_exists(db, agent_id).await?;
-    let provider_id = provider_id.trim();
-    let model_id = model_id.trim();
-    if provider_id.is_empty() != model_id.is_empty() {
-        return Err(ServiceError::Validation(
-            "image provider and model must be set together",
-        ));
-    }
-    if provider_id.is_empty() {
-        model::clear_agent_image_model(db, agent_id)
-            .await
-            .map_err(ServiceError::operation)
-    } else {
-        model::set_agent_image_model(db, agent_id, provider_id, model_id)
-            .await
-            .map_err(ServiceError::operation)
-    }
 }
 
 pub async fn set_default_model(
@@ -315,60 +282,6 @@ pub async fn set_default_image_model(
         .map_err(ServiceError::operation)
 }
 
-pub async fn set_runtime_settings(
-    db: &SqlitePool,
-    user_id: &str,
-    agent_id: &str,
-    autonomy_level: &str,
-    use_advanced_limits: bool,
-    max_tool_loop_iterations: Option<u32>,
-    max_delegation_hops: Option<i32>,
-) -> Result<(), ServiceError> {
-    ensure_agent_exists(db, agent_id).await?;
-    let level = AutonomyLevel::parse(autonomy_level)
-        .ok_or(ServiceError::Validation("invalid autonomy level"))?;
-    let defaults = runtime_limits::limits_for_autonomy(level);
-    let iterations = if use_advanced_limits {
-        max_tool_loop_iterations.ok_or(ServiceError::Validation("missing iteration limit"))?
-    } else {
-        defaults.max_tool_loop_iterations
-    };
-    let delegation_hops = if use_advanced_limits {
-        let value =
-            max_delegation_hops.ok_or(ServiceError::Validation("missing delegation limit"))?;
-        if value < 0 {
-            return Err(ServiceError::Validation(
-                "delegation limit cannot be negative",
-            ));
-        }
-        value
-    } else {
-        defaults.max_delegation_hops
-    };
-
-    sqlx::query(
-        "INSERT INTO user_agent_runtime_settings (
-            user_id, agent_id, autonomy_level, use_advanced_limits,
-            max_tool_loop_iterations, max_delegation_hops, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
-         ON CONFLICT(user_id, agent_id) DO UPDATE SET
-            autonomy_level = excluded.autonomy_level,
-            use_advanced_limits = excluded.use_advanced_limits,
-            max_tool_loop_iterations = excluded.max_tool_loop_iterations,
-            max_delegation_hops = excluded.max_delegation_hops,
-            updated_at = datetime('now')",
-    )
-    .bind(user_id)
-    .bind(agent_id)
-    .bind(level.as_str())
-    .bind(i64::from(use_advanced_limits))
-    .bind(i64::from(iterations))
-    .bind(i64::from(delegation_hops))
-    .execute(db)
-    .await?;
-    Ok(())
-}
-
 pub async fn set_automation_enabled(
     state: &AppState,
     user_id: &str,
@@ -378,7 +291,7 @@ pub async fn set_automation_enabled(
 ) -> Result<(), ServiceError> {
     ensure_safe_agent_id(agent_id)?;
     let agent = {
-        let agents = state.agents.load();
+        let agents = state.skills.load();
         agents
             .get(agent_id)
             .cloned()
@@ -403,12 +316,11 @@ pub async fn set_automation_enabled(
         return Ok(());
     }
 
-    let pipe_ids = sqlx::query_scalar::<_, String>(
-        "SELECT id FROM pipes
-         WHERE user_id = ? AND active = 1 AND default_agent_id = ? ORDER BY name",
+    // The schedules report on every channel the user has switched on.
+    let pipe_ids: Vec<String> = sqlx::query_scalar!(
+        r#"SELECT id AS "id!" FROM pipes WHERE user_id = ? AND active = 1 ORDER BY name"#,
+        user_id
     )
-    .bind(user_id)
-    .bind(agent_id)
     .fetch_all(&state.db)
     .await?;
     if pipe_ids.is_empty() {
@@ -523,14 +435,16 @@ pub async fn set_auto_update(
     enabled: bool,
 ) -> Result<(), ServiceError> {
     ensure_safe_agent_id(agent_id)?;
-    let result = sqlx::query("UPDATE agents SET auto_update = ? WHERE id = ? AND is_bundled = 0")
-        .bind(i64::from(enabled))
-        .bind(agent_id)
-        .execute(db)
-        .await?;
+    let enabled = i64::from(enabled);
+    let result = sqlx::query!(
+        "UPDATE skills SET auto_update = ? WHERE id = ? AND is_bundled = 0",
+        enabled,
+        agent_id
+    )
+    .execute(db)
+    .await?;
     if result.rows_affected() == 0 {
-        return match sqlx::query_scalar::<_, i64>("SELECT is_bundled FROM agents WHERE id = ?")
-            .bind(agent_id)
+        return match sqlx::query_scalar!("SELECT is_bundled FROM skills WHERE id = ?", agent_id)
             .fetch_optional(db)
             .await?
         {
@@ -543,8 +457,11 @@ pub async fn set_auto_update(
     Ok(())
 }
 
+/// Set the policy of one of a skill's tools, or of a built-in tool. Policies
+/// are keyed by capability and tool; the skill id only says whose page the
+/// change came from.
 pub async fn set_permission(
-    db: &SqlitePool,
+    state: &AppState,
     user_id: &str,
     agent_id: &str,
     capability_id: &str,
@@ -552,38 +469,30 @@ pub async fn set_permission(
     policy: &str,
     scope: &str,
 ) -> Result<(), ServiceError> {
-    ensure_agent_exists(db, agent_id).await?;
+    ensure_owns_tool_policy(state, agent_id, capability_id)?;
     let policy = tool_policy::ToolPolicy::from_str(policy)
         .map_err(|_| ServiceError::Validation("invalid tool policy"))?;
+    let entry = [(capability_id.to_string(), tool_name.to_string(), policy)];
     match scope {
-        "global" => tool_policy::set_global_policies(
-            db,
-            agent_id,
-            &[(capability_id.to_string(), tool_name.to_string(), policy)],
-        )
-        .await
-        .map_err(ServiceError::operation),
-        "user" => tool_policy::set_policies(
-            db,
-            user_id,
-            agent_id,
-            &[(capability_id.to_string(), tool_name.to_string(), policy)],
-        )
-        .await
-        .map_err(ServiceError::operation),
+        "global" => tool_policy::set_global_policies(&state.db, &entry)
+            .await
+            .map_err(ServiceError::operation),
+        "user" => tool_policy::set_policies(&state.db, user_id, &entry)
+            .await
+            .map_err(ServiceError::operation),
         _ => Err(ServiceError::Validation("invalid permission scope")),
     }
 }
 
 pub async fn reset_permission(
-    db: &SqlitePool,
+    state: &AppState,
     user_id: &str,
     agent_id: &str,
     capability_id: &str,
     tool_name: &str,
 ) -> Result<(), ServiceError> {
-    ensure_agent_exists(db, agent_id).await?;
-    tool_policy::delete_user_policy(db, user_id, agent_id, capability_id, tool_name)
+    ensure_owns_tool_policy(state, agent_id, capability_id)?;
+    tool_policy::delete_user_policy(&state.db, user_id, capability_id, tool_name)
         .await
         .map_err(ServiceError::operation)
 }
@@ -666,7 +575,7 @@ fn validate_credential_target(
     scope: &str,
 ) -> Result<(), ServiceError> {
     ensure_safe_agent_id(agent_id)?;
-    let agents = state.agents.load();
+    let agents = state.skills.load();
     let agent = agents.get(agent_id).ok_or(ServiceError::AgentNotFound)?;
     let manifest = agent
         .capability_manifests
@@ -782,7 +691,7 @@ pub async fn download_capability_image(
 ) -> Result<ImageDownloadOutcome, ServiceError> {
     ensure_safe_agent_id(agent_id)?;
     let image = {
-        let agents = state.agents.load();
+        let agents = state.skills.load();
         let agent = agents.get(agent_id).ok_or(ServiceError::AgentNotFound)?;
         agent
             .capability_manifests
@@ -842,10 +751,10 @@ pub async fn submit_rating(
     if !(1..=5).contains(&rating) {
         return Err(ServiceError::Validation("rating must be between 1 and 5"));
     }
-    let installed = sqlx::query_scalar::<_, i64>(
-        "SELECT 1 FROM agents WHERE id = ? AND setup_complete = 1 LIMIT 1",
+    let installed = sqlx::query_scalar!(
+        "SELECT 1 FROM skills WHERE id = ? AND setup_complete = 1 LIMIT 1",
+        agent_id
     )
-    .bind(agent_id)
     .fetch_optional(&state.db)
     .await?
     .is_some();
@@ -880,7 +789,7 @@ pub async fn uninstall_agent(state: &AppState, agent_id: &str) -> Result<(), Ser
         agent_id,
         &state.config.installed_agents_dir,
         &state.db,
-        &state.agents,
+        &state.skills,
         &state.capabilities,
         &state.docker_storage,
     )
@@ -893,7 +802,7 @@ pub async fn check_updates(state: &AppState) -> Result<usize, ServiceError> {
         &state.config.marketplace_url,
         &state.config.installed_agents_dir,
         &state.db,
-        &state.agents,
+        &state.skills,
         &state.capabilities,
         &state.credentials,
         &state.docker_storage,
@@ -995,8 +904,7 @@ fn validate_model(provider_id: &str, model_id: &str, temperature: f32) -> Result
 
 async fn ensure_agent_exists(db: &SqlitePool, agent_id: &str) -> Result<(), ServiceError> {
     ensure_safe_agent_id(agent_id)?;
-    let exists = sqlx::query_scalar::<_, i64>("SELECT 1 FROM agents WHERE id = ? LIMIT 1")
-        .bind(agent_id)
+    let exists = sqlx::query_scalar!("SELECT 1 FROM skills WHERE id = ? LIMIT 1", agent_id)
         .fetch_optional(db)
         .await?
         .is_some();
@@ -1013,13 +921,31 @@ fn ensure_capability_exists(
     capability_id: &str,
 ) -> Result<(), ServiceError> {
     ensure_safe_agent_id(agent_id)?;
-    let agents = state.agents.load();
+    let agents = state.skills.load();
     let agent = agents.get(agent_id).ok_or(ServiceError::AgentNotFound)?;
     if agent.capability_manifests.contains_key(capability_id) {
         Ok(())
     } else {
         Err(ServiceError::CapabilityNotFound)
     }
+}
+
+/// A skill's page may change the policies of that skill's capabilities — not
+/// those of another skill. Built-in tools belong to no skill and exist once.
+fn ensure_owns_tool_policy(
+    state: &AppState,
+    agent_id: &str,
+    capability_id: &str,
+) -> Result<(), ServiceError> {
+    if capability_id == tool_policy::BUILTIN_CAPABILITY_ID {
+        ensure_safe_agent_id(agent_id)?;
+        return if state.skills.load().contains_key(agent_id) {
+            Ok(())
+        } else {
+            Err(ServiceError::AgentNotFound)
+        };
+    }
+    ensure_capability_exists(state, agent_id, capability_id)
 }
 
 fn automation_schedule_name(agent_id: &str, preset_id: &str) -> String {
@@ -1082,7 +1008,7 @@ async fn run_update_job(state: AppState, entry: MarketplaceEntry, job_id: String
         &entry,
         &state.config.installed_agents_dir,
         &state.db,
-        &state.agents,
+        &state.skills,
         &docker,
         &state.capabilities,
         &state.credentials,
@@ -1149,7 +1075,7 @@ mod tests {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO agents (id, display_name, version, is_bundled, setup_complete)
+            "INSERT INTO skills (id, display_name, version, is_bundled, setup_complete)
              VALUES ('agent-1', 'Agent', '1.0.0', 0, 1)",
         )
         .execute(&db)
@@ -1189,37 +1115,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn runtime_settings_use_profile_defaults_unless_advanced() {
-        let db = migrated_db().await;
-        set_runtime_settings(&db, "user-1", "agent-1", "low", false, Some(999), Some(999))
-            .await
-            .unwrap();
-        let row: sqlx::sqlite::SqliteRow = sqlx::query(
-            "SELECT autonomy_level, use_advanced_limits, max_tool_loop_iterations,
-                    max_delegation_hops
-             FROM user_agent_runtime_settings WHERE user_id = 'user-1' AND agent_id = 'agent-1'",
-        )
-        .fetch_one(&db)
-        .await
-        .unwrap();
-        use sqlx::Row;
-        let defaults = runtime_limits::limits_for_autonomy(AutonomyLevel::Low);
-        assert_eq!(row.get::<String, _>("autonomy_level"), "low");
-        assert_eq!(row.get::<i64, _>("use_advanced_limits"), 0);
-        assert_eq!(
-            row.get::<i64, _>("max_tool_loop_iterations"),
-            i64::from(defaults.max_tool_loop_iterations)
-        );
-        assert_eq!(
-            row.get::<i64, _>("max_delegation_hops"),
-            i64::from(defaults.max_delegation_hops)
-        );
-    }
-
-    #[tokio::test]
     async fn bundled_agents_cannot_change_auto_update() {
         let db = migrated_db().await;
-        sqlx::query("UPDATE agents SET is_bundled = 1 WHERE id = 'agent-1'")
+        sqlx::query("UPDATE skills SET is_bundled = 1 WHERE id = 'agent-1'")
             .execute(&db)
             .await
             .unwrap();

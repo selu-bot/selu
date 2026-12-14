@@ -17,7 +17,6 @@ const TOOL_NAME_PATTERN = /\[calling ([^\]\r\n]+)\]/g
 const toolActivityTranslations = defineTranslations(
   {
     calendar: 'Worked with the calendar',
-    delegation: 'Brought in additional help',
     document: 'Worked with a document',
     email: 'Worked on an email',
     image: 'Worked with an image',
@@ -29,7 +28,6 @@ const toolActivityTranslations = defineTranslations(
   },
   {
     calendar: 'Mit dem Kalender gearbeitet',
-    delegation: 'Weitere Unterstützung hinzugezogen',
     document: 'Mit einem Dokument gearbeitet',
     email: 'An einer E-Mail gearbeitet',
     image: 'Mit einem Bild gearbeitet',
@@ -115,7 +113,6 @@ function structuredToolNames(value: unknown): string[] {
 
 function toolActivityLabel(toolName: string, copy: ToolActivityCopy): string {
   const name = toolName.toLowerCase()
-  if (name.includes('delegate')) return copy.delegation
   if (name.includes('memory') || name.includes('knowledge')) return copy.memory
   if (name.includes('location') || name.includes('geocode') || name.includes('address') || name.includes('map')) return copy.location
   if (name.includes('email') || name.includes('mail') || name.includes('inbox')) return copy.email

@@ -12,6 +12,7 @@ use serde_json::Value;
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
+use crate::agents::bundled::SELU_ID;
 use crate::agents::engine::{ChannelKind, TurnParams, noop_sender, run_turn};
 use crate::agents::thread as thread_mgr;
 use crate::proactive::cards::{self, Proposal};
@@ -21,9 +22,6 @@ use crate::proactive::tools::ProactiveTurn;
 use crate::proactive::{DEBOUNCE_SECONDS, MAX_RUNS_PER_DAY, MAX_SIGNALS_PER_RUN, user_time_zone};
 use crate::services::timestamps::to_rfc3339_utc;
 use crate::state::AppState;
-
-/// The agent every proactive run uses.
-pub const PROACTIVE_AGENT: &str = "default";
 
 /// Users whose passed-on signals have waited out the debounce and who have
 /// runs left today.
@@ -315,17 +313,14 @@ async fn one_turn(
         TurnParams {
             pipe_id: pipe_id.to_string(),
             user_id: user_id.to_string(),
-            agent_id: Some(PROACTIVE_AGENT.to_string()),
             message,
             thread_id: Some(thread_id.to_string()),
-            chain_depth: 0,
             // Nobody is watching: a tool that would ask is blocked.
             channel_kind: ChannelKind::NonInteractive,
             skip_user_persist: false,
             client_message_id: None,
             enable_streaming: false,
             inbound_attachments: Vec::new(),
-            delegation_trace: Vec::new(),
             location_context: None,
             proactive: Some(turn.clone()),
         },
@@ -348,14 +343,9 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
     let signal_ids: Vec<String> = signals.iter().map(|signal| signal.id.clone()).collect();
 
     let pipe_id = home_pipe(db, user_id).await?;
-    let thread_id = thread_mgr::find_or_create_singleton_thread(
-        db,
-        &pipe_id,
-        user_id,
-        PROACTIVE_AGENT,
-        "notebook",
-    )
-    .await?;
+    let thread_id =
+        thread_mgr::find_or_create_singleton_thread(db, &pipe_id, user_id, SELU_ID, "notebook")
+            .await?;
 
     let run_id = Uuid::new_v4().to_string();
     let from_wakeups = signals
@@ -966,7 +956,7 @@ mod tests {
         assert!(second.contains("Quarterly review"));
 
         // Only the proactive tools were offered: nothing that acts, nothing
-        // that writes memory, schedules or delegates.
+        // that writes memory or sets a schedule.
         let mut offered = calls[0].tool_names.clone();
         offered.sort();
         assert_eq!(
@@ -1089,13 +1079,13 @@ mod tests {
         assert_eq!((lesson_signals, facts, title), (0, 0, None));
 
         use crate::agents::engine::post_turn_steps;
-        let proactive = post_turn_steps(false, false, true);
+        let proactive = post_turn_steps(false, true);
         assert!(
             !proactive.extract_profile_facts
                 && !proactive.record_lesson_signal
                 && !proactive.generate_title
         );
-        let chat = post_turn_steps(false, false, false);
+        let chat = post_turn_steps(false, false);
         assert!(chat.extract_profile_facts && chat.record_lesson_signal && chat.generate_title);
     }
 

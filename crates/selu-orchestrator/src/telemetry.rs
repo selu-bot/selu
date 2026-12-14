@@ -116,10 +116,9 @@ async fn current_version(db: &sqlx::SqlitePool) -> Result<String> {
 }
 
 async fn load_marketplace_agents(db: &sqlx::SqlitePool) -> Result<Vec<(String, String)>> {
-    let rows = sqlx::query(
-        "SELECT id, COALESCE(version, '') AS version
-         FROM agents
-         WHERE id <> 'default' AND setup_complete = 1",
+    let rows = sqlx::query!(
+        r#"SELECT id AS "id!", version FROM skills
+           WHERE id <> 'default' AND setup_complete = 1"#
     )
     .fetch_all(db)
     .await
@@ -127,10 +126,8 @@ async fn load_marketplace_agents(db: &sqlx::SqlitePool) -> Result<Vec<(String, S
 
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
-        let id: String = row.try_get("id").unwrap_or_default();
-        let version: String = row.try_get("version").unwrap_or_default();
-        if !id.trim().is_empty() {
-            out.push((id, version));
+        if !row.id.trim().is_empty() {
+            out.push((row.id, row.version));
         }
     }
     Ok(out)

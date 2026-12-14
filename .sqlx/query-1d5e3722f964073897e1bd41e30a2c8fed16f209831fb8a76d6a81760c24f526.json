@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\" FROM pipes\n           WHERE user_id = ? AND active = 1 AND (? IS NULL OR id = ?)\n           ORDER BY CASE WHEN transport = 'web' THEN 0 ELSE 1 END, created_at ASC\n           LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pipes",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "1d5e3722f964073897e1bd41e30a2c8fed16f209831fb8a76d6a81760c24f526"
+}

@@ -8,7 +8,6 @@ export type UserAccount = {
   language: string
   timezone: string
   created_at: string
-  allowed_agent_ids: string[]
 }
 
 export type ProfileFact = { id: string; fact: string; category: string; source: string; updated_at: string }

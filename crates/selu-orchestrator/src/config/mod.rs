@@ -15,10 +15,6 @@ pub struct AppConfig {
     /// The port is injected into containers as HTTP_PROXY with the per-network gateway IP.
     /// Default: "0.0.0.0:8888"
     pub egress_proxy_addr: String,
-    /// Maximum LLM tool-loop iterations per turn (default: 16).
-    /// This bounds recursive tool use while allowing complex multi-step flows.
-    #[serde(default = "default_max_tool_loop_iterations")]
-    pub max_tool_loop_iterations: u32,
     /// Optional startup fallback for the public web address Selu shares with
     /// external services. Admin users can override this in the UI.
     /// When not set, defaults to `http://localhost:{server.port}`.
@@ -65,10 +61,6 @@ fn default_push_relay_url() -> String {
     "https://selu.bot/api/relay".to_string()
 }
 
-fn default_max_tool_loop_iterations() -> u32 {
-    32
-}
-
 impl AppConfig {
     /// The URL path prefix for reverse-proxy sub-path deployments.
     /// Returns an empty string when no prefix is configured.
@@ -103,7 +95,6 @@ impl AppConfig {
             .set_default("marketplace_url", "https://selu.bot/api/marketplace/agents")?
             .set_default("installed_agents_dir", "./installed_agents")?
             .set_default("egress_proxy_addr", "0.0.0.0:8888")?
-            .set_default("max_tool_loop_iterations", 32)?
             .set_default("release_metadata_url", "https://selu.bot/api/releases/selu")?
             .set_default("updater_url", "http://selu-updater:8090")?
             .set_default("updater_shared_secret", "")?

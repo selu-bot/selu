@@ -17,9 +17,9 @@ use uuid::Uuid;
 
 use crate::{
     agents::{
-        access,
+        bundled::SELU_ID,
         engine::{ChannelKind, InboundAttachmentInput, TurnParams, run_turn},
-        improvement, router as agent_router,
+        improvement,
     },
     api::auth::ApiPrincipal,
     commands,
@@ -322,35 +322,28 @@ async fn create(
     State(state): State<AppState>,
     Json(request): Json<CreateConversationRequest>,
 ) -> Response {
-    let pipe = match sqlx::query_as::<_, (String, Option<String>)>(
-        r#"SELECT id, default_agent_id FROM pipes
+    let pipe_id = match sqlx::query_scalar!(
+        r#"SELECT id AS "id!" FROM pipes
            WHERE user_id = ? AND active = 1 AND (? IS NULL OR id = ?)
            ORDER BY CASE WHEN transport = 'web' THEN 0 ELSE 1 END, created_at ASC
            LIMIT 1"#,
+        user.user_id,
+        request.pipe_id,
+        request.pipe_id
     )
-    .bind(&user.user_id)
-    .bind(&request.pipe_id)
-    .bind(&request.pipe_id)
     .fetch_optional(&state.db)
     .await
     {
-        Ok(Some(pipe)) => pipe,
+        Ok(Some(pipe_id)) => pipe_id,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(error) => return internal_error(error.into()),
     };
-    let (pipe_id, default_agent_id) = (pipe.0, pipe.1.unwrap_or_else(|| "default".to_owned()));
-    let force_new = state
-        .agents
-        .load()
-        .get(&default_agent_id)
-        .map(|agent| agent.session.requires_thread_isolation())
-        .unwrap_or(false);
     let thread = match crate::agents::thread::create_thread(
         &state.db,
         &pipe_id,
         &user.user_id,
-        &default_agent_id,
-        force_new,
+        SELU_ID,
+        false,
         None,
     )
     .await
@@ -917,36 +910,19 @@ async fn execute_run(
         return;
     }
     notify_run_started(&state, &user_id, &pipe_id, &conversation_id, &run_id, &text).await;
-    let default_agent_id =
-        sqlx::query_scalar::<_, Option<String>>("SELECT default_agent_id FROM pipes WHERE id = ?")
-            .bind(&pipe_id)
-            .fetch_optional(&state.db)
-            .await
-            .ok()
-            .flatten()
-            .flatten();
-    let agents = state.agents.load();
-    let visible_agents = access::visible_agents(&state.db, &user_id, &agents).await;
-    let (agent_id, effective_text) =
-        agent_router::route(&text, default_agent_id.as_deref(), &visible_agents);
-    drop(agents);
-
     let (sender, mut receiver) = mpsc::channel::<LoopEvent>(128);
     let turn = run_turn(
         &state,
         TurnParams {
             pipe_id: pipe_id.clone(),
             user_id: user_id.clone(),
-            agent_id: Some(agent_id),
-            message: effective_text,
+            message: text,
             thread_id: Some(conversation_id.clone()),
-            chain_depth: 0,
             channel_kind: ChannelKind::Interactive,
             skip_user_persist: false,
             client_message_id: Some(client_message_id),
             enable_streaming: true,
             inbound_attachments: attachments,
-            delegation_trace: Vec::new(),
             location_context: None,
             proactive: None,
         },

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE skills SET auto_update = ? WHERE id = ? AND is_bundled = 0",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "ce381b516493ce00bb5fcc63c9efda3fe06a0c3b5910c8bd2ac353e4ef75b40b"
+}

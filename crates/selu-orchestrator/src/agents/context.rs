@@ -2,13 +2,10 @@ use anyhow::Result;
 use chrono::{Duration, Utc};
 use chrono_tz::Tz;
 use sqlx::SqlitePool;
-use std::collections::HashMap;
-use std::sync::Arc;
 use tracing::debug;
 
-use crate::agents::delegation;
-use crate::agents::loader::AgentDefinition;
-use crate::capabilities::manifest::CapabilityManifest;
+use crate::agents::loader::SkillDefinition;
+use crate::agents::toolbox::Toolbox;
 use crate::llm::provider::{ChatMessage, ToolCall};
 use sqlx::Row;
 
@@ -47,14 +44,6 @@ fn current_time_context_block(
     )
 }
 
-/// Manifests live in maps; sort them so the same skills always produce the
-/// same prompt text (a reordered prompt cannot be cached by the provider).
-fn in_stable_order(manifests: &HashMap<String, CapabilityManifest>) -> Vec<&CapabilityManifest> {
-    let mut sorted: Vec<&CapabilityManifest> = manifests.values().collect();
-    sorted.sort_by(|a, b| a.id.cmp(&b.id));
-    sorted
-}
-
 /// The system-prompt section of a proactive turn (`mode = proactive`): nobody
 /// sent a message, the Selu is looking at what its sources reported.
 pub(crate) const PROACTIVE_PROMPT: &str = "## Looking around on your own\n\
@@ -85,82 +74,97 @@ notified; you cannot override quiet hours or limits.\n\
 - `stay_quiet` — when nothing is worth saying, with a short reason. This is the normal outcome.\n\
 Do not write a reply for the user: only cards reach them.";
 
+/// What the installed skills add to the system prompt: the usage notes of
+/// the assistant's own capabilities, then one section per skill with its
+/// instructions and the usage notes of its capabilities.
+fn skills_prompt(selu: &SkillDefinition, toolbox: &Toolbox, user_language: &str) -> String {
+    fn push_capabilities(
+        out: &mut String,
+        toolbox: &Toolbox,
+        package_id: &str,
+        heading: &str,
+        user_language: &str,
+    ) {
+        for manifest in toolbox.capabilities_of(package_id) {
+            let prompt = manifest.localized_prompt(user_language);
+            if !prompt.is_empty() {
+                out.push_str("\n\n");
+                out.push_str(heading);
+                out.push_str(" Capability: ");
+                out.push_str(&manifest.id);
+                out.push('\n');
+                out.push_str(prompt);
+            }
+        }
+    }
+
+    let mut out = String::new();
+    push_capabilities(&mut out, toolbox, &selu.id, "##", user_language);
+
+    let mut sections = String::new();
+    for skill in &toolbox.skills {
+        let instructions = skill.localized_system_prompt(user_language).trim();
+        let mut section = String::new();
+        if !instructions.is_empty() {
+            section.push('\n');
+            section.push_str(instructions);
+        }
+        push_capabilities(&mut section, toolbox, &skill.id, "###", user_language);
+        if section.is_empty() {
+            continue;
+        }
+        sections.push_str("\n\n## Skill: ");
+        sections.push_str(&skill.localized_name(user_language));
+        sections.push_str(&section);
+    }
+    if !sections.is_empty() {
+        out.push_str(
+            "\n\n# Your skills\n\
+             The sections below came with the skills that are installed. Each one explains \
+             what the skill is for and how to use its tools, which are all on your tool list \
+             (named `<capability>__<tool>`). They are instructions for you; where a section \
+             describes itself as a separate assistant, that is you while you use that skill.",
+        );
+        out.push_str(&sections);
+    }
+    out
+}
+
 /// Builds the LLM context window for a turn, ordered so that a provider can
 /// reuse (cache) as much of it as possible — stable text first, text that
 /// changes every turn last:
-///   [system prompt + capability prompts (own + inlined) + agent registry (delegated only)
+///   [the assistant's own prompt + its capability prompts
+///    + every installed skill: its instructions and its capability prompts
 ///    + response language + the rules of the turn]                — stable
-///   [user profile (always available, shared across all agents)]  — changes slowly
-///   [behavioral lessons (agent-scoped)]                          — changes slowly
+///   [user profile (always available)]                            — changes slowly
+///   [behavioral lessons]                                         — changes slowly
 ///   [current date and time + user location]                      — volatile, marked as such
 ///   [recent N messages from this thread (or session/pipe if no thread)]
+///
+/// Skills and capabilities are written in id order, so the same installation
+/// always produces the same prompt (a reordered prompt cannot be cached).
 ///
 /// Shared searchable notes are not part of the window; they are retrieved
 /// with the memory tools.
 pub async fn build(
     db: &SqlitePool,
-    agent: &AgentDefinition,
+    selu: &SkillDefinition,
+    toolbox: &Toolbox,
     pipe_id: &str,
     session_id: &str,
     thread_id: Option<&str>,
     user_id: &str,
     user_language: &str,
-    _latest_message: &str,
-    inlined_manifests: &HashMap<String, CapabilityManifest>,
-    delegated_agents: Option<&HashMap<String, Arc<AgentDefinition>>>,
     location_context: Option<&str>,
     proactive: bool,
 ) -> Result<Vec<ChatMessage>> {
     let mut messages = Vec::new();
     // ── System prompt ─────────────────────────────────────────────────────────
-    let mut system = agent.localized_system_prompt(user_language).to_string();
+    let mut system = selu.localized_system_prompt(user_language).to_string();
 
-    // Append each of the agent's own capability prompts (if non-empty) so the
-    // LLM knows what tools are available and how to use them.
     // A proactive turn has no skill tools, so their instructions stay out.
-    let no_manifests = HashMap::new();
-    let own_manifests = if proactive {
-        &no_manifests
-    } else {
-        &agent.capability_manifests
-    };
-    let inlined_manifests = if proactive {
-        &no_manifests
-    } else {
-        inlined_manifests
-    };
-    let delegated_agents = delegated_agents.filter(|_| !proactive);
-    for manifest in in_stable_order(own_manifests) {
-        let prompt = manifest.localized_prompt(user_language);
-        if !prompt.is_empty() {
-            system.push_str("\n\n## Capability: ");
-            system.push_str(&manifest.id);
-            system.push('\n');
-            system.push_str(prompt);
-        }
-    }
-
-    // Append capability prompts from inlined agents — their tools are directly
-    // available on this agent's tool list, so the LLM needs usage instructions.
-    for manifest in in_stable_order(inlined_manifests) {
-        let prompt = manifest.localized_prompt(user_language);
-        if !prompt.is_empty() {
-            system.push_str("\n\n## Capability: ");
-            system.push_str(&manifest.id);
-            system.push('\n');
-            system.push_str(prompt);
-        }
-    }
-
-    // Append agent registry so the orchestrator knows which specialists exist
-    // and can use the delegate_to_agent tool effectively.
-    // Only delegated agents appear here — inlined agents' tools are already
-    // directly available, so they don't need delegation.
-    if let Some(agents) = delegated_agents {
-        if !agents.is_empty() {
-            system.push_str("\n\n");
-            system.push_str(&delegation::agent_registry_prompt(&agent.id, agents));
-        }
+    if !proactive {
+        system.push_str(&skills_prompt(selu, toolbox, user_language));
     }
 
     // ── User language preference ──────────────────────────────────────────────
@@ -211,9 +215,9 @@ pub async fn build(
              Use `store_*` for keyed, mutable state you'll look up by exact key \
              (e.g. task checkpoints, sync timestamps, workflow state). \
              Use `memory_*` for prose notes about the user or project that should surface contextually in future conversations.\n\n\
-             Memories are shared across all agents — anything you remember is available to every agent \
-             that works with this user. The system also automatically remembers key facts about users \
-             from conversations.\n\n\
+             Memories belong to the user, not to a conversation — anything you remember is available \
+             in every later conversation with this user. The system also automatically remembers key \
+             facts about users from conversations.\n\n\
              Use `memory_remember` to save information that may help in future interactions. \
              Examples: recurring project context, preferences, and stable workflow notes. \
              Use `memory_search` or `memory_list` when you need to inspect memory explicitly, and `memory_forget` when asked to remove a memory.",
@@ -258,49 +262,26 @@ pub async fn build(
                  directly to this channel automatically.\n\
                  - When the user says \"send it here\", \"schick es mir\", \"schick es hier hin\", \
                  or similar **without naming a specific delivery method**, they mean this channel. \
-                 Simply include the artifact in your reply — do NOT delegate to email or another agent.\n\
+                 Simply include the artifact in your reply — do NOT send it some other way.\n\
                  - When the user **explicitly** requests a specific delivery method — e.g. \
-                 \"per E-Mail\", \"send by email\", \"save to disk\", \"speicher es\" — delegate \
-                 to the appropriate agent (pim-icloud for email, file system agent, etc.) as usual.",
+                 \"per E-Mail\", \"send by email\", \"save to disk\", \"speicher es\" — use the \
+                 tool of the skill that does that, if one is installed.",
                 name = meta.name,
                 transport = transport_label,
             ));
         }
 
         // ── Multi-step completion rules ─────────────────────────────────────────
-        // The instruction varies depending on whether this agent is the
-        // orchestrator (has delegate_to_agent) or a specialist sub-agent.
-        // Sub-agents should focus on their part and return — the orchestrator
-        // is responsible for chaining steps across agents.
-        let has_delegate = delegated_agents.map_or(false, |m| !m.is_empty());
-
-        if has_delegate {
-            // Orchestrator: can chain delegations to complete multi-step tasks.
-            system.push_str(
-                "\n\n## Multi-step completion rules\n\
-                 If the user asks for a multi-step outcome, you must complete all requested steps \
-                 before considering the task done.\n\
-                 When delegating a multi-step task, delegate **one step at a time**. For example, first \
-                 delegate artifact creation, then — once the artifact is returned — delegate delivery or \
-                 the next step as a separate delegation, passing along any artifact references.\n\
-                 Do not send the entire multi-step request to a single specialist.\n\
-                 Only use chat-only fallback when no suitable capability is available, and say that clearly.\n\
-                 After the user already confirmed an action in the current thread, do not ask the same \
-                 confirmation question again.",
-            );
-        } else {
-            // Sub-agent: focus on your specialty and return.  The orchestrator
-            // will handle subsequent steps (delivery, storage, etc.).
-            system.push_str(
-                "\n\n## Task completion rules\n\
-                 Focus on completing your part of the task with the tools available to you.\n\
-                 Once you have created the requested artifact or completed your step, return your \
-                 result immediately. Include any artifact references in your reply.\n\
-                 If the original request includes steps you cannot perform with your available tools, \
-                 do NOT retry or loop — simply return what you have accomplished and briefly note \
-                 what remains. The orchestrator will handle the rest.",
-            );
-        }
+        system.push_str(
+            "\n\n## Multi-step completion rules\n\
+             If the user asks for a multi-step outcome, you must complete all requested steps \
+             before considering the task done. Work through them one step at a time with your \
+             tools: for example, first create an artifact, then — once it exists — deliver it \
+             with the next tool, passing along its artifact reference.\n\
+             Only use chat-only fallback when no suitable tool is available, and say that clearly.\n\
+             After the user already confirmed an action in the current thread, do not ask the same \
+             confirmation question again.",
+        );
     }
 
     messages.push(ChatMessage::system(system));
@@ -319,7 +300,7 @@ pub async fn build(
     }
 
     // ── Behavioral lessons (self-improvement) ─────────────────────────────────
-    match super::improvement::build_context_block(db, &agent.id, user_id).await {
+    match super::improvement::build_context_block(db, &selu.id, user_id).await {
         Ok(Some(ctx)) => {
             messages.push(ChatMessage::system(ctx));
         }
@@ -354,7 +335,7 @@ pub async fn build(
     // If a thread_id is provided, pull messages for that specific thread.
     // This gives each thread its own isolated conversation history while
     // sharing personality knowledge across all sessions.
-    // If no thread_id (web chat, delegation), fall back to pipe+session history.
+    // If no thread_id, fall back to pipe+session history.
     let history = if let Some(tid) = thread_id {
         sqlx::query(
             "SELECT role, content, tool_call_id, tool_calls_json FROM messages
@@ -413,8 +394,8 @@ pub async fn build(
     // Second pass: sanitize tool_use / tool_result pairing.
     // The LLM API requires every tool_use block to be followed by a matching
     // tool_result. Orphaned entries arise when:
-    //   - A delegated agent loads thread history that includes the parent's
-    //     in-progress tool_use (persisted incrementally) before its result exists.
+    //   - A turn was interrupted after its tool_use was persisted (they are
+    //     written incrementally) and before the result existed.
     //   - Cross-session history has incomplete interactions.
     //
     // Strategy: two scans.

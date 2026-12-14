@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use tracing::{info, warn};
 
-use crate::agents::loader::{self, AgentDefinition};
+use crate::agents::loader::{self, SkillDefinition};
 use crate::capabilities::CapabilityEngine;
 use crate::capabilities::discovery::{
     load_discovered_tools, sync_dynamic_tools_for_agent, validate_dynamic_tools_for_agent,
@@ -23,7 +23,7 @@ use crate::capabilities::manifest::{CapabilityManifest, ToolSource};
 use crate::permissions::CredentialStore;
 use crate::permissions::tool_policy;
 use crate::services::docker_storage::DockerStorage;
-use crate::state::AgentMap;
+use crate::state::SkillMap;
 
 // ── Marketplace types ─────────────────────────────────────────────────────────
 
@@ -116,9 +116,9 @@ pub fn validate_agent_id(agent_id: &str) -> Result<()> {
 }
 
 fn remove_agent_from_map(
-    agents: &Arc<ArcSwap<AgentMap>>,
+    agents: &Arc<ArcSwap<SkillMap>>,
     agent_id: &str,
-) -> Option<Arc<AgentDefinition>> {
+) -> Option<Arc<SkillDefinition>> {
     let current = agents.load();
     let mut new = (**current).clone();
     let previous = new.remove(agent_id);
@@ -127,9 +127,9 @@ fn remove_agent_from_map(
 }
 
 fn restore_agent_in_map(
-    agents: &Arc<ArcSwap<AgentMap>>,
+    agents: &Arc<ArcSwap<SkillMap>>,
     agent_id: &str,
-    definition: Option<Arc<AgentDefinition>>,
+    definition: Option<Arc<SkillDefinition>>,
 ) {
     let Some(definition) = definition else {
         return;
@@ -689,17 +689,17 @@ pub async fn fetch_catalogue(marketplace_url: &str) -> Result<MarketplaceCatalog
 /// 4. Atomically rename the package into place and activate its DB revision
 /// 5. Sync dynamic tools and expose the agent after setup checks
 ///
-/// Returns the loaded `AgentDefinition` for the setup wizard.
+/// Returns the loaded `SkillDefinition` for the setup wizard.
 pub async fn install_agent(
     entry: &MarketplaceEntry,
     installed_dir: &str,
     db: &SqlitePool,
-    agents: &Arc<ArcSwap<AgentMap>>,
+    agents: &Arc<ArcSwap<SkillMap>>,
     docker: &bollard::Docker,
     capabilities: &CapabilityEngine,
     cred_store: &CredentialStore,
     docker_storage: &DockerStorage,
-) -> Result<AgentDefinition> {
+) -> Result<SkillDefinition> {
     validate_agent_id(&entry.id)?;
     let agent_dir = Path::new(installed_dir).join(&entry.id);
     if agent_dir.exists() {
@@ -746,8 +746,6 @@ pub async fn install_agent(
         }
     };
 
-    let level = crate::agents::runtime_limits::AutonomyLevel::Medium;
-    let limits = crate::agents::runtime_limits::limits_for_autonomy(level);
     if let Some(parent) = agent_dir.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
@@ -758,17 +756,13 @@ pub async fn install_agent(
     let activated = async {
         let mut tx = db.begin().await?;
         sqlx::query!(
-            "INSERT INTO agents (
-                id, display_name, version, source_url, is_bundled, setup_complete,
-                autonomy_level, max_tool_loop_iterations, max_delegation_hops, auto_update
-             ) VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?, 1)",
+            "INSERT INTO skills (
+                id, display_name, version, source_url, is_bundled, setup_complete, auto_update
+             ) VALUES (?, ?, ?, ?, 0, 0, 1)",
             entry.id,
             entry.name,
             entry.version,
-            entry.archive_url,
-            level.as_str(),
-            i64::from(limits.max_tool_loop_iterations),
-            i64::from(limits.max_delegation_hops)
+            entry.archive_url
         )
         .execute(&mut *tx)
         .await?;
@@ -818,7 +812,7 @@ pub async fn install_agent(
     };
     let setup_complete = if setup_required { 0 } else { 1 };
     sqlx::query!(
-        "UPDATE agents SET setup_complete = ? WHERE id = ?",
+        "UPDATE skills SET setup_complete = ? WHERE id = ?",
         setup_complete,
         entry.id
     )
@@ -842,7 +836,7 @@ pub async fn complete_setup(
     agent_id: &str,
     installed_dir: &str,
     db: &SqlitePool,
-    agents: &Arc<ArcSwap<AgentMap>>,
+    agents: &Arc<ArcSwap<SkillMap>>,
 ) -> Result<()> {
     validate_agent_id(agent_id)?;
     let agent_dir = Path::new(installed_dir).join(agent_id);
@@ -858,11 +852,13 @@ pub async fn complete_setup(
         agent_def.id = agent_id.to_owned();
     }
 
-    let changed = sqlx::query("UPDATE agents SET setup_complete = 1 WHERE id = ?")
-        .bind(agent_id)
-        .execute(db)
-        .await
-        .context("Failed to mark setup complete")?;
+    let changed = sqlx::query!(
+        "UPDATE skills SET setup_complete = 1 WHERE id = ?",
+        agent_id
+    )
+    .execute(db)
+    .await
+    .context("Failed to mark setup complete")?;
     if changed.rows_affected() != 1 {
         anyhow::bail!("Agent '{}' is not installed", agent_id);
     }
@@ -915,12 +911,12 @@ pub async fn update_agent(
     entry: &MarketplaceEntry,
     installed_dir: &str,
     db: &SqlitePool,
-    agents: &Arc<ArcSwap<AgentMap>>,
+    agents: &Arc<ArcSwap<SkillMap>>,
     docker: &bollard::Docker,
     capabilities: &CapabilityEngine,
     cred_store: &CredentialStore,
     docker_storage: &DockerStorage,
-) -> Result<AgentDefinition> {
+) -> Result<SkillDefinition> {
     update_agent_with_progress(
         entry,
         installed_dir,
@@ -939,13 +935,13 @@ pub async fn update_agent_with_progress(
     entry: &MarketplaceEntry,
     installed_dir: &str,
     db: &SqlitePool,
-    agents: &Arc<ArcSwap<AgentMap>>,
+    agents: &Arc<ArcSwap<SkillMap>>,
     docker: &bollard::Docker,
     capabilities: &CapabilityEngine,
     cred_store: &CredentialStore,
     docker_storage: &DockerStorage,
     progress_tx: Option<tokio::sync::mpsc::UnboundedSender<PullProgress>>,
-) -> Result<AgentDefinition> {
+) -> Result<SkillDefinition> {
     validate_agent_id(&entry.id)?;
     let agent_dir = Path::new(installed_dir).join(&entry.id);
     if !agent_dir.exists() {
@@ -956,7 +952,7 @@ pub async fn update_agent_with_progress(
     }
 
     let _maintenance_lease = docker_storage.exclusive_lease().await;
-    let installed = sqlx::query!("SELECT is_bundled FROM agents WHERE id = ?", entry.id)
+    let installed = sqlx::query!("SELECT is_bundled FROM skills WHERE id = ?", entry.id)
         .fetch_optional(db)
         .await?;
     match installed {
@@ -1107,7 +1103,7 @@ pub async fn update_agent_with_progress(
         .execute(&mut *tx)
         .await?;
         let agent_changed = sqlx::query!(
-            "UPDATE agents SET display_name = ?, version = ?, source_url = ?,
+            "UPDATE skills SET display_name = ?, version = ?, source_url = ?,
                  setup_complete = 0 WHERE id = ?",
             entry.name,
             entry.version,
@@ -1188,7 +1184,7 @@ pub async fn update_agent_with_progress(
     };
     let setup_complete = if setup_required { 0 } else { 1 };
     sqlx::query!(
-        "UPDATE agents SET setup_complete = ? WHERE id = ?",
+        "UPDATE skills SET setup_complete = ? WHERE id = ?",
         setup_complete,
         entry.id
     )
@@ -1218,7 +1214,7 @@ async fn prepare_agent_revision(
     docker_storage: &DockerStorage,
     revision_id: &str,
     progress_tx: Option<&tokio::sync::mpsc::UnboundedSender<PullProgress>>,
-) -> Result<AgentDefinition> {
+) -> Result<SkillDefinition> {
     let mut agent_def = loader::load_one_strict(agent_dir)
         .await
         .with_context(|| format!("Failed to load staged agent from {}", agent_dir.display()))?;
@@ -1289,16 +1285,6 @@ fn validate_capability_image_sets(
     Ok(manifest.into_iter().collect())
 }
 
-fn builtin_tool_defaults() -> [(&'static str, &'static str); 5] {
-    [
-        ("__builtin__", "delegate_to_agent"),
-        ("__builtin__", "memory_remember"),
-        ("__builtin__", "memory_forget"),
-        ("__builtin__", "memory_search"),
-        ("__builtin__", "memory_list"),
-    ]
-}
-
 async fn manifest_tools_for_setup_check(
     db: &SqlitePool,
     agent_id: &str,
@@ -1325,7 +1311,7 @@ pub async fn agent_requires_setup(
     db: &SqlitePool,
     cred_store: &CredentialStore,
     agent_id: &str,
-    agent_def: &AgentDefinition,
+    agent_def: &SkillDefinition,
 ) -> Result<bool> {
     validate_agent_id(agent_id)?;
     let mut system_credentials_by_capability: HashMap<String, Vec<String>> = HashMap::new();
@@ -1363,18 +1349,10 @@ pub async fn agent_requires_setup(
     for (capability_id, manifest) in &agent_def.capability_manifests {
         for tool_name in manifest_tools_for_setup_check(db, agent_id, capability_id, manifest).await
         {
-            let policy =
-                tool_policy::get_global_policy(db, agent_id, capability_id, &tool_name).await?;
+            let policy = tool_policy::get_global_policy(db, capability_id, &tool_name).await?;
             if policy.is_none() {
                 return Ok(true);
             }
-        }
-    }
-
-    for (capability_id, tool_name) in builtin_tool_defaults() {
-        let policy = tool_policy::get_global_policy(db, agent_id, capability_id, tool_name).await?;
-        if policy.is_none() {
-            return Ok(true);
         }
     }
 
@@ -1388,7 +1366,7 @@ pub async fn auto_update_agents(
     marketplace_url: &str,
     installed_dir: &str,
     db: &SqlitePool,
-    agents: &Arc<ArcSwap<AgentMap>>,
+    agents: &Arc<ArcSwap<SkillMap>>,
     capabilities: &CapabilityEngine,
     cred_store: &CredentialStore,
     docker_storage: &DockerStorage,
@@ -1397,12 +1375,16 @@ pub async fn auto_update_agents(
     let catalogue = fetch_catalogue(marketplace_url).await?;
 
     // Get agents with auto_update enabled
-    let auto_rows = sqlx::query_as::<_, (String, String)>(
-        "SELECT id, version FROM agents WHERE auto_update = 1 AND is_bundled = 0 AND setup_complete = 1",
+    let auto_rows: Vec<(String, String)> = sqlx::query!(
+        r#"SELECT id AS "id!", version FROM skills
+           WHERE auto_update = 1 AND is_bundled = 0 AND setup_complete = 1"#
     )
     .fetch_all(db)
     .await
-    .context("Failed to query auto-update agents")?;
+    .context("Failed to query auto-update agents")?
+    .into_iter()
+    .map(|row| (row.id, row.version))
+    .collect();
 
     if auto_rows.is_empty() {
         return Ok(0);
@@ -1455,14 +1437,18 @@ pub async fn auto_update_agents(
 async fn capability_ids_used_by_other_agents(
     installed_dir: &str,
     db: &SqlitePool,
-    agents: &Arc<ArcSwap<AgentMap>>,
+    agents: &Arc<ArcSwap<SkillMap>>,
     excluded_agent_id: &str,
 ) -> Result<HashSet<String>> {
-    let rows =
-        sqlx::query_as::<_, (String, i32)>("SELECT id, is_bundled FROM agents WHERE id <> ?")
-            .bind(excluded_agent_id)
-            .fetch_all(db)
-            .await?;
+    let rows: Vec<(String, i64)> = sqlx::query!(
+        r#"SELECT id AS "id!", is_bundled FROM skills WHERE id <> ?"#,
+        excluded_agent_id
+    )
+    .fetch_all(db)
+    .await?
+    .into_iter()
+    .map(|row| (row.id, row.is_bundled))
+    .collect();
     let active = agents.load_full();
     let mut capability_ids = HashSet::new();
     for (agent_id, is_bundled) in rows {
@@ -1498,7 +1484,7 @@ pub async fn uninstall_agent(
     agent_id: &str,
     installed_dir: &str,
     db: &SqlitePool,
-    agents: &Arc<ArcSwap<AgentMap>>,
+    agents: &Arc<ArcSwap<SkillMap>>,
     capabilities: &CapabilityEngine,
     docker_storage: &DockerStorage,
 ) -> Result<()> {
@@ -1506,12 +1492,13 @@ pub async fn uninstall_agent(
 
     validate_agent_id(agent_id)?;
     let _maintenance_lease = docker_storage.exclusive_lease().await;
-    let row = sqlx::query_as::<_, (i32, i32)>(
-        "SELECT is_bundled, setup_complete FROM agents WHERE id = ?",
+    let row = sqlx::query!(
+        "SELECT is_bundled, setup_complete FROM skills WHERE id = ?",
+        agent_id
     )
-    .bind(agent_id)
     .fetch_optional(db)
-    .await?;
+    .await?
+    .map(|row| (row.is_bundled, row.setup_complete));
     let setup_complete = match row {
         Some((1, _)) => anyhow::bail!("Cannot uninstall the bundled default agent"),
         Some((_, setup_complete)) => setup_complete == 1,
@@ -1610,8 +1597,6 @@ pub async fn uninstall_agent(
         }
 
         for statement in [
-            "DELETE FROM tool_policies WHERE agent_id = ?",
-            "DELETE FROM global_tool_policies WHERE agent_id = ?",
             "DELETE FROM pending_tool_approvals WHERE agent_id = ?",
             "DELETE FROM user_network_access_policies WHERE agent_id = ?",
             "DELETE FROM user_network_host_policies WHERE agent_id = ?",
@@ -1632,7 +1617,11 @@ pub async fn uninstall_agent(
             if capabilities_used_elsewhere.contains(cap_id) {
                 continue;
             }
+            // Whatever is keyed by the capability goes with its last skill:
+            // tool policies, credentials and the network log.
             for statement in [
+                "DELETE FROM tool_policies WHERE capability_id = ?",
+                "DELETE FROM global_tool_policies WHERE capability_id = ?",
                 "DELETE FROM system_credentials WHERE capability_id = ?",
                 "DELETE FROM user_credentials WHERE capability_id = ?",
                 "DELETE FROM egress_log WHERE capability_id = ?",
@@ -1647,8 +1636,7 @@ pub async fn uninstall_agent(
             }
         }
 
-        let deleted = sqlx::query("DELETE FROM agents WHERE id = ?")
-            .bind(agent_id)
+        let deleted = sqlx::query!("DELETE FROM skills WHERE id = ?", agent_id)
             .execute(&mut *tx)
             .await
             .context("Failed to delete agent from DB")?;
@@ -1691,18 +1679,6 @@ pub async fn uninstall_agent(
 
     info!(agent = agent_id, tombstone = %tombstone_dir.display(), "Agent uninstalled with recovery package retained");
     Ok(())
-}
-
-/// Check if an agent is installed.
-#[allow(dead_code)]
-pub async fn is_installed(db: &SqlitePool, agent_id: &str) -> Result<bool> {
-    validate_agent_id(agent_id)?;
-    let row = sqlx::query_as::<_, (i32,)>("SELECT COUNT(*) FROM agents WHERE id = ?")
-        .bind(agent_id)
-        .fetch_one(db)
-        .await?;
-
-    Ok(row.0 > 0)
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -2179,7 +2155,7 @@ mod tests {
         }
 
         sqlx::query(
-            "INSERT INTO agents (id, display_name, version, is_bundled, setup_complete)
+            "INSERT INTO skills (id, display_name, version, is_bundled, setup_complete)
              VALUES ('agent-one', 'Agent One', '1.0.0', 0, 1)",
         )
         .execute(db)

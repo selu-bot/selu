@@ -6,6 +6,7 @@
 /// to the pipe via the channel registry (iMessage, webhooks, etc.).
 use tracing::{debug, error, info, warn};
 
+use crate::agents::bundled::SELU_ID;
 use crate::agents::engine::{ChannelKind, TurnParams, noop_sender, run_turn};
 use crate::agents::thread as thread_mgr;
 use crate::channels::ChannelMessage;
@@ -53,7 +54,6 @@ pub async fn tick(state: &AppState) {
             let state = state.clone();
             let pipe_id = pipe_id.clone();
             let user_id = schedule.user_id.clone();
-            let schedule_agent_id = schedule.agent_id.clone();
             let schedule_id = schedule.id.clone();
             let schedule_name = schedule.name.clone();
             let prompt = schedule.prompt.clone();
@@ -63,7 +63,6 @@ pub async fn tick(state: &AppState) {
                     &state,
                     &pipe_id,
                     &user_id,
-                    schedule_agent_id.as_deref(),
                     &schedule_id,
                     &schedule_name,
                     &prompt,
@@ -76,43 +75,25 @@ pub async fn tick(state: &AppState) {
 
 /// Execute a schedule's prompt on a single pipe.
 ///
-/// Creates a new thread, runs the prompt through the standard agent engine, and delivers
+/// Creates a new thread, runs the prompt as a turn of the assistant, and delivers
 /// the reply via the channel registry (iMessage, webhook, etc.).
 async fn execute_on_pipe(
     state: &AppState,
     pipe_id: &str,
     user_id: &str,
-    schedule_agent_id: Option<&str>,
     schedule_id: &str,
     schedule_name: &str,
     prompt: &str,
 ) {
-    // Look up pipe's default agent
-    let pipe_default_agent_id =
-        sqlx::query_scalar!("SELECT default_agent_id FROM pipes WHERE id = ?", pipe_id)
-            .fetch_optional(&state.db)
-            .await
-            .ok()
-            .flatten()
-            .flatten();
-
-    let agent_id = resolve_target_agent_id(schedule_agent_id, pipe_default_agent_id);
-    let force_new_session = state
-        .agents
-        .load()
-        .get(&agent_id)
-        .map(|a| a.session.requires_thread_isolation())
-        .unwrap_or(false);
-
     // Reuse one thread per schedule and pipe so scheduled activity stays in
     // one predictable place instead of flooding the main conversation list.
     let thread = match thread_mgr::find_or_create_schedule_thread(
         &state.db,
         pipe_id,
         user_id,
-        &agent_id,
+        SELU_ID,
         schedule_id,
-        force_new_session,
+        false,
     )
     .await
     {
@@ -171,8 +152,8 @@ async fn execute_on_pipe(
         _ => "Antworte auf Deutsch. ",
     };
     // Tell the agent that the output will be delivered to the pipe automatically.
-    // Without this, words like "schicke" in schedule prompts cause the agent to
-    // delegate to email instead of simply replying.
+    // Without this, words like "schicke" in schedule prompts make it reach for
+    // a tool that sends something instead of simply replying.
     let delivery_hint = match user_lang.as_str() {
         "de" => {
             "Deine Antwort wird automatisch in diesem Kanal zugestellt. \
@@ -190,16 +171,13 @@ async fn execute_on_pipe(
     let params = TurnParams {
         pipe_id: pipe_id.to_string(),
         user_id: user_id.to_string(),
-        agent_id: Some(agent_id),
         message: full_prompt,
         thread_id: Some(thread_id.clone()),
-        chain_depth: 0,
         channel_kind,
         skip_user_persist: true,
         client_message_id: None,
         enable_streaming: true,
         inbound_attachments: Vec::new(),
-        delegation_trace: Vec::new(),
         location_context: None,
         proactive: None,
     };
@@ -346,40 +324,5 @@ async fn execute_on_pipe(
                 Err(e) => warn!(error = %e, "Schedule push to device failed"),
             }
         }
-    }
-}
-
-fn resolve_target_agent_id(
-    schedule_agent_id: Option<&str>,
-    pipe_default_agent_id: Option<String>,
-) -> String {
-    schedule_agent_id
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .map(ToOwned::to_owned)
-        .or(pipe_default_agent_id)
-        .unwrap_or_else(|| "default".to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::resolve_target_agent_id;
-
-    #[test]
-    fn pinned_schedule_agent_wins() {
-        let resolved = resolve_target_agent_id(Some("polymarket"), Some("default".to_string()));
-        assert_eq!(resolved, "polymarket");
-    }
-
-    #[test]
-    fn falls_back_to_pipe_default_for_legacy_schedule() {
-        let resolved = resolve_target_agent_id(None, Some("weather".to_string()));
-        assert_eq!(resolved, "weather");
-    }
-
-    #[test]
-    fn falls_back_to_default_agent_when_none_available() {
-        let resolved = resolve_target_agent_id(None, None);
-        assert_eq!(resolved, "default");
     }
 }

@@ -2,7 +2,7 @@ import { apiRequest } from '../../api'
 
 export type Provider = { id: string; display_name: string }
 export type ModelSelection = { provider_id: string; model_id: string; temperature?: number }
-export type InstalledAgent = { id: string; name: string; version: string; provider_id: string; model_id: string; image_provider_id: string; image_model_id: string; capability_count: number; is_bundled: boolean; setup_complete: boolean; auto_update: boolean; update_available: boolean; marketplace_version: string }
+export type InstalledAgent = { id: string; name: string; version: string; capability_count: number; is_bundled: boolean; setup_complete: boolean; auto_update: boolean; update_available: boolean; marketplace_version: string }
 export type MarketplaceAgent = { id: string; name: string; description: string; version: string; author: string; is_installed: boolean; installed_version: string; update_available: boolean; entry_json: string; average_rating?: number; rating_count?: number }
 export type AgentsSnapshot = { installed: InstalledAgent[]; marketplace: MarketplaceAgent[]; marketplace_error: boolean; providers: Provider[]; default_model: ModelSelection; default_image_model: ModelSelection }
 export type Tool = { capability_id: string; name: string; display_name: string; description: string; policy: string; global_default: string; has_override: boolean }
@@ -14,9 +14,8 @@ export type MemoryEntry = { id: string; user_id: string; memory: string; tags: s
 export type NetworkEntry = { capability_id: string; method: string; host: string; port: number; allowed: boolean; created_at: string }
 export type Insight = { id: string; lesson_text: string; insight_type: string; status: string; confidence_percent: number; supporting_signals: number; created_at: string }
 export type AgentDetail = {
-  id: string; name: string; version: string; provider_id: string; model_id: string; image_provider_id: string; image_model_id: string; temperature: number; is_bundled: boolean; setup_complete: boolean; auto_update: boolean
+  id: string; name: string; version: string; is_bundled: boolean; setup_complete: boolean; auto_update: boolean
   overview: { capability_count: number; storage_count: number; memory_count: number; network_request_count: number; permissions_allow_count: number; permissions_ask_count: number; permissions_block_count: number; secrets_set_count: number; secrets_missing_count: number }
-  runtime: { autonomy_level: string; use_advanced_limits: boolean; max_tool_loop_iterations: number; max_delegation_hops: number; agent_default_autonomy_level: string; agent_default_max_tool_loop_iterations: number; agent_default_max_delegation_hops: number; has_user_override: boolean }
   automation: { supported: boolean; enabled: boolean; ready: boolean; missing_required_credentials: boolean; missing_default_pipe: boolean; active_schedule_count: number; total_schedule_count: number; presets: Array<{ label: string; cron_description: string }> }
   capabilities: Capability[]; builtin_permissions: Tool[]; storage: StorageEntry[]; memory: MemoryEntry[]; network_log: NetworkEntry[]; improvement: { signal_count: number; insights: Insight[] }
 }
@@ -35,10 +34,7 @@ export const agentsApi = {
   install: (entry_json: string) => apiRequest<{ ok: boolean }>('/api/v1/agents/install', json('POST', { entry_json })),
   completeSetup: (id: string, values: Record<string, string>, flow?: string) => apiRequest<void>(agent(id, '/setup'), json('POST', { values, flow })),
   testSetup: (id: string, step: string, values: Record<string, string>) => apiRequest<{ ok: boolean; status?: number }>(agent(id, `/setup/test/${encodeURIComponent(step)}`), json('POST', { values })),
-  setModel: (id: string, input: { provider_id: string; model_id: string; temperature?: number }) => apiRequest<void>(agent(id, '/model'), json('PATCH', input)),
-  setImageModel: (id: string, provider_id: string, model_id: string) => apiRequest<void>(agent(id, '/image-model'), json('PATCH', { provider_id, model_id })),
   setDefaults: (input: Record<string, unknown>) => apiRequest<void>('/api/v1/agents/defaults', json('PATCH', input)),
-  setRuntime: (id: string, input: Record<string, unknown>) => apiRequest<void>(agent(id, '/runtime-settings'), json('PATCH', input)),
   toggleAutomation: (id: string, enabled: boolean) => apiRequest<void>(agent(id, '/automation'), json('PATCH', { enabled })),
   toggleAutoUpdate: (id: string, enabled: boolean) => apiRequest<void>(agent(id, '/auto-update'), json('PATCH', { enabled })),
   setPermission: (id: string, input: { capability_id: string; tool_name: string; policy: string; scope?: string }) => apiRequest<void>(agent(id, '/permissions'), json('PUT', input)),

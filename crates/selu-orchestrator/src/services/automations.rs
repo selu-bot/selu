@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use crate::{
-    agents::{access, model},
+    agents::model,
     llm::provider::LlmProvider,
     schedules::{self, nl_to_cron},
     state::AppState,
@@ -150,22 +150,21 @@ pub async fn list_delivery_destinations(
     .collect())
 }
 
-pub async fn validate_agent_access(
+/// A schedule may still name a skill; every user has every installed skill,
+/// so the id only has to exist. The run itself is always the one assistant.
+pub fn validate_agent_access(
     state: &AppState,
-    user_id: &str,
     agent_id: Option<&str>,
 ) -> Result<(), AutomationError> {
     let Some(agent_id) = agent_id.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(());
     };
-    let all_agents = state.agents.load_full();
-    let visible = access::visible_agents(&state.db, user_id, all_agents.as_ref()).await;
-    if visible.contains_key(agent_id) {
+    if state.skills.load().contains_key(agent_id) {
         Ok(())
     } else {
         Err(AutomationError::validation(
             "automation.invalid_agent",
-            format!("agent_id '{agent_id}' is not available to the caller."),
+            format!("agent_id '{agent_id}' is not installed."),
         ))
     }
 }
@@ -173,7 +172,6 @@ pub async fn validate_agent_access(
 pub async fn normalize_timing(
     state: &AppState,
     user_id: &str,
-    agent_id: Option<&str>,
     input: TimingInput,
 ) -> Result<NormalizedTiming, AutomationError> {
     let timezone = match input.timezone.as_deref().map(str::trim) {
@@ -260,7 +258,7 @@ pub async fn normalize_timing(
                 "automation.timing_text_required",
                 "timing.text is required for natural-language timing.",
             )?;
-            let provider = resolve_provider(state, user_id, agent_id.unwrap_or("default")).await?;
+            let provider = resolve_provider(state, user_id).await?;
             let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
             let parsed = nl_to_cron::parse_timing(&text, &provider, &now, &timezone)
                 .await
@@ -646,15 +644,14 @@ async fn load_automation(
 }
 
 /// The model that turns a spoken timing into a schedule: a helper call, so
-/// the utility model (or the agent's main model while none is set), with its
+/// the utility model (or the main model while none is set), with its
 /// usage recorded.
 async fn resolve_provider(
     state: &AppState,
     user_id: &str,
-    agent_id: &str,
 ) -> Result<Arc<dyn LlmProvider>, AutomationError> {
     let role = model::ModelRole::Utility;
-    let resolved = model::resolve_model_for_role(&state.db, agent_id, role)
+    let resolved = model::resolve_model_for_role(&state.db, role)
         .await
         .map_err(|error| AutomationError::Unavailable {
             code: "automation.timing_provider_unavailable",

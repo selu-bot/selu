@@ -3643,3 +3643,86 @@ entries:
       thread kinds `main` (the Selu chat) and `notebook`, and a PATCH with
       `saved` on them answers 409 with code `conversation.cannot_be_saved`
       (schedule threads keep `conversation.schedule_cannot_be_saved`).
+
+  - id: 2026-12-14-one-assistant-skills
+    date: "2026-12-14"
+    pr:
+    area: agents
+    type: changed
+    audience: both
+    summary: "There is one assistant now; installed packages are skills whose tools it uses directly"
+    affected_files:
+      - crates/selu-orchestrator/migrations/0072_one_selu_skills.sql
+      - crates/selu-orchestrator/src/agents/engine.rs
+      - crates/selu-orchestrator/src/agents/context.rs
+      - crates/selu-orchestrator/src/agents/toolbox.rs
+      - crates/selu-orchestrator/src/agents/loader.rs
+      - crates/selu-orchestrator/src/agents/model.rs
+      - crates/selu-orchestrator/src/permissions/tool_policy.rs
+      - crates/selu-orchestrator/src/api/agents.rs
+      - crates/selu-orchestrator/src/api/accounts.rs
+      - ui/src/features/agents/AgentsPage.tsx
+      - ui/src/features/people/PeoplePage.tsx
+    docs_sections:
+      - developer-guide/agent-format/agent-yaml
+      - developer-guide/agent-format/routing
+      - developer-guide/built-in-tools/delegate_to_agent
+      - user-guide/agents/installing
+      - user-guide/agents/sessions
+      - user-guide/security/tool-policies
+      - reference/agent-yaml-schema
+      - reference/api
+    details: |
+      Selu is one assistant. An installed package is a skill: its tools, its
+      capability prompts and the instructions in its `agent.md` are given to
+      the one assistant on every turn (skills in order of their id). The
+      bundled `default` package supplies the assistant's base prompt.
+
+      Gone: routing a message to an agent, `@agent` mentions, the default
+      agent of a messaging connection (the `pipes.default_agent_id` column
+      stays but is no longer read), and the built-in tool `delegate_to_agent`
+      (hand-offs between agents and the hop limit).
+
+      `agent.yaml`: the keys `routing`, `session` and `model` are ignored
+      (a package that still has them loads fine). Capability ids share one
+      namespace across all installed skills; if two skills declare the same
+      id, the skill that comes first by id keeps it.
+
+      Models: every turn uses the default model and the default image model
+      (`PATCH /api/v1/agents/defaults`, unchanged). There is no model,
+      temperature or image model per skill any more. The assistant takes at
+      most 32 tool steps per turn; this is no longer adjustable.
+
+      Per-person settings that are gone: which skills a person may use
+      (everyone can use every installed skill), and the independence level
+      with its custom limits.
+
+      Tool policies are stored per tool, not per agent and tool: a person's
+      choice is keyed by (user, capability id, tool name), the default for
+      everyone by (capability id, tool name). On update, existing choices
+      for the same tool are merged: for built-in tools the choice made on
+      the assistant itself wins, otherwise the most careful one
+      (block, then ask, then allow). Built-in tools are listed once, on the
+      bundled assistant's page; setting up a skill asks only about that
+      skill's own tools.
+
+      Removed endpoints:
+        - `PATCH /api/v1/agents/{agent_id}/model`
+        - `PATCH /api/v1/agents/{agent_id}/image-model`
+        - `PATCH /api/v1/agents/{agent_id}/runtime-settings`
+        - `PUT /api/v1/users/{user_id}/agent-access`
+      Removed response fields:
+        - `GET /api/v1/agents` `installed[]`: `provider_id`, `model_id`,
+          `image_provider_id`, `image_model_id`
+        - `GET /api/v1/agents/{agent_id}`: the same four, `temperature`,
+          and the `runtime` object
+        - user accounts (`GET/POST /api/v1/users`, `PATCH /api/v1/users/{id}`,
+          `GET /api/v1/users/me`): `allowed_agent_ids`
+      Changed meaning: `automation.missing_default_pipe` on
+      `GET /api/v1/agents/{agent_id}` is true when the person has no active
+      messaging connection at all; a skill's automation presets deliver to
+      all of the person's active connections. `builtin_permissions` is
+      empty for every skill except `default`.
+
+      Web app: the skill page no longer has "Change model" and
+      "Independence"; the People page no longer has the helper selection.

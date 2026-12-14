@@ -29,8 +29,9 @@ use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
 
 use crate::agents::{
+    bundled::SELU_ID,
     engine::{ChannelKind, TurnParams, noop_sender, run_turn},
-    router as agent_router, thread as thread_mgr,
+    thread as thread_mgr,
 };
 use crate::permissions::approval_queue;
 use crate::state::AppState;
@@ -1216,27 +1217,6 @@ async fn dispatch_message(
         .and_then(|v| v.as_str())
         .and_then(|s| s.parse::<i64>().ok());
 
-    // Route to agent
-    let agents_snapshot = state.agents.load();
-    let user_agents =
-        crate::agents::access::visible_agents(&state.db, &user_id, &agents_snapshot).await;
-    let default_agent_id = sqlx::query!("SELECT default_agent_id FROM pipes WHERE id = ?", pipe_id)
-        .fetch_optional(&state.db)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|r| r.default_agent_id);
-
-    let (agent_id, effective_text) = agent_router::route(
-        &inbound_envelope.text,
-        default_agent_id.as_deref(),
-        &user_agents,
-    );
-    let force_new_session = user_agents
-        .get(&agent_id)
-        .map(|a| a.session.requires_thread_isolation())
-        .unwrap_or(false);
-
     // Thread resolution
     let origin_ref = Some(message_id_ref.to_string());
     let reply_ref = reply_ref.map(|id| id.to_string());
@@ -1245,8 +1225,8 @@ async fn dispatch_message(
         &state.db,
         &pipe_id,
         &user_id,
-        &agent_id,
-        force_new_session,
+        SELU_ID,
+        false,
         origin_ref.as_deref(),
         reply_ref.as_deref(),
     )
@@ -1304,10 +1284,8 @@ async fn dispatch_message(
     let params = TurnParams {
         pipe_id: pipe_id.clone(),
         user_id: user_id.clone(),
-        agent_id: Some(agent_id),
-        message: effective_text,
+        message: inbound_envelope.text.clone(),
         thread_id: Some(thread_id.clone()),
-        chain_depth: 0,
         channel_kind: ChannelKind::ThreadedNonInteractive {
             pipe_id: pipe_id.clone(),
             thread_id: thread_id.clone(),
@@ -1316,7 +1294,6 @@ async fn dispatch_message(
         client_message_id: None,
         enable_streaming: true,
         inbound_attachments: inbound_attachment_inputs,
-        delegation_trace: Vec::new(),
         location_context: None,
         proactive: None,
     };

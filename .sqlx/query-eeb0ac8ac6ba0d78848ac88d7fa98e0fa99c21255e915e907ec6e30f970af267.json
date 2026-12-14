@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO skills (id, display_name, version, is_bundled, setup_complete) VALUES (?, 'Selu Assistant', '0.1.0', 1, 1) ON CONFLICT(id) DO UPDATE SET is_bundled = 1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "eeb0ac8ac6ba0d78848ac88d7fa98e0fa99c21255e915e907ec6e30f970af267"
+}

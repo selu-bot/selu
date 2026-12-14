@@ -32,6 +32,10 @@ use channels::ChannelRegistry;
 use permissions::{CredentialStore, store::parse_key};
 use state::AppState;
 
+/// How long a session may sit unused before its capability containers are
+/// stopped.
+const SESSION_IDLE_MINUTES: u32 = 30;
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::registry()
@@ -71,12 +75,9 @@ async fn main() -> Result<()> {
     // ── Ensure installed agents directory exists ──────────────────────────────
     tokio::fs::create_dir_all(&cfg.installed_agents_dir).await?;
 
-    // ── Ensure bundled default agent has a DB row ─────────────────────────────
+    // ── The assistant's own row and the policies of its built-in tools ────────
     agents::bundled::ensure_db_row(&db).await?;
     agents::bundled::ensure_global_policies(&db).await?;
-
-    // ── Backfill built-in tool policies for all agents (handles upgrades) ─────
-    agents::bundled::backfill_builtin_policies(&db).await?;
 
     // ── Reconcile interrupted package activations before loading code ─────────
     let recovered_activations =
@@ -89,15 +90,15 @@ async fn main() -> Result<()> {
         );
     }
 
-    // ── Load installed agents from DB + filesystem ────────────────────────────
+    // ── Load installed skills from DB + filesystem ────────────────────────────
     let mut agent_defs = agents::loader::load_installed(&db, &cfg.installed_agents_dir).await?;
 
-    // Always inject the bundled default agent (cannot be uninstalled)
+    // Always inject the assistant's own bundled definition (cannot be uninstalled)
     let default_agent = agents::bundled::default_agent();
-    agent_defs.insert("default".to_string(), default_agent);
+    agent_defs.insert(agents::bundled::SELU_ID.to_string(), default_agent);
 
     info!(
-        "Loaded {} agent(s) (including bundled default)",
+        "Loaded {} skill package(s) (including the assistant's own)",
         agent_defs.len()
     );
 
@@ -167,7 +168,7 @@ async fn main() -> Result<()> {
     {
         let sync_state = state.clone();
         tokio::spawn(async move {
-            let agents_snapshot = sync_state.agents.load();
+            let agents_snapshot = sync_state.skills.load();
             capabilities::discovery::sync_dynamic_tools_for_all_agents(
                 &sync_state.db,
                 &sync_state.capabilities,
@@ -203,15 +204,8 @@ async fn main() -> Result<()> {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
         loop {
             interval.tick().await;
-            // Resolve per-agent idle timeout values.
-            let agents = cleanup_state.agents.load();
-            let mut idle_by_agent = std::collections::HashMap::new();
-            for (agent_id, def) in agents.iter() {
-                idle_by_agent.insert(agent_id.clone(), def.session.idle_timeout_minutes);
-            }
-            drop(agents);
-
-            match agents::session::close_idle_sessions(&cleanup_state.db, &idle_by_agent, 30).await
+            match agents::session::close_idle_sessions(&cleanup_state.db, SESSION_IDLE_MINUTES)
+                .await
             {
                 Ok(ref idled) if !idled.is_empty() => {
                     info!("Closed {} idle session(s)", idled.len());
@@ -269,7 +263,7 @@ async fn main() -> Result<()> {
         loop {
             interval.tick().await;
             // Collect all capability manifests across all agents.
-            let agents = shared_reaper_state.agents.load();
+            let agents = shared_reaper_state.skills.load();
             let mut all_manifests = std::collections::HashMap::new();
             for agent in agents.values() {
                 for (cap_id, manifest) in &agent.capability_manifests {
@@ -332,7 +326,7 @@ async fn main() -> Result<()> {
                 &autoupdate_state.config.marketplace_url,
                 &autoupdate_state.config.installed_agents_dir,
                 &autoupdate_state.db,
-                &autoupdate_state.agents,
+                &autoupdate_state.skills,
                 &autoupdate_state.capabilities,
                 &autoupdate_state.credentials,
                 &autoupdate_state.docker_storage,

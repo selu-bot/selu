@@ -41,15 +41,6 @@ pub fn router() -> Router<AppState> {
             "/api/v1/agents/{agent_id}/setup/test/{step_id}",
             post(test_setup_step),
         )
-        .route("/api/v1/agents/{agent_id}/model", patch(set_model))
-        .route(
-            "/api/v1/agents/{agent_id}/image-model",
-            patch(set_image_model),
-        )
-        .route(
-            "/api/v1/agents/{agent_id}/runtime-settings",
-            patch(set_runtime),
-        )
         .route(
             "/api/v1/agents/{agent_id}/automation",
             patch(toggle_automation),
@@ -113,10 +104,6 @@ struct InstalledAgentResponse {
     id: String,
     name: String,
     version: String,
-    provider_id: String,
-    model_id: String,
-    image_provider_id: String,
-    image_model_id: String,
     capability_count: usize,
     is_bundled: bool,
     setup_complete: bool,
@@ -158,16 +145,10 @@ struct AgentDetailResponse {
     id: String,
     name: String,
     version: String,
-    provider_id: String,
-    model_id: String,
-    image_provider_id: String,
-    image_model_id: String,
-    temperature: f32,
     is_bundled: bool,
     setup_complete: bool,
     auto_update: bool,
     overview: OverviewResponse,
-    runtime: RuntimeResponse,
     automation: AutomationResponse,
     capabilities: Vec<CapabilityResponse>,
     builtin_permissions: Vec<ToolResponse>,
@@ -188,18 +169,6 @@ struct OverviewResponse {
     permissions_block_count: usize,
     secrets_set_count: usize,
     secrets_missing_count: usize,
-}
-
-#[derive(Debug, Serialize)]
-struct RuntimeResponse {
-    autonomy_level: String,
-    use_advanced_limits: bool,
-    max_tool_loop_iterations: u32,
-    max_delegation_hops: i32,
-    agent_default_autonomy_level: String,
-    agent_default_max_tool_loop_iterations: u32,
-    agent_default_max_delegation_hops: i32,
-    has_user_override: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -372,13 +341,6 @@ struct InstallRequest {
 }
 
 #[derive(Debug, Deserialize)]
-struct ModelRequest {
-    provider_id: String,
-    model_id: String,
-    temperature: Option<f32>,
-}
-
-#[derive(Debug, Deserialize)]
 struct DefaultsRequest {
     provider_id: Option<String>,
     model_id: Option<String>,
@@ -389,14 +351,6 @@ struct DefaultsRequest {
     /// the main model for helper jobs.
     utility_provider_id: Option<String>,
     utility_model_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RuntimeRequest {
-    autonomy_level: String,
-    use_advanced_limits: bool,
-    max_tool_loop_iterations: Option<u32>,
-    max_delegation_hops: Option<i32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -470,76 +424,53 @@ fn error(status: StatusCode, code: &'static str, message: &'static str) -> Respo
 }
 
 async fn list(admin: ApiAdmin, State(state): State<AppState>) -> Response {
-    let agents_map = state.agents.load();
+    let agents_map = state.skills.load();
     let mut installed = Vec::new();
     for definition in agents_map.values() {
-        let row = sqlx::query(
-            "SELECT provider_id, model_id, image_provider_id, image_model_id, version, \
-                    is_bundled, setup_complete, auto_update \
-             FROM agents WHERE id = ?",
+        let row = sqlx::query!(
+            "SELECT version, is_bundled, setup_complete, auto_update FROM skills WHERE id = ?",
+            definition.id
         )
-        .bind(&definition.id)
         .fetch_optional(&state.db)
         .await
         .ok()
         .flatten();
-        let string = |row: Option<&sqlx::sqlite::SqliteRow>, name: &str| {
-            row.and_then(|value| value.try_get(name).ok())
-                .unwrap_or_default()
-        };
         installed.push(InstalledAgentResponse {
             id: definition.id.clone(),
             name: definition.localized_name(&admin.language),
-            version: string(row.as_ref(), "version"),
-            provider_id: string(row.as_ref(), "provider_id"),
-            model_id: string(row.as_ref(), "model_id"),
-            image_provider_id: string(row.as_ref(), "image_provider_id"),
-            image_model_id: string(row.as_ref(), "image_model_id"),
+            version: row
+                .as_ref()
+                .map(|row| row.version.clone())
+                .unwrap_or_default(),
             capability_count: definition.capability_manifests.len(),
-            is_bundled: row
-                .as_ref()
-                .and_then(|value| value.try_get::<i64, _>("is_bundled").ok())
-                .unwrap_or(0)
-                != 0,
-            setup_complete: row
-                .as_ref()
-                .and_then(|value| value.try_get::<i64, _>("setup_complete").ok())
-                .unwrap_or(1)
-                != 0,
-            auto_update: row
-                .as_ref()
-                .and_then(|value| value.try_get::<i64, _>("auto_update").ok())
-                .unwrap_or(0)
-                != 0,
+            is_bundled: row.as_ref().is_some_and(|row| row.is_bundled != 0),
+            setup_complete: row.as_ref().is_none_or(|row| row.setup_complete != 0),
+            auto_update: row.as_ref().is_some_and(|row| row.auto_update != 0),
             update_available: false,
             marketplace_version: String::new(),
         });
     }
     drop(agents_map);
 
-    let pending = sqlx::query(
-        "SELECT id, display_name, version, is_bundled, auto_update FROM agents WHERE setup_complete = 0",
+    let pending = sqlx::query!(
+        r#"SELECT id AS "id!", display_name, version, is_bundled, auto_update
+           FROM skills WHERE setup_complete = 0"#
     )
     .fetch_all(&state.db)
     .await
     .unwrap_or_default();
     for row in pending {
-        let id: String = row.try_get("id").unwrap_or_default();
-        if installed.iter().any(|agent| agent.id == id) {
+        if installed.iter().any(|agent| agent.id == row.id) {
             continue;
         }
         installed.push(InstalledAgentResponse {
-            id,
-            name: row.try_get("display_name").unwrap_or_default(),
-            version: row.try_get("version").unwrap_or_default(),
-            provider_id: String::new(),
-            model_id: String::new(),
-            image_provider_id: String::new(),
-            image_model_id: String::new(),
+            id: row.id,
+            name: row.display_name,
+            version: row.version,
             capability_count: 0,
-            is_bundled: row.try_get::<i64, _>("is_bundled").unwrap_or(0) != 0,
+            is_bundled: row.is_bundled != 0,
             setup_complete: false,
-            auto_update: row.try_get::<i64, _>("auto_update").unwrap_or(0) != 0,
+            auto_update: row.auto_update != 0,
             update_available: false,
             marketplace_version: String::new(),
         });
@@ -647,63 +578,40 @@ async fn detail(
     State(state): State<AppState>,
 ) -> Response {
     let definition = {
-        let agents = state.agents.load();
+        let agents = state.skills.load();
         agents.get(&agent_id).cloned()
     };
     let Some(definition) = definition else {
         return error(
             StatusCode::NOT_FOUND,
             "agent_not_found",
-            "That agent is no longer installed.",
+            "That skill is no longer installed.",
         );
     };
-    let metadata = sqlx::query(
-        "SELECT version, provider_id, model_id, image_provider_id, image_model_id, temperature, \
-                is_bundled, setup_complete, auto_update FROM agents WHERE id = ?",
+    let metadata = sqlx::query!(
+        "SELECT version, is_bundled, setup_complete, auto_update FROM skills WHERE id = ?",
+        agent_id
     )
-    .bind(&agent_id)
     .fetch_optional(&state.db)
     .await
     .ok()
     .flatten();
-    let string = |name: &str| {
-        metadata
-            .as_ref()
-            .and_then(|row| row.try_get(name).ok())
-            .unwrap_or_default()
-    };
 
-    let effective_runtime = crate::agents::runtime_limits::resolve_effective_runtime_settings(
-        &state.db,
-        &admin.user_id,
-        &agent_id,
-    )
-    .await
-    .unwrap_or_else(|_| {
-        let level = crate::agents::runtime_limits::AutonomyLevel::Medium;
-        crate::agents::runtime_limits::EffectiveRuntimeSettings {
-            autonomy_level: level,
-            use_advanced_limits: false,
-            max_tool_loop_iterations: crate::agents::runtime_limits::limits_for_autonomy(level)
-                .max_tool_loop_iterations,
-            max_delegation_hops: crate::agents::runtime_limits::limits_for_autonomy(level)
-                .max_delegation_hops,
-            agent_default_level: level,
-            agent_default_limits: crate::agents::runtime_limits::limits_for_autonomy(level),
-        }
-    });
-    let has_runtime_override = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM user_agent_runtime_settings WHERE user_id = ? AND agent_id = ?",
-    )
-    .bind(&admin.user_id)
-    .bind(&agent_id)
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or(0)
-        > 0;
-
-    let global_policies =
-        crate::permissions::tool_policy::get_global_policies_for_agent(&state.db, &agent_id)
+    // Policies are keyed by capability and tool, so one lookup of each kind
+    // covers this skill's tools and the built-in ones.
+    let global_policies = crate::permissions::tool_policy::get_global_policies(&state.db)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|policy| {
+            (
+                (policy.capability_id, policy.tool_name),
+                policy.policy.as_str().to_string(),
+            )
+        })
+        .collect::<HashMap<_, _>>();
+    let personal_policies =
+        crate::permissions::tool_policy::get_user_policies(&state.db, &admin.user_id)
             .await
             .unwrap_or_default()
             .into_iter()
@@ -714,21 +622,6 @@ async fn detail(
                 )
             })
             .collect::<HashMap<_, _>>();
-    let personal_policies = crate::permissions::tool_policy::get_policies_for_agent(
-        &state.db,
-        &admin.user_id,
-        &agent_id,
-    )
-    .await
-    .unwrap_or_default()
-    .into_iter()
-    .map(|policy| {
-        (
-            (policy.capability_id, policy.tool_name),
-            policy.policy.as_str().to_string(),
-        )
-    })
-    .collect::<HashMap<_, _>>();
     let access_overrides = crate::permissions::network_policy::get_user_access_overrides_for_agent(
         &state.db,
         &admin.user_id,
@@ -998,12 +891,13 @@ async fn detail(
             active_schedule_count += 1;
         }
     }
+    // Kept under its old name for the clients: true while the user has no
+    // active channel a schedule could report on.
     let missing_default_pipe = !definition.automation.schedules.is_empty()
-        && sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM pipes WHERE user_id = ? AND active = 1 AND default_agent_id = ?",
+        && sqlx::query_scalar!(
+            "SELECT COUNT(*) FROM pipes WHERE user_id = ? AND active = 1",
+            admin.user_id
         )
-        .bind(&admin.user_id)
-        .bind(&agent_id)
         .fetch_one(&state.db)
         .await
         .unwrap_or(0)
@@ -1044,30 +938,13 @@ async fn detail(
     Json(AgentDetailResponse {
         id: agent_id,
         name: definition.localized_name(&admin.language),
-        version: string("version"),
-        provider_id: string("provider_id"),
-        model_id: string("model_id"),
-        image_provider_id: string("image_provider_id"),
-        image_model_id: string("image_model_id"),
-        temperature: metadata
+        version: metadata
             .as_ref()
-            .and_then(|row| row.try_get::<f64, _>("temperature").ok())
-            .unwrap_or(0.7) as f32,
-        is_bundled: metadata
-            .as_ref()
-            .and_then(|row| row.try_get::<i64, _>("is_bundled").ok())
-            .unwrap_or(0)
-            != 0,
-        setup_complete: metadata
-            .as_ref()
-            .and_then(|row| row.try_get::<i64, _>("setup_complete").ok())
-            .unwrap_or(1)
-            != 0,
-        auto_update: metadata
-            .as_ref()
-            .and_then(|row| row.try_get::<i64, _>("auto_update").ok())
-            .unwrap_or(0)
-            != 0,
+            .map(|row| row.version.clone())
+            .unwrap_or_default(),
+        is_bundled: metadata.as_ref().is_some_and(|row| row.is_bundled != 0),
+        setup_complete: metadata.as_ref().is_none_or(|row| row.setup_complete != 0),
+        auto_update: metadata.as_ref().is_some_and(|row| row.auto_update != 0),
         overview: OverviewResponse {
             capability_count: capabilities.len(),
             storage_count: storage.len(),
@@ -1078,23 +955,6 @@ async fn detail(
             permissions_block_count: block,
             secrets_set_count: secrets_set,
             secrets_missing_count: secrets_total.saturating_sub(secrets_set),
-        },
-        runtime: RuntimeResponse {
-            autonomy_level: effective_runtime.autonomy_level.as_str().to_string(),
-            use_advanced_limits: effective_runtime.use_advanced_limits,
-            max_tool_loop_iterations: effective_runtime.max_tool_loop_iterations,
-            max_delegation_hops: effective_runtime.max_delegation_hops,
-            agent_default_autonomy_level: effective_runtime
-                .agent_default_level
-                .as_str()
-                .to_string(),
-            agent_default_max_tool_loop_iterations: effective_runtime
-                .agent_default_limits
-                .max_tool_loop_iterations,
-            agent_default_max_delegation_hops: effective_runtime
-                .agent_default_limits
-                .max_delegation_hops,
-            has_user_override: has_runtime_override,
         },
         automation: AutomationResponse {
             supported: automation_supported,
@@ -1133,7 +993,7 @@ async fn setup(
             return error(
                 StatusCode::NOT_FOUND,
                 "agent_setup_not_found",
-                "Setup details for that agent could not be loaded.",
+                "Setup details for that skill could not be loaded.",
             );
         }
     };
@@ -1205,21 +1065,6 @@ async fn setup(
             });
         }
     }
-    for (name, display, description) in builtin_tools(&agent_id) {
-        permissions.push(SetupPermissionResponse {
-            key: format!("__builtin___{name}"),
-            capability_id: "__builtin__".to_string(),
-            tool_name: name.to_string(),
-            display_name: display.to_string(),
-            description: description.to_string(),
-            recommended: if name == "delegate_to_agent" {
-                "ask"
-            } else {
-                "allow"
-            }
-            .to_string(),
-        });
-    }
     Json(SetupResponse {
         agent_id,
         agent_name: definition.localized_name(&admin.language),
@@ -1268,7 +1113,7 @@ async fn test_setup_step(
             return error(
                 StatusCode::NOT_FOUND,
                 "agent_setup_not_found",
-                "Setup details for that agent could not be loaded.",
+                "Setup details for that skill could not be loaded.",
             );
         }
     };
@@ -1347,41 +1192,6 @@ async fn test_setup_step(
     }
 }
 
-async fn set_model(
-    _admin: ApiAdmin,
-    Path(agent_id): Path<String>,
-    State(state): State<AppState>,
-    Json(request): Json<ModelRequest>,
-) -> Response {
-    operation_response(
-        agent_service::set_agent_model(
-            &state.db,
-            &agent_id,
-            &request.provider_id,
-            &request.model_id,
-            request.temperature.unwrap_or(0.7),
-        )
-        .await,
-    )
-}
-
-async fn set_image_model(
-    _admin: ApiAdmin,
-    Path(agent_id): Path<String>,
-    State(state): State<AppState>,
-    Json(request): Json<ModelRequest>,
-) -> Response {
-    operation_response(
-        agent_service::set_agent_image_model(
-            &state.db,
-            &agent_id,
-            &request.provider_id,
-            &request.model_id,
-        )
-        .await,
-    )
-}
-
 async fn set_defaults(
     _admin: ApiAdmin,
     State(state): State<AppState>,
@@ -1436,26 +1246,6 @@ async fn set_defaults(
     }
 }
 
-async fn set_runtime(
-    admin: ApiAdmin,
-    Path(agent_id): Path<String>,
-    State(state): State<AppState>,
-    Json(request): Json<RuntimeRequest>,
-) -> Response {
-    operation_response(
-        agent_service::set_runtime_settings(
-            &state.db,
-            &admin.user_id,
-            &agent_id,
-            &request.autonomy_level,
-            request.use_advanced_limits,
-            request.max_tool_loop_iterations,
-            request.max_delegation_hops,
-        )
-        .await,
-    )
-}
-
 async fn toggle_automation(
     admin: ApiAdmin,
     Path(agent_id): Path<String>,
@@ -1497,7 +1287,7 @@ async fn set_permission(
     };
     operation_response(
         agent_service::set_permission(
-            &state.db,
+            &state,
             &admin.user_id,
             &agent_id,
             &request.capability_id,
@@ -1517,7 +1307,7 @@ async fn reset_permission(
 ) -> Response {
     operation_response(
         agent_service::reset_permission(
-            &state.db,
+            &state,
             &admin.user_id,
             &agent_id,
             &request.capability_id,
@@ -1714,7 +1504,7 @@ async fn update_status(
 }
 
 fn tool_response(
-    definition: &crate::agents::loader::AgentDefinition,
+    definition: &crate::agents::loader::SkillDefinition,
     capability_id: &str,
     name: &str,
     description: &str,
@@ -1753,21 +1543,18 @@ fn tool_response(
     }
 }
 
+/// The built-in tools whose policy can be changed. They belong to the
+/// assistant itself, so only its own page lists them.
 fn builtin_tools(agent_id: &str) -> Vec<(&'static str, &'static str, &'static str)> {
     use crate::permissions::tool_policy::*;
-    let mut tools = Vec::new();
-    if agent_id == "default" {
-        tools.push((
-            BUILTIN_DELEGATE,
-            "Delegate to agent",
-            "Hand work to another specialist agent.",
-        ));
+    if agent_id != crate::agents::bundled::SELU_ID {
+        return Vec::new();
     }
-    tools.extend([
+    vec![
         (
             BUILTIN_STORE_GET,
             "Read saved values",
-            "Read values this agent saved earlier.",
+            "Read values saved earlier.",
         ),
         (
             BUILTIN_STORE_SET,
@@ -1777,12 +1564,12 @@ fn builtin_tools(agent_id: &str) -> Vec<(&'static str, &'static str, &'static st
         (
             BUILTIN_STORE_DELETE,
             "Delete saved values",
-            "Remove values this agent saved.",
+            "Remove saved values.",
         ),
         (
             BUILTIN_STORE_LIST,
             "List saved values",
-            "See values this agent has saved.",
+            "See the values that are saved.",
         ),
         (
             BUILTIN_MEMORY_REMEMBER,
@@ -1806,8 +1593,7 @@ fn builtin_tools(agent_id: &str) -> Vec<(&'static str, &'static str, &'static st
             "Create reminders",
             "Create one-time reminders.",
         ),
-    ]);
-    tools
+    ]
 }
 
 fn provider_is_configured(provider_id: &str, has_key: bool, has_url: bool) -> bool {
@@ -1923,17 +1709,17 @@ impl IntoResponse for ApiError {
             ServiceError::AgentNotFound => (
                 StatusCode::NOT_FOUND,
                 "agent_not_found",
-                "That agent does not exist.",
+                "That skill does not exist.",
             ),
             ServiceError::CapabilityNotFound => (
                 StatusCode::NOT_FOUND,
                 "capability_not_found",
-                "That agent capability does not exist.",
+                "That part of the skill does not exist.",
             ),
             ServiceError::SetupNotFound => (
                 StatusCode::NOT_FOUND,
                 "agent_setup_not_found",
-                "Setup details for that agent could not be loaded.",
+                "Setup details for that skill could not be loaded.",
             ),
             ServiceError::InsightNotFound => (
                 StatusCode::NOT_FOUND,
@@ -1958,7 +1744,7 @@ impl IntoResponse for ApiError {
             ServiceError::Conflict(_) => (
                 StatusCode::CONFLICT,
                 "agent_conflict",
-                "The agent change cannot be completed in its current state.",
+                "The skill cannot be changed in its current state.",
             ),
             ServiceError::DockerUnavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -1968,12 +1754,12 @@ impl IntoResponse for ApiError {
             ServiceError::Upstream => (
                 StatusCode::BAD_GATEWAY,
                 "marketplace_unavailable",
-                "The agent marketplace request failed.",
+                "The skill catalogue could not be reached.",
             ),
             ServiceError::Database(_) | ServiceError::Operation(_) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal_error",
-                "The agent request could not be completed.",
+                "The request could not be completed.",
             ),
         };
         if status.is_server_error() {
@@ -2029,17 +1815,9 @@ mod tests {
     }
 
     #[test]
-    fn builtin_delegation_is_only_shown_for_the_personal_agent() {
-        assert!(
-            builtin_tools("default")
-                .iter()
-                .any(|(name, _, _)| *name == "delegate_to_agent")
-        );
-        assert!(
-            !builtin_tools("specialist")
-                .iter()
-                .any(|(name, _, _)| *name == "delegate_to_agent")
-        );
+    fn built_in_tools_are_listed_once_on_the_assistants_own_page() {
+        assert!(!builtin_tools("default").is_empty());
+        assert!(builtin_tools("fixture-skill").is_empty());
     }
 
     #[tokio::test]
