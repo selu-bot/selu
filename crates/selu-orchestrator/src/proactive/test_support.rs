@@ -202,6 +202,7 @@ pub async fn test_app() -> TestApp {
         egress_proxy::new_registry(),
         "127.0.0.1:0",
         docker_storage.clone(),
+        "test-instance",
     )
     .expect("capability runner");
     let mut skills = std::collections::HashMap::new();

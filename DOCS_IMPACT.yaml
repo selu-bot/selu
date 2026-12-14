@@ -4301,3 +4301,25 @@ entries:
       and `.description` in the signed-in administrator's language: German
       when their language is German, English otherwise. The tool ids
       (`name`) and the response shape are unchanged.
+
+  - id: 2026-12-14-instance-scoped-container-cleanup
+    date: 2026-12-14
+    pr:
+    area: capabilities
+    type: changed
+    audience: developers
+    summary: "Start-up cleanup only removes this Selu's own skill containers"
+    affected_files:
+      - crates/selu-orchestrator/src/capabilities/runner.rs
+      - crates/selu-orchestrator/src/main.rs
+    docs_sections:
+      - user-guide/self-hosting/docker
+      - developer-guide/capabilities/container-guidelines
+    details: |
+      Every skill container is started with the Docker label
+      `bot.selu.instance=<instance id>`. At start-up Selu removes left-over
+      `selu-cap-*` containers that carry its own instance id and no others, so
+      two Selu instances on one Docker daemon no longer delete each other's
+      containers. Containers started by an older version have no label and
+      are not removed automatically after the update; remove them once by
+      hand (`docker ps -a --filter name=selu-cap-`) if any are left.

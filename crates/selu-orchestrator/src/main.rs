@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use tracing::{info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -131,6 +131,9 @@ async fn main() -> Result<()> {
         egress_registry,
         &cfg.egress_proxy_addr,
         docker_storage.clone(),
+        persistence::db::get_instance_id(&db)
+            .await
+            .context("load the instance id for capability containers")?,
     )?;
     if let Err(e) = runner.ensure_networks().await {
         warn!(

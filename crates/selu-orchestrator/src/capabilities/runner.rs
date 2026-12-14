@@ -45,6 +45,15 @@ pub const TOOLS_NETWORK: &str = "selu-tools-net";
 /// Name of the internal Docker bridge network for environment-class capabilities
 pub const ENVS_NETWORK: &str = "selu-envs-net";
 
+/// The Docker label every capability container carries: the id of the Selu
+/// instance that started it.
+pub const INSTANCE_LABEL: &str = "bot.selu.instance";
+
+/// The label filter that matches this instance's containers and no others.
+fn instance_label(instance_id: &str) -> String {
+    format!("{INSTANCE_LABEL}={instance_id}")
+}
+
 /// A running capability container with its connection details
 #[derive(Debug, Clone)]
 pub struct RunningCapability {
@@ -70,6 +79,9 @@ pub struct CapabilityRunner {
     /// so we can join the capability bridge networks and connect via container IP.
     /// Populated during `ensure_networks()` at startup.
     self_container_id: Arc<RwLock<Option<String>>>,
+    /// The id of this Selu instance. Every container it starts is labelled
+    /// with it, so start-up cleanup only ever removes its own.
+    instance_id: String,
     /// Prevent concurrent requests from downloading the same missing image.
     image_pull_locks: Arc<RwLock<HashMap<String, Arc<Mutex<()>>>>>,
 }
@@ -79,6 +91,7 @@ impl CapabilityRunner {
         egress_registry: EgressRegistry,
         egress_proxy_addr: impl Into<String>,
         docker_storage: DockerStorage,
+        instance_id: impl Into<String>,
     ) -> Result<Self> {
         let docker =
             Docker::connect_with_local_defaults().context("Failed to connect to Docker daemon")?;
@@ -94,6 +107,7 @@ impl CapabilityRunner {
             egress_registry,
             egress_proxy_port: port,
             self_container_id: Arc::new(RwLock::new(None)),
+            instance_id: instance_id.into(),
             image_pull_locks: Arc::new(RwLock::new(HashMap::new())),
         })
     }
@@ -213,11 +227,17 @@ impl CapabilityRunner {
         Ok(true)
     }
 
-    /// Remove any orphaned `selu-cap-*` containers left over from a previous
-    /// orchestrator run.  Called once at startup before accepting requests.
+    /// Remove the capability containers a previous run of **this** instance
+    /// left behind. Called once at startup before accepting requests.
+    ///
+    /// Only containers labelled with this instance's id are touched: another
+    /// Selu on the same Docker daemon (a second install, a dev server) keeps
+    /// its containers. Containers from before the label existed carry none
+    /// and are left alone.
     pub async fn cleanup_stale_containers(&self) -> Result<()> {
         let mut filters = HashMap::new();
         filters.insert("name".to_string(), vec!["selu-cap-".to_string()]);
+        filters.insert("label".to_string(), vec![instance_label(&self.instance_id)]);
 
         let containers = self
             .docker
@@ -625,6 +645,10 @@ impl CapabilityRunner {
             exposed_ports: Some(exposed_ports),
             host_config: Some(host_config),
             user: Some("1000:1000".into()),
+            labels: Some(HashMap::from([(
+                INSTANCE_LABEL.to_string(),
+                self.instance_id.clone(),
+            )])),
             ..Default::default()
         };
 
@@ -1082,6 +1106,16 @@ async fn fetch_container_state(docker: &Docker, container_id: &str) -> String {
 mod tests {
     use super::*;
     use bollard::models::{EndpointSettings, NetworkSettings};
+
+    /// Two Selu instances on one machine must not remove each other's
+    /// containers: the start-up cleanup filters on its own instance id.
+    #[test]
+    fn cleanup_only_matches_containers_of_this_instance() {
+        let mine = instance_label("instance-a");
+        let theirs = instance_label("instance-b");
+        assert_eq!(mine, "bot.selu.instance=instance-a");
+        assert_ne!(mine, theirs);
+    }
 
     #[test]
     fn classifies_only_docker_not_found_as_missing_image() {
