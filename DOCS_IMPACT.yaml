@@ -5369,3 +5369,29 @@ entries:
       Once per device (`devices.first_look_at`); phones that had already
       shared something before this change do not get one. Nothing changes in
       the sync request or response; the phone does nothing for it.
+
+  - id: 2026-12-14-no-schedule-conversations
+    date: 2026-12-14
+    pr:
+    area: api
+    type: removed
+    audience: developers
+    summary: "Conversations no longer have the kind `schedule`; the error `conversation.schedule_cannot_be_saved` is gone"
+    affected_files:
+      - crates/selu-orchestrator/migrations/0092_no_schedule_conversations.sql
+      - crates/selu-orchestrator/src/api/conversations.rs
+      - crates/selu-orchestrator/src/services/conversations.rs
+    docs_sections:
+      - reference/api
+    details: |
+      Schedules were removed earlier; conversations one of them had left
+      behind still carried `kind: "schedule"`. They are now ordinary
+      conversations: `kind` in `GET /api/v1/conversations` and
+      `GET /api/v1/conversations/{id}` is `conversation` for everything on
+      the list (`main` for the Selu chat), and such a conversation can be
+      saved like any other (`can_save: true`).
+
+      `PATCH /api/v1/conversations/{id}` no longer answers
+      `conversation.schedule_cannot_be_saved`; the only refusal to save is
+      `conversation.cannot_be_saved` (409), for the Selu chat. Clients can
+      drop the kind and the error code.

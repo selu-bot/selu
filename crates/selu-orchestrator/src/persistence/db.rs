@@ -570,10 +570,11 @@ mod tests {
                     None,
                     text("Morning note"),
                     None,
-                    // What a schedule once produced stays readable; the
-                    // schedule itself is gone (0080).
-                    "schedule".into(),
-                    None,
+                    // What a schedule once produced stays readable, as an
+                    // ordinary conversation (0092); the schedule itself
+                    // is gone (0080).
+                    "conversation".into(),
+                    text("2026-05-04 06:00:00"),
                     None,
                 ),
                 (

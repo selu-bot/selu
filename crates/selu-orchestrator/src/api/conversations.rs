@@ -175,15 +175,8 @@ async fn update(
             Ok(None) => return not_found(&user),
             Err(error) => return internal_error(&user, error.into()),
         };
-        if !conversations::can_be_saved(&kind) && kind != "schedule" {
+        if !conversations::can_be_saved(&kind) {
             return refused(&user, StatusCode::CONFLICT, "conversation.cannot_be_saved");
-        }
-        if kind == "schedule" {
-            return refused(
-                &user,
-                StatusCode::CONFLICT,
-                "conversation.schedule_cannot_be_saved",
-            );
         }
     }
     let saved = request.saved.map(i64::from);
@@ -958,7 +951,7 @@ fn error_message(language: &str, code: &str) -> &'static str {
             "Gib der Unterhaltung einen Namen mit mindestens einem Zeichen.",
         ),
         "conversation.no_changes" => ("There was nothing to change.", "Es gab nichts zu ändern."),
-        "conversation.cannot_be_saved" | "conversation.schedule_cannot_be_saved" => (
+        "conversation.cannot_be_saved" => (
             "This conversation can't be saved.",
             "Diese Unterhaltung kann nicht gespeichert werden.",
         ),
@@ -1542,7 +1535,6 @@ mod main_conversation_tests {
             "conversation.invalid_title",
             "conversation.no_changes",
             "conversation.cannot_be_saved",
-            "conversation.schedule_cannot_be_saved",
             "conversation.cannot_be_deleted",
             "conversation.run_in_progress",
             "conversation.invalid_message",

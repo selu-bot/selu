@@ -218,11 +218,10 @@ impl ConversationEvent {
     }
 }
 
-/// Whether a conversation of this kind can be saved. Conversations an old
-/// schedule left behind are kept as they are; the Selu chat (`main`) and the Selu's own notebook
-/// are not conversations on the list at all.
+/// Whether a conversation of this kind can be saved. The Selu chat (`main`)
+/// and the Selu's own notebook are not conversations on the list at all.
 pub fn can_be_saved(kind: &str) -> bool {
-    !matches!(kind, "schedule" | "main" | "notebook")
+    !matches!(kind, "main" | "notebook")
 }
 
 /// Whether a conversation of this kind can be deleted. The Selu chat is the
@@ -244,8 +243,7 @@ pub async fn list_conversations(
         chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     // Fetch one extra row to learn whether an older page exists without a
     // second COUNT query. Empty conversations are provisional: they become
-    // visible only after the first message is accepted. Conversations an old
-    // schedule left behind stay visible.
+    // visible only after the first message is accepted.
     let rows = sqlx::query_as::<_, (String, String, String, Option<String>, String, String, String, String, Option<String>, Option<String>, Option<String>, i64)>(
         r#"WITH ranked AS (
                SELECT t.id, t.pipe_id, p.name, t.title, t.status, t.thread_kind, t.created_at,
@@ -262,7 +260,7 @@ pub async fn list_conversations(
                        WHERE m.thread_id = t.id AND m.role IN ('user','assistant') AND TRIM(m.content) <> '') AS message_count
                FROM threads t JOIN pipes p ON p.id = t.pipe_id
                WHERE t.user_id = ?
-                 AND (t.started_at IS NOT NULL OR t.thread_kind = 'schedule')
+                 AND t.started_at IS NOT NULL
                  AND t.thread_kind NOT IN ('main', 'notebook')
                  AND (? IS NULL
                       OR (? = 1 AND t.saved_at IS NOT NULL)
@@ -667,7 +665,7 @@ mod tests {
                 &user_id,
                 &pipe_id,
                 &format!("2099-01-01T0{hour}:00:00Z"),
-                "schedule",
+                "conversation",
             )
             .await;
         }
@@ -705,8 +703,16 @@ mod tests {
             );
         }
         // Two threads share an activity timestamp so the id tie-breaker is exercised.
-        expected
-            .push(seed_thread(&db, &user_id, &pipe_id, "2026-09-05 10:00:00", "schedule").await);
+        expected.push(
+            seed_thread(
+                &db,
+                &user_id,
+                &pipe_id,
+                "2026-09-05 10:00:00",
+                "conversation",
+            )
+            .await,
+        );
 
         let mut seen = Vec::new();
         let mut cursor = None;
@@ -779,7 +785,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn saved_filter_and_schedule_metadata_are_stable() {
+    async fn the_saved_filter_is_stable_and_every_listed_conversation_can_be_saved() {
         let db = setup_db().await;
         let (user_id, pipe_id) = seed_user_and_pipe(&db).await;
         let normal = seed_thread(
@@ -790,8 +796,14 @@ mod tests {
             "conversation",
         )
         .await;
-        let scheduled =
-            seed_thread(&db, &user_id, &pipe_id, "2026-09-08 11:00:00", "schedule").await;
+        let unsaved = seed_thread(
+            &db,
+            &user_id,
+            &pipe_id,
+            "2026-09-08 11:00:00",
+            "conversation",
+        )
+        .await;
         sqlx::query("UPDATE threads SET saved_at = '2026-09-08 12:00:00' WHERE id = ?")
             .bind(&normal)
             .execute(&db)
@@ -818,12 +830,13 @@ mod tests {
         let all = list_conversations(&db, &user_id, 20, None, None)
             .await
             .unwrap();
-        let schedule = all
-            .conversations
-            .iter()
-            .find(|item| item.id == scheduled)
-            .unwrap();
-        assert!(!schedule.can_save);
+        assert_eq!(all.conversations.len(), 2);
+        assert!(all.conversations.iter().any(|item| item.id == unsaved));
+        // There is one kind of conversation on the list, and it can be saved.
+        for item in &all.conversations {
+            assert_eq!(item.kind, "conversation");
+            assert!(item.can_save);
+        }
 
         // The Selu chat and the notebook are not on the list — not even when
         // a `saved_at` found its way onto them — and cannot be saved.
