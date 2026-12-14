@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM context_items\n         WHERE user_id = ?1 AND device_id = ?2 AND (?3 IS NULL OR source_id = ?3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "3cb8a5a6a3af320babe14d494139e2a29bae910e569aa8b40082c0211f6bc633"
+}

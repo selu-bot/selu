@@ -212,6 +212,24 @@ pub async fn ensure_declared_source(
     Ok(source)
 }
 
+/// The id of the source for a declared entry, if the user has one.
+pub async fn declared_source_id(
+    db: &SqlitePool,
+    user_id: &str,
+    provider_id: &str,
+    decl_id: &str,
+) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT id as "id!" FROM sources
+           WHERE user_id = ? AND provider_id = ? AND decl_id = ? AND mode <> 'inbound'"#,
+        user_id,
+        provider_id,
+        decl_id
+    )
+    .fetch_optional(db)
+    .await?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

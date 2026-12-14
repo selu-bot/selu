@@ -266,6 +266,52 @@ pub async fn write_core_signal(
     Ok(id)
 }
 
+/// Forget what one device shared: its context items are deleted (not marked
+/// gone — nothing is announced) and signals about them that are still
+/// waiting are dropped. With `source_id` only that source is forgotten;
+/// without, everything the device ever shared.
+///
+/// Used when the user disconnects something on the phone (the capability
+/// becomes `off` and no block is sent any more) and when a device is removed.
+pub async fn forget_device_context(
+    db: &SqlitePool,
+    user_id: &str,
+    device_id: &str,
+    source_id: Option<&str>,
+) -> Result<u64> {
+    let mut tx = db.begin().await?;
+    sqlx::query!(
+        "UPDATE signals SET status = 'dropped', reason = 'it is no longer shared'
+         WHERE user_id = ?1
+           AND (status IN ('new', 'held') OR (status = 'escalated' AND run_id IS NULL))
+           AND EXISTS (
+             SELECT 1 FROM context_items c
+             WHERE c.user_id = ?1 AND c.device_id = ?2
+               AND c.source_id = signals.source_id
+               AND (?3 IS NULL OR c.source_id = ?3)
+               AND c.external_id = json_extract(signals.payload_json, '$.external_id'))",
+        user_id,
+        device_id,
+        source_id
+    )
+    .execute(&mut *tx)
+    .await
+    .context("drop signals of forgotten context")?;
+    let removed = sqlx::query!(
+        "DELETE FROM context_items
+         WHERE user_id = ?1 AND device_id = ?2 AND (?3 IS NULL OR source_id = ?3)",
+        user_id,
+        device_id,
+        source_id
+    )
+    .execute(&mut *tx)
+    .await
+    .context("delete forgotten context")?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(removed)
+}
+
 struct Stored {
     content_hash: String,
     deleted: bool,

@@ -336,6 +336,27 @@ pub async fn handle(
         }
     }
 
+    // Something the user disconnected on the phone sends no block any more:
+    // what this device shared through it is forgotten, with whatever was
+    // still waiting to be looked at.
+    for provider in &providers {
+        let Some(declaration) = &provider.declaration else {
+            continue;
+        };
+        if !refused(request.capabilities.as_ref(), &declaration.id) {
+            continue;
+        }
+        if let Some(source_id) =
+            registry::declared_source_id(db, user_id, &provider.id, &declaration.id).await?
+        {
+            let removed =
+                ingest::forget_device_context(db, user_id, device_id, Some(&source_id)).await?;
+            if removed > 0 {
+                tracing::info!(provider = %provider.id, removed, "Forgot disconnected device context");
+            }
+        }
+    }
+
     // What the server wants next, computed per concept — never by the phone
     // and never by connector-specific code.
     for provider in &providers {
@@ -720,6 +741,88 @@ mod tests {
             assert!(devices::cannot_notify(refused), "{refused}");
         }
         assert!(!devices::cannot_notify("provisional"));
+    }
+
+    #[tokio::test]
+    async fn disconnecting_on_the_phone_forgets_what_it_shared_and_what_was_waiting() {
+        let (db, user, device) = seeded().await;
+        let upload = |seq: i64, id: &str| {
+            request(json!({
+                "seq": seq, "connectors_hash": "h1", "descriptors": [phone_descriptor()],
+                "capabilities": { "calendar": "full" },
+                "context": { "calendar": { "mode": "delta", "upsert": [
+                    { "id": id, "title": format!("Event {id}"), "start": "2030-12-15T09:00:00Z", "end": "2030-12-15T10:00:00Z" }
+                ] } }
+            }))
+        };
+        handle(&db, &user, &device, upload(1, "a")).await.unwrap();
+        // A second phone of the same user shares another event.
+        let other = devices::register(
+            &db,
+            &fixtures::test_credentials(&db),
+            &user,
+            devices::NewDevice {
+                name: "Tablet".into(),
+                platform: "ios".into(),
+                model: None,
+                os_version: None,
+                app_version: None,
+            },
+        )
+        .await
+        .unwrap()
+        .device_id;
+        handle(&db, &user, &other, upload(1, "b")).await.unwrap();
+        // One signal about the first phone's event was already handled.
+        sqlx::query("INSERT INTO signals (id, user_id, source_id, provider_id, kind, dedup_key, title, payload_json, occurred_at, status)
+                     SELECT 'done', user_id, source_id, provider_id, kind, 'done', title, payload_json, occurred_at, 'handled' FROM signals WHERE title = 'Event a'")
+            .execute(&db)
+            .await
+            .unwrap();
+
+        // The user disconnects the calendar on the first phone: no block.
+        let response = handle(
+            &db,
+            &user,
+            &device,
+            request(
+                json!({ "seq": 2, "connectors_hash": "h1", "capabilities": { "calendar": "off" } }),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(response.want.is_empty());
+
+        let items: Vec<String> =
+            sqlx::query_scalar("SELECT external_id FROM context_items ORDER BY external_id")
+                .fetch_all(&db)
+                .await
+                .unwrap();
+        assert_eq!(items, vec!["b"]);
+        let signals: Vec<(String, String, Option<String>)> =
+            sqlx::query_as("SELECT title, status, reason FROM signals ORDER BY title, status")
+                .fetch_all(&db)
+                .await
+                .unwrap();
+        assert_eq!(
+            signals,
+            vec![
+                (
+                    "Event a".into(),
+                    "dropped".into(),
+                    Some("it is no longer shared".into())
+                ),
+                ("Event a".into(), "handled".into(), None),
+                ("Event b".into(), "new".into(), None),
+            ]
+        );
+        // Nothing is announced as removed.
+        assert!(
+            !kinds(&db)
+                .await
+                .iter()
+                .any(|kind| kind.ends_with(".removed"))
+        );
     }
 
     #[test]
