@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE signals SET status = 'handled', run_id = ?, reason = ?\n             WHERE id = ? AND status = 'held' AND run_id IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "f434dbf1fad37b90c47b7dc490380ef6e30f42df62a1098822f6a54402fc17f4"
+}

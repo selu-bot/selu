@@ -22,6 +22,9 @@ pub struct ProactivityLevel {
     pub notify_from: i64,
     /// From this importance an urgent card notifies even in quiet hours.
     pub critical_from: i64,
+    /// Something for today is shown on the phone without a sound instead of
+    /// waiting for the next briefing.
+    pub today_notifies_passively: bool,
 }
 
 /// The one table of the delivery policy's numbers, so they can be tuned in
@@ -31,16 +34,19 @@ pub const PROACTIVITY_LEVELS: [ProactivityLevel; 3] = [
         proactivity: "quiet",
         notify_from: 80,
         critical_from: 95,
+        today_notifies_passively: false,
     },
     ProactivityLevel {
         proactivity: "balanced",
         notify_from: 65,
         critical_from: 90,
+        today_notifies_passively: false,
     },
     ProactivityLevel {
         proactivity: "eager",
         notify_from: 50,
         critical_from: 85,
+        today_notifies_passively: true,
     },
 ];
 /// The row used when a stored value is not one of the three.
@@ -61,6 +67,8 @@ pub struct Policy {
     pub notify_from: i64,
     /// From this importance an urgent card notifies even in quiet hours.
     pub critical_from: i64,
+    /// Something for today is shown without a sound instead of waiting.
+    pub today_notifies_passively: bool,
     /// Quiet hours in the user's local time, as minutes of the day:
     /// `[start, end)`, across midnight when the start is later than the end.
     /// The same start and end means there are no quiet hours.
@@ -85,6 +93,7 @@ impl Policy {
             drop_below: DROP_BELOW,
             notify_from: level.notify_from,
             critical_from: level.critical_from,
+            today_notifies_passively: level.today_notifies_passively,
             quiet_start_minute: minute_of_day(persona.quiet_start()),
             quiet_end_minute: minute_of_day(persona.quiet_end()),
             topic_dedup_hours: TOPIC_DEDUP_HOURS,
@@ -115,6 +124,14 @@ pub struct DeliveryState {
     pub local_minute: u32,
     /// A card about the same topic from the last 24 hours, if there is one.
     pub same_topic_card: Option<String>,
+    /// One of the user's devices says they do not want to be disturbed
+    /// right now. Only ever known when a device reports it.
+    pub focus_on: bool,
+    /// The run composes a briefing at one of the day's digest moments.
+    pub digest_run: bool,
+    /// The user asked for exactly this at exactly this time (a reminder).
+    /// Set by core from where the wake-up came from, never by a model.
+    pub user_request: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,12 +167,29 @@ pub enum Route {
     Card {
         decision: Decision,
         note: Option<&'static str>,
+        /// Shown on the phone without sound or lighting up the screen.
+        passive: bool,
     },
 }
 
 /// The delivery policy. Pure: the same proposal at the same moment always
 /// gets the same answer.
 pub fn route(proposal: &Proposal, state: &DeliveryState, policy: &Policy) -> Route {
+    let card = |decision, note| Route::Card {
+        decision,
+        note,
+        passive: false,
+    };
+    let quietly = |note| Route::Card {
+        decision: Decision::Notify,
+        note: Some(note),
+        passive: true,
+    };
+    // What the user asked for at a time they chose is delivered then,
+    // whatever the hour: they set that time.
+    if state.user_request {
+        return card(Decision::Notify, None);
+    }
     if proposal.importance < policy.drop_below {
         return Route::Drop {
             note: "not important enough to mention",
@@ -166,13 +200,31 @@ pub fn route(proposal: &Proposal, state: &DeliveryState, policy: &Policy) -> Rou
             card_id: card_id.clone(),
         };
     }
-    let card = |decision, note| Route::Card { decision, note };
+    let quiet_hours = policy.in_quiet_hours(state.local_minute);
     match proposal.kind.as_str() {
         // Something the Selu needs from the user is always delivered.
         "approval" | "question" => return card(Decision::Ask, None),
         // An action already taken is shown, not announced.
         "done" => return card(Decision::Silent, None),
+        // A briefing is the digest: it goes out at its moment. Only a
+        // digest run can make one; anywhere else it is an ordinary card.
+        "briefing" if state.digest_run => {
+            return if quiet_hours {
+                quietly("delivered without a sound: quiet hours")
+            } else if state.focus_on {
+                quietly("delivered without a sound: you asked not to be disturbed")
+            } else {
+                card(Decision::Notify, None)
+            };
+        }
         _ => {}
+    }
+    if proposal.urgency == "today"
+        && policy.today_notifies_passively
+        && proposal.importance >= policy.notify_from
+        && !quiet_hours
+    {
+        return quietly("delivered without a sound: it is for today, not for this minute");
     }
     if proposal.urgency != "now" {
         return card(
@@ -187,11 +239,18 @@ pub fn route(proposal: &Proposal, state: &DeliveryState, policy: &Policy) -> Rou
         );
     }
     let critical = proposal.importance >= policy.critical_from;
-    if policy.in_quiet_hours(state.local_minute) && !critical {
+    if quiet_hours && !critical {
         return card(Decision::Digest, Some("held: quiet hours"));
+    }
+    if state.focus_on && !critical {
+        return quietly("delivered without a sound: you asked not to be disturbed");
     }
     card(Decision::Notify, None)
 }
+
+/// How long a device's "do not disturb" is believed without hearing from it
+/// again.
+pub const FOCUS_BELIEVED_HOURS: i64 = 12;
 
 /// Read the moment the policy decides in.
 pub async fn load_state(
@@ -213,9 +272,23 @@ pub async fn load_state(
     )
     .fetch_optional(db)
     .await?;
+    let focus_since = to_rfc3339_utc(now - Duration::hours(FOCUS_BELIEVED_HOURS));
+    let focus_on = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) as "on!: i64" FROM devices
+           WHERE user_id = ? AND revoked_at IS NULL AND focus_at >= ?
+             AND json_extract(focus_json, '$.active') = 1"#,
+        user_id,
+        focus_since
+    )
+    .fetch_one(db)
+    .await?
+        > 0;
     Ok(DeliveryState {
         local_minute: minute_of_day(now.with_timezone(&tz).time()),
         same_topic_card,
+        focus_on,
+        digest_run: false,
+        user_request: false,
     })
 }
 
@@ -238,7 +311,7 @@ mod tests {
     fn at(hour: u32) -> DeliveryState {
         DeliveryState {
             local_minute: hour * 60,
-            same_topic_card: None,
+            ..DeliveryState::default()
         }
     }
 
@@ -258,15 +331,156 @@ mod tests {
     fn at_time(hour: u32, minute: u32) -> DeliveryState {
         DeliveryState {
             local_minute: hour * 60 + minute,
-            same_topic_card: None,
+            ..DeliveryState::default()
         }
     }
 
     fn decision(route: Route) -> (Decision, Option<&'static str>) {
         match route {
-            Route::Card { decision, note } => (decision, note),
+            Route::Card { decision, note, .. } => (decision, note),
             other => panic!("expected a card, got {other:?}"),
         }
+    }
+
+    fn passive(route: Route) -> bool {
+        matches!(
+            route,
+            Route::Card {
+                passive: true,
+                decision: Decision::Notify,
+                ..
+            }
+        )
+    }
+
+    #[test]
+    fn an_eager_selu_shows_what_is_for_today_without_a_sound() {
+        let eager = with("eager", "22:00", "07:00");
+        let today = proposal("heads_up", 60, "today");
+        assert!(passive(route(&today, &at(14), &eager)));
+        // Not at night, not when it matters little, not for "whenever".
+        assert_eq!(decision(route(&today, &at(3), &eager)).0, Decision::Digest);
+        assert_eq!(
+            decision(route(&proposal("heads_up", 40, "today"), &at(14), &eager)).0,
+            Decision::Digest
+        );
+        assert_eq!(
+            decision(route(
+                &proposal("heads_up", 99, "whenever"),
+                &at(14),
+                &eager
+            ))
+            .0,
+            Decision::Digest
+        );
+        // The other two hold it for the briefing.
+        for proactivity in ["quiet", "balanced"] {
+            assert_eq!(
+                decision(route(
+                    &proposal("heads_up", 99, "today"),
+                    &at(14),
+                    &with(proactivity, "22:00", "07:00")
+                ))
+                .0,
+                Decision::Digest
+            );
+        }
+    }
+
+    #[test]
+    fn while_the_user_does_not_want_to_be_disturbed_cards_arrive_without_a_sound() {
+        let focused = DeliveryState {
+            focus_on: true,
+            ..at(14)
+        };
+        let urgent = route(&proposal("heads_up", 80, "now"), &focused, &balanced());
+        assert!(passive(urgent.clone()));
+        assert_eq!(
+            decision(urgent).1,
+            Some("delivered without a sound: you asked not to be disturbed")
+        );
+        // What is critical still comes through aloud; a question still asks.
+        let critical = route(&proposal("heads_up", 95, "now"), &focused, &balanced());
+        assert!(!passive(critical.clone()));
+        assert_eq!(decision(critical).0, Decision::Notify);
+        assert_eq!(
+            decision(route(
+                &proposal("question", 50, "now"),
+                &focused,
+                &balanced()
+            ))
+            .0,
+            Decision::Ask
+        );
+        // Focus never turns a held card into a notification.
+        assert_eq!(
+            decision(route(
+                &proposal("heads_up", 50, "now"),
+                &focused,
+                &balanced()
+            ))
+            .0,
+            Decision::Digest
+        );
+    }
+
+    #[test]
+    fn a_briefing_goes_out_at_its_moment_and_only_a_digest_run_can_make_one() {
+        let digest = |hour| DeliveryState {
+            digest_run: true,
+            ..at(hour)
+        };
+        // Whatever importance the model gave it.
+        let briefing = proposal("briefing", 30, "whenever");
+        assert_eq!(
+            route(&briefing, &digest(8), &balanced()),
+            Route::Card {
+                decision: Decision::Notify,
+                note: None,
+                passive: false
+            }
+        );
+        // A day that starts inside quiet hours: shown, but without a sound.
+        assert!(passive(route(&briefing, &digest(5), &balanced())));
+        let focused = DeliveryState {
+            focus_on: true,
+            ..digest(8)
+        };
+        assert!(passive(route(&briefing, &focused, &balanced())));
+        // Outside a digest run, calling a card a briefing gets it nowhere.
+        assert_eq!(
+            decision(route(&briefing, &at(8), &balanced())).0,
+            Decision::Digest
+        );
+        // Not worth mentioning is not worth a briefing either.
+        assert!(matches!(
+            route(&proposal("briefing", 5, "today"), &digest(8), &balanced()),
+            Route::Drop { .. }
+        ));
+    }
+
+    #[test]
+    fn what_the_user_asked_for_at_a_time_they_chose_arrives_then() {
+        // In the middle of the night, with a quiet Selu, in a Focus, with a
+        // low importance and the same topic told before: it still arrives.
+        let state = DeliveryState {
+            user_request: true,
+            focus_on: true,
+            same_topic_card: Some("card-1".into()),
+            ..at(3)
+        };
+        assert_eq!(
+            route(
+                &proposal("heads_up", 5, "whenever"),
+                &state,
+                &with("quiet", "22:00", "07:00")
+            ),
+            Route::Card {
+                decision: Decision::Notify,
+                note: None,
+                passive: false
+            }
+        );
     }
 
     #[test]

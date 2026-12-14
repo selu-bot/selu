@@ -11,6 +11,7 @@ pub mod cards;
 pub mod context_store;
 pub mod deliberate;
 pub mod delivery;
+pub mod digest;
 pub mod planner;
 pub mod rules_cel;
 #[cfg(test)]
@@ -126,6 +127,9 @@ pub async fn tick(state: &AppState) {
         let tz = user_time_zone(&state.db, user_id).await;
         if let Err(error) = planner::refresh(&state.db, user_id, tz, now).await {
             tracing::error!(user_id, "Wake-up planning failed: {error:#}");
+        }
+        if let Err(error) = digest::plan(&state.db, user_id, tz, now).await {
+            tracing::error!(user_id, "Briefing planning failed: {error:#}");
         }
     }
     if let Err(error) = planner::fire_due(&state.db, now).await {

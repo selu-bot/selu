@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT title, body_md FROM cards\n                 WHERE user_id = ? AND decision = 'digest' AND status = 'pending'\n                   AND digest_card_id IS NULL AND kind <> 'briefing'\n                 ORDER BY created_at DESC LIMIT 10",
+  "query": "SELECT title, body_md FROM cards\n         WHERE user_id = ? AND decision = 'digest' AND status = 'pending'\n           AND digest_card_id IS NULL AND kind <> 'briefing'\n         ORDER BY importance DESC, created_at DESC LIMIT ?",
   "describe": {
     "columns": [
       {
@@ -27,12 +27,12 @@
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 2
     },
     "nullable": [
       false,
       false
     ]
   },
-  "hash": "15045ae8d39fc607beb04a9bcd42f45b740f342bfc39aa85f155b3179a442a76"
+  "hash": "5aec2b958e7ff9f02e5ff37ea5d9274272de221fea60acad83e006ee041e660e"
 }

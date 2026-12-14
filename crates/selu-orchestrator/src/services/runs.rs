@@ -41,6 +41,8 @@ pub enum RunTrigger {
     Signal,
     /// A moment the Selu had planned to look again arrived.
     Wakeup,
+    /// One of the day's briefing moments arrived.
+    Digest,
 }
 
 impl RunTrigger {
@@ -50,6 +52,7 @@ impl RunTrigger {
             Self::Schedule => "schedule",
             Self::Signal => "signal",
             Self::Wakeup => "wakeup",
+            Self::Digest => "digest",
         }
     }
 }

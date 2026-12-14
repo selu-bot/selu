@@ -7,7 +7,7 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::SqlitePool;
 
 use crate::providers::concepts;
@@ -15,6 +15,7 @@ use crate::providers::contract::{CompiledFeed, Origin};
 use crate::providers::ingest::{self, ContextBatch};
 use crate::providers::paths::scalar_text;
 use crate::providers::registry;
+use crate::services::timestamps::to_rfc3339_utc;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SyncRequest {
@@ -138,7 +139,8 @@ pub async fn record_check_in(
 }
 
 /// Context blocks that belong to no connector: they have no descriptor and
-/// are not handed to the ingest. Nothing is stored from them yet.
+/// are not handed to the ingest. Of these only `focus` is kept, on the
+/// device's own row, for the delivery policy.
 const PLAIN_BLOCKS: &[&str] = &["place", "focus"];
 
 /// One connector's block, read by the wire format alone.
@@ -285,6 +287,29 @@ pub async fn handle(
         .and_then(|taken_at| concepts::parse_time(&Value::String(taken_at.clone()), tz))
         .filter(|taken_at| *taken_at <= Utc::now())
         .unwrap_or_else(Utc::now);
+
+    if let Some(focus) = request
+        .context
+        .get("focus")
+        .filter(|focus| focus.is_object())
+    {
+        // Only whether it is on (and how the device names its level): never
+        // free text.
+        let kept = json!({
+            "active": focus.get("active").and_then(Value::as_bool).unwrap_or(false),
+            "level": focus.get("level").and_then(Value::as_str).map(|level| level.chars().take(40).collect::<String>()),
+        })
+        .to_string();
+        let focus_at = to_rfc3339_utc(observed_at);
+        sqlx::query!(
+            "UPDATE devices SET focus_json = ?, focus_at = ? WHERE id = ?",
+            kept,
+            focus_at,
+            device_id
+        )
+        .execute(db)
+        .await?;
+    }
 
     for (key, block) in &request.context {
         if PLAIN_BLOCKS.contains(&key.as_str()) {
@@ -496,6 +521,16 @@ mod tests {
         .unwrap();
         assert!(response.want_descriptors);
         assert!(response.want.is_empty());
+        // Whether the user wants to be left alone is kept on the device's row.
+        let focus: String = sqlx::query_scalar("SELECT focus_json FROM devices WHERE id = ?")
+            .bind(&device)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&focus).unwrap(),
+            json!({ "active": true, "level": null })
+        );
         let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM context_items")
             .fetch_one(&db)
             .await

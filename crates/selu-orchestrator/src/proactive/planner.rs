@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
-use crate::proactive::context_store;
+use crate::proactive::{context_store, digest};
 use crate::providers::ingest::{SignalEnvelope, write_core_signal};
 use crate::services::timestamps::to_rfc3339_utc;
 
@@ -240,21 +240,19 @@ pub async fn fire_due(db: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
                 // Once the event has begun, a heads-up is of no use.
                 expires_at = Some(starts_at);
             }
-        } else if kind == KIND_DAY_START {
-            // A morning with nothing in it and nothing held back needs no look.
-            let today =
-                context_store::query(db, &user_id, "event", now, now + Duration::hours(24), 1)
-                    .await?;
-            let held: i64 = sqlx::query_scalar!(
-                r#"SELECT COUNT(*) as "held!: i64" FROM cards WHERE user_id = ? AND decision = 'digest' AND status = 'pending'
-                     AND digest_card_id IS NULL AND kind <> 'briefing'"#,
-                user_id
-            )
-            .fetch_one(db)
-            .await?;
-            if today.is_empty() && held == 0 {
+        } else if kind == KIND_DAY_START || kind == digest::KIND_DIGEST {
+            // A digest moment with nothing in it needs no look — and none
+            // happens at all when the user wants no briefings.
+            let morning = kind == KIND_DAY_START;
+            let persona = crate::persona::load_or_default(db, &user_id).await;
+            if !digest::worth_a_look(db, &user_id, &persona, morning, now).await? {
                 payload["nothing_to_look_at"] = json!(true);
             }
+            payload["moment"] = json!(if morning {
+                "morning"
+            } else {
+                digest::moment_of(&reference)
+            });
         }
         write_core_signal(
             db,

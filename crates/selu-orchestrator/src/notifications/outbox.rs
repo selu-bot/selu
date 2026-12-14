@@ -58,6 +58,23 @@ fn shorten(text: &str, max_chars: usize) -> String {
 /// Nothing here may fail the run that proposed the card: the card exists, so
 /// problems are logged and the rest carries on.
 pub async fn announce(state: &AppState, user_id: &str, card: &Card, decision: Decision) {
+    announce_with(state, user_id, card, decision, false).await
+}
+
+/// As `announce`, for a card the policy wants shown without a sound: it
+/// reaches the user's phones as a passive notification and no messenger —
+/// a message there cannot arrive quietly.
+pub async fn announce_quietly(state: &AppState, user_id: &str, card: &Card) {
+    announce_with(state, user_id, card, Decision::Notify, true).await
+}
+
+async fn announce_with(
+    state: &AppState,
+    user_id: &str,
+    card: &Card,
+    decision: Decision,
+    passive: bool,
+) {
     if let Err(e) = post_to_main_thread(state, user_id, card).await {
         warn!(card_id = %card.id, "Could not add the card to the chat: {e:#}");
     }
@@ -65,7 +82,7 @@ pub async fn announce(state: &AppState, user_id: &str, card: &Card, decision: De
     if !decision.interrupts() {
         return;
     }
-    match enqueue(state, user_id, card).await {
+    match enqueue(state, user_id, card, passive).await {
         Ok(0) => debug!(card_id = %card.id, "No way to notify; the card waits to be seen"),
         Ok(_) => {
             let state = state.clone();
@@ -218,7 +235,7 @@ async fn reach_pipe(
 /// notifications, and the user's messenger — the chosen one always, the only
 /// one when there is no such phone. Returns how many were written; none
 /// means the card waits to be seen.
-async fn enqueue(state: &AppState, user_id: &str, card: &Card) -> Result<usize> {
+async fn enqueue(state: &AppState, user_id: &str, card: &Card, passive: bool) -> Result<usize> {
     let db = &state.db;
     let persona = crate::persona::load_or_default(db, user_id).await;
     let phones = if crate::services::system_updates::push_notifications_enabled(state).await {
@@ -226,7 +243,9 @@ async fn enqueue(state: &AppState, user_id: &str, card: &Card) -> Result<usize> 
     } else {
         Vec::new()
     };
-    let interruption = if card.importance >= Policy::for_persona(&persona).critical_from {
+    let interruption = if passive {
+        "passive"
+    } else if card.importance >= Policy::for_persona(&persona).critical_from {
         "time-sensitive"
     } else {
         "active"
@@ -253,13 +272,17 @@ async fn enqueue(state: &AppState, user_id: &str, card: &Card) -> Result<usize> 
         }
         written += phones.len();
     }
-    let messenger = reach_pipe(
-        state,
-        user_id,
-        persona.reach_pipe_id.as_deref(),
-        !phones.is_empty(),
-    )
-    .await?;
+    let messenger = if passive {
+        None
+    } else {
+        reach_pipe(
+            state,
+            user_id,
+            persona.reach_pipe_id.as_deref(),
+            !phones.is_empty(),
+        )
+        .await?
+    };
     if let Some(pipe_id) = messenger {
         // A messenger has room for the whole card.
         let payload = Payload {
@@ -832,7 +855,9 @@ pub(crate) mod tests {
 
         // Queued while it was still called Selu, sent after the rename.
         let card = new_card(&app, "Renamed in between").await;
-        enqueue(&app.state, &app.user_id, &card).await.unwrap();
+        enqueue(&app.state, &app.user_id, &card, false)
+            .await
+            .unwrap();
         crate::persona::update(
             &app.state.db,
             &app.user_id,
@@ -875,7 +900,9 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        enqueue(&app.state, &app.user_id, &card).await.unwrap();
+        enqueue(&app.state, &app.user_id, &card, false)
+            .await
+            .unwrap();
         // … and over the eager one (85).
         crate::persona::update(
             &app.state.db,
@@ -885,7 +912,9 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        enqueue(&app.state, &app.user_id, &card).await.unwrap();
+        enqueue(&app.state, &app.user_id, &card, false)
+            .await
+            .unwrap();
         assert_eq!(interruptions(&app).await, vec!["active", "time-sensitive"]);
     }
 
@@ -1049,7 +1078,9 @@ pub(crate) mod tests {
         app.state.push_relay = relay.clone();
         pair_phone(&app, "push-token-1").await;
         let card = new_card(&app, "Retry me").await;
-        enqueue(&app.state, &app.user_id, &card).await.unwrap();
+        enqueue(&app.state, &app.user_id, &card, false)
+            .await
+            .unwrap();
 
         let now = Utc::now() + Duration::seconds(1);
         drain_at(&app.state, now).await.unwrap();
@@ -1074,7 +1105,9 @@ pub(crate) mod tests {
         // A relay that never answers: given up after the last attempt.
         *relay.failures_left.lock().await = 100;
         let card = new_card(&app, "Never arrives").await;
-        enqueue(&app.state, &app.user_id, &card).await.unwrap();
+        enqueue(&app.state, &app.user_id, &card, false)
+            .await
+            .unwrap();
         for minutes in [0, 1, 2, 4, 8, 16] {
             drain_at(&app.state, now + Duration::minutes(minutes))
                 .await
@@ -1086,7 +1119,9 @@ pub(crate) mod tests {
         // And what waited too long is not sent late.
         *relay.failures_left.lock().await = 0;
         let card = new_card(&app, "Old news").await;
-        enqueue(&app.state, &app.user_id, &card).await.unwrap();
+        enqueue(&app.state, &app.user_id, &card, false)
+            .await
+            .unwrap();
         drain_at(&app.state, now + Duration::minutes(MAX_AGE_MINUTES + 5))
             .await
             .unwrap();
@@ -1105,7 +1140,9 @@ pub(crate) mod tests {
         app.state.push_relay = relay.clone();
         pair_phone(&app, "push-token-1").await;
         let card = new_card(&app, "Gone already").await;
-        enqueue(&app.state, &app.user_id, &card).await.unwrap();
+        enqueue(&app.state, &app.user_id, &card, false)
+            .await
+            .unwrap();
         cards::set_state(
             &app.state.db,
             &app.user_id,

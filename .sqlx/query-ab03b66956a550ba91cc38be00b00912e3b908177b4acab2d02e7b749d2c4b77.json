@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id as \"id!\", due_at FROM wakeups\n           WHERE user_id = ? AND kind = ? AND status = 'pending'\n             AND json_extract(ref_json, '$.moment') = ?\n           ORDER BY due_at LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "wakeups",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "due_at",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "wakeups",
+            "name": "due_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "ab03b66956a550ba91cc38be00b00912e3b908177b4acab2d02e7b749d2c4b77"
+}

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT COUNT(*) as \"held!: i64\" FROM cards WHERE user_id = ? AND decision = 'digest' AND status = 'pending'\n                     AND digest_card_id IS NULL AND kind <> 'briefing'",
+  "query": "SELECT COUNT(*) as \"held!: i64\" FROM signals\n           WHERE user_id = ? AND status = 'held' AND run_id IS NULL",
   "describe": {
     "columns": [
       {
@@ -17,5 +17,5 @@
       false
     ]
   },
-  "hash": "8a036f96264ae088b6db24d72da588ef558a4e0488e98d1e8e87038546b2649d"
+  "hash": "7969f079048c3fdc747eaae33d8e0b33834fd5dc53fba1b5ddd9f42fc0ca8563"
 }

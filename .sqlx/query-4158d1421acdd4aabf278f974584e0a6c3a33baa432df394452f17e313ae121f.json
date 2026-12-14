@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) as \"held!: i64\" FROM cards\n           WHERE user_id = ? AND decision = 'digest' AND status = 'pending'\n             AND digest_card_id IS NULL AND kind <> 'briefing'",
+  "describe": {
+    "columns": [
+      {
+        "name": "held!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4158d1421acdd4aabf278f974584e0a6c3a33baa432df394452f17e313ae121f"
+}

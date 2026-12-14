@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT g.id as \"id!\", g.kind, g.title, g.provider_id, g.reason, s.name AS \"source_name?\"\n           FROM signals g LEFT JOIN sources s ON s.id = g.source_id\n           WHERE g.user_id = ? AND g.status = 'held' AND g.run_id IS NULL\n           ORDER BY COALESCE(g.score, 0) DESC, g.received_at DESC LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "kind",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "title",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "provider_id",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "provider_id"
+          }
+        }
+      },
+      {
+        "name": "reason",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "name": "source_name?",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "d8cc060afdc0cef59f8a0111f4eebeffbc700c3e0b5528606cecf9ac278ee0aa"
+}

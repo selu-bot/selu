@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) as \"n!: i64\" FROM wakeups\n           WHERE user_id = ? AND status IN ('pending', 'fired') AND (\n                 (kind = 'digest' AND json_extract(ref_json, '$.moment') = 'catch_up' AND due_at >= ?)\n              OR (kind IN ('digest', 'day_start') AND due_at >= ? AND due_at <= ?))",
+  "describe": {
+    "columns": [
+      {
+        "name": "n!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7b0e822b4b29fd61069244de6d8bc499e6b6ad3c0a0afd7d7afc112d6d280413"
+}

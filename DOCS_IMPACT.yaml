@@ -4370,3 +4370,48 @@ entries:
       Inbound addresses accept up to 600 posts per hour each (was 30); beyond
       that they answer 429 with Retry-After. Model calls of step two appear
       in usage under the purpose `triage`.
+
+  - id: 2026-12-14-delivery-and-briefings
+    date: 2026-12-14
+    pr:
+    area: proactive
+    type: changed
+    audience: both
+    summary: "Briefings at set moments of the day, quiet delivery during Focus, and 'for today' cards from an eager Selu"
+    affected_files:
+      - crates/selu-orchestrator/src/proactive/delivery.rs
+      - crates/selu-orchestrator/src/proactive/digest.rs
+      - crates/selu-orchestrator/src/proactive/deliberate.rs
+      - crates/selu-orchestrator/src/proactive/planner.rs
+      - crates/selu-orchestrator/src/notifications/outbox.rs
+      - crates/selu-orchestrator/src/devices/sync.rs
+      - crates/selu-orchestrator/migrations/0079_focus.sql
+    docs_sections:
+      - user-guide/personality
+      - user-guide/channels/web-chat
+      - reference/api
+    details: |
+      What the Selu holds back is now told in briefings. When they happen
+      follows from "how readily it speaks up" — there is nothing to set up:
+      quiet = in the morning; balanced = in the morning, plus one catch-up a
+      day once three things are waiting (never in quiet hours, never within
+      three hours of another briefing); eager = in the morning and at 15:00.
+      The briefing setting decides whether they happen: "never" = none,
+      "when useful" = only when something is waiting or the day holds
+      something, "always" = a morning briefing every day. A briefing covers
+      held cards, things kept without a closer look, the next 24 hours and
+      what is pending. There is no daily limit on AI use (decision 45), so no
+      "keeping quiet to save AI usage" state exists.
+
+      Delivery: an eager Selu shows things that are "for today" on the phone
+      without a sound instead of holding them. While a phone reports that its
+      user does not want to be disturbed (`context.focus.active = true` in
+      `POST /api/v1/devices/sync`, believed for 12 hours), urgent cards are
+      delivered without a sound and not sent to a messaging channel; only
+      critical ones still arrive aloud. A briefing that falls into quiet
+      hours also arrives without a sound. Without a phone nothing changes.
+
+      For developers: `notification_outbox.interruption` can now be
+      `passive` (besides `active` and `time-sensitive`); the push relay does
+      not carry the level yet. `conversation_runs.trigger` has the new value
+      `digest`. The sync endpoint's request and response shapes are unchanged.
