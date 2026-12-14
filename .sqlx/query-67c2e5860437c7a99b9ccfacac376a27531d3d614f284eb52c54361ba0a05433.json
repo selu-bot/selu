@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE sources SET last_ok_at = datetime('now'), last_error = NULL WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "67c2e5860437c7a99b9ccfacac376a27531d3d614f284eb52c54361ba0a05433"
+}

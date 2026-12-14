@@ -102,12 +102,13 @@ pub async fn create_door(
     if name.is_empty() {
         return Ok(Err(DoorError::NameMissing));
     }
-    let open: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM sources WHERE user_id = ? AND mode = ?")
-            .bind(user_id)
-            .bind(MODE)
-            .fetch_one(db)
-            .await?;
+    let open: i64 = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) as "open!: i64" FROM sources WHERE user_id = ? AND mode = ?"#,
+        user_id,
+        MODE
+    )
+    .fetch_one(db)
+    .await?;
     if open >= MAX_DOORS_PER_USER {
         return Ok(Err(DoorError::TooMany));
     }
@@ -119,16 +120,16 @@ pub async fn create_door(
         .set_user(user_id, &provider_id, &id, &token)
         .await
         .context("store the door's token")?;
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO sources (id, user_id, provider_id, decl_id, mode, name, enabled, created_by)
          VALUES (?, ?, ?, ?, ?, ?, 1, 'user')",
+        id,
+        user_id,
+        provider_id,
+        DECL_ID,
+        MODE,
+        name
     )
-    .bind(&id)
-    .bind(user_id)
-    .bind(&provider_id)
-    .bind(DECL_ID)
-    .bind(MODE)
-    .bind(&name)
     .execute(db)
     .await
     .context("store the door")?;
@@ -140,11 +141,11 @@ pub async fn create_door(
 
 /// A user's doors, oldest first.
 pub async fn list_doors(db: &SqlitePool, user_id: &str) -> Result<Vec<Door>> {
-    let ids: Vec<String> = sqlx::query_scalar(
-        "SELECT id FROM sources WHERE user_id = ? AND mode = ? ORDER BY created_at, id",
+    let ids: Vec<String> = sqlx::query_scalar!(
+        r#"SELECT id as "id!" FROM sources WHERE user_id = ? AND mode = ? ORDER BY created_at, id"#,
+        user_id,
+        MODE
     )
-    .bind(user_id)
-    .bind(MODE)
     .fetch_all(db)
     .await?;
     let mut doors = Vec::new();
@@ -164,25 +165,27 @@ pub async fn delete_door(
     door_id: &str,
 ) -> Result<bool> {
     // What came through and has not been looked at yet goes with the door.
-    sqlx::query(
+    sqlx::query!(
         "UPDATE signals SET status = 'dropped', reason = 'its source was removed'
          WHERE source_id = ? AND user_id = ? AND run_id IS NULL AND status IN ('new', 'escalated')
            AND EXISTS (SELECT 1 FROM sources WHERE id = ? AND user_id = ? AND mode = ?)",
+        door_id,
+        user_id,
+        door_id,
+        user_id,
+        MODE
     )
-    .bind(door_id)
-    .bind(user_id)
-    .bind(door_id)
-    .bind(user_id)
-    .bind(MODE)
     .execute(db)
     .await?;
-    let removed = sqlx::query("DELETE FROM sources WHERE id = ? AND user_id = ? AND mode = ?")
-        .bind(door_id)
-        .bind(user_id)
-        .bind(MODE)
-        .execute(db)
-        .await?
-        .rows_affected()
+    let removed = sqlx::query!(
+        "DELETE FROM sources WHERE id = ? AND user_id = ? AND mode = ?",
+        door_id,
+        user_id,
+        MODE
+    )
+    .execute(db)
+    .await?
+    .rows_affected()
         > 0;
     if removed {
         credentials
@@ -371,10 +374,12 @@ pub async fn accept(
         Some(signal_id) => Outcome::Accepted { signal_id },
         None => Outcome::Duplicate,
     };
-    sqlx::query("UPDATE sources SET last_ok_at = datetime('now'), last_error = NULL WHERE id = ?")
-        .bind(&source.id)
-        .execute(db)
-        .await?;
+    sqlx::query!(
+        "UPDATE sources SET last_ok_at = datetime('now'), last_error = NULL WHERE id = ?",
+        source.id
+    )
+    .execute(db)
+    .await?;
     Ok(Ok(outcome))
 }
 

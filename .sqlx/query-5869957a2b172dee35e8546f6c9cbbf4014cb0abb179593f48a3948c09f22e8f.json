@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT connectors_hash FROM devices WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "connectors_hash",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "devices",
+            "name": "connectors_hash"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "5869957a2b172dee35e8546f6c9cbbf4014cb0abb179593f48a3948c09f22e8f"
+}

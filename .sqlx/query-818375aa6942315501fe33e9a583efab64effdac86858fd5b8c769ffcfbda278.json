@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE context_items SET deleted = 1, observed_at = ?\n             WHERE user_id = ? AND source_id = ? AND concept = ? AND external_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "818375aa6942315501fe33e9a583efab64effdac86858fd5b8c769ffcfbda278"
+}

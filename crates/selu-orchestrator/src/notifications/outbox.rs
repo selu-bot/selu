@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::{Row, SqlitePool};
+use sqlx::SqlitePool;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
@@ -111,33 +111,35 @@ pub async fn publish_card(state: &AppState, user_id: &str, event_type: &str, car
 async fn post_to_main_thread(state: &AppState, user_id: &str, card: &Card) -> Result<()> {
     let db = &state.db;
     let (pipe_id, thread_id) = main_thread(db, user_id).await?;
-    let session_id: String = sqlx::query_scalar("SELECT session_id FROM threads WHERE id = ?")
-        .bind(&thread_id)
-        .fetch_one(db)
-        .await
-        .context("read the main thread")?;
+    let session_id: String =
+        sqlx::query_scalar!("SELECT session_id FROM threads WHERE id = ?", thread_id)
+            .fetch_one(db)
+            .await
+            .context("read the main thread")?;
     let message_id = Uuid::new_v4().to_string();
     let content = format!("**{}**\n\n{}", card.title, card.body_md);
     let created_at = Utc::now().format("%Y-%m-%dT%H:%M:%S%.3f").to_string();
-    sqlx::query(
+    sqlx::query!(
         "INSERT INTO messages (id, pipe_id, session_id, thread_id, role, content, card_id, created_at)
          VALUES (?, ?, ?, ?, 'assistant', ?, ?, ?)",
+        message_id,
+        pipe_id,
+        session_id,
+        thread_id,
+        content,
+        card.id,
+        created_at
     )
-    .bind(&message_id)
-    .bind(&pipe_id)
-    .bind(&session_id)
-    .bind(&thread_id)
-    .bind(&content)
-    .bind(&card.id)
-    .bind(&created_at)
     .execute(db)
     .await
     .context("store the card message")?;
-    sqlx::query("UPDATE cards SET thread_message_id = ? WHERE id = ?")
-        .bind(&message_id)
-        .bind(&card.id)
-        .execute(db)
-        .await?;
+    sqlx::query!(
+        "UPDATE cards SET thread_message_id = ? WHERE id = ?",
+        message_id,
+        card.id
+    )
+    .execute(db)
+    .await?;
     state
         .conversation_events
         .publish(
@@ -157,12 +159,12 @@ async fn post_to_main_thread(state: &AppState, user_id: &str, card: &Card) -> Re
 /// user's one connected messenger. With none, or with several, there is no
 /// safe choice yet — the choice arrives with the persona.
 async fn reach_pipe(state: &AppState, user_id: &str) -> Result<Option<String>> {
-    let pipes: Vec<String> = sqlx::query_scalar(
-        "SELECT id FROM pipes
-         WHERE user_id = ? AND active = 1 AND transport NOT IN ('web', 'webhook', 'mobile')
-         ORDER BY created_at",
+    let pipes: Vec<String> = sqlx::query_scalar!(
+        r#"SELECT id as "id!" FROM pipes
+           WHERE user_id = ? AND active = 1 AND transport NOT IN ('web', 'webhook', 'mobile')
+           ORDER BY created_at"#,
+        user_id
     )
-    .bind(user_id)
     .fetch_all(&state.db)
     .await?;
     let mut connected = Vec::new();
@@ -246,24 +248,24 @@ async fn insert_row(
     interruption: &str,
     payload: &Payload,
 ) -> Result<()> {
-    sqlx::query(
+    let id = Uuid::new_v4().to_string();
+    let payload_enc = state
+        .credentials
+        .encrypt_raw(&serde_json::to_vec(payload)?)?;
+    sqlx::query!(
         "INSERT INTO notification_outbox
              (id, user_id, device_id, channel, pipe_id, card_id, category, interruption,
               collapse_id, thread_key, payload_enc)
          VALUES (?, ?, ?, ?, ?, ?, 'SELU_CARD', ?, ?, 'cards', ?)",
-    )
-    .bind(Uuid::new_v4().to_string())
-    .bind(user_id)
-    .bind(device_id)
-    .bind(channel)
-    .bind(pipe_id)
-    .bind(&card.id)
-    .bind(interruption)
-    .bind(&card.id)
-    .bind(
-        state
-            .credentials
-            .encrypt_raw(&serde_json::to_vec(payload)?)?,
+        id,
+        user_id,
+        device_id,
+        channel,
+        pipe_id,
+        card.id,
+        interruption,
+        card.id,
+        payload_enc
     )
     .execute(&state.db)
     .await?;
@@ -313,24 +315,14 @@ pub async fn drain(state: &AppState) {
 
 async fn drain_at(state: &AppState, now: DateTime<Utc>) -> Result<()> {
     let db = &state.db;
-    let rows = sqlx::query(
-        "SELECT id, user_id, device_id, channel, pipe_id, card_id, payload_enc, attempts, created_at
-         FROM notification_outbox WHERE status = 'queued' ORDER BY created_at, id LIMIT 50",
+    let rows = sqlx::query_as!(
+        Queued,
+        r#"SELECT id as "id!", user_id, device_id, channel, pipe_id, card_id, payload_enc, attempts, created_at
+           FROM notification_outbox WHERE status = 'queued' ORDER BY created_at, id LIMIT 50"#
     )
     .fetch_all(db)
     .await?;
-    for row in rows {
-        let queued = Queued {
-            id: row.try_get("id")?,
-            user_id: row.try_get("user_id")?,
-            device_id: row.try_get("device_id")?,
-            channel: row.try_get("channel")?,
-            pipe_id: row.try_get("pipe_id")?,
-            card_id: row.try_get("card_id")?,
-            payload_enc: row.try_get("payload_enc")?,
-            attempts: row.try_get("attempts")?,
-            created_at: row.try_get("created_at")?,
-        };
+    for queued in rows {
         let created_at = DateTime::parse_from_rfc3339(&queued.created_at)
             .map(|at| at.with_timezone(&Utc))
             .unwrap_or(now);
@@ -359,13 +351,13 @@ async fn drain_at(state: &AppState, now: DateTime<Utc>) -> Result<()> {
                 } else {
                     "queued"
                 };
-                sqlx::query(
+                sqlx::query!(
                     "UPDATE notification_outbox SET attempts = ?, last_error = ?, status = ? WHERE id = ?",
+                    attempts,
+                    code,
+                    status,
+                    queued.id
                 )
-                .bind(attempts)
-                .bind(code)
-                .bind(status)
-                .bind(&queued.id)
                 .execute(db)
                 .await?;
             }
@@ -375,16 +367,16 @@ async fn drain_at(state: &AppState, now: DateTime<Utc>) -> Result<()> {
 }
 
 async fn finish(db: &SqlitePool, id: &str, status: &str, code: Option<&str>) -> Result<()> {
-    sqlx::query(
+    sqlx::query!(
         "UPDATE notification_outbox
          SET status = ?, last_error = ?,
              sent_at = CASE WHEN ? = 'sent' THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE sent_at END
          WHERE id = ?",
+        status,
+        code,
+        status,
+        id
     )
-    .bind(status)
-    .bind(code)
-    .bind(status)
-    .bind(id)
     .execute(db)
     .await?;
     Ok(())
@@ -482,6 +474,7 @@ pub(crate) mod tests {
     use crate::proactive::cards::Proposal;
     use crate::proactive::test_support::{TestApp, test_app};
     use async_trait::async_trait;
+    use sqlx::Row;
     use std::sync::Arc;
     use tokio::sync::Mutex;
 

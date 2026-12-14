@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO sources (id, user_id, provider_id, decl_id, mode, name, enabled, created_by)\n         VALUES (?, ?, ?, ?, ?, ?, 1, 'selu')\n         ON CONFLICT(user_id, provider_id, decl_id) WHERE mode <> 'inbound' DO UPDATE SET name = excluded.name",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "ff899634ee4408a16fba66d0077e35bb6bed9687f152f05702c92f318fe49ceb"
+}

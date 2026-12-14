@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE devices SET last_seen_at = datetime('now'), last_wake_reason = COALESCE(?, last_wake_reason) WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "6e57f9365e17326ee534bc8806a75b40a536101627a3628f00ece3cdabaefe94"
+}

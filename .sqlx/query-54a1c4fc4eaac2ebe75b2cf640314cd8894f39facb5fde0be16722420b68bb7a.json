@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO conversation_runs (id, thread_id, user_id, client_message_id, status, started_at, \"trigger\", trigger_ref, mode)\n           VALUES (?, ?, ?, ?, 'running', strftime('%Y-%m-%dT%H:%M:%fZ','now'), ?, ?, 'proactive')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "54a1c4fc4eaac2ebe75b2cf640314cd8894f39facb5fde0be16722420b68bb7a"
+}

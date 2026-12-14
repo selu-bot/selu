@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO wakeups (id, user_id, due_at, reason, kind, ref_json, created_by)\n             VALUES (?, ?, ?, ?, ?, ?, 'planner')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "86f668c981e56c7d9a9eae6919cee8529686a9b1b0ca92f02ed51bb985a54493"
+}

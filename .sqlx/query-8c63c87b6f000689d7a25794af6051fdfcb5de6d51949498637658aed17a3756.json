@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE cards SET digest_card_id = ?\n                     WHERE user_id = ? AND decision = 'digest' AND status = 'pending'\n                       AND digest_card_id IS NULL AND id <> ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "8c63c87b6f000689d7a25794af6051fdfcb5de6d51949498637658aed17a3756"
+}

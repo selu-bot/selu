@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sqlx::{Row, SqlitePool};
+use sqlx::SqlitePool;
 use uuid::Uuid;
 
 use crate::permissions::CredentialStore;
@@ -126,19 +126,24 @@ pub async fn register(
         .encrypt_raw(payload_key.as_bytes())
         .context("encrypt device notification key")?;
 
-    sqlx::query(
+    let name = input.name.trim().chars().take(120).collect::<String>();
+    let platform = input.platform.trim();
+    let model = clean(input.model, 80);
+    let os_version = clean(input.os_version, 40);
+    let app_version = clean(input.app_version, 40);
+    sqlx::query!(
         "INSERT INTO devices (id, user_id, name, platform, model, os_version, app_version, token_hash, payload_key_enc, last_seen_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))",
+        device_id,
+        user_id,
+        name,
+        platform,
+        model,
+        os_version,
+        app_version,
+        token_hash,
+        payload_key_enc
     )
-    .bind(&device_id)
-    .bind(user_id)
-    .bind(input.name.trim().chars().take(120).collect::<String>())
-    .bind(input.platform.trim())
-    .bind(clean(input.model, 80))
-    .bind(clean(input.os_version, 40))
-    .bind(clean(input.app_version, 40))
-    .bind(token_hash)
-    .bind(payload_key_enc)
     .execute(db)
     .await
     .context("insert device")?;
@@ -150,50 +155,68 @@ pub async fn register(
     })
 }
 
-fn device_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Device> {
-    let capabilities_json: String = row.try_get("capabilities_json")?;
-    let push_token: Option<String> = row.try_get("push_token")?;
-    Ok(Device {
-        id: row.try_get("id")?,
-        name: row.try_get("name")?,
-        platform: row.try_get("platform")?,
-        model: row.try_get("model")?,
-        os_version: row.try_get("os_version")?,
-        app_version: row.try_get("app_version")?,
-        push_env: row.try_get("push_env")?,
-        has_push_token: push_token.is_some_and(|token| !token.is_empty()),
-        capabilities: serde_json::from_str(&capabilities_json)
-            .unwrap_or_else(|_| Value::Object(Map::new())),
-        last_seen_at: row.try_get("last_seen_at")?,
-        last_context_at: row.try_get("last_context_at")?,
-        created_at: row.try_get("created_at")?,
-    })
+/// The columns a `Device` is built from.
+struct DeviceRow {
+    id: String,
+    name: String,
+    platform: String,
+    model: Option<String>,
+    os_version: Option<String>,
+    app_version: Option<String>,
+    push_env: Option<String>,
+    push_token: Option<String>,
+    capabilities_json: String,
+    last_seen_at: Option<String>,
+    last_context_at: Option<String>,
+    created_at: String,
 }
 
-const DEVICE_COLUMNS: &str = "id, name, platform, model, os_version, app_version, push_env, push_token, capabilities_json, last_seen_at, last_context_at, created_at";
+impl From<DeviceRow> for Device {
+    fn from(row: DeviceRow) -> Self {
+        Device {
+            id: row.id,
+            name: row.name,
+            platform: row.platform,
+            model: row.model,
+            os_version: row.os_version,
+            app_version: row.app_version,
+            push_env: row.push_env,
+            has_push_token: row.push_token.is_some_and(|token| !token.is_empty()),
+            capabilities: serde_json::from_str(&row.capabilities_json)
+                .unwrap_or_else(|_| Value::Object(Map::new())),
+            last_seen_at: row.last_seen_at,
+            last_context_at: row.last_context_at,
+            created_at: row.created_at,
+        }
+    }
+}
 
 /// A device that belongs to `user_id` and has not been revoked.
 pub async fn get(db: &SqlitePool, user_id: &str, device_id: &str) -> Result<Option<Device>> {
-    let sql = format!(
-        "SELECT {DEVICE_COLUMNS} FROM devices WHERE id = ? AND user_id = ? AND revoked_at IS NULL"
-    );
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(device_id)
-        .bind(user_id)
-        .fetch_optional(db)
-        .await?;
-    row.as_ref().map(device_from_row).transpose()
+    let row = sqlx::query_as!(
+        DeviceRow,
+        r#"SELECT id as "id!", name, platform, model, os_version, app_version, push_env, push_token,
+                  capabilities_json, last_seen_at, last_context_at, created_at
+           FROM devices WHERE id = ? AND user_id = ? AND revoked_at IS NULL"#,
+        device_id,
+        user_id
+    )
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(Device::from))
 }
 
 pub async fn list(db: &SqlitePool, user_id: &str) -> Result<Vec<Device>> {
-    let sql = format!(
-        "SELECT {DEVICE_COLUMNS} FROM devices WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC, id"
-    );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(user_id)
-        .fetch_all(db)
-        .await?;
-    rows.iter().map(device_from_row).collect()
+    let rows = sqlx::query_as!(
+        DeviceRow,
+        r#"SELECT id as "id!", name, platform, model, os_version, app_version, push_env, push_token,
+                  capabilities_json, last_seen_at, last_context_at, created_at
+           FROM devices WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC, id"#,
+        user_id
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(Device::from).collect())
 }
 
 /// Apply an update. Returns `None` when the device is not the caller's.
@@ -214,13 +237,20 @@ pub async fn update(
     if let Some(token) = &push_token {
         // One push token belongs to one installation. A re-registered phone
         // must not receive every notification twice through its old row.
-        sqlx::query("UPDATE devices SET push_token = NULL WHERE push_token = ? AND id <> ?")
-            .bind(token)
-            .bind(device_id)
-            .execute(db)
-            .await?;
+        sqlx::query!(
+            "UPDATE devices SET push_token = NULL WHERE push_token = ? AND id <> ?",
+            token,
+            device_id
+        )
+        .execute(db)
+        .await?;
     }
-    sqlx::query(
+    let name = clean(input.name, 120);
+    let model = clean(input.model, 80);
+    let os_version = clean(input.os_version, 40);
+    let app_version = clean(input.app_version, 40);
+    let push_env = clean(input.push_env, 20);
+    sqlx::query!(
         "UPDATE devices SET
             name = COALESCE(?, name),
             model = COALESCE(?, model),
@@ -231,16 +261,16 @@ pub async fn update(
             capabilities_json = COALESCE(?, capabilities_json),
             last_seen_at = datetime('now')
          WHERE id = ? AND user_id = ?",
+        name,
+        model,
+        os_version,
+        app_version,
+        push_token,
+        push_env,
+        capabilities_json,
+        device_id,
+        user_id
     )
-    .bind(clean(input.name, 120))
-    .bind(clean(input.model, 80))
-    .bind(clean(input.os_version, 40))
-    .bind(clean(input.app_version, 40))
-    .bind(push_token)
-    .bind(clean(input.push_env, 20))
-    .bind(capabilities_json)
-    .bind(device_id)
-    .bind(user_id)
     .execute(db)
     .await?;
     get(db, user_id, device_id).await
@@ -248,12 +278,12 @@ pub async fn update(
 
 /// Revoke a device. Its push token is cleared so nothing is sent to it again.
 pub async fn revoke(db: &SqlitePool, user_id: &str, device_id: &str) -> Result<bool> {
-    let result = sqlx::query(
+    let result = sqlx::query!(
         "UPDATE devices SET revoked_at = datetime('now'), push_token = NULL
          WHERE id = ? AND user_id = ? AND revoked_at IS NULL",
+        device_id,
+        user_id
     )
-    .bind(device_id)
-    .bind(user_id)
     .execute(db)
     .await?;
     Ok(result.rows_affected() > 0)
@@ -268,26 +298,25 @@ pub struct PushTarget {
 }
 
 pub async fn push_targets(db: &SqlitePool, user_id: &str) -> Result<Vec<PushTarget>> {
-    let rows = sqlx::query(
-        "SELECT id, push_token, capabilities_json FROM devices
-         WHERE user_id = ? AND revoked_at IS NULL AND push_token IS NOT NULL AND push_token <> ''",
+    let rows = sqlx::query!(
+        r#"SELECT id as "id!", push_token as "push_token!", capabilities_json FROM devices
+           WHERE user_id = ? AND revoked_at IS NULL AND push_token IS NOT NULL AND push_token <> ''"#,
+        user_id
     )
-    .bind(user_id)
     .fetch_all(db)
     .await?;
     let mut targets = Vec::new();
     for row in rows {
         let capabilities: Value =
-            serde_json::from_str(&row.try_get::<String, _>("capabilities_json")?)
-                .unwrap_or(Value::Null);
+            serde_json::from_str(&row.capabilities_json).unwrap_or(Value::Null);
         let refused = capabilities
             .get("notifications")
             .and_then(Value::as_str)
             .is_some_and(|value| matches!(value, "denied" | "off"));
         if !refused {
             targets.push(PushTarget {
-                device_id: row.try_get("id")?,
-                push_token: row.try_get("push_token")?,
+                device_id: row.id,
+                push_token: row.push_token,
             });
         }
     }
@@ -297,6 +326,7 @@ pub async fn push_targets(db: &SqlitePool, user_id: &str) -> Result<Vec<PushTarg
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use sqlx::Row;
     use sqlx::sqlite::SqlitePoolOptions;
 
     pub(crate) async fn test_db() -> SqlitePool {

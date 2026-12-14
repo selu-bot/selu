@@ -160,23 +160,23 @@ pub async fn load_state(
     now: DateTime<Utc>,
     policy: &Policy,
 ) -> Result<DeliveryState> {
-    let notified_today: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM cards WHERE user_id = ? AND decision = 'notify' AND created_at >= ?",
+    let day_start = to_rfc3339_utc(local_midnight(now, tz));
+    let notified_today: i64 = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) as "count!: i64" FROM cards WHERE user_id = ? AND decision = 'notify' AND created_at >= ?"#,
+        user_id,
+        day_start
     )
-    .bind(user_id)
-    .bind(to_rfc3339_utc(local_midnight(now, tz)))
     .fetch_one(db)
     .await?;
-    let same_topic_card: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM cards
-         WHERE user_id = ? AND topic_key = ? AND created_at >= ? AND status <> 'expired'
-         ORDER BY created_at DESC LIMIT 1",
+    let topic_since = to_rfc3339_utc(now - Duration::hours(policy.topic_dedup_hours));
+    let same_topic_card: Option<String> = sqlx::query_scalar!(
+        r#"SELECT id as "id!" FROM cards
+           WHERE user_id = ? AND topic_key = ? AND created_at >= ? AND status <> 'expired'
+           ORDER BY created_at DESC LIMIT 1"#,
+        user_id,
+        topic_key,
+        topic_since
     )
-    .bind(user_id)
-    .bind(topic_key)
-    .bind(to_rfc3339_utc(
-        now - Duration::hours(policy.topic_dedup_hours),
-    ))
     .fetch_optional(db)
     .await?;
     Ok(DeliveryState {

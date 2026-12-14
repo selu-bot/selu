@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use serde_json::{Value, json};
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use sqlx::{Sqlite, SqlitePool, Transaction};
 use uuid::Uuid;
 
 use crate::providers::concepts::{self, Change, FieldKind};
@@ -193,28 +193,33 @@ async fn insert_signal(
     envelope: &SignalEnvelope,
 ) -> Result<Option<String>> {
     let id = Uuid::new_v4().to_string();
-    let result = sqlx::query(
+    let title = clip(&envelope.title, MAX_TITLE_CHARS);
+    let people_json = envelope.people.to_string();
+    let refs_json = envelope.refs.to_string();
+    let payload_json = envelope.payload.to_string();
+    let occurred_at = to_rfc3339_utc(envelope.occurred_at);
+    let result = sqlx::query!(
         "INSERT INTO signals (id, user_id, source_id, provider_id, kind, dedup_key, title, people_json, refs_json,
                               topic_text, hint_importance, hint_urgency, sensitivity, payload_json, occurred_at, expires_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(user_id, dedup_key) DO NOTHING",
+        id,
+        target.user_id,
+        target.source_id,
+        target.provider_id,
+        envelope.kind,
+        envelope.dedup_key,
+        title,
+        people_json,
+        refs_json,
+        envelope.topic,
+        envelope.hint_importance,
+        envelope.hint_urgency,
+        target.sensitivity,
+        payload_json,
+        occurred_at,
+        envelope.expires_at
     )
-    .bind(&id)
-    .bind(target.user_id)
-    .bind(target.source_id)
-    .bind(target.provider_id)
-    .bind(&envelope.kind)
-    .bind(&envelope.dedup_key)
-    .bind(clip(&envelope.title, MAX_TITLE_CHARS))
-    .bind(envelope.people.to_string())
-    .bind(envelope.refs.to_string())
-    .bind(&envelope.topic)
-    .bind(&envelope.hint_importance)
-    .bind(&envelope.hint_urgency)
-    .bind(target.sensitivity)
-    .bind(envelope.payload.to_string())
-    .bind(to_rfc3339_utc(envelope.occurred_at))
-    .bind(&envelope.expires_at)
     .execute(&mut **tx)
     .await
     .context("insert signal")?;
@@ -330,27 +335,26 @@ pub async fn ingest_context(
     report.truncated = batch.items.len() > MAX_ITEMS_PER_BATCH;
 
     let mut tx = db.begin().await?;
-    let rows = sqlx::query(
-        "SELECT external_id, content_hash, deleted, title, starts_at, ends_at, data_json
-         FROM context_items WHERE user_id = ? AND source_id = ? AND concept = ?",
+    let rows = sqlx::query!(
+        r#"SELECT external_id, content_hash, deleted as "deleted: bool", title, starts_at, ends_at, data_json
+           FROM context_items WHERE user_id = ? AND source_id = ? AND concept = ?"#,
+        source.user_id,
+        source.id,
+        concept
     )
-    .bind(&source.user_id)
-    .bind(&source.id)
-    .bind(concept)
     .fetch_all(&mut *tx)
     .await?;
     let mut stored: HashMap<String, Stored> = HashMap::new();
     for row in rows {
         stored.insert(
-            row.try_get("external_id")?,
+            row.external_id,
             Stored {
-                content_hash: row.try_get("content_hash")?,
-                deleted: row.try_get::<i64, _>("deleted")? != 0,
-                title: row.try_get("title")?,
-                starts_at: row.try_get("starts_at")?,
-                ends_at: row.try_get("ends_at")?,
-                data: serde_json::from_str(&row.try_get::<String, _>("data_json")?)
-                    .unwrap_or(Value::Null),
+                content_hash: row.content_hash,
+                deleted: row.deleted,
+                title: row.title,
+                starts_at: row.starts_at,
+                ends_at: row.ends_at,
+                data: serde_json::from_str(&row.data_json).unwrap_or(Value::Null),
             },
         );
     }
@@ -370,7 +374,8 @@ pub async fn ingest_context(
             Some(known) if !known.deleted => Some(Change::Changed),
             _ => Some(Change::Added),
         };
-        sqlx::query(
+        let data_json = mapped.data.to_string();
+        sqlx::query!(
             "INSERT INTO context_items (user_id, source_id, concept, external_id, match_key, title, device_id,
                                         data_json, starts_at, ends_at, content_hash, observed_at, deleted)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
@@ -378,19 +383,19 @@ pub async fn ingest_context(
                 match_key = excluded.match_key, title = excluded.title, device_id = excluded.device_id,
                 data_json = excluded.data_json, starts_at = excluded.starts_at, ends_at = excluded.ends_at,
                 content_hash = excluded.content_hash, observed_at = excluded.observed_at, deleted = 0",
+            source.user_id,
+            source.id,
+            concept,
+            mapped.external_id,
+            mapped.match_key,
+            mapped.title,
+            batch.device_id,
+            data_json,
+            mapped.starts_at,
+            mapped.ends_at,
+            mapped.content_hash,
+            observed_at
         )
-        .bind(&source.user_id)
-        .bind(&source.id)
-        .bind(concept)
-        .bind(&mapped.external_id)
-        .bind(&mapped.match_key)
-        .bind(&mapped.title)
-        .bind(batch.device_id)
-        .bind(mapped.data.to_string())
-        .bind(&mapped.starts_at)
-        .bind(&mapped.ends_at)
-        .bind(&mapped.content_hash)
-        .bind(&observed_at)
         .execute(&mut *tx)
         .await
         .context("upsert context item")?;
@@ -458,15 +463,15 @@ pub async fn ingest_context(
         let Some(known) = stored.get(&external_id).filter(|known| !known.deleted) else {
             continue;
         };
-        sqlx::query(
+        sqlx::query!(
             "UPDATE context_items SET deleted = 1, observed_at = ?
              WHERE user_id = ? AND source_id = ? AND concept = ? AND external_id = ?",
+            observed_at,
+            source.user_id,
+            source.id,
+            concept,
+            external_id
         )
-        .bind(&observed_at)
-        .bind(&source.user_id)
-        .bind(&source.id)
-        .bind(concept)
-        .bind(&external_id)
         .execute(&mut *tx)
         .await?;
         report.removed += 1;
@@ -497,11 +502,13 @@ pub async fn ingest_context(
         }
     }
 
-    sqlx::query("UPDATE sources SET last_ok_at = ?, last_error = NULL WHERE id = ?")
-        .bind(&observed_at)
-        .bind(&source.id)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query!(
+        "UPDATE sources SET last_ok_at = ?, last_error = NULL WHERE id = ?",
+        observed_at,
+        source.id
+    )
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(report)
 }
@@ -514,6 +521,7 @@ pub(crate) mod tests {
     use crate::providers::contract::{Origin, validate};
     use crate::providers::registry;
     use chrono::TimeZone;
+    use sqlx::Row;
 
     fn compiled(descriptor: &Value) -> CompiledFeed {
         validate(Origin::Device, descriptor)

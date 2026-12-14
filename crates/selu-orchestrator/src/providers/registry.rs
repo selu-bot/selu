@@ -3,10 +3,10 @@
 
 use anyhow::{Context, Result};
 use serde_json::Value;
-use sqlx::{Row, SqlitePool};
+use sqlx::SqlitePool;
 use uuid::Uuid;
 
-use crate::providers::contract::{self, Declaration, Origin, Problem, Status, Validated, codes};
+use crate::providers::contract::{self, Declaration, Origin, Problem, Validated, codes};
 use crate::services::digest::sha256_hex;
 
 pub fn provider_id(origin: Origin, id: &str) -> String {
@@ -47,19 +47,22 @@ pub async fn store_declaration(
     let provider_id = provider_id(origin, id);
     let hash = sha256_hex(serde_json::to_string(raw)?.as_bytes());
 
-    let unchanged = sqlx::query("SELECT declaration_hash FROM providers WHERE id = ?")
-        .bind(&provider_id)
-        .fetch_optional(db)
-        .await?
-        .map(|row| row.try_get::<String, _>("declaration_hash"))
-        .transpose()?
-        .is_some_and(|stored| stored == hash);
+    let unchanged = sqlx::query_scalar!(
+        "SELECT declaration_hash FROM providers WHERE id = ?",
+        provider_id
+    )
+    .fetch_optional(db)
+    .await?
+    .is_some_and(|stored| stored == hash);
     if !unchanged {
         let declaration_json = match &validated.declaration {
             Some(declaration) => serde_json::to_string(declaration)?,
             None => "{}".to_string(),
         };
-        sqlx::query(
+        let origin = origin.as_str();
+        let status = validated.status.as_str();
+        let problems_json = serde_json::to_string(&validated.problems)?;
+        sqlx::query!(
             "INSERT INTO providers (id, origin, contract, declaration_json, declaration_hash, status, problems_json, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
              ON CONFLICT(id) DO UPDATE SET
@@ -70,14 +73,14 @@ pub async fn store_declaration(
                 status = excluded.status,
                 problems_json = excluded.problems_json,
                 updated_at = excluded.updated_at",
+            provider_id,
+            origin,
+            validated.contract,
+            declaration_json,
+            hash,
+            status,
+            problems_json
         )
-        .bind(&provider_id)
-        .bind(origin.as_str())
-        .bind(validated.contract)
-        .bind(declaration_json)
-        .bind(hash)
-        .bind(validated.status.as_str())
-        .bind(serde_json::to_string(&validated.problems)?)
         .execute(db)
         .await
         .context("store provider declaration")?;
@@ -95,45 +98,42 @@ pub async fn note_missing_declaration(db: &SqlitePool, origin: Origin, key: &str
         code: codes::DESCRIPTOR_MISSING.to_string(),
         at: String::new(),
     }])?;
-    sqlx::query(
+    let provider_id = provider_id(origin, key);
+    let origin = origin.as_str();
+    sqlx::query!(
         "INSERT INTO providers (id, origin, contract, declaration_json, declaration_hash, status, problems_json)
          VALUES (?, ?, 0, '{}', '', 'ignored', ?)
          ON CONFLICT(id) DO NOTHING",
+        provider_id,
+        origin,
+        problems
     )
-    .bind(provider_id(origin, key))
-    .bind(origin.as_str())
-    .bind(problems)
     .execute(db)
     .await?;
     Ok(())
 }
 
-fn stored_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<StoredProvider> {
-    let status = match row.try_get::<String, _>("status")?.as_str() {
-        "ok" => Status::Ok,
-        "partial" => Status::Partial,
-        _ => Status::Ignored,
+fn stored_provider(id: String, status: &str, declaration_json: &str) -> StoredProvider {
+    let declaration = match status {
+        "ok" | "partial" => serde_json::from_str(declaration_json).ok(),
+        _ => None,
     };
-    let declaration = if status == Status::Ignored {
-        None
-    } else {
-        serde_json::from_str(&row.try_get::<String, _>("declaration_json")?).ok()
-    };
-    Ok(StoredProvider {
-        id: row.try_get("id")?,
-        declaration,
-    })
+    StoredProvider { id, declaration }
 }
 
 /// Every stored provider of one origin.
 pub async fn list(db: &SqlitePool, origin: Origin) -> Result<Vec<StoredProvider>> {
-    let rows = sqlx::query(
-        "SELECT id, status, declaration_json FROM providers WHERE origin = ? ORDER BY id",
+    let origin = origin.as_str();
+    let rows = sqlx::query!(
+        r#"SELECT id as "id!", status, declaration_json FROM providers WHERE origin = ? ORDER BY id"#,
+        origin
     )
-    .bind(origin.as_str())
     .fetch_all(db)
     .await?;
-    rows.iter().map(stored_from_row).collect()
+    Ok(rows
+        .into_iter()
+        .map(|row| stored_provider(row.id, &row.status, &row.declaration_json))
+        .collect())
 }
 
 /// One thing one user's Selu watches.
@@ -158,30 +158,18 @@ impl Source {
     }
 }
 
-const SOURCE_COLUMNS: &str = "id, user_id, provider_id, mode, name, sensitivity, enabled, stopped_by_user, last_ok_at, created_at";
-
-pub(crate) fn source_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Source> {
-    Ok(Source {
-        id: row.try_get("id")?,
-        user_id: row.try_get("user_id")?,
-        provider_id: row.try_get("provider_id")?,
-        mode: row.try_get("mode")?,
-        name: row.try_get("name")?,
-        sensitivity: row.try_get("sensitivity")?,
-        enabled: row.try_get::<i64, _>("enabled")? != 0,
-        stopped_by_user: row.try_get::<i64, _>("stopped_by_user")? != 0,
-        last_ok_at: row.try_get("last_ok_at")?,
-        created_at: row.try_get("created_at")?,
-    })
-}
-
 pub async fn get_source(db: &SqlitePool, source_id: &str) -> Result<Option<Source>> {
-    let sql = format!("SELECT {SOURCE_COLUMNS} FROM sources WHERE id = ?");
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(source_id)
-        .fetch_optional(db)
-        .await?;
-    row.as_ref().map(source_from_row).transpose()
+    let source = sqlx::query_as!(
+        Source,
+        r#"SELECT id as "id!", user_id, provider_id, mode, name, sensitivity,
+                  enabled as "enabled: bool", stopped_by_user as "stopped_by_user: bool",
+                  last_ok_at, created_at
+           FROM sources WHERE id = ?"#,
+        source_id
+    )
+    .fetch_optional(db)
+    .await?;
+    Ok(source)
 }
 
 /// The source for a declared entry of a provider, created on first use.
@@ -194,38 +182,44 @@ pub async fn ensure_declared_source(
     mode: &str,
     name: &str,
 ) -> Result<Source> {
-    sqlx::query(
+    let id = Uuid::new_v4().to_string();
+    sqlx::query!(
         "INSERT INTO sources (id, user_id, provider_id, decl_id, mode, name, enabled, created_by)
          VALUES (?, ?, ?, ?, ?, ?, 1, 'selu')
          ON CONFLICT(user_id, provider_id, decl_id) WHERE mode <> 'inbound' DO UPDATE SET name = excluded.name",
+        id,
+        user_id,
+        provider_id,
+        decl_id,
+        mode,
+        name
     )
-    .bind(Uuid::new_v4().to_string())
-    .bind(user_id)
-    .bind(provider_id)
-    .bind(decl_id)
-    .bind(mode)
-    .bind(name)
     .execute(db)
     .await
     .context("ensure source")?;
-    let sql = format!(
-        "SELECT {SOURCE_COLUMNS} FROM sources WHERE user_id = ? AND provider_id = ? AND decl_id = ? AND mode <> 'inbound'"
-    );
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(user_id)
-        .bind(provider_id)
-        .bind(decl_id)
-        .fetch_one(db)
-        .await?;
-    source_from_row(&row)
+    let source = sqlx::query_as!(
+        Source,
+        r#"SELECT id as "id!", user_id, provider_id, mode, name, sensitivity,
+                  enabled as "enabled: bool", stopped_by_user as "stopped_by_user: bool",
+                  last_ok_at, created_at
+           FROM sources WHERE user_id = ? AND provider_id = ? AND decl_id = ? AND mode <> 'inbound'"#,
+        user_id,
+        provider_id,
+        decl_id
+    )
+    .fetch_one(db)
+    .await?;
+    Ok(source)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::devices::registry::tests as fixtures;
+    use crate::providers::contract::Status;
     use crate::providers::contract::tests::phone_descriptor;
     use serde_json::json;
+    use sqlx::Row;
 
     #[tokio::test]
     async fn a_descriptor_is_stored_once_and_replaced_when_it_changes() {

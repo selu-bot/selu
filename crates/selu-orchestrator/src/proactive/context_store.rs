@@ -7,7 +7,7 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use serde_json::{Value, json};
-use sqlx::{Row, SqlitePool};
+use sqlx::SqlitePool;
 
 use crate::services::timestamps::to_rfc3339_utc;
 
@@ -78,7 +78,9 @@ pub async fn query(
     until: DateTime<Utc>,
     limit: usize,
 ) -> Result<Vec<ContextRow>> {
-    let rows = sqlx::query(
+    let until = to_rfc3339_utc(until);
+    let from = to_rfc3339_utc(from);
+    let rows = sqlx::query!(
         "SELECT c.match_key, c.title, c.starts_at, c.ends_at, c.data_json, c.observed_at, s.name AS source_name
          FROM context_items c JOIN sources s ON s.id = c.source_id
          WHERE c.user_id = ? AND c.concept = ? AND c.deleted = 0
@@ -86,31 +88,29 @@ pub async fn query(
            AND c.starts_at IS NOT NULL AND c.starts_at < ?
            AND COALESCE(c.ends_at, c.starts_at) >= ?
          ORDER BY c.starts_at, c.observed_at DESC",
+        user_id,
+        concept,
+        until,
+        from
     )
-    .bind(user_id)
-    .bind(concept)
-    .bind(to_rfc3339_utc(until))
-    .bind(to_rfc3339_utc(from))
     .fetch_all(db)
     .await?;
 
     let mut seen = std::collections::HashSet::new();
     let mut items = Vec::new();
     for row in rows {
-        let match_key: Option<String> = row.try_get("match_key")?;
-        let match_key = match_key.unwrap_or_default();
+        let match_key = row.match_key.unwrap_or_default();
         if !seen.insert(match_key.clone()) {
             continue;
         }
         items.push(ContextRow {
             match_key,
-            title: row.try_get("title")?,
-            starts_at: row.try_get("starts_at")?,
-            ends_at: row.try_get("ends_at")?,
-            data: serde_json::from_str(&row.try_get::<String, _>("data_json")?)
-                .unwrap_or(Value::Null),
-            observed_at: row.try_get("observed_at")?,
-            source_name: row.try_get("source_name")?,
+            title: row.title,
+            starts_at: row.starts_at,
+            ends_at: row.ends_at,
+            data: serde_json::from_str(&row.data_json).unwrap_or(Value::Null),
+            observed_at: row.observed_at,
+            source_name: row.source_name,
         });
         if items.len() >= limit {
             break;

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT declaration_hash FROM providers WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "declaration_hash",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "providers",
+            "name": "declaration_hash"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f3cc9a43ab0b504b301be435c68efcf140fe643c6b504a7c27bb785a90fe9920"
+}

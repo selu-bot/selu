@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO sources (id, user_id, provider_id, decl_id, mode, name, enabled, created_by)\n         VALUES (?, ?, ?, ?, ?, ?, 1, 'user')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "2f893963353a99eeda8f3e090c907920471f9451c7b796523964f3e837e6c817"
+}

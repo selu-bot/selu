@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE devices SET push_token = NULL WHERE push_token = ? AND id <> ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "8703d7757ffbfece2add979835aa92f4357208ade0fe90ee02d2f663fb367384"
+}

@@ -56,8 +56,7 @@ impl ProactiveRuntime {
 
 /// The user's time zone; UTC when none is set or it cannot be read.
 pub async fn user_time_zone(db: &SqlitePool, user_id: &str) -> Tz {
-    sqlx::query_scalar::<_, String>("SELECT timezone FROM users WHERE id = ?")
-        .bind(user_id)
+    sqlx::query_scalar!("SELECT timezone FROM users WHERE id = ?", user_id)
         .fetch_optional(db)
         .await
         .ok()
@@ -69,10 +68,10 @@ pub async fn user_time_zone(db: &SqlitePool, user_id: &str) -> Tz {
 /// One pass of the engine. Called every 30 seconds from `main.rs`.
 pub async fn tick(state: &AppState) {
     let now = Utc::now();
-    let users: Vec<String> = match sqlx::query_scalar(
-        "SELECT user_id FROM sources
-         UNION SELECT user_id FROM signals WHERE status IN ('new', 'escalated')
-         UNION SELECT user_id FROM wakeups WHERE status = 'pending'",
+    let users: Vec<String> = match sqlx::query_scalar!(
+        r#"SELECT user_id as "user_id!" FROM sources
+           UNION SELECT user_id FROM signals WHERE status IN ('new', 'escalated')
+           UNION SELECT user_id FROM wakeups WHERE status = 'pending'"#
     )
     .fetch_all(&state.db)
     .await

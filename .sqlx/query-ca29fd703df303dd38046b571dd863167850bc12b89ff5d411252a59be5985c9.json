@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE signals SET status = 'dropped', reason = 'its source was removed'\n         WHERE source_id = ? AND user_id = ? AND run_id IS NULL AND status IN ('new', 'escalated')\n           AND EXISTS (SELECT 1 FROM sources WHERE id = ? AND user_id = ? AND mode = ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "ca29fd703df303dd38046b571dd863167850bc12b89ff5d411252a59be5985c9"
+}

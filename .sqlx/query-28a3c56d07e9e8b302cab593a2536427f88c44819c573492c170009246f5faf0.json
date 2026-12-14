@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE signals SET status = 'dropped', reason = 'it was already over'\n         WHERE user_id = ? AND status = 'escalated' AND run_id IS NULL\n           AND expires_at IS NOT NULL AND expires_at <= ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "28a3c56d07e9e8b302cab593a2536427f88c44819c573492c170009246f5faf0"
+}

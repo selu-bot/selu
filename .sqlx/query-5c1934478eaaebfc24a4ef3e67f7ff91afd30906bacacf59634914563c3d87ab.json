@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT g.user_id as \"user_id!\",\n                  (SELECT COUNT(*) FROM conversation_runs r\n                   WHERE r.user_id = g.user_id AND r.mode = 'proactive' AND r.created_at > ?) AS \"runs_today!: i64\"\n           FROM signals g\n           WHERE g.status = 'escalated' AND g.run_id IS NULL\n           GROUP BY g.user_id\n           HAVING MIN(g.received_at) <= ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "user_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "name": "runs_today!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "5c1934478eaaebfc24a4ef3e67f7ff91afd30906bacacf59634914563c3d87ab"
+}

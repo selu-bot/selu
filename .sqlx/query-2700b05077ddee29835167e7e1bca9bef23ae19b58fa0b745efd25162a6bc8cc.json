@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM sources WHERE id = ? AND user_id = ? AND mode = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "2700b05077ddee29835167e7e1bca9bef23ae19b58fa0b745efd25162a6bc8cc"
+}

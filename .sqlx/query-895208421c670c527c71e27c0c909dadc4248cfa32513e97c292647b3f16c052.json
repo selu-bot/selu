@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE cards SET delivered_at = COALESCE(delivered_at, strftime('%Y-%m-%dT%H:%M:%fZ','now')),\n                          status = CASE WHEN status = 'pending' THEN 'delivered' ELSE status END\n         WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "895208421c670c527c71e27c0c909dadc4248cfa32513e97c292647b3f16c052"
+}

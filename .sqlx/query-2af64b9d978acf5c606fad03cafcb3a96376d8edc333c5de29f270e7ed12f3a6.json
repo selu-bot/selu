@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE wakeups SET status = 'cancelled' WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "2af64b9d978acf5c606fad03cafcb3a96376d8edc333c5de29f270e7ed12f3a6"
+}

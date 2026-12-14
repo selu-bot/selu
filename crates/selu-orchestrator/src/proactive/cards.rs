@@ -3,7 +3,7 @@
 use anyhow::Result;
 use serde::Serialize;
 use serde_json::{Value, json};
-use sqlx::{Row, SqlitePool};
+use sqlx::SqlitePool;
 use uuid::Uuid;
 
 pub const CARD_KINDS: &[&str] = &[
@@ -95,35 +95,55 @@ pub struct Card {
     pub seen_at: Option<String>,
 }
 
-const CARD_COLUMNS: &str = "id, kind, title, body_md, why, importance, urgency, decision, status, actions_json, created_at, delivered_at, seen_at";
+/// The columns a `Card` is built from.
+struct CardRow {
+    id: String,
+    kind: String,
+    title: String,
+    body_md: String,
+    why: String,
+    importance: i64,
+    urgency: String,
+    decision: String,
+    status: String,
+    actions_json: String,
+    created_at: String,
+    delivered_at: Option<String>,
+    seen_at: Option<String>,
+}
 
-fn card_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Card> {
-    Ok(Card {
-        id: row.try_get("id")?,
-        kind: row.try_get("kind")?,
-        title: row.try_get("title")?,
-        body_md: row.try_get("body_md")?,
-        why: row.try_get("why")?,
-        importance: row.try_get("importance")?,
-        urgency: row.try_get("urgency")?,
-        decision: row.try_get("decision")?,
-        status: row.try_get("status")?,
-        actions: serde_json::from_str(&row.try_get::<String, _>("actions_json")?)
-            .unwrap_or_else(|_| json!([])),
-        created_at: row.try_get("created_at")?,
-        delivered_at: row.try_get("delivered_at")?,
-        seen_at: row.try_get("seen_at")?,
-    })
+impl From<CardRow> for Card {
+    fn from(row: CardRow) -> Self {
+        Card {
+            id: row.id,
+            kind: row.kind,
+            title: row.title,
+            body_md: row.body_md,
+            why: row.why,
+            importance: row.importance,
+            urgency: row.urgency,
+            decision: row.decision,
+            status: row.status,
+            actions: serde_json::from_str(&row.actions_json).unwrap_or_else(|_| json!([])),
+            created_at: row.created_at,
+            delivered_at: row.delivered_at,
+            seen_at: row.seen_at,
+        }
+    }
 }
 
 pub async fn get(db: &SqlitePool, user_id: &str, card_id: &str) -> Result<Option<Card>> {
-    let sql = format!("SELECT {CARD_COLUMNS} FROM cards WHERE id = ? AND user_id = ?");
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(card_id)
-        .bind(user_id)
-        .fetch_optional(db)
-        .await?;
-    row.as_ref().map(card_from_row).transpose()
+    let row = sqlx::query_as!(
+        CardRow,
+        r#"SELECT id as "id!", kind, title, body_md, why, importance, urgency, decision, status,
+                  actions_json, created_at, delivered_at, seen_at
+           FROM cards WHERE id = ? AND user_id = ?"#,
+        card_id,
+        user_id
+    )
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(Card::from))
 }
 
 /// Store a proposal as a card with the decision the delivery policy made.
@@ -137,24 +157,25 @@ pub async fn insert(
     signal_ids: &[String],
 ) -> Result<Card> {
     let id = Uuid::new_v4().to_string();
-    sqlx::query(
+    let signal_ids = serde_json::to_string(signal_ids)?;
+    sqlx::query!(
         "INSERT INTO cards (id, user_id, kind, title, body_md, why, topic_key, importance, urgency,
                             decision, decision_note, signal_ids, run_id)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        id,
+        user_id,
+        proposal.kind,
+        proposal.title,
+        proposal.body_md,
+        proposal.why,
+        proposal.topic_key,
+        proposal.importance,
+        proposal.urgency,
+        decision,
+        decision_note,
+        signal_ids,
+        run_id
     )
-    .bind(&id)
-    .bind(user_id)
-    .bind(&proposal.kind)
-    .bind(&proposal.title)
-    .bind(&proposal.body_md)
-    .bind(&proposal.why)
-    .bind(&proposal.topic_key)
-    .bind(proposal.importance)
-    .bind(&proposal.urgency)
-    .bind(decision)
-    .bind(decision_note)
-    .bind(serde_json::to_string(signal_ids)?)
-    .bind(run_id)
     .execute(db)
     .await?;
     get(db, user_id, &id)
@@ -170,16 +191,16 @@ pub async fn merge(
     card_id: &str,
     proposal: &Proposal,
 ) -> Result<Option<Card>> {
-    sqlx::query(
+    sqlx::query!(
         "UPDATE cards SET title = ?, body_md = ?, why = ?, importance = MAX(importance, ?)
          WHERE id = ? AND user_id = ?",
+        proposal.title,
+        proposal.body_md,
+        proposal.why,
+        proposal.importance,
+        card_id,
+        user_id
     )
-    .bind(&proposal.title)
-    .bind(&proposal.body_md)
-    .bind(&proposal.why)
-    .bind(proposal.importance)
-    .bind(card_id)
-    .bind(user_id)
     .execute(db)
     .await?;
     get(db, user_id, card_id).await
@@ -226,18 +247,23 @@ pub async fn list(
     if states.is_empty() {
         return Ok(Vec::new());
     }
-    let placeholders = vec!["?"; states.len()].join(", ");
-    // Only the number of placeholders varies; every value is bound.
-    let sql = format!(
-        "SELECT {CARD_COLUMNS} FROM cards WHERE user_id = ? AND status IN ({placeholders})
-         ORDER BY created_at DESC, id LIMIT ?"
-    );
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(user_id);
-    for state in states {
-        query = query.bind(*state);
-    }
-    let rows = query.bind(limit.clamp(1, 100)).fetch_all(db).await?;
-    rows.iter().map(card_from_row).collect()
+    // The states travel as one JSON list, so the statement stays the same
+    // however many there are.
+    let states = serde_json::to_string(states)?;
+    let limit = limit.clamp(1, 100);
+    let rows = sqlx::query_as!(
+        CardRow,
+        r#"SELECT id as "id!", kind, title, body_md, why, importance, urgency, decision, status,
+                  actions_json, created_at, delivered_at, seen_at
+           FROM cards WHERE user_id = ? AND status IN (SELECT value FROM json_each(?))
+           ORDER BY created_at DESC, id LIMIT ?"#,
+        user_id,
+        states,
+        limit
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(Card::from).collect())
 }
 
 /// What a user can do to a card in this milestone.
@@ -273,30 +299,30 @@ pub async fn set_state(
         UserState::Opened => ("opened", &["pending", "delivered", "seen"]),
         UserState::Dismissed => ("dismissed", OPEN_STATES),
     };
-    let placeholders = vec!["?"; from.len()].join(", ");
-    let sql = format!(
+    let from = serde_json::to_string(from)?;
+    let changed = sqlx::query!(
         "UPDATE cards SET status = ?, seen_at = COALESCE(seen_at, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-         WHERE id = ? AND user_id = ? AND status IN ({placeholders})"
-    );
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(status)
-        .bind(card_id)
-        .bind(user_id);
-    for allowed in from {
-        query = query.bind(*allowed);
-    }
-    let changed = query.execute(db).await?.rows_affected() > 0;
+         WHERE id = ? AND user_id = ? AND status IN (SELECT value FROM json_each(?))",
+        status,
+        card_id,
+        user_id,
+        from
+    )
+    .execute(db)
+    .await?
+    .rows_affected()
+        > 0;
     Ok(get(db, user_id, card_id).await?.map(|card| (card, changed)))
 }
 
 /// A notification for the card went out.
 pub async fn mark_delivered(db: &SqlitePool, card_id: &str) -> Result<()> {
-    sqlx::query(
+    sqlx::query!(
         "UPDATE cards SET delivered_at = COALESCE(delivered_at, strftime('%Y-%m-%dT%H:%M:%fZ','now')),
                           status = CASE WHEN status = 'pending' THEN 'delivered' ELSE status END
          WHERE id = ?",
+        card_id
     )
-    .bind(card_id)
     .execute(db)
     .await?;
     Ok(())

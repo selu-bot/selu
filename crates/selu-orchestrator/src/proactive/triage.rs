@@ -9,7 +9,7 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use sqlx::{Row, SqlitePool};
+use sqlx::SqlitePool;
 
 use crate::services::timestamps::to_rfc3339_utc;
 
@@ -49,21 +49,20 @@ pub fn tier0(facts: &SignalFacts, now: DateTime<Utc>) -> Verdict {
 
 /// Run tier 0 over every new signal.
 pub async fn run_tier0(db: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
-    let rows = sqlx::query(
-        "SELECT g.id, g.expires_at, g.payload_json, g.source_id,
-                (g.source_id IS NOT NULL AND (s.id IS NULL OR s.enabled = 0 OR s.stopped_by_user = 1)) AS unwatched
-         FROM signals g LEFT JOIN sources s ON s.id = g.source_id
-         WHERE g.status = 'new' ORDER BY g.received_at LIMIT 500",
+    let rows = sqlx::query!(
+        r#"SELECT g.id as "id!", g.expires_at, g.payload_json,
+                  (g.source_id IS NOT NULL AND (s.id IS NULL OR s.enabled = 0 OR s.stopped_by_user = 1)) AS "unwatched!: bool"
+           FROM signals g LEFT JOIN sources s ON s.id = g.source_id
+           WHERE g.status = 'new' ORDER BY g.received_at LIMIT 500"#
     )
     .fetch_all(db)
     .await?;
     let mut judged = 0;
     for row in rows {
-        let payload: Value =
-            serde_json::from_str(&row.try_get::<String, _>("payload_json")?).unwrap_or(Value::Null);
+        let payload: Value = serde_json::from_str(&row.payload_json).unwrap_or(Value::Null);
         let facts = SignalFacts {
-            source_unwatched: row.try_get::<i64, _>("unwatched")? != 0,
-            expires_at: row.try_get("expires_at")?,
+            source_unwatched: row.unwatched,
+            expires_at: row.expires_at,
             nothing_to_look_at: payload.get("nothing_to_look_at").and_then(Value::as_bool)
                 == Some(true),
         };
@@ -71,12 +70,12 @@ pub async fn run_tier0(db: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
             Verdict::Dropped(reason) => ("dropped", reason),
             Verdict::Escalated(reason) => ("escalated", reason),
         };
-        sqlx::query(
+        sqlx::query!(
             "UPDATE signals SET status = ?, tier = 0, reason = ? WHERE id = ? AND status = 'new'",
+            status,
+            reason,
+            row.id
         )
-        .bind(status)
-        .bind(reason)
-        .bind(row.try_get::<String, _>("id")?)
         .execute(db)
         .await?;
         judged += 1;

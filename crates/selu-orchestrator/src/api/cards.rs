@@ -65,10 +65,10 @@ async fn list(
     };
     // The cursor first: a card that arrives while the list is read is then
     // also on the stream, never lost between the two.
-    let event_cursor = match sqlx::query_scalar::<_, Option<i64>>(
-        "SELECT MAX(id) FROM conversation_events WHERE user_id = ?",
+    let event_cursor = match sqlx::query_scalar!(
+        r#"SELECT MAX(id) as "cursor?: i64" FROM conversation_events WHERE user_id = ?"#,
+        principal.user_id
     )
-    .bind(&principal.user_id)
     .fetch_one(&state.db)
     .await
     {

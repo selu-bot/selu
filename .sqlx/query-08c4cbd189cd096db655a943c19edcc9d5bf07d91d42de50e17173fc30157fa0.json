@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE wakeups SET status = 'fired' WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "08c4cbd189cd096db655a943c19edcc9d5bf07d91d42de50e17173fc30157fa0"
+}

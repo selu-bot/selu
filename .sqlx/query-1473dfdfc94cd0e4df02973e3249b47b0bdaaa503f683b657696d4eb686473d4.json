@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO providers (id, origin, contract, declaration_json, declaration_hash, status, problems_json)\n         VALUES (?, ?, 0, '{}', '', 'ignored', ?)\n         ON CONFLICT(id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "1473dfdfc94cd0e4df02973e3249b47b0bdaaa503f683b657696d4eb686473d4"
+}

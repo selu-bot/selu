@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id as \"id!\" FROM pipes\n           WHERE user_id = ? AND active = 1 AND transport NOT IN ('web', 'webhook', 'mobile')\n           ORDER BY created_at",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pipes",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "cd69052cff0e7a893b010c5dad033fa19dcdb17dc22cbc8d75b1289654d4fca0"
+}

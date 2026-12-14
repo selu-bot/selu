@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT title, body_md FROM cards\n                 WHERE user_id = ? AND decision = 'digest' AND status = 'pending'\n                   AND digest_card_id IS NULL AND kind <> 'briefing'\n                 ORDER BY created_at DESC LIMIT 10",
+  "describe": {
+    "columns": [
+      {
+        "name": "title",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "body_md",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "body_md"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "15045ae8d39fc607beb04a9bcd42f45b740f342bfc39aa85f155b3179a442a76"
+}

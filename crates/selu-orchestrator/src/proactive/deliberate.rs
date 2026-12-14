@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Tz;
 use serde_json::Value;
-use sqlx::{Row, SqlitePool};
+use sqlx::SqlitePool;
 use uuid::Uuid;
 
 use crate::agents::engine::{ChannelKind, TurnParams, noop_sender, run_turn};
@@ -28,23 +28,25 @@ pub const PROACTIVE_AGENT: &str = "default";
 /// Users whose passed-on signals have waited out the debounce and who have
 /// runs left today.
 pub async fn users_ready(db: &SqlitePool, now: DateTime<Utc>) -> Result<Vec<String>> {
-    let rows = sqlx::query(
-        "SELECT g.user_id,
-                (SELECT COUNT(*) FROM conversation_runs r
-                 WHERE r.user_id = g.user_id AND r.mode = 'proactive' AND r.created_at > ?) AS runs_today
-         FROM signals g
-         WHERE g.status = 'escalated' AND g.run_id IS NULL
-         GROUP BY g.user_id
-         HAVING MIN(g.received_at) <= ?",
+    let day_ago = to_rfc3339_utc(now - Duration::hours(24));
+    let settled_before = to_rfc3339_utc(now - Duration::seconds(DEBOUNCE_SECONDS));
+    let rows = sqlx::query!(
+        r#"SELECT g.user_id as "user_id!",
+                  (SELECT COUNT(*) FROM conversation_runs r
+                   WHERE r.user_id = g.user_id AND r.mode = 'proactive' AND r.created_at > ?) AS "runs_today!: i64"
+           FROM signals g
+           WHERE g.status = 'escalated' AND g.run_id IS NULL
+           GROUP BY g.user_id
+           HAVING MIN(g.received_at) <= ?"#,
+        day_ago,
+        settled_before
     )
-    .bind(to_rfc3339_utc(now - Duration::hours(24)))
-    .bind(to_rfc3339_utc(now - Duration::seconds(DEBOUNCE_SECONDS)))
     .fetch_all(db)
     .await?;
     let mut ready = Vec::new();
     for row in rows {
-        let user_id: String = row.try_get("user_id")?;
-        if row.try_get::<i64, _>("runs_today")? < MAX_RUNS_PER_DAY {
+        let user_id = row.user_id;
+        if row.runs_today < MAX_RUNS_PER_DAY {
             ready.push(user_id);
         } else {
             tracing::debug!(
@@ -180,38 +182,35 @@ async fn load_signals(
     now: DateTime<Utc>,
 ) -> Result<Vec<SignalView>> {
     // What became stale while waiting is dropped, not shown.
-    sqlx::query(
+    let now_text = to_rfc3339_utc(now);
+    sqlx::query!(
         "UPDATE signals SET status = 'dropped', reason = 'it was already over'
          WHERE user_id = ? AND status = 'escalated' AND run_id IS NULL
            AND expires_at IS NOT NULL AND expires_at <= ?",
+        user_id,
+        now_text
     )
-    .bind(user_id)
-    .bind(to_rfc3339_utc(now))
     .execute(db)
     .await?;
 
-    let rows = sqlx::query(
-        "SELECT g.id, g.kind, g.title, g.provider_id, g.payload_json, s.name AS source_name
-         FROM signals g LEFT JOIN sources s ON s.id = g.source_id
-         WHERE g.user_id = ? AND g.status = 'escalated' AND g.run_id IS NULL
-         ORDER BY g.received_at LIMIT ?",
+    let rows = sqlx::query!(
+        r#"SELECT g.id as "id!", g.kind, g.title, g.provider_id, g.payload_json, s.name AS "source_name?"
+           FROM signals g LEFT JOIN sources s ON s.id = g.source_id
+           WHERE g.user_id = ? AND g.status = 'escalated' AND g.run_id IS NULL
+           ORDER BY g.received_at LIMIT ?"#,
+        user_id,
+        MAX_SIGNALS_PER_RUN
     )
-    .bind(user_id)
-    .bind(MAX_SIGNALS_PER_RUN)
     .fetch_all(db)
     .await?;
     let mut signals = Vec::new();
     for row in rows {
-        let payload: Value =
-            serde_json::from_str(&row.try_get::<String, _>("payload_json")?).unwrap_or(Value::Null);
-        let provider_id: String = row.try_get("provider_id")?;
+        let payload: Value = serde_json::from_str(&row.payload_json).unwrap_or(Value::Null);
         let mut view = SignalView {
-            id: row.try_get("id")?,
-            kind: row.try_get("kind")?,
-            title: row.try_get("title")?,
-            reported_by: row
-                .try_get::<Option<String>, _>("source_name")?
-                .unwrap_or(provider_id),
+            id: row.id,
+            kind: row.kind,
+            title: row.title,
+            reported_by: row.source_name.unwrap_or(row.provider_id),
             payload,
             at_the_same_time: Vec::new(),
         };
@@ -262,20 +261,20 @@ async fn load_signals(
 /// The user's browser-chat pipe, which the notebook and main threads live on.
 pub async fn home_pipe(db: &SqlitePool, user_id: &str) -> Result<String> {
     let find = || async {
-        sqlx::query_scalar::<_, String>(
-            "SELECT id FROM pipes WHERE user_id = ? AND transport = 'web' AND active = 1 ORDER BY created_at LIMIT 1",
+        sqlx::query_scalar!(
+            r#"SELECT id as "id!" FROM pipes WHERE user_id = ? AND transport = 'web' AND active = 1 ORDER BY created_at LIMIT 1"#,
+            user_id
         )
-        .bind(user_id)
         .fetch_optional(db)
         .await
     };
     if let Some(id) = find().await? {
         return Ok(id);
     }
-    let display_name: String = sqlx::query_scalar("SELECT display_name FROM users WHERE id = ?")
-        .bind(user_id)
-        .fetch_one(db)
-        .await?;
+    let display_name: String =
+        sqlx::query_scalar!("SELECT display_name FROM users WHERE id = ?", user_id)
+            .fetch_one(db)
+            .await?;
     crate::services::pipes::ensure_web_pipe(db, user_id, &display_name).await;
     find().await?.context("the user has no home pipe")
 }
@@ -286,12 +285,12 @@ async fn finish_run(
     status: &str,
     error_code: Option<&str>,
 ) -> Result<()> {
-    sqlx::query(
+    sqlx::query!(
         "UPDATE conversation_runs SET status = ?, error_code = ?, completed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?",
+        status,
+        error_code,
+        run_id
     )
-    .bind(status)
-    .bind(error_code)
-    .bind(run_id)
     .execute(db)
     .await?;
     Ok(())
@@ -356,38 +355,46 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
     let from_wakeups = signals
         .iter()
         .all(|signal| signal.kind.starts_with("time."));
-    sqlx::query(
-        "INSERT INTO conversation_runs (id, thread_id, user_id, client_message_id, status, started_at, \"trigger\", trigger_ref, mode)
-         VALUES (?, ?, ?, ?, 'running', strftime('%Y-%m-%dT%H:%M:%fZ','now'), ?, ?, 'proactive')",
+    let client_message_id = format!("proactive:{run_id}");
+    let trigger = if from_wakeups { "wakeup" } else { "signal" };
+    let trigger_ref = &signal_ids[0];
+    sqlx::query!(
+        r#"INSERT INTO conversation_runs (id, thread_id, user_id, client_message_id, status, started_at, "trigger", trigger_ref, mode)
+           VALUES (?, ?, ?, ?, 'running', strftime('%Y-%m-%dT%H:%M:%fZ','now'), ?, ?, 'proactive')"#,
+        run_id,
+        thread_id,
+        user_id,
+        client_message_id,
+        trigger,
+        trigger_ref
     )
-    .bind(&run_id)
-    .bind(&thread_id)
-    .bind(user_id)
-    .bind(format!("proactive:{run_id}"))
-    .bind(if from_wakeups { "wakeup" } else { "signal" })
-    .bind(&signal_ids[0])
     .execute(db)
     .await
     .context("create proactive run")?;
     for id in &signal_ids {
-        sqlx::query("UPDATE signals SET run_id = ?, tier = 2 WHERE id = ?")
-            .bind(&run_id)
-            .bind(id)
-            .execute(db)
-            .await?;
+        sqlx::query!(
+            "UPDATE signals SET run_id = ?, tier = 2 WHERE id = ?",
+            run_id,
+            id
+        )
+        .execute(db)
+        .await?;
     }
 
     let held_cards: Vec<(String, String)> =
         if signals.iter().any(|signal| signal.kind == "time.day_start") {
-            sqlx::query_as(
+            sqlx::query!(
                 "SELECT title, body_md FROM cards
-             WHERE user_id = ? AND decision = 'digest' AND status = 'pending'
-               AND digest_card_id IS NULL AND kind <> 'briefing'
-             ORDER BY created_at DESC LIMIT 10",
+                 WHERE user_id = ? AND decision = 'digest' AND status = 'pending'
+                   AND digest_card_id IS NULL AND kind <> 'briefing'
+                 ORDER BY created_at DESC LIMIT 10",
+                user_id
             )
-            .bind(user_id)
             .fetch_all(db)
             .await?
+            .into_iter()
+            .map(|row| (row.title, row.body_md))
+            .collect()
         } else {
             Vec::new()
         };
@@ -445,12 +452,14 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
         ),
     };
     let reason: String = reason.chars().take(500).collect();
-    sqlx::query("UPDATE signals SET status = ?, reason = ? WHERE run_id = ?")
-        .bind(signal_status)
-        .bind(&reason)
-        .bind(&run_id)
-        .execute(db)
-        .await?;
+    sqlx::query!(
+        "UPDATE signals SET status = ?, reason = ? WHERE run_id = ?",
+        signal_status,
+        reason,
+        run_id
+    )
+    .execute(db)
+    .await?;
     finish_run(db, &run_id, run_status, error_code).await?;
     tracing::info!(user_id, run_id, signals = signal_ids.len(), outcome = %reason, "Proactive run finished");
     Ok(Some(run_id))
@@ -521,14 +530,14 @@ async fn accept_proposal_at(
             if card.kind == "briefing" {
                 // What was held back is now part of this briefing and is not
                 // brought up again tomorrow.
-                sqlx::query(
+                sqlx::query!(
                     "UPDATE cards SET digest_card_id = ?
                      WHERE user_id = ? AND decision = 'digest' AND status = 'pending'
                        AND digest_card_id IS NULL AND id <> ?",
+                    card.id,
+                    user_id,
+                    card.id
                 )
-                .bind(&card.id)
-                .bind(user_id)
-                .bind(&card.id)
                 .execute(db)
                 .await?;
             }

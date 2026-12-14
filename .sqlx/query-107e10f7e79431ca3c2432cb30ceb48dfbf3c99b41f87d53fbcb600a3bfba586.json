@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT context_seq FROM devices WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "context_seq",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "devices",
+            "name": "context_seq"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "107e10f7e79431ca3c2432cb30ceb48dfbf3c99b41f87d53fbcb600a3bfba586"
+}

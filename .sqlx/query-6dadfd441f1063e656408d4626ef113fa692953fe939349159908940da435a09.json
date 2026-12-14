@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT MAX(id) as \"cursor?: i64\" FROM conversation_events WHERE user_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "cursor?: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "6dadfd441f1063e656408d4626ef113fa692953fe939349159908940da435a09"
+}

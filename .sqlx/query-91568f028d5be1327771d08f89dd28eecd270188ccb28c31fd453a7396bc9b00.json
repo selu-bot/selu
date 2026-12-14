@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) > 0 as \"synced: bool\" FROM sources\n                   WHERE user_id = ? AND provider_id = ? AND decl_id = ? AND mode = 'sync' AND last_ok_at IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "synced: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "91568f028d5be1327771d08f89dd28eecd270188ccb28c31fd453a7396bc9b00"
+}

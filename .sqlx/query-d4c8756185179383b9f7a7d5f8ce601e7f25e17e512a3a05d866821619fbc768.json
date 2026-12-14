@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO context_items (user_id, source_id, concept, external_id, match_key, title, device_id,\n                                        data_json, starts_at, ends_at, content_hash, observed_at, deleted)\n             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)\n             ON CONFLICT(user_id, source_id, concept, external_id) DO UPDATE SET\n                match_key = excluded.match_key, title = excluded.title, device_id = excluded.device_id,\n                data_json = excluded.data_json, starts_at = excluded.starts_at, ends_at = excluded.ends_at,\n                content_hash = excluded.content_hash, observed_at = excluded.observed_at, deleted = 0",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 12
+    },
+    "nullable": []
+  },
+  "hash": "d4c8756185179383b9f7a7d5f8ce601e7f25e17e512a3a05d866821619fbc768"
+}

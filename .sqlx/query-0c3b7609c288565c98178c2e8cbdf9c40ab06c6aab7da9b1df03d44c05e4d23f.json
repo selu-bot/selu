@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT external_id, content_hash, deleted as \"deleted: bool\", title, starts_at, ends_at, data_json\n           FROM context_items WHERE user_id = ? AND source_id = ? AND concept = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "external_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "external_id"
+          }
+        }
+      },
+      {
+        "name": "content_hash",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "content_hash"
+          }
+        }
+      },
+      {
+        "name": "deleted: bool",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "deleted"
+          }
+        }
+      },
+      {
+        "name": "title",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "starts_at",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "starts_at"
+          }
+        }
+      },
+      {
+        "name": "ends_at",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "ends_at"
+          }
+        }
+      },
+      {
+        "name": "data_json",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "data_json"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "0c3b7609c288565c98178c2e8cbdf9c40ab06c6aab7da9b1df03d44c05e4d23f"
+}

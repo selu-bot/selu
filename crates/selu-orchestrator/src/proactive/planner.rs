@@ -10,7 +10,7 @@ use anyhow::Result;
 use chrono::{DateTime, Duration, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde_json::{Value, json};
-use sqlx::{Row, SqlitePool};
+use sqlx::SqlitePool;
 use uuid::Uuid;
 
 use crate::proactive::{QUIET_HOURS_END, context_store};
@@ -90,12 +90,12 @@ pub async fn refresh(db: &SqlitePool, user_id: &str, tz: Tz, now: DateTime<Utc>)
         ));
     }
 
-    let rows = sqlx::query(
-        "SELECT id, status, ref_json FROM wakeups
-         WHERE user_id = ? AND kind = ? AND status IN ('pending', 'fired')",
+    let rows = sqlx::query!(
+        r#"SELECT id as "id!", status, ref_json FROM wakeups
+           WHERE user_id = ? AND kind = ? AND status IN ('pending', 'fired')"#,
+        user_id,
+        KIND_EVENT_LEAD
     )
-    .bind(user_id)
-    .bind(KIND_EVENT_LEAD)
     .fetch_all(db)
     .await?;
     let wanted_keys: HashSet<(String, String)> = wanted
@@ -104,23 +104,22 @@ pub async fn refresh(db: &SqlitePool, user_id: &str, tz: Tz, now: DateTime<Utc>)
         .collect();
     let mut known = HashSet::new();
     for row in rows {
-        let reference: Value = serde_json::from_str(
-            &row.try_get::<Option<String>, _>("ref_json")?
-                .unwrap_or_default(),
-        )
-        .unwrap_or(Value::Null);
+        let reference: Value =
+            serde_json::from_str(&row.ref_json.unwrap_or_default()).unwrap_or(Value::Null);
         let key = wakeup_key(&reference);
-        let pending = row.try_get::<String, _>("status")? == "pending";
+        let pending = row.status == "pending";
         match key {
             Some(key) if wanted_keys.contains(&key) => {
                 known.insert(key);
             }
             // The event moved, was cancelled or is gone: the look is off.
             _ if pending => {
-                sqlx::query("UPDATE wakeups SET status = 'cancelled' WHERE id = ?")
-                    .bind(row.try_get::<String, _>("id")?)
-                    .execute(db)
-                    .await?;
+                sqlx::query!(
+                    "UPDATE wakeups SET status = 'cancelled' WHERE id = ?",
+                    row.id
+                )
+                .execute(db)
+                .await?;
             }
             _ => {}
         }
@@ -129,40 +128,45 @@ pub async fn refresh(db: &SqlitePool, user_id: &str, tz: Tz, now: DateTime<Utc>)
         if known.contains(&(match_key.clone(), starts_at.clone())) {
             continue;
         }
-        sqlx::query(
+        let id = Uuid::new_v4().to_string();
+        let due_at = to_rfc3339_utc(due);
+        let reason = format!("Coming up: {title}");
+        let ref_json =
+            json!({ "concept": "event", "match_key": match_key, "starts_at": starts_at })
+                .to_string();
+        sqlx::query!(
             "INSERT INTO wakeups (id, user_id, due_at, reason, kind, ref_json, created_by)
              VALUES (?, ?, ?, ?, ?, ?, 'planner')",
-        )
-        .bind(Uuid::new_v4().to_string())
-        .bind(user_id)
-        .bind(to_rfc3339_utc(due))
-        .bind(format!("Coming up: {title}"))
-        .bind(KIND_EVENT_LEAD)
-        .bind(
-            json!({ "concept": "event", "match_key": match_key, "starts_at": starts_at })
-                .to_string(),
+            id,
+            user_id,
+            due_at,
+            reason,
+            KIND_EVENT_LEAD,
+            ref_json
         )
         .execute(db)
         .await?;
     }
 
     // ── The start of the day ─────────────────────────────────────────────
-    let has_day_start: bool = sqlx::query_scalar(
-        "SELECT COUNT(*) > 0 FROM wakeups WHERE user_id = ? AND kind = ? AND status = 'pending'",
+    let has_day_start: bool = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) > 0 as "planned: bool" FROM wakeups WHERE user_id = ? AND kind = ? AND status = 'pending'"#,
+        user_id,
+        KIND_DAY_START
     )
-    .bind(user_id)
-    .bind(KIND_DAY_START)
     .fetch_one(db)
     .await?;
     if !has_day_start {
-        sqlx::query(
+        let id = Uuid::new_v4().to_string();
+        let due_at = to_rfc3339_utc(next_day_start(now, tz));
+        sqlx::query!(
             "INSERT INTO wakeups (id, user_id, due_at, reason, kind, created_by)
              VALUES (?, ?, ?, 'Start of the day', ?, 'planner')",
+            id,
+            user_id,
+            due_at,
+            KIND_DAY_START
         )
-        .bind(Uuid::new_v4().to_string())
-        .bind(user_id)
-        .bind(to_rfc3339_utc(next_day_start(now, tz)))
-        .bind(KIND_DAY_START)
         .execute(db)
         .await?;
     }
@@ -172,24 +176,22 @@ pub async fn refresh(db: &SqlitePool, user_id: &str, tz: Tz, now: DateTime<Utc>)
 /// Turn every wake-up that came due into a signal. A wake-up is a signal
 /// like any other: same envelope, same path.
 pub async fn fire_due(db: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
-    let rows = sqlx::query(
-        "SELECT id, user_id, due_at, reason, kind, ref_json FROM wakeups
-         WHERE status = 'pending' AND due_at <= ? ORDER BY due_at LIMIT 200",
+    let due_until = to_rfc3339_utc(now);
+    let rows = sqlx::query!(
+        r#"SELECT id as "id!", user_id, reason, kind, ref_json FROM wakeups
+           WHERE status = 'pending' AND due_at <= ? ORDER BY due_at LIMIT 200"#,
+        due_until
     )
-    .bind(to_rfc3339_utc(now))
     .fetch_all(db)
     .await?;
     let mut fired = 0;
     for row in rows {
-        let id: String = row.try_get("id")?;
-        let user_id: String = row.try_get("user_id")?;
-        let kind: String = row.try_get("kind")?;
-        let reason: String = row.try_get("reason")?;
-        let reference: Value = serde_json::from_str(
-            &row.try_get::<Option<String>, _>("ref_json")?
-                .unwrap_or_default(),
-        )
-        .unwrap_or(Value::Null);
+        let id = row.id;
+        let user_id = row.user_id;
+        let kind = row.kind;
+        let reason = row.reason;
+        let reference: Value =
+            serde_json::from_str(&row.ref_json.unwrap_or_default()).unwrap_or(Value::Null);
 
         let mut payload = json!({ "wakeup": kind, "ref": reference });
         let mut expires_at = Some(to_rfc3339_utc(now + Duration::hours(6)));
@@ -224,11 +226,11 @@ pub async fn fire_due(db: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
             let today =
                 context_store::query(db, &user_id, "event", now, now + Duration::hours(24), 1)
                     .await?;
-            let held: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM cards WHERE user_id = ? AND decision = 'digest' AND status = 'pending'
-                   AND digest_card_id IS NULL AND kind <> 'briefing'",
+            let held: i64 = sqlx::query_scalar!(
+                r#"SELECT COUNT(*) as "held!: i64" FROM cards WHERE user_id = ? AND decision = 'digest' AND status = 'pending'
+                     AND digest_card_id IS NULL AND kind <> 'briefing'"#,
+                user_id
             )
-            .bind(&user_id)
             .fetch_one(db)
             .await?;
             if today.is_empty() && held == 0 {
@@ -254,8 +256,7 @@ pub async fn fire_due(db: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
             },
         )
         .await?;
-        sqlx::query("UPDATE wakeups SET status = 'fired' WHERE id = ?")
-            .bind(&id)
+        sqlx::query!("UPDATE wakeups SET status = 'fired' WHERE id = ?", id)
             .execute(db)
             .await?;
         fired += 1;
@@ -270,6 +271,7 @@ mod tests {
     use crate::proactive::context_store::tests::ingest;
     use crate::providers::contract::tests::{made_up_descriptor, phone_descriptor};
     use crate::providers::ingest::tests::seeded_source;
+    use sqlx::Row;
 
     fn now() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2030, 5, 6, 6, 0, 0).unwrap()

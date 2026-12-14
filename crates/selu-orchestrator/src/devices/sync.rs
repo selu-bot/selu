@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sqlx::{Row, SqlitePool};
+use sqlx::SqlitePool;
 
 use crate::providers::concepts;
 use crate::providers::contract::{CompiledFeed, Origin};
@@ -85,11 +85,10 @@ pub async fn record_check_in(
     device_id: &str,
     request: &SyncRequest,
 ) -> Result<SeqOutcome> {
-    let current: i64 = sqlx::query("SELECT context_seq FROM devices WHERE id = ?")
-        .bind(device_id)
-        .fetch_one(db)
-        .await?
-        .try_get("context_seq")?;
+    let current: i64 =
+        sqlx::query_scalar!("SELECT context_seq FROM devices WHERE id = ?", device_id)
+            .fetch_one(db)
+            .await?;
     let wake = request
         .wake
         .as_deref()
@@ -101,17 +100,17 @@ pub async fn record_check_in(
         .transpose()?;
 
     if request.seq <= current {
-        sqlx::query(
+        sqlx::query!(
             "UPDATE devices SET last_seen_at = datetime('now'), last_wake_reason = COALESCE(?, last_wake_reason) WHERE id = ?",
+            wake,
+            device_id
         )
-        .bind(wake)
-        .bind(device_id)
         .execute(db)
         .await?;
         return Ok(SeqOutcome::Stale { ack_seq: current });
     }
 
-    sqlx::query(
+    sqlx::query!(
         "UPDATE devices SET
             context_seq = ?,
             last_seen_at = datetime('now'),
@@ -119,11 +118,11 @@ pub async fn record_check_in(
             last_wake_reason = COALESCE(?, last_wake_reason),
             capabilities_json = COALESCE(?, capabilities_json)
          WHERE id = ?",
+        request.seq,
+        wake,
+        capabilities_json,
+        device_id
     )
-    .bind(request.seq)
-    .bind(wake)
-    .bind(capabilities_json)
-    .bind(device_id)
     .execute(db)
     .await?;
     Ok(SeqOutcome::Accepted {
@@ -181,10 +180,10 @@ fn read_block(block: &Value, feed: &CompiledFeed, tz: Tz) -> Option<Block> {
 /// The time zone for times the device sent without an offset: the user's
 /// own, or the device's while the user's is still the unset default.
 async fn user_time_zone(db: &SqlitePool, user_id: &str, request: &SyncRequest) -> Result<Tz> {
-    let stored: Option<String> = sqlx::query_scalar("SELECT timezone FROM users WHERE id = ?")
-        .bind(user_id)
-        .fetch_optional(db)
-        .await?;
+    let stored: Option<String> =
+        sqlx::query_scalar!("SELECT timezone FROM users WHERE id = ?", user_id)
+            .fetch_optional(db)
+            .await?;
     let stored = stored.unwrap_or_default();
     let from_device = request
         .device
@@ -233,21 +232,24 @@ pub async fn handle(
     };
 
     // Descriptors first, so a block in the same upload can already use them.
-    let known_hash: Option<String> =
-        sqlx::query_scalar("SELECT connectors_hash FROM devices WHERE id = ?")
-            .bind(device_id)
-            .fetch_one(db)
-            .await?;
+    let known_hash: Option<String> = sqlx::query_scalar!(
+        "SELECT connectors_hash FROM devices WHERE id = ?",
+        device_id
+    )
+    .fetch_one(db)
+    .await?;
     match (&request.descriptors, &request.connectors_hash) {
         (Some(descriptors), hash) => {
             for descriptor in descriptors.iter().take(MAX_DESCRIPTORS) {
                 registry::store_declaration(db, Origin::Device, descriptor).await?;
             }
-            sqlx::query("UPDATE devices SET connectors_hash = ? WHERE id = ?")
-                .bind(hash)
-                .bind(device_id)
-                .execute(db)
-                .await?;
+            sqlx::query!(
+                "UPDATE devices SET connectors_hash = ? WHERE id = ?",
+                hash,
+                device_id
+            )
+            .execute(db)
+            .await?;
         }
         (None, Some(hash)) if known_hash.as_deref() != Some(hash.as_str()) => {
             response.want_descriptors = true;
@@ -340,13 +342,13 @@ pub async fn handle(
             let (Some(key), Some(concept)) = (&feed.sync, concepts::find(&feed.concept)) else {
                 continue;
             };
-            let synced_before: bool = sqlx::query_scalar(
-                "SELECT COUNT(*) > 0 FROM sources
-                 WHERE user_id = ? AND provider_id = ? AND decl_id = ? AND mode = 'sync' AND last_ok_at IS NOT NULL",
+            let synced_before: bool = sqlx::query_scalar!(
+                r#"SELECT COUNT(*) > 0 as "synced: bool" FROM sources
+                   WHERE user_id = ? AND provider_id = ? AND decl_id = ? AND mode = 'sync' AND last_ok_at IS NOT NULL"#,
+                user_id,
+                provider.id,
+                declaration.id
             )
-            .bind(user_id)
-            .bind(&provider.id)
-            .bind(&declaration.id)
             .fetch_one(db)
             .await?;
             let mut want = Map::new();
@@ -370,6 +372,7 @@ mod tests {
     use crate::devices::registry::{self as devices, tests as fixtures};
     use crate::providers::contract::tests::{made_up_descriptor, phone_descriptor};
     use serde_json::json;
+    use sqlx::Row;
 
     async fn seeded() -> (SqlitePool, String, String) {
         let db = fixtures::test_db().await;
