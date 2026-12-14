@@ -42,10 +42,6 @@ pub fn router() -> Router<AppState> {
             post(test_setup_step),
         )
         .route(
-            "/api/v1/agents/{agent_id}/automation",
-            patch(toggle_automation),
-        )
-        .route(
             "/api/v1/agents/{agent_id}/auto-update",
             patch(toggle_auto_update),
         )
@@ -149,7 +145,6 @@ struct AgentDetailResponse {
     setup_complete: bool,
     auto_update: bool,
     overview: OverviewResponse,
-    automation: AutomationResponse,
     capabilities: Vec<CapabilityResponse>,
     builtin_permissions: Vec<ToolResponse>,
     storage: Vec<StorageResponse>,
@@ -169,24 +164,6 @@ struct OverviewResponse {
     permissions_block_count: usize,
     secrets_set_count: usize,
     secrets_missing_count: usize,
-}
-
-#[derive(Debug, Serialize)]
-struct AutomationResponse {
-    supported: bool,
-    enabled: bool,
-    ready: bool,
-    missing_required_credentials: bool,
-    missing_default_pipe: bool,
-    active_schedule_count: usize,
-    total_schedule_count: usize,
-    presets: Vec<AutomationPresetResponse>,
-}
-
-#[derive(Debug, Serialize)]
-struct AutomationPresetResponse {
-    label: String,
-    cron_description: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -861,56 +838,6 @@ async fn detail(
             .await
             .unwrap_or(0);
 
-    let automation_presets = definition
-        .automation
-        .schedules
-        .iter()
-        .map(|preset| AutomationPresetResponse {
-            label: localization::localized_schedule_label(&definition, preset, &admin.language),
-            cron_description: localization::localized_schedule_cron_description(
-                &definition,
-                preset,
-                &admin.language,
-            ),
-        })
-        .collect::<Vec<_>>();
-    let mut active_schedule_count = 0;
-    for preset in &definition.automation.schedules {
-        let name = format!("auto.{}.{}", agent_id, preset.id);
-        if sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM schedules WHERE user_id = ? AND agent_id = ? AND name = ? AND active = 1",
-        )
-        .bind(&admin.user_id)
-        .bind(&agent_id)
-        .bind(name)
-        .fetch_one(&state.db)
-        .await
-        .unwrap_or(0)
-            > 0
-        {
-            active_schedule_count += 1;
-        }
-    }
-    // Kept under its old name for the clients: true while the user has no
-    // active channel a schedule could report on.
-    let missing_default_pipe = !definition.automation.schedules.is_empty()
-        && sqlx::query_scalar!(
-            "SELECT COUNT(*) FROM pipes WHERE user_id = ? AND active = 1",
-            admin.user_id
-        )
-        .fetch_one(&state.db)
-        .await
-        .unwrap_or(0)
-            == 0;
-    let missing_required_credentials = capabilities.iter().any(|capability| {
-        capability
-            .credentials
-            .iter()
-            .any(|credential| credential.required && !credential.is_set)
-    });
-    let total_schedule_count = definition.automation.schedules.len();
-    let automation_supported = total_schedule_count > 0;
-
     let mut allow = 0;
     let mut ask = 0;
     let mut block = 0;
@@ -955,16 +882,6 @@ async fn detail(
             permissions_block_count: block,
             secrets_set_count: secrets_set,
             secrets_missing_count: secrets_total.saturating_sub(secrets_set),
-        },
-        automation: AutomationResponse {
-            supported: automation_supported,
-            enabled: automation_supported && active_schedule_count == total_schedule_count,
-            ready: automation_supported && !missing_default_pipe && !missing_required_credentials,
-            missing_required_credentials,
-            missing_default_pipe,
-            active_schedule_count,
-            total_schedule_count,
-            presets: automation_presets,
         },
         capabilities,
         builtin_permissions,
@@ -1244,24 +1161,6 @@ async fn set_defaults(
         ))
         .into_response(),
     }
-}
-
-async fn toggle_automation(
-    admin: ApiAdmin,
-    Path(agent_id): Path<String>,
-    State(state): State<AppState>,
-    Json(request): Json<ToggleRequest>,
-) -> Response {
-    operation_response(
-        agent_service::set_automation_enabled(
-            &state,
-            &admin.user_id,
-            &admin.language,
-            &agent_id,
-            request.enabled,
-        )
-        .await,
-    )
 }
 
 async fn toggle_auto_update(
@@ -1559,7 +1458,7 @@ fn builtin_tools(
         .next()
         .is_some_and(|primary| primary.eq_ignore_ascii_case("de"));
     // (tool, English name, English description, German name, German description)
-    let tools: [(&str, &str, &str, &str, &str); 11] = [
+    let tools: [(&str, &str, &str, &str, &str); 9] = [
         (
             BUILTIN_STORE_GET,
             "Read saved values",
@@ -1615,20 +1514,6 @@ fn builtin_tools(
             "See saved memories.",
             "Gemerktes auflisten",
             "Zeigt, was gemerkt ist.",
-        ),
-        (
-            BUILTIN_SET_SCHEDULE,
-            "Create automations",
-            "Create recurring work.",
-            "Automationen anlegen",
-            "Legt Wiederkehrendes an.",
-        ),
-        (
-            BUILTIN_SET_REMINDER,
-            "Create reminders",
-            "Create one-time reminders.",
-            "Erinnerungen anlegen",
-            "Legt einmalige Erinnerungen an.",
         ),
         (
             BUILTIN_UPDATE_PERSONA,

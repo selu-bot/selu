@@ -35,8 +35,6 @@ const AGENT_FAILED: &str = "conversation.agent_failed";
 pub enum RunTrigger {
     /// Somebody wrote to the assistant, in an app or on a messaging channel.
     UserMessage,
-    /// A schedule or reminder came due.
-    Schedule,
     /// Something a source reported was passed on for a closer look.
     Signal,
     /// A moment the Selu had planned to look again arrived.
@@ -49,7 +47,6 @@ impl RunTrigger {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::UserMessage => "user_message",
-            Self::Schedule => "schedule",
             Self::Signal => "signal",
             Self::Wakeup => "wakeup",
             Self::Digest => "digest",
@@ -718,8 +715,8 @@ mod tests {
             "user_message:r1"
         );
         assert_eq!(
-            run_key(RunTrigger::Schedule, &RunMode::Chat, "r1"),
-            "schedule:r1"
+            run_key(RunTrigger::Wakeup, &RunMode::Chat, "r1"),
+            "wakeup:r1"
         );
         let proactive = RunMode::Proactive {
             signal_ids: vec!["s1".into()],
@@ -746,7 +743,6 @@ mod tests {
     #[test]
     fn the_stored_words_are_the_ones_the_schema_and_clients_know() {
         assert_eq!(RunTrigger::UserMessage.as_str(), "user_message");
-        assert_eq!(RunTrigger::Schedule.as_str(), "schedule");
         assert_eq!(RunTrigger::Signal.as_str(), "signal");
         assert_eq!(RunTrigger::Wakeup.as_str(), "wakeup");
         assert_eq!(RunMode::Chat.as_str(), "chat");
@@ -958,54 +954,6 @@ mod tests {
         assert_eq!(
             journal(&app, &run_id).await,
             ["run.created", "run.updated:running", "run.updated:failed"]
-        );
-    }
-
-    #[tokio::test]
-    async fn a_schedule_run_names_its_schedule_and_stores_no_user_message() {
-        let app = test_app().await;
-        let (pipe_id, thread_id) = thread_on_home_pipe(&app).await;
-        app.model
-            .push(LlmResponse::Text("Good morning.".into()))
-            .await;
-
-        start_run(
-            &app.state,
-            RunRequest {
-                trigger: RunTrigger::Schedule,
-                trigger_ref: Some("schedule-1".into()),
-                input: RunInput {
-                    text: "Say good morning.".into(),
-                    skip_user_persist: true,
-                    ..RunInput::default()
-                },
-                channel_kind: ChannelKind::NonInteractive,
-                ..channel_request(&app, &pipe_id, &thread_id, "")
-            },
-        )
-        .await
-        .unwrap();
-
-        let runs = run_rows(&app).await;
-        assert_eq!(runs.len(), 1);
-        assert_eq!(
-            (
-                runs[0].1.as_str(),
-                runs[0].2.as_str(),
-                runs[0].3.as_deref(),
-                runs[0].4.as_str()
-            ),
-            ("schedule", "chat", Some("schedule-1"), "completed")
-        );
-        assert_eq!(
-            messages(&app, &thread_id).await,
-            [("assistant".to_string(), "Good morning.".to_string())]
-        );
-        // The model was still shown the prompt.
-        assert!(
-            app.model.calls().await[0]
-                .text()
-                .contains("Say good morning.")
         );
     }
 

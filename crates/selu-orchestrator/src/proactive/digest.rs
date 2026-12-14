@@ -350,6 +350,22 @@ pub async fn material(
     })
     .collect();
 
+    let around = surroundings(db, user_id, tz, now).await?;
+    Ok(Material {
+        held_cards,
+        held_signals,
+        ..around
+    })
+}
+
+/// What lies ahead and what is pending — a look around without anything
+/// that was held back.
+pub async fn surroundings(
+    db: &SqlitePool,
+    user_id: &str,
+    tz: Tz,
+    now: DateTime<Utc>,
+) -> Result<Material> {
     let today = context_store::query(
         db,
         user_id,
@@ -391,10 +407,9 @@ pub async fn material(
     .collect();
 
     Ok(Material {
-        held_cards,
-        held_signals,
         today,
         open_loops,
+        ..Material::default()
     })
 }
 

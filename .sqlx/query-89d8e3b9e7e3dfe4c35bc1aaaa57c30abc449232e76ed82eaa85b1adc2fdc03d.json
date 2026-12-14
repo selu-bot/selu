@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT user_id as \"user_id!\" FROM sources\n           UNION SELECT user_id FROM signals WHERE status IN ('new', 'escalated')\n           UNION SELECT user_id FROM wakeups WHERE status = 'pending'\n           UNION SELECT user_id FROM open_loops WHERE status = 'open'",
+  "describe": {
+    "columns": [
+      {
+        "name": "user_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "89d8e3b9e7e3dfe4c35bc1aaaa57c30abc449232e76ed82eaa85b1adc2fdc03d"
+}

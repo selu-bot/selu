@@ -307,12 +307,6 @@ pub const BUILTIN_STORE_DELETE: &str = "store_delete";
 /// Tool name for the store_list built-in (persistent keyed storage).
 pub const BUILTIN_STORE_LIST: &str = "store_list";
 
-/// Tool name for the set_reminder built-in (one-shot schedule reminders).
-pub const BUILTIN_SET_REMINDER: &str = "set_reminder";
-
-/// Tool name for the set_schedule built-in (recurring schedules).
-pub const BUILTIN_SET_SCHEDULE: &str = "set_schedule";
-
 /// Tool name for the memory_remember built-in (BM25 long-term memory).
 pub const BUILTIN_MEMORY_REMEMBER: &str = "memory_remember";
 

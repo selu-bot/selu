@@ -29,9 +29,9 @@ use crate::llm::tool_loop::{
 use crate::permissions::approval_queue;
 use crate::permissions::tool_policy::{
     self, BUILTIN_CAPABILITY_ID, BUILTIN_IMAGE_EDIT, BUILTIN_IMAGE_GENERATE, BUILTIN_MEMORY_FORGET,
-    BUILTIN_MEMORY_LIST, BUILTIN_MEMORY_REMEMBER, BUILTIN_MEMORY_SEARCH, BUILTIN_SET_REMINDER,
-    BUILTIN_SET_SCHEDULE, BUILTIN_STORE_DELETE, BUILTIN_STORE_GET, BUILTIN_STORE_LIST,
-    BUILTIN_STORE_SET, BUILTIN_SUBMIT_FEEDBACK, BUILTIN_UPDATE_PERSONA, ToolPolicy,
+    BUILTIN_MEMORY_LIST, BUILTIN_MEMORY_REMEMBER, BUILTIN_MEMORY_SEARCH, BUILTIN_STORE_DELETE,
+    BUILTIN_STORE_GET, BUILTIN_STORE_LIST, BUILTIN_STORE_SET, BUILTIN_SUBMIT_FEEDBACK,
+    BUILTIN_UPDATE_PERSONA, ToolPolicy,
 };
 use crate::state::AppState;
 
@@ -105,6 +105,8 @@ pub struct TurnParams {
 pub(crate) struct PostTurnSteps {
     /// Extract facts about the user into the always-injected profile.
     pub extract_profile_facts: bool,
+    /// Notice what stays pending between the user and their Selu.
+    pub notice_open_loops: bool,
     /// Record the turn for behavioural lessons.
     pub record_lesson_signal: bool,
     /// Give a new conversation a title.
@@ -119,6 +121,7 @@ pub(crate) fn post_turn_steps(reply_is_empty: bool, proactive: bool) -> PostTurn
     let learns = !reply_is_empty && !proactive;
     PostTurnSteps {
         extract_profile_facts: learns,
+        notice_open_loops: learns,
         record_lesson_signal: learns,
         generate_title: learns,
     }
@@ -573,8 +576,6 @@ async fn offered_tool_specs(state: &AppState, turn: &Turn) -> Vec<ToolSpec> {
         tool_specs.push(memory::forget_tool_spec());
         tool_specs.push(memory::search_tool_spec());
         tool_specs.push(memory::list_tool_spec());
-        tool_specs.push(crate::schedules::set_schedule_tool_spec());
-        tool_specs.push(crate::schedules::set_reminder_tool_spec());
         tool_specs.push(crate::services::feedback::submit_feedback_tool_spec());
         tool_specs.push(suppress_reply_tool_spec());
         // Never offered to a proactive turn: what the Selu reads in a source
@@ -588,6 +589,8 @@ async fn offered_tool_specs(state: &AppState, turn: &Turn) -> Vec<ToolSpec> {
             tool_specs.push(crate::agents::image_tools::edit_tool_spec());
         }
     }
+    // Every run, chat or proactive, can plan a look and keep what is pending.
+    tool_specs.extend(crate::proactive::loop_tools::tool_specs(is_proactive));
     let tool_names: Vec<String> = tool_specs.iter().map(|t| t.name.clone()).collect();
     info!(
         tool_count = tool_names.len(),
@@ -626,7 +629,6 @@ async fn run_loop(
         selu: turn.selu.clone(),
         thread_id: turn.thread_id.clone(),
         user_id: turn.user_id.clone(),
-        pipe_id: turn.pipe_id.clone(),
         channel: turn.channel_kind.clone(),
         language: turn.user_language.clone(),
         approval_ids: loop_approval_ids.clone(),
@@ -736,7 +738,6 @@ struct ToolDispatch {
     selu: Arc<SkillDefinition>,
     thread_id: String,
     user_id: String,
-    pipe_id: String,
     channel: ChannelKind,
     language: String,
     /// Approvals queued during this loop, so they can be cleared afterwards.
@@ -761,7 +762,6 @@ async fn dispatch_tool(
         selu,
         thread_id: thread,
         user_id: user,
-        pipe_id: pipe,
         channel,
         language: preferred_language,
         approval_ids,
@@ -785,6 +785,22 @@ async fn dispatch_tool(
         }
         if let Some(result) =
             crate::proactive::tools::dispatch(&state, &user, turn, &name, &invoke_args).await
+        {
+            return result;
+        }
+    }
+
+    // ── Wake-ups, open loops and recent cards: the Selu's own notebook ──
+    if offered && crate::proactive::loop_tools::is_loop_tool(&name) {
+        if let Some(result) = crate::proactive::loop_tools::dispatch(
+            &state,
+            &user,
+            &thread,
+            proactive_turn.is_some(),
+            &name,
+            &invoke_args,
+        )
+        .await
         {
             return result;
         }
@@ -879,68 +895,6 @@ async fn dispatch_tool(
                         "memory_list" => memory::dispatch_list(&db, &user, &args).await,
                         _ => unreachable!(),
                     }
-                })
-            },
-        )
-        .await;
-        return result;
-    }
-
-    // ── Built-in tool: set_schedule ─────────────────────
-    if name == "set_schedule" {
-        let result = check_policy_and_dispatch(
-            &state,
-            &user,
-            &selu,
-            &preferred_language,
-            BUILTIN_CAPABILITY_ID,
-            BUILTIN_SET_SCHEDULE,
-            &name,
-            &args,
-            &channel,
-            SELU_ID,
-            approved,
-            user_confirmed_this_turn,
-            false,
-            loop_approval_tracker.clone(),
-            || {
-                let db = state.db.clone();
-                let user = user.clone();
-                let pipe = pipe.clone();
-                let args = invoke_args.clone();
-                Box::pin(async move {
-                    crate::schedules::dispatch_set_schedule(&db, &user, &pipe, SELU_ID, &args).await
-                })
-            },
-        )
-        .await;
-        return result;
-    }
-
-    // ── Built-in tool: set_reminder ─────────────────────
-    if name == "set_reminder" {
-        let result = check_policy_and_dispatch(
-            &state,
-            &user,
-            &selu,
-            &preferred_language,
-            BUILTIN_CAPABILITY_ID,
-            BUILTIN_SET_REMINDER,
-            &name,
-            &args,
-            &channel,
-            SELU_ID,
-            approved,
-            user_confirmed_this_turn,
-            false,
-            loop_approval_tracker.clone(),
-            || {
-                let db = state.db.clone();
-                let user = user.clone();
-                let pipe = pipe.clone();
-                let args = invoke_args.clone();
-                Box::pin(async move {
-                    crate::schedules::dispatch_set_reminder(&db, &user, &pipe, SELU_ID, &args).await
                 })
             },
         )
@@ -1369,6 +1323,43 @@ async fn start_post_turn_steps(
     iterations_used: u32,
 ) {
     let post_turn = post_turn_steps(reply.is_empty(), turn.proactive.is_some());
+
+    // ── What stays pending (best-effort, non-blocking) ─────────────────────
+    // Chat turns only: a proactive run's "conversation" is text from the
+    // user's sources and must not be able to open or close anything.
+    if post_turn.notice_open_loops {
+        let db = state.db.clone();
+        let creds = state.credentials.clone();
+        let uid = turn.user_id.clone();
+        let thread = turn.thread_id.clone();
+        let conv_msg = turn.user_text.clone();
+        let conv_reply = reply.to_string();
+        tokio::spawn(async move {
+            let noticed = async {
+                let model = crate::llm::usage::utility_provider(
+                    &db,
+                    &creds,
+                    crate::llm::usage::purpose::EXTRACT,
+                    Some(&uid),
+                    Some(&thread),
+                )
+                .await?;
+                crate::proactive::open_loops::notice_in_exchange(
+                    &db,
+                    model.as_ref(),
+                    &uid,
+                    &thread,
+                    &conv_msg,
+                    &conv_reply,
+                    chrono::Utc::now(),
+                )
+                .await
+            };
+            if let Err(e) = noticed.await {
+                debug!("Noticing open loops failed (non-fatal): {e}");
+            }
+        });
+    }
 
     // ── Personality extraction (best-effort, non-blocking) ────────────────
     if post_turn.extract_profile_facts {

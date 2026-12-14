@@ -37,9 +37,6 @@ pub struct SkillDefinition {
     /// Installation steps for the setup wizard (optional, defined in agent.yaml)
     #[serde(default)]
     pub install_steps: Vec<InstallStep>,
-    /// Optional schedule presets the skill ships (opt-in per user from settings).
-    #[serde(default)]
-    pub automation: AgentAutomationConfig,
     #[serde(skip_deserializing, default)]
     pub locales: HashMap<String, AgentLocaleBundle>,
     #[serde(skip_deserializing, default)]
@@ -49,26 +46,6 @@ pub struct SkillDefinition {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CapabilityRef {
     pub id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct AgentAutomationConfig {
-    #[serde(default)]
-    pub schedules: Vec<AgentSchedulePreset>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AgentSchedulePreset {
-    /// Stable identifier used for deterministic schedule naming.
-    pub id: String,
-    /// Human-readable label for settings UI.
-    pub label: String,
-    /// Prompt executed on each run.
-    pub prompt: String,
-    /// Cron expression in Selu 6-field format.
-    pub cron_expression: String,
-    /// Human-readable timing text shown in schedules UI.
-    pub cron_description: String,
 }
 
 // ── Install steps (generic wizard framework) ──────────────────────────────────

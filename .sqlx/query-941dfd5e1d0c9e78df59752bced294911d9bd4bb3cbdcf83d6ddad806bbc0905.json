@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) as \"n!: i64\" FROM signals\n           WHERE user_id = ? AND id IN (SELECT value FROM json_each(?))\n             AND provider_id = ? AND json_extract(payload_json, '$.asked_by_user') = 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "n!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "941dfd5e1d0c9e78df59752bced294911d9bd4bb3cbdcf83d6ddad806bbc0905"
+}

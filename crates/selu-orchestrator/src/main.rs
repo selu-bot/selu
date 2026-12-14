@@ -20,7 +20,6 @@ mod persona;
 mod pipes;
 mod proactive;
 mod providers;
-mod schedules;
 mod services;
 mod state;
 mod telegram;
@@ -348,16 +347,6 @@ async fn main() -> Result<()> {
         loop {
             interval.tick().await;
             telemetry::send_heartbeat_with_logging(&telemetry_state).await;
-        }
-    });
-
-    // Schedule executor: fires due schedules every 30 seconds
-    let schedule_state = state.clone();
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
-        loop {
-            interval.tick().await;
-            schedules::executor::tick(&schedule_state).await;
         }
     });
 

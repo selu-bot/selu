@@ -8,7 +8,6 @@ pub mod accounts;
 pub mod agents;
 pub mod artifacts;
 pub mod auth;
-pub mod automations;
 pub mod cache_admin;
 pub mod cards;
 pub mod connectors;
@@ -21,6 +20,7 @@ pub mod provider_admin;
 pub mod selu;
 pub mod sources;
 pub mod system_updates;
+pub mod timezone;
 pub mod usage;
 
 pub fn router(state: AppState) -> Router<AppState> {
@@ -42,10 +42,10 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(connectors::router())
         .merge(system_updates::router())
         .nest("/api/v1", accounts::router())
-        .merge(automations::router())
         .nest("/api/v1", cache_admin::router())
         .merge(provider_admin::router())
         .merge(usage::router())
+        .merge(timezone::router())
         .route(
             "/api/artifacts/{artifact_id}/download",
             get(artifacts::download_artifact),

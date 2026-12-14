@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id as \"id!\", user_id, reason, kind, ref_json, recurrence, created_by FROM wakeups\n           WHERE status = 'pending' AND kind = ? AND due_at <= ? ORDER BY due_at LIMIT 100",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "wakeups",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "user_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "wakeups",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "name": "reason",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "wakeups",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "name": "kind",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "wakeups",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "ref_json",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "wakeups",
+            "name": "ref_json"
+          }
+        }
+      },
+      {
+        "name": "recurrence",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "wakeups",
+            "name": "recurrence"
+          }
+        }
+      },
+      {
+        "name": "created_by",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "wakeups",
+            "name": "created_by"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "8b4a129438ccb0d02ac2e56196eb8cbeab9c2052e480d001acafbda68b652272"
+}

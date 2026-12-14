@@ -139,7 +139,7 @@ struct UpdateConversationRequest {
 }
 
 /// Update user-facing conversation metadata. Saving is reversible and only
-/// applies to ordinary conversations; schedule threads remain automation-owned.
+/// applies to ordinary conversations.
 async fn update(
     user: ApiPrincipal,
     State(state): State<AppState>,

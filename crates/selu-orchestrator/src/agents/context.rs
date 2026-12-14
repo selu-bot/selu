@@ -188,31 +188,23 @@ pub async fn build(
         system.push_str("\n\n");
         system.push_str(PROACTIVE_PROMPT);
     } else {
-        // ── Slash commands ────────────────────────────────────────────────────────
-        // Tell the agent about available slash commands and scheduling tools.
+        // ── Later, and what is pending ────────────────────────────────────────
         system.push_str(
-            "\n\n## System commands\n\
-             The following slash commands are available to the user. \
-             You also have built-in scheduling tools and should prefer using them \
-             directly when users ask in natural language.\n\n\
-             - `/schedule add <what to do + when>` — Create a recurring schedule \
-             (e.g. `/schedule add Give me a morning summary at 06:45 from monday to friday`)\n\
-             - `/schedule list` — List all schedules and reminders\n\
-             - `/schedule delete <name>` — Delete a schedule or reminder by name\n\
-             - `/remind <what to do + when>` — Set a one-time reminder \
-             (e.g. `/remind Check the weather and email about grilling next Sunday morning`)\n\
-             - `/help` — Show the available commands\n\n\
-             Built-in scheduling tools:\n\
-             - `set_schedule` — use for recurring requests (daily, weekdays, every Monday, etc.)\n\
-             - `set_reminder` — use for one-time future requests (tomorrow, next Sunday, in 2 hours, etc.)\n\n\
-             For `set_reminder`: when the user gives a local time, pass `fire_at` as a local datetime \
-             without a timezone suffix (e.g. `2026-03-04T11:10:00`). The system will interpret it in the \
-             user's timezone. \
-             Prefer these tools over asking users to type slash commands, unless the user explicitly \
-             asks for command syntax. \
-             Do NOT try to implement scheduling yourself using store_set or memory_remember — \
-             the system has built-in scheduling and reminders.\n\n\
-             Users can also manage schedules from the Schedules page in the web interface.",
+            "\n\n## Later, and what is pending\n\
+             When the user asks to be reminded of something, to be told something later, or to \
+             get something regularly, plan it with `schedule_wakeup` — never with `store_set` \
+             or `memory_remember`, and never by promising to remember. A plain reminder \
+             (`remind_user: true`) is told to the user at that moment in the words you give as \
+             `reason`; for anything that needs a fresh look then (\"tell me on Sunday morning \
+             whether it will rain\"), leave `remind_user` false and you will look and decide \
+             at that moment. Give times as the user's local time without an offset, e.g. \
+             `2026-03-04T17:00`. When you say you will check back on something, plan that \
+             too.\n\n\
+             What stays pending between you and the user — something they wait for, something \
+             they promised, something you will follow up on — is kept as an open loop: \
+             `open_loop_add`, `open_loop_list`, `open_loop_close`. Closing a loop calls off \
+             what was planned for it, so that is also how a reminder is cancelled. \
+             `cards_recent` shows what you told the user on your own lately.",
         );
 
         system.push_str(

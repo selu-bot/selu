@@ -7,9 +7,8 @@
 use crate::agents::loader::SkillDefinition;
 use crate::permissions::tool_policy::{
     self, BUILTIN_CAPABILITY_ID, BUILTIN_MEMORY_FORGET, BUILTIN_MEMORY_LIST,
-    BUILTIN_MEMORY_REMEMBER, BUILTIN_MEMORY_SEARCH, BUILTIN_SET_REMINDER, BUILTIN_SET_SCHEDULE,
-    BUILTIN_STORE_DELETE, BUILTIN_STORE_GET, BUILTIN_STORE_LIST, BUILTIN_STORE_SET,
-    BUILTIN_UPDATE_PERSONA, ToolPolicy,
+    BUILTIN_MEMORY_REMEMBER, BUILTIN_MEMORY_SEARCH, BUILTIN_STORE_DELETE, BUILTIN_STORE_GET,
+    BUILTIN_STORE_LIST, BUILTIN_STORE_SET, BUILTIN_UPDATE_PERSONA, ToolPolicy,
 };
 
 const DEFAULT_AGENT_YAML: &str = include_str!("../../../../agents/default/agent.yaml");
@@ -54,13 +53,11 @@ pub async fn ensure_db_row(db: &sqlx::SqlitePool) -> anyhow::Result<()> {
 }
 
 /// The built-in tools that get a global policy of Allow when none exists.
-const BUILTINS_ALLOWED_BY_DEFAULT: [&str; 11] = [
+const BUILTINS_ALLOWED_BY_DEFAULT: [&str; 9] = [
     BUILTIN_STORE_GET,
     BUILTIN_STORE_SET,
     BUILTIN_STORE_DELETE,
     BUILTIN_STORE_LIST,
-    BUILTIN_SET_SCHEDULE,
-    BUILTIN_SET_REMINDER,
     BUILTIN_MEMORY_REMEMBER,
     BUILTIN_MEMORY_FORGET,
     BUILTIN_MEMORY_SEARCH,

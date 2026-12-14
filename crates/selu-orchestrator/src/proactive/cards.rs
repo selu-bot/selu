@@ -153,7 +153,7 @@ pub async fn insert(
     proposal: &Proposal,
     decision: &str,
     decision_note: Option<&str>,
-    run_id: &str,
+    run_id: Option<&str>,
     signal_ids: &[String],
 ) -> Result<Card> {
     let id = Uuid::new_v4().to_string();
@@ -354,9 +354,17 @@ mod tests {
             let db = db.clone();
             let user = user.clone();
             async move {
-                insert(&db, &user, &proposal(title), decision, None, "run", &[])
-                    .await
-                    .unwrap()
+                insert(
+                    &db,
+                    &user,
+                    &proposal(title),
+                    decision,
+                    None,
+                    Some("run"),
+                    &[],
+                )
+                .await
+                .unwrap()
             }
         };
         // Held for the next briefing: never pushed, still pending.
@@ -413,7 +421,7 @@ mod tests {
             &proposal("Clash"),
             "notify",
             None,
-            "run",
+            Some("run"),
             &["s1".into()],
         )
         .await
@@ -470,9 +478,17 @@ mod tests {
     async fn merging_updates_the_text_and_keeps_the_card() {
         let db = fixtures::test_db().await;
         let user = fixtures::seed_user(&db).await;
-        let card = insert(&db, &user, &proposal("Clash"), "notify", None, "run", &[])
-            .await
-            .unwrap();
+        let card = insert(
+            &db,
+            &user,
+            &proposal("Clash"),
+            "notify",
+            None,
+            Some("run"),
+            &[],
+        )
+        .await
+        .unwrap();
         let mut update = proposal("Clash, now three");
         update.importance = 40;
         let merged = merge(&db, &user, &card.id, &update).await.unwrap().unwrap();

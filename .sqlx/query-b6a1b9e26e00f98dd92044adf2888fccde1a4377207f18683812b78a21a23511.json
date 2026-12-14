@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE open_loops SET status = ?, closed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')\n         WHERE id = ? AND user_id = ? AND status = 'open'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "b6a1b9e26e00f98dd92044adf2888fccde1a4377207f18683812b78a21a23511"
+}

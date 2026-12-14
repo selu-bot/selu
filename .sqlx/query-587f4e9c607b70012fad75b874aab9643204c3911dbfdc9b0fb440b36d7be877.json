@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT due_at, recurrence, kind FROM wakeups\n             WHERE user_id = ? AND status = 'pending' AND json_extract(ref_json, '$.loop_id') = ?\n             ORDER BY due_at LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "due_at",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "wakeups",
+            "name": "due_at"
+          }
+        }
+      },
+      {
+        "name": "recurrence",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "wakeups",
+            "name": "recurrence"
+          }
+        }
+      },
+      {
+        "name": "kind",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "wakeups",
+            "name": "kind"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "587f4e9c607b70012fad75b874aab9643204c3911dbfdc9b0fb440b36d7be877"
+}

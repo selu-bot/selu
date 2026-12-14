@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO open_loops (id, user_id, kind, title, detail, origin_json, people_json, refs_json,\n                                 keywords, due_at, created_by)\n         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 11
+    },
+    "nullable": []
+  },
+  "hash": "3285874273b34dd07f326736ddb9bac5716da2a0d6f042532364e8c59f54fbc8"
+}

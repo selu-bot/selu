@@ -901,7 +901,7 @@ mod tests {
         assert_eq!(zone(db.clone(), user.clone()).await, "Europe/Berlin");
 
         // A zone chosen in settings — even UTC — is never overwritten.
-        crate::services::automations::set_user_timezone(&db, &user, "UTC")
+        crate::services::accounts::set_user_timezone(&db, &user, "UTC")
             .await
             .unwrap();
         handle(&db, &user, &device, sync(4, "Europe/Berlin"))

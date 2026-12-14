@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use tokio::fs;
 
-use crate::agents::loader::{AgentSchedulePreset, InstallStep, SkillDefinition};
+use crate::agents::loader::{InstallStep, SkillDefinition};
 
 fn default_locale() -> String {
     "en".to_string()
@@ -24,8 +24,6 @@ pub struct AgentLocaleBundle {
     pub agent: AgentLocaleText,
     #[serde(default)]
     pub install_steps: HashMap<String, InstallStepLocaleText>,
-    #[serde(default)]
-    pub automation: AutomationLocaleText,
     #[serde(default)]
     pub capabilities: HashMap<String, CapabilityLocaleText>,
     #[serde(default)]
@@ -48,22 +46,6 @@ pub struct InstallStepLocaleText {
     pub label: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct AutomationLocaleText {
-    #[serde(default)]
-    pub schedules: HashMap<String, ScheduleLocaleText>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct ScheduleLocaleText {
-    #[serde(default)]
-    pub label: Option<String>,
-    #[serde(default)]
-    pub prompt: Option<String>,
-    #[serde(default)]
-    pub cron_description: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -358,48 +340,6 @@ pub fn localized_install_step_description(
     .unwrap_or_default()
 }
 
-pub fn localized_schedule_label(
-    agent: &SkillDefinition,
-    schedule: &AgentSchedulePreset,
-    requested: &str,
-) -> String {
-    first_non_empty(&[
-        find_locale_bundle(agent, requested)
-            .and_then(|bundle| bundle.automation.schedules.get(&schedule.id))
-            .and_then(|schedule| schedule.label.as_ref()),
-        Some(&schedule.label),
-    ])
-    .unwrap_or_else(|| schedule.id.clone())
-}
-
-pub fn localized_schedule_prompt(
-    agent: &SkillDefinition,
-    schedule: &AgentSchedulePreset,
-    requested: &str,
-) -> String {
-    first_non_empty(&[
-        find_locale_bundle(agent, requested)
-            .and_then(|bundle| bundle.automation.schedules.get(&schedule.id))
-            .and_then(|schedule| schedule.prompt.as_ref()),
-        Some(&schedule.prompt),
-    ])
-    .unwrap_or_default()
-}
-
-pub fn localized_schedule_cron_description(
-    agent: &SkillDefinition,
-    schedule: &AgentSchedulePreset,
-    requested: &str,
-) -> String {
-    first_non_empty(&[
-        find_locale_bundle(agent, requested)
-            .and_then(|bundle| bundle.automation.schedules.get(&schedule.id))
-            .and_then(|schedule| schedule.cron_description.as_ref()),
-        Some(&schedule.cron_description),
-    ])
-    .unwrap_or_default()
-}
-
 pub fn localized_tool_display_name(
     agent: &SkillDefinition,
     capability_id: &str,
@@ -475,7 +415,7 @@ mod tests {
         AgentI18nConfig, AgentLocaleBundle, AgentLocaleText, ApprovalLocaleText,
         ApprovalToolLocaleText, language_candidates, localized_approval_label,
     };
-    use crate::agents::loader::{AgentAutomationConfig, SkillDefinition};
+    use crate::agents::loader::SkillDefinition;
     use std::collections::HashMap;
 
     #[test]
@@ -506,7 +446,6 @@ mod tests {
             AgentLocaleBundle {
                 agent: AgentLocaleText::default(),
                 install_steps: HashMap::new(),
-                automation: Default::default(),
                 capabilities: HashMap::new(),
                 approval: ApprovalLocaleText {
                     tools: approval_tools,
@@ -525,7 +464,6 @@ mod tests {
             capabilities: vec![],
             capability_manifests: HashMap::new(),
             install_steps: vec![],
-            automation: AgentAutomationConfig::default(),
             locales,
             localized_system_prompts: HashMap::new(),
         };

@@ -5,7 +5,6 @@ export type Conversation = {
   title: string | null
   status: string
   kind: string
-  schedule_id?: string | null
   created_at: string
   last_activity_at: string
   active_run_id: string | null

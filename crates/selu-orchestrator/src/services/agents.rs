@@ -14,7 +14,6 @@ use uuid::Uuid;
 
 use crate::agents::{
     loader::StepType,
-    localization,
     marketplace::{self, MarketplaceEntry},
     model,
 };
@@ -280,153 +279,6 @@ pub async fn set_default_image_model(
     model::set_global_image_default(db, provider_id, model_id)
         .await
         .map_err(ServiceError::operation)
-}
-
-pub async fn set_automation_enabled(
-    state: &AppState,
-    user_id: &str,
-    language: &str,
-    agent_id: &str,
-    enabled: bool,
-) -> Result<(), ServiceError> {
-    ensure_safe_agent_id(agent_id)?;
-    let agent = {
-        let agents = state.skills.load();
-        agents
-            .get(agent_id)
-            .cloned()
-            .ok_or(ServiceError::AgentNotFound)?
-    };
-    if agent.automation.schedules.is_empty() {
-        return Err(ServiceError::Conflict("automation is not supported"));
-    }
-
-    if !enabled {
-        for preset in &agent.automation.schedules {
-            sqlx::query(
-                "UPDATE schedules SET active = 0
-                 WHERE user_id = ? AND agent_id = ? AND name = ?",
-            )
-            .bind(user_id)
-            .bind(agent_id)
-            .bind(automation_schedule_name(agent_id, &preset.id))
-            .execute(&state.db)
-            .await?;
-        }
-        return Ok(());
-    }
-
-    // The schedules report on every channel the user has switched on.
-    let pipe_ids: Vec<String> = sqlx::query_scalar!(
-        r#"SELECT id AS "id!" FROM pipes WHERE user_id = ? AND active = 1 ORDER BY name"#,
-        user_id
-    )
-    .fetch_all(&state.db)
-    .await?;
-    if pipe_ids.is_empty() {
-        return Err(ServiceError::Conflict("automation needs an active pipe"));
-    }
-
-    for (capability_id, manifest) in &agent.capability_manifests {
-        for credential in manifest
-            .credentials
-            .iter()
-            .filter(|credential| credential.required)
-        {
-            let present = match credential.scope {
-                CredentialScope::System => state
-                    .credentials
-                    .get_system(capability_id, &credential.name)
-                    .await
-                    .map_err(ServiceError::operation)?
-                    .is_some(),
-                CredentialScope::User => state
-                    .credentials
-                    .get_user(user_id, capability_id, &credential.name)
-                    .await
-                    .map_err(ServiceError::operation)?
-                    .is_some(),
-            };
-            if !present {
-                return Err(ServiceError::Conflict(
-                    "automation needs required credentials",
-                ));
-            }
-        }
-    }
-
-    let timezone = sqlx::query_scalar::<_, String>("SELECT timezone FROM users WHERE id = ?")
-        .bind(user_id)
-        .fetch_optional(&state.db)
-        .await?
-        .unwrap_or_else(|| "UTC".to_string());
-    let now = chrono::Utc::now();
-
-    for preset in &agent.automation.schedules {
-        crate::schedules::validate_cron(&preset.cron_expression)
-            .map_err(|_| ServiceError::Validation("invalid automation schedule"))?;
-        let next_run = crate::schedules::compute_next_run(&preset.cron_expression, &timezone, now)
-            .map_err(|_| ServiceError::Validation("invalid automation schedule"))?
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string();
-        let prompt = localization::localized_schedule_prompt(&agent, preset, language);
-        let description =
-            localization::localized_schedule_cron_description(&agent, preset, language);
-        let name = automation_schedule_name(agent_id, &preset.id);
-        let existing = sqlx::query_scalar::<_, String>(
-            "SELECT id FROM schedules
-             WHERE user_id = ? AND agent_id = ? AND name = ? LIMIT 1",
-        )
-        .bind(user_id)
-        .bind(agent_id)
-        .bind(&name)
-        .fetch_optional(&state.db)
-        .await?;
-
-        let schedule_id = if let Some(schedule_id) = existing {
-            sqlx::query(
-                "UPDATE schedules SET prompt = ?, cron_expression = ?, cron_description = ?,
-                 timezone = ?, active = 1, one_shot = 0, next_run_at = ?, agent_id = ? WHERE id = ?",
-            )
-            .bind(&prompt)
-            .bind(&preset.cron_expression)
-            .bind(&description)
-            .bind(&timezone)
-            .bind(&next_run)
-            .bind(agent_id)
-            .bind(&schedule_id)
-            .execute(&state.db)
-            .await?;
-            sqlx::query("DELETE FROM schedule_pipes WHERE schedule_id = ?")
-                .bind(&schedule_id)
-                .execute(&state.db)
-                .await?;
-            for pipe_id in &pipe_ids {
-                sqlx::query("INSERT INTO schedule_pipes (schedule_id, pipe_id) VALUES (?, ?)")
-                    .bind(&schedule_id)
-                    .bind(pipe_id)
-                    .execute(&state.db)
-                    .await?;
-            }
-            schedule_id
-        } else {
-            crate::schedules::create_schedule(
-                &state.db,
-                user_id,
-                Some(agent_id),
-                &name,
-                &prompt,
-                &preset.cron_expression,
-                &description,
-                &timezone,
-                &pipe_ids,
-            )
-            .await
-            .map_err(ServiceError::operation)?
-        };
-        tracing::debug!(agent_id, schedule_id, "Enabled agent automation schedule");
-    }
-    Ok(())
 }
 
 pub async fn set_auto_update(
@@ -946,10 +798,6 @@ fn ensure_owns_tool_policy(
         };
     }
     ensure_capability_exists(state, agent_id, capability_id)
-}
-
-fn automation_schedule_name(agent_id: &str, preset_id: &str) -> String {
-    format!("auto.{agent_id}.{preset_id}")
 }
 
 fn ratings_api_base_url(marketplace_url: &str) -> Option<String> {

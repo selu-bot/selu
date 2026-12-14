@@ -69,106 +69,21 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
         en.insert("image.generated_ready", "Done. I created an image for you.");
         en.insert("image.edited_ready", "Done. I edited your image.");
 
-        // ── Schedule commands ────────────────────────────────────────
+        // ── Commands ─────────────────────────────────────────────────
         en.insert("cmd.unknown", "I don't know the command `{cmd}`.");
         en.insert("cmd.help.title", "Here is what you can do with commands:");
         en.insert(
             "cmd.help.footer",
             "You can also just ask me in your own words.",
         );
-        en.insert("cmd.catalog.remind.description", "Set a one-time reminder");
-        en.insert("cmd.catalog.remind.hint", "what to do + when");
-        en.insert(
-            "cmd.catalog.schedule.description",
-            "Manage schedules and reminders (add, list, delete)",
-        );
-        en.insert(
-            "cmd.catalog.schedule_add.description",
-            "Create a recurring schedule",
-        );
-        en.insert("cmd.catalog.schedule_add.hint", "what to do + when");
-        en.insert(
-            "cmd.catalog.schedule_list.description",
-            "Show your schedules and reminders",
-        );
-        en.insert(
-            "cmd.catalog.schedule_delete.description",
-            "Delete a schedule or reminder",
-        );
-        en.insert("cmd.catalog.schedule_delete.hint", "name");
         en.insert(
             "cmd.catalog.help.description",
             "Show the available commands",
         );
-        en.insert(
-            "cmd.schedule.created",
-            "Schedule created!\n\n**{name}** — {timing}\n> {prompt}\n\nTimezone: {timezone}",
-        );
-        en.insert(
-            "cmd.schedule.create_error",
-            "Something went wrong while creating the schedule. Please try again.",
-        );
-        en.insert(
-            "cmd.schedule.parse_error",
-            "Couldn't understand that schedule. Please try something like:\n`/schedule add Check my emails every day at 8am`\n`/schedule add Give me a weather report at 7:00 on weekdays`",
-        );
-        en.insert(
-            "cmd.schedule.no_provider",
-            "No LLM provider configured. Please set up a default model in Providers first.",
-        );
-        en.insert(
-            "cmd.schedule.provider_error",
-            "Couldn't load the LLM provider. Is the API key configured?",
-        );
-        en.insert("cmd.schedule.list_title", "Your Schedules:");
-        en.insert(
-            "cmd.schedule.list_empty",
-            "You don't have any schedules yet.\n\nCreate one with:\n`/schedule add Give me a morning summary at 8am on weekdays`",
-        );
-        en.insert(
-            "cmd.schedule.list_error",
-            "Something went wrong while listing schedules.",
-        );
-        en.insert("cmd.schedule.status_on", "On");
-        en.insert("cmd.schedule.status_off", "Off");
-        en.insert("cmd.schedule.no_pipes", "no pipes");
-        en.insert("cmd.schedule.next_run", "Next");
-        en.insert("cmd.schedule.deleted", "Schedule **{name}** deleted.");
-        en.insert(
-            "cmd.schedule.not_found",
-            "No schedule found matching \"**{name}**\". Use `/schedule list` to see your schedules.",
-        );
-        en.insert(
-            "cmd.schedule.not_found_hint",
-            "Couldn't find that schedule. Use `/schedule list` to see your schedules.",
-        );
-        en.insert(
-            "cmd.schedule.delete_error",
-            "Something went wrong while deleting the schedule.",
-        );
 
         // ── Remind commands ──────────────────────────────────────
-        en.insert(
-            "cmd.remind.created",
-            "Reminder set!\n\n**{name}** — {timing}\n> {prompt}",
-        );
-        en.insert(
-            "cmd.remind.create_error",
-            "Something went wrong while creating the reminder. Please try again.",
-        );
-        en.insert(
-            "cmd.remind.parse_error",
-            "Couldn't understand that reminder. Please try something like:\n`/remind Check the weather next Sunday at 10am`\n`/remind Call the dentist tomorrow at 3pm`",
-        );
-        en.insert(
-            "cmd.remind.use_schedule",
-            "That sounds like a recurring task. Try `/schedule add {input}` instead.",
-        );
 
         // ── Schedule list extras ─────────────────────────────────
-        en.insert("cmd.schedule.status_completed", "Completed");
-        en.insert("cmd.schedule.kind_reminder", "Reminder");
-        en.insert("cmd.schedule.kind_schedule", "Schedule");
 
         m.insert("en", en);
 
@@ -232,7 +147,7 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
             "Fertig. Ich habe dein Bild bearbeitet.",
         );
 
-        // ── Schedule commands ────────────────────────────────────────
+        // ── Commands ─────────────────────────────────────────────────
         de.insert("cmd.unknown", "Den Befehl `{cmd}` kenne ich nicht.");
         de.insert("cmd.help.title", "Das kannst du mit Befehlen machen:");
         de.insert(
@@ -240,104 +155,13 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
             "Du kannst mich auch einfach in deinen eigenen Worten fragen.",
         );
         de.insert(
-            "cmd.catalog.remind.description",
-            "Einmalige Erinnerung setzen",
-        );
-        de.insert("cmd.catalog.remind.hint", "was + wann");
-        de.insert(
-            "cmd.catalog.schedule.description",
-            "Zeitpl\u{00e4}ne und Erinnerungen verwalten (add, list, delete)",
-        );
-        de.insert(
-            "cmd.catalog.schedule_add.description",
-            "Wiederkehrenden Zeitplan erstellen",
-        );
-        de.insert("cmd.catalog.schedule_add.hint", "was + wann");
-        de.insert(
-            "cmd.catalog.schedule_list.description",
-            "Zeitpl\u{00e4}ne und Erinnerungen anzeigen",
-        );
-        de.insert(
-            "cmd.catalog.schedule_delete.description",
-            "Zeitplan oder Erinnerung l\u{00f6}schen",
-        );
-        de.insert("cmd.catalog.schedule_delete.hint", "Name");
-        de.insert(
             "cmd.catalog.help.description",
             "Verf\u{00fc}gbare Befehle anzeigen",
         );
-        de.insert(
-            "cmd.schedule.created",
-            "Zeitplan erstellt!\n\n**{name}** — {timing}\n> {prompt}\n\nZeitzone: {timezone}",
-        );
-        de.insert(
-            "cmd.schedule.create_error",
-            "Beim Erstellen des Zeitplans ist etwas schiefgelaufen. Bitte versuche es erneut.",
-        );
-        de.insert(
-            "cmd.schedule.parse_error",
-            "Konnte den Zeitplan nicht verstehen. Versuch es zum Beispiel so:\n`/schedule add Pr\u{00fc}fe meine E-Mails jeden Tag um 8 Uhr`\n`/schedule add Gib mir einen Wetterbericht um 7:00 an Werktagen`",
-        );
-        de.insert(
-            "cmd.schedule.no_provider",
-            "Kein LLM-Anbieter konfiguriert. Bitte richte zuerst ein Standardmodell unter Anbieter ein.",
-        );
-        de.insert(
-            "cmd.schedule.provider_error",
-            "LLM-Anbieter konnte nicht geladen werden. Ist der API-Schl\u{00fc}ssel eingerichtet?",
-        );
-        de.insert("cmd.schedule.list_title", "Deine Zeitpl\u{00e4}ne:");
-        de.insert(
-            "cmd.schedule.list_empty",
-            "Du hast noch keine Zeitpl\u{00e4}ne.\n\nErstelle einen mit:\n`/schedule add Gib mir eine Morgenzusammenfassung um 8 Uhr an Werktagen`",
-        );
-        de.insert(
-            "cmd.schedule.list_error",
-            "Beim Laden der Zeitpl\u{00e4}ne ist etwas schiefgelaufen.",
-        );
-        de.insert("cmd.schedule.status_on", "An");
-        de.insert("cmd.schedule.status_off", "Aus");
-        de.insert("cmd.schedule.no_pipes", "keine Pipes");
-        de.insert("cmd.schedule.next_run", "N\u{00e4}chster Lauf");
-        de.insert(
-            "cmd.schedule.deleted",
-            "Zeitplan **{name}** gel\u{00f6}scht.",
-        );
-        de.insert(
-            "cmd.schedule.not_found",
-            "Kein Zeitplan gefunden f\u{00fc}r \"**{name}**\". Nutze `/schedule list` um deine Zeitpl\u{00e4}ne zu sehen.",
-        );
-        de.insert(
-            "cmd.schedule.not_found_hint",
-            "Zeitplan nicht gefunden. Nutze `/schedule list` um deine Zeitpl\u{00e4}ne zu sehen.",
-        );
-        de.insert(
-            "cmd.schedule.delete_error",
-            "Beim L\u{00f6}schen des Zeitplans ist etwas schiefgelaufen.",
-        );
 
         // ── Remind commands ──────────────────────────────────────
-        de.insert(
-            "cmd.remind.created",
-            "Erinnerung gesetzt!\n\n**{name}** — {timing}\n> {prompt}",
-        );
-        de.insert(
-            "cmd.remind.create_error",
-            "Beim Erstellen der Erinnerung ist etwas schiefgelaufen. Bitte versuche es erneut.",
-        );
-        de.insert(
-            "cmd.remind.parse_error",
-            "Konnte die Erinnerung nicht verstehen. Versuch es zum Beispiel so:\n`/remind Wetter pr\u{00fc}fen n\u{00e4}chsten Sonntag um 10 Uhr`\n`/remind Zahnarzt anrufen morgen um 15 Uhr`",
-        );
-        de.insert(
-            "cmd.remind.use_schedule",
-            "Das klingt nach einer wiederkehrenden Aufgabe. Versuch `/schedule add {input}` stattdessen.",
-        );
 
         // ── Schedule list extras ─────────────────────────────────
-        de.insert("cmd.schedule.status_completed", "Abgeschlossen");
-        de.insert("cmd.schedule.kind_reminder", "Erinnerung");
-        de.insert("cmd.schedule.kind_schedule", "Zeitplan");
 
         m.insert("de", de);
 

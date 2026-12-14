@@ -34,7 +34,7 @@ async fn hold_card(app: &TestApp, title: &str) -> String {
         &proposal,
         "digest",
         None,
-        "run",
+        Some("run"),
         &[],
     )
     .await

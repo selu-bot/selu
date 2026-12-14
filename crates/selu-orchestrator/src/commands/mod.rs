@@ -3,15 +3,12 @@
 //! Messages that start with `/` are handled here instead of by the agent
 //! engine, on every channel: the v1 conversation API (web and iOS), Telegram,
 //! iMessage and webhook pipes such as WhatsApp. Commands are deterministic and
-//! independent of agent routing and tool policies, which is what makes them
-//! worth having next to the natural-language scheduling tools.
+//! independent of tool policies. Reminders and things that repeat are not
+//! commands: the user simply asks for them.
 //!
 //! Extensible: add a variant to [`Command`], an entry to [`catalog`], a match
 //! arm in [`dispatch`], and the i18n keys. Clients build their pickers from
 //! the catalog, so a new command needs no client release.
-pub mod remind;
-pub mod schedule;
-
 use serde::Serialize;
 use tracing::{error, warn};
 use uuid::Uuid;
@@ -27,18 +24,11 @@ pub struct CommandResult {
 
 /// Context for command execution.
 pub struct CommandContext<'a> {
-    pub state: &'a AppState,
-    pub user_id: &'a str,
-    pub pipe_id: &'a str,
     pub language: &'a str,
 }
 
 /// Parsed command variants.
 pub enum Command {
-    ScheduleAdd(String), // everything after "/schedule add "
-    ScheduleList,
-    ScheduleDelete(String), // everything after "/schedule delete "
-    Remind(String),         // everything after "/remind "
     Help,
     Unknown(String), // the full command text
 }
@@ -46,9 +36,9 @@ pub enum Command {
 /// One entry of the command catalog shown by chat clients.
 #[derive(Debug, Clone, Serialize)]
 pub struct CommandInfo {
-    /// Text a client inserts into the composer, e.g. `/schedule add `.
+    /// Text a client inserts into the composer, e.g. `/help`.
     pub command: String,
-    /// Short display form, e.g. `/schedule add`.
+    /// Short display form, e.g. `/help`.
     pub label: String,
     /// One-line, localized description.
     pub description: String,
@@ -68,37 +58,13 @@ pub fn catalog(lang: &str) -> Vec<CommandInfo> {
         description: t(lang, &format!("cmd.catalog.{key}.description")).to_string(),
         argument_hint: hint.map(|hint_key| t(lang, hint_key).to_string()),
     };
-    vec![
-        entry("/remind", "remind", Some("cmd.catalog.remind.hint")),
-        entry(
-            "/schedule add",
-            "schedule_add",
-            Some("cmd.catalog.schedule_add.hint"),
-        ),
-        entry("/schedule list", "schedule_list", None),
-        entry(
-            "/schedule delete",
-            "schedule_delete",
-            Some("cmd.catalog.schedule_delete.hint"),
-        ),
-        entry("/help", "help", None),
-    ]
+    vec![entry("/help", "help", None)]
 }
 
 /// Top-level commands for channels with a single-word command menu (Telegram).
 /// Returns `(command_without_slash, localized_description)`.
 pub fn channel_menu(lang: &str) -> Vec<(&'static str, String)> {
-    vec![
-        (
-            "remind",
-            t(lang, "cmd.catalog.remind.description").to_string(),
-        ),
-        (
-            "schedule",
-            t(lang, "cmd.catalog.schedule.description").to_string(),
-        ),
-        ("help", t(lang, "cmd.catalog.help.description").to_string()),
-    ]
+    vec![("help", t(lang, "cmd.catalog.help.description").to_string())]
 }
 
 /// Localized help text listing every command, built from the catalog so it
@@ -133,36 +99,17 @@ pub fn is_command(text: &str) -> bool {
 /// Try to parse a message as a slash command.
 ///
 /// Returns `None` if the message is not a command. A Telegram-style bot
-/// suffix on the command word (`/schedule@selubot list`) is ignored.
+/// suffix on the command word (`/help@selubot`) is ignored.
 pub fn parse_command(text: &str) -> Option<Command> {
     if !is_command(text) {
         return None;
     }
     let trimmed = text.trim();
-    let (word, rest) = match trimmed.split_once(char::is_whitespace) {
-        Some((word, rest)) => (word, rest.trim()),
-        None => (trimmed, ""),
-    };
+    let word = trimmed.split_whitespace().next().unwrap_or(trimmed);
     let word = word.split('@').next().unwrap_or(word).to_lowercase();
 
     Some(match word.as_str() {
         "/help" | "/start" | "/commands" => Command::Help,
-        "/remind" if rest.is_empty() => Command::Unknown(trimmed.to_string()),
-        "/remind" => Command::Remind(rest.to_string()),
-        "/schedules" if rest.is_empty() => Command::ScheduleList,
-        "/schedule" => {
-            let (sub, arg) = match rest.split_once(char::is_whitespace) {
-                Some((sub, arg)) => (sub.to_lowercase(), arg.trim()),
-                None => (rest.to_lowercase(), ""),
-            };
-            match sub.as_str() {
-                "" | "help" => Command::Help,
-                "add" if !arg.is_empty() => Command::ScheduleAdd(arg.to_string()),
-                "list" if arg.is_empty() => Command::ScheduleList,
-                "delete" | "remove" if !arg.is_empty() => Command::ScheduleDelete(arg.to_string()),
-                _ => Command::Unknown(trimmed.to_string()),
-            }
-        }
         _ => Command::Unknown(trimmed.to_string()),
     })
 }
@@ -170,10 +117,6 @@ pub fn parse_command(text: &str) -> Option<Command> {
 /// Dispatch a parsed command and return the response text.
 pub async fn dispatch(cmd: Command, ctx: CommandContext<'_>) -> CommandResult {
     match cmd {
-        Command::ScheduleAdd(input) => schedule::handle_add(&input, &ctx).await,
-        Command::ScheduleList => schedule::handle_list(&ctx).await,
-        Command::ScheduleDelete(name) => schedule::handle_delete(&name, &ctx).await,
-        Command::Remind(input) => remind::handle_add(&input, &ctx).await,
         Command::Help => CommandResult {
             text: help_text(ctx.language),
         },
@@ -238,9 +181,6 @@ pub async fn try_handle_message(
     let result = dispatch(
         cmd,
         CommandContext {
-            state,
-            user_id,
-            pipe_id: &pipe_id,
             language: &language,
         },
     )
@@ -301,46 +241,15 @@ mod tests {
     fn parses_every_catalog_command() {
         assert!(matches!(parse_command("/help"), Some(Command::Help)));
         assert!(matches!(parse_command("/start"), Some(Command::Help)));
-        assert!(matches!(parse_command("/schedule"), Some(Command::Help)));
-        assert!(matches!(
-            parse_command("/schedule list"),
-            Some(Command::ScheduleList)
-        ));
-        assert!(matches!(
-            parse_command("/schedules"),
-            Some(Command::ScheduleList)
-        ));
-        assert!(matches!(
-            parse_command("/schedule add Coffee every day at 8"),
-            Some(Command::ScheduleAdd(arg)) if arg == "Coffee every day at 8"
-        ));
-        assert!(matches!(
-            parse_command("/schedule remove Morning news"),
-            Some(Command::ScheduleDelete(arg)) if arg == "Morning news"
-        ));
-        assert!(matches!(
-            parse_command("/remind Call mom tomorrow at 9"),
-            Some(Command::Remind(arg)) if arg == "Call mom tomorrow at 9"
-        ));
-        assert!(matches!(
-            parse_command("/remind"),
-            Some(Command::Unknown(_))
-        ));
-        assert!(matches!(
-            parse_command("/schedule add"),
-            Some(Command::Unknown(_))
-        ));
-        assert!(matches!(parse_command("/dance"), Some(Command::Unknown(_))));
-        assert!(parse_command("plain text").is_none());
-    }
-
-    #[test]
-    fn ignores_telegram_bot_suffix_and_case() {
-        assert!(matches!(
-            parse_command("/Schedule@SeluBot LIST"),
-            Some(Command::ScheduleList)
-        ));
         assert!(matches!(parse_command("/HELP@bot"), Some(Command::Help)));
+        // Reminders and schedules are no commands any more: asking is enough.
+        for gone in ["/remind Call mom tomorrow at 9", "/schedule list", "/dance"] {
+            assert!(
+                matches!(parse_command(gone), Some(Command::Unknown(_))),
+                "{gone}"
+            );
+        }
+        assert!(parse_command("plain text").is_none());
     }
 
     #[test]
@@ -356,6 +265,6 @@ mod tests {
                 );
             }
         }
-        assert!(catalog("de")[0].argument_hint.as_deref() == Some("was + wann"));
+        assert_eq!(catalog("de").len(), 1);
     }
 }

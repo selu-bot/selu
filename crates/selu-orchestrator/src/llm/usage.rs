@@ -42,8 +42,6 @@ pub mod purpose {
     pub const PROFILE_DEDUPE: &str = "profile_dedupe";
     /// Folding the older part of the Selu chat into its rolling summary.
     pub const SUMMARY: &str = "summary";
-    /// Turning "every weekday at 7" into a schedule.
-    pub const NL_PARSE: &str = "nl_parse";
 }
 
 /// Everything a usage row needs besides the token counts.
@@ -427,7 +425,7 @@ mod tests {
                 stream: vec![],
             }),
             &app.state.db,
-            context(purpose::NL_PARSE),
+            context(purpose::EXTRACT),
         );
         provider
             .chat(&[ChatMessage::user("hi")], &[], 0.0)

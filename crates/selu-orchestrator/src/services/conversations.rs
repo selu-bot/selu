@@ -147,7 +147,6 @@ pub struct ConversationSummary {
     pub title: Option<String>,
     pub status: String,
     pub kind: String,
-    pub schedule_id: Option<String>,
     pub created_at: String,
     pub last_activity_at: String,
     pub active_run_id: Option<String>,
@@ -219,8 +218,8 @@ impl ConversationEvent {
     }
 }
 
-/// Whether a conversation of this kind can be saved. Schedule threads belong
-/// to their automation; the Selu chat (`main`) and the Selu's own notebook
+/// Whether a conversation of this kind can be saved. Conversations an old
+/// schedule left behind are kept as they are; the Selu chat (`main`) and the Selu's own notebook
 /// are not conversations on the list at all.
 pub fn can_be_saved(kind: &str) -> bool {
     !matches!(kind, "schedule" | "main" | "notebook")
@@ -245,11 +244,11 @@ pub async fn list_conversations(
         chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     // Fetch one extra row to learn whether an older page exists without a
     // second COUNT query. Empty conversations are provisional: they become
-    // visible only after the first message is accepted. Schedule threads stay
-    // visible because their lifecycle is owned by the automation executor.
-    let rows = sqlx::query_as::<_, (String, String, String, Option<String>, String, String, Option<String>, String, String, Option<String>, Option<String>, Option<String>, i64)>(
+    // visible only after the first message is accepted. Conversations an old
+    // schedule left behind stay visible.
+    let rows = sqlx::query_as::<_, (String, String, String, Option<String>, String, String, String, String, Option<String>, Option<String>, Option<String>, i64)>(
         r#"WITH ranked AS (
-               SELECT t.id, t.pipe_id, p.name, t.title, t.status, t.thread_kind, t.schedule_id, t.created_at,
+               SELECT t.id, t.pipe_id, p.name, t.title, t.status, t.thread_kind, t.created_at,
                       COALESCE((SELECT m.created_at FROM messages m WHERE m.thread_id = t.id
                                 ORDER BY julianday(m.created_at) DESC, m.id DESC LIMIT 1), t.created_at) AS last_activity_at,
                       (SELECT r.id FROM conversation_runs r
@@ -269,7 +268,7 @@ pub async fn list_conversations(
                       OR (? = 1 AND t.saved_at IS NOT NULL)
                       OR (? = 0 AND t.saved_at IS NULL))
            )
-           SELECT id, pipe_id, name, title, status, thread_kind, schedule_id, created_at,
+           SELECT id, pipe_id, name, title, status, thread_kind, created_at,
                   last_activity_at, active_run_id, saved_at, preview, message_count
            FROM ranked
            WHERE julianday(last_activity_at) <= julianday(?)
@@ -303,13 +302,12 @@ pub async fn list_conversations(
                 status: r.4,
                 can_save: can_be_saved(&r.5),
                 kind: r.5,
-                schedule_id: r.6,
-                created_at: r.7,
-                last_activity_at: r.8,
-                active_run_id: r.9,
-                saved_at: r.10,
-                preview: r.11,
-                message_count: r.12,
+                created_at: r.6,
+                last_activity_at: r.7,
+                active_run_id: r.8,
+                saved_at: r.9,
+                preview: r.10,
+                message_count: r.11,
             }
             .canonicalized()
         })
@@ -402,8 +400,8 @@ pub async fn get_conversation(
     user_id: &str,
     conversation_id: &str,
 ) -> Result<Option<ConversationSummary>> {
-    let row = sqlx::query_as::<_, (String, String, String, Option<String>, String, String, Option<String>, String, String, Option<String>, Option<String>, Option<String>, i64)>(
-        r#"SELECT t.id, t.pipe_id, p.name, t.title, t.status, t.thread_kind, t.schedule_id, t.created_at,
+    let row = sqlx::query_as::<_, (String, String, String, Option<String>, String, String, String, String, Option<String>, Option<String>, Option<String>, i64)>(
+        r#"SELECT t.id, t.pipe_id, p.name, t.title, t.status, t.thread_kind, t.created_at,
                   COALESCE((SELECT m.created_at FROM messages m WHERE m.thread_id = t.id
                             ORDER BY julianday(m.created_at) DESC, m.id DESC LIMIT 1), t.created_at) AS last_activity_at,
                   (SELECT r.id FROM conversation_runs r
@@ -431,13 +429,12 @@ pub async fn get_conversation(
         status: r.4,
         can_save: can_be_saved(&r.5),
         kind: r.5,
-        schedule_id: r.6,
-        created_at: r.7,
-        last_activity_at: r.8,
-        active_run_id: r.9,
-        saved_at: r.10,
-        preview: r.11,
-        message_count: r.12,
+        created_at: r.6,
+        last_activity_at: r.7,
+        active_run_id: r.8,
+        saved_at: r.9,
+        preview: r.10,
+        message_count: r.11,
     })
     .map(ConversationSummary::canonicalized)
     .transpose()
@@ -800,11 +797,6 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
-        sqlx::query("UPDATE threads SET schedule_id = 'daily-briefing' WHERE id = ?")
-            .bind(&scheduled)
-            .execute(&db)
-            .await
-            .unwrap();
         sqlx::query("INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at) VALUES ('preview', ?, ?, 'assistant', 'Latest useful reply', '2026-09-08 12:00:00')")
             .bind(&pipe_id)
             .bind(&normal)
@@ -831,7 +823,6 @@ mod tests {
             .iter()
             .find(|item| item.id == scheduled)
             .unwrap();
-        assert_eq!(schedule.schedule_id.as_deref(), Some("daily-briefing"));
         assert!(!schedule.can_save);
 
         // The Selu chat and the notebook are not on the list — not even when

@@ -1,7 +1,6 @@
 pub mod accounts;
 pub mod agents;
 pub mod auth;
-pub mod automations;
 pub mod cache_admin;
 pub mod conversation_recovery;
 pub mod conversations;

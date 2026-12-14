@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
-use crate::proactive::{context_store, digest};
+use crate::proactive::{context_store, digest, wakeups};
 use crate::providers::ingest::{SignalEnvelope, write_core_signal};
 use crate::services::timestamps::to_rfc3339_utc;
 
@@ -197,22 +197,39 @@ pub async fn refresh(db: &SqlitePool, user_id: &str, tz: Tz, now: DateTime<Utc>)
 pub async fn fire_due(db: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
     let due_until = to_rfc3339_utc(now);
     let rows = sqlx::query!(
-        r#"SELECT id as "id!", user_id, reason, kind, ref_json FROM wakeups
-           WHERE status = 'pending' AND due_at <= ? ORDER BY due_at LIMIT 200"#,
-        due_until
+        r#"SELECT id as "id!", user_id, reason, kind, ref_json, recurrence, created_by FROM wakeups
+           WHERE status = 'pending' AND due_at <= ? AND kind <> ? ORDER BY due_at LIMIT 200"#,
+        due_until,
+        wakeups::KIND_REMINDER
     )
     .fetch_all(db)
     .await?;
-    let mut fired = 0;
+    let mut count = 0;
     for row in rows {
         let id = row.id;
         let user_id = row.user_id;
         let kind = row.kind;
         let reason = row.reason;
-        let reference: Value =
-            serde_json::from_str(&row.ref_json.unwrap_or_default()).unwrap_or(Value::Null);
+        let reference: Value = row
+            .ref_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or(Value::Null);
+        let fired = wakeups::FiredWakeup {
+            reason: reason.clone(),
+            kind: kind.clone(),
+            ref_json: row.ref_json,
+            recurrence: row.recurrence,
+            created_by: row.created_by,
+        };
 
-        let mut payload = json!({ "wakeup": kind, "ref": reference });
+        // `asked_by_user`: the user asked for this look at this time. Set
+        // here, from who planned the wake-up — never from what a model says.
+        let mut payload = json!({
+            "wakeup": kind,
+            "ref": reference,
+            "asked_by_user": fired.created_by == "user_request",
+        });
         let mut expires_at = Some(to_rfc3339_utc(now + Duration::hours(6)));
         if kind == KIND_EVENT_LEAD {
             // Hand over the item as it is stored now, not as it was when the
@@ -276,9 +293,10 @@ pub async fn fire_due(db: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
         sqlx::query!("UPDATE wakeups SET status = 'fired' WHERE id = ?", id)
             .execute(db)
             .await?;
-        fired += 1;
+        wakeups::plan_next_occurrence(db, &user_id, &fired, now).await?;
+        count += 1;
     }
-    Ok(fired)
+    Ok(count)
 }
 
 #[cfg(test)]

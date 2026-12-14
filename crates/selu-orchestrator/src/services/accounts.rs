@@ -447,10 +447,6 @@ pub async fn delete_user(
     .execute(&mut *tx)
     .await
     .map_err(internal)?;
-    sqlx::query!("DELETE FROM schedules WHERE user_id = ?", target_user_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(internal)?;
     sqlx::query!("DELETE FROM pipes WHERE user_id = ?", target_user_id)
         .execute(&mut *tx)
         .await
@@ -810,6 +806,27 @@ fn hash_password(password: &str) -> Result<String, AccountError> {
         .hash_password_with_salt(password.as_bytes(), &salt)
         .map(|hash| hash.to_string())
         .map_err(|error| internal(anyhow!(error)))
+}
+
+/// Set the user's time zone as their own choice, so a travelling phone no
+/// longer moves it. `None` when the name is not an IANA time zone.
+pub async fn set_user_timezone(
+    db: &SqlitePool,
+    user_id: &str,
+    timezone: &str,
+) -> anyhow::Result<Option<String>> {
+    let timezone = timezone.trim();
+    if timezone.parse::<chrono_tz::Tz>().is_err() {
+        return Ok(None);
+    }
+    sqlx::query!(
+        "UPDATE users SET timezone = ?, timezone_chosen = 1 WHERE id = ?",
+        timezone,
+        user_id,
+    )
+    .execute(db)
+    .await?;
+    Ok(Some(timezone.to_string()))
 }
 
 #[cfg(test)]

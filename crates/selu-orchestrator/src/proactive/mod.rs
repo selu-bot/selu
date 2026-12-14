@@ -12,12 +12,15 @@ pub mod context_store;
 pub mod deliberate;
 pub mod delivery;
 pub mod digest;
+pub mod loop_tools;
+pub mod open_loops;
 pub mod planner;
 pub mod rules_cel;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod tools;
 pub mod triage;
+pub mod wakeups;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -111,7 +114,8 @@ pub async fn tick(state: &AppState) {
     let users: Vec<String> = match sqlx::query_scalar!(
         r#"SELECT user_id as "user_id!" FROM sources
            UNION SELECT user_id FROM signals WHERE status IN ('new', 'escalated')
-           UNION SELECT user_id FROM wakeups WHERE status = 'pending'"#
+           UNION SELECT user_id FROM wakeups WHERE status = 'pending'
+           UNION SELECT user_id FROM open_loops WHERE status = 'open'"#
     )
     .fetch_all(&state.db)
     .await
@@ -131,6 +135,13 @@ pub async fn tick(state: &AppState) {
         if let Err(error) = digest::plan(&state.db, user_id, tz, now).await {
             tracing::error!(user_id, "Briefing planning failed: {error:#}");
         }
+        if let Err(error) = wakeups::plan_look_around(&state.db, user_id, tz, now).await {
+            tracing::error!(user_id, "Planning a look around failed: {error:#}");
+        }
+    }
+    // What the user asked to be reminded of is told by core, on time.
+    if let Err(error) = wakeups::deliver_due_reminders(state, now).await {
+        tracing::error!("Delivering reminders failed: {error:#}");
     }
     if let Err(error) = planner::fire_due(&state.db, now).await {
         tracing::error!("Firing wake-ups failed: {error:#}");

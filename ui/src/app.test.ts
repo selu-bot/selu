@@ -31,7 +31,6 @@ describe('routing', () => {
     ['/app/system/messaging', '/app/system/messaging'],
     ['/app/system/updates', '/app/system/updates'],
     ['/app/system/settings', '/app/system/settings'],
-    ['/app/automations', '/app/automations'],
     ['/app/feedback', '/app/feedback'],
   ])('matches %s', (pathname, routeId) => {
     const router = createAppRouter(new QueryClient(), '')
@@ -147,7 +146,7 @@ describe('Continuous Dayline timezone handling', () => {
     expect(toDateTimeLocalInTimeZone('2026-03-29T01:30:00Z', 'Europe/Berlin')).toBe('2026-03-29T03:30')
   })
 
-  it('displays one-shot values in the selected automation timezone', () => {
+  it('displays one-shot values in the selected timezone', () => {
     expect(toDateTimeLocalInTimeZone('2026-11-01T05:30:00Z', 'America/New_York')).toBe('2026-11-01T01:30')
     expect(toDateTimeLocalInTimeZone('2026-11-01T05:30:00Z', 'UTC')).toBe('2026-11-01T05:30')
   })

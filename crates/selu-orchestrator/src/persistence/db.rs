@@ -303,7 +303,6 @@ mod tests {
         assert_eq!(
             personal,
             vec![
-                personal_row("u1", "__builtin__", "set_reminder", "ask"),
                 personal_row("u1", "atlas", "find_place", "ask"),
                 personal_row("u2", "atlas", "find_place", "allow"),
             ]
@@ -549,11 +548,10 @@ mod tests {
             String,
             Option<String>,
             Option<String>,
-            Option<String>,
         );
         let threads: Vec<ThreadRow> = sqlx::query_as(
             "SELECT id, pipe_id, status, origin_message_ref, created_at, completed_at, title,
-                    last_reply_guid, thread_kind, schedule_id, started_at, saved_at
+                    last_reply_guid, thread_kind, started_at, saved_at
              FROM threads ORDER BY id",
         )
         .fetch_all(&db)
@@ -572,8 +570,9 @@ mod tests {
                     None,
                     text("Morning note"),
                     None,
+                    // What a schedule once produced stays readable; the
+                    // schedule itself is gone (0080).
                     "schedule".into(),
-                    text("sched-1"),
                     None,
                     None,
                 ),
@@ -589,7 +588,6 @@ mod tests {
                     "main".into(),
                     None,
                     None,
-                    None,
                 ),
                 (
                     "t-trip".into(),
@@ -601,7 +599,6 @@ mod tests {
                     text("Harbour trip"),
                     text("reply-9"),
                     "conversation".into(),
-                    None,
                     text("2026-05-02 09:00:01"),
                     text("2026-05-03 07:00:00"),
                 ),
@@ -801,7 +798,6 @@ mod tests {
                 "idx_messages_thread_id",
                 "idx_threads_one_main",
                 "idx_threads_one_notebook",
-                "idx_threads_pipe_schedule",
                 "trg_messages_ms_precision"
             ]
         );

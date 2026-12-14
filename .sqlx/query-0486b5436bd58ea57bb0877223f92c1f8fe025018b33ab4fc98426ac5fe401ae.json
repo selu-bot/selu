@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE wakeups SET status = 'cancelled'\n         WHERE user_id = ? AND status = 'pending' AND json_extract(ref_json, '$.loop_id') = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "0486b5436bd58ea57bb0877223f92c1f8fe025018b33ab4fc98426ac5fe401ae"
+}

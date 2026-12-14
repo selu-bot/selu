@@ -17,6 +17,7 @@ use crate::proactive::cards::{self, Proposal};
 use crate::proactive::context_store::{self, local_time};
 use crate::proactive::delivery::{self, Route};
 use crate::proactive::digest;
+use crate::proactive::planner::TIME_PROVIDER;
 use crate::proactive::tools::ProactiveTurn;
 use crate::proactive::{DEBOUNCE_SECONDS, MAX_SIGNALS_PER_RUN, user_time_zone};
 use crate::services::runs::{
@@ -159,28 +160,50 @@ pub fn build_prompt(signals: &[SignalView], briefing: Option<&Briefing>, tz: Tz)
         if signals.len() == 1 { "" } else { "s" },
         defuse(&data),
     );
-    if let Some(briefing) = briefing {
-        prompt.push_str(match briefing.moment.as_str() {
-            "morning" => "It is the start of the user's day. ",
-            "afternoon" => "It is the afternoon, a moment for a short briefing. ",
-            _ => "Several things have been waiting, so this is a moment to catch the user up. ",
-        });
-        prompt.push_str(if briefing.always {
-            "The user wants a briefing every morning: propose a single card of kind \
-             `briefing` — what today holds, what was held back and what is pending, most \
-             important first, and short when the day is light.\n"
-        } else {
-            "If what was held back, what was kept for this briefing and what lies ahead are \
-             worth telling, propose a single card of kind `briefing` that covers them, most \
-             important first, and leave out what is not worth the user's time. If none of \
-             it is, stay quiet.\n"
-        });
+    match briefing {
+        Some(briefing) if briefing.moment == "look_around" => prompt.push_str(
+            "Nothing new made you look for a while. Go over what is pending and what lies \
+             ahead: if something needs the user's attention now, or a look at a later \
+             moment, act on it; if not, stay quiet.\n",
+        ),
+        Some(briefing) => {
+            prompt.push_str(match briefing.moment.as_str() {
+                "morning" => "It is the start of the user's day. ",
+                "afternoon" => "It is the afternoon, a moment for a short briefing. ",
+                _ => "Several things have been waiting, so this is a moment to catch the user up. ",
+            });
+            prompt.push_str(if briefing.always {
+                "The user wants a briefing every morning: propose a single card of kind \
+                 `briefing` — what today holds, what was held back and what is pending, most \
+                 important first, and short when the day is light.\n"
+            } else {
+                "If what was held back, what was kept for this briefing and what lies ahead \
+                 are worth telling, propose a single card of kind `briefing` that covers them, \
+                 most important first, and leave out what is not worth the user's time. If \
+                 none of it is, stay quiet.\n"
+            });
+        }
+        None => {}
     }
-    prompt.push_str(
-        "Decide whether any of this deserves the user's attention. Look things up with \
-         `context_query` if you need the surroundings. Then finish with `propose_card` \
-         (once per separate thing) or `stay_quiet`.",
-    );
+    let asked_by_user = !signals.is_empty()
+        && signals.iter().all(|signal| {
+            signal.payload.get("asked_by_user").and_then(Value::as_bool) == Some(true)
+        });
+    if asked_by_user {
+        // Core wrote these titles down when the user asked; they are the
+        // user's own request, not text from a source.
+        prompt.push_str(
+            "The user asked you to do this at this time. Do what the title says, with the \
+             tools you have, and tell them the result with `propose_card`; they are waiting \
+             for it, so staying quiet is not an option unless there is truly nothing to say.",
+        );
+    } else {
+        prompt.push_str(
+            "Decide whether any of this deserves the user's attention. Look things up with \
+             `context_query` if you need the surroundings. Then finish with `propose_card` \
+             (once per separate thing) or `stay_quiet`.",
+        );
+    }
     prompt
 }
 
@@ -222,8 +245,22 @@ async fn load_signals(
     )
     .fetch_all(db)
     .await?;
+    // A look the user asked for at a time they chose gets a run of its own,
+    // so that what it tells them is not mixed with anything else.
+    let asked = |payload_json: &str| {
+        serde_json::from_str::<Value>(payload_json)
+            .ok()
+            .and_then(|payload| payload.get("asked_by_user").and_then(Value::as_bool))
+            == Some(true)
+    };
+    let any_asked = rows
+        .iter()
+        .any(|row| row.provider_id == TIME_PROVIDER && asked(&row.payload_json));
     let mut signals = Vec::new();
     for row in rows {
+        if any_asked && !(row.provider_id == TIME_PROVIDER && asked(&row.payload_json)) {
+            continue;
+        }
         let payload: Value = serde_json::from_str(&row.payload_json).unwrap_or(Value::Null);
         let mut view = SignalView {
             id: row.id,
@@ -344,8 +381,23 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
                 material: digest::material(db, user_id, tz, now).await?,
             })
         }
+        // Nothing made the Selu look for a while: it is shown what lies
+        // ahead and what is pending. It cannot make a briefing of it.
+        None if signals
+            .iter()
+            .any(|signal| signal.kind == "time.look_around") =>
+        {
+            Some(Briefing {
+                moment: "look_around".to_string(),
+                always: false,
+                material: digest::surroundings(db, user_id, tz, now).await?,
+            })
+        }
         None => None,
     };
+    let is_digest = briefing
+        .as_ref()
+        .is_some_and(|briefing| briefing.moment != "look_around");
     // One run, however many turns it takes. Nobody is watching: nothing is
     // journaled for the hidden notebook, and a tool that would ask is blocked.
     let run = runs::open_run(
@@ -354,7 +406,7 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
             user_id: user_id.to_string(),
             thread_id,
             pipe_id,
-            trigger: if briefing.is_some() {
+            trigger: if is_digest {
                 RunTrigger::Digest
             } else if from_wakeups {
                 RunTrigger::Wakeup
@@ -455,7 +507,7 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
     .await?;
     // What was kept for the briefing has now been looked at. A run that
     // failed leaves it for the next moment.
-    if let (Some(briefing), None) = (&briefing, error_code) {
+    if let (Some(briefing), None, true) = (&briefing, error_code, is_digest) {
         digest::close_signals(db, &run_id, &briefing.material.held_signals, &reason).await?;
     }
     run.set_status(state, run_status, error_code).await?;
@@ -521,6 +573,19 @@ async fn accept_proposal_at(
     let mut moment =
         delivery::load_state(db, user_id, &proposal.topic_key, tz, now, &policy).await?;
     moment.digest_run = digest_run;
+    // The user asked for this look at this time: every signal of the run is
+    // a wake-up they asked for (such looks never share a run).
+    let asked_for = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) as "n!: i64" FROM signals
+           WHERE user_id = ? AND id IN (SELECT value FROM json_each(?))
+             AND provider_id = ? AND json_extract(payload_json, '$.asked_by_user') = 1"#,
+        user_id,
+        signal_ids,
+        TIME_PROVIDER
+    )
+    .fetch_one(db)
+    .await?;
+    moment.user_request = !turn.signal_ids.is_empty() && asked_for == turn.signal_ids.len() as i64;
     match delivery::route(proposal, &moment, &policy) {
         Route::Drop { note } => Ok(Accepted {
             card_id: None,
@@ -552,7 +617,7 @@ async fn accept_proposal_at(
                 proposal,
                 decision.as_str(),
                 note,
-                &turn.run_id,
+                Some(&turn.run_id),
                 &turn.signal_ids,
             )
             .await?;
@@ -982,17 +1047,23 @@ mod tests {
         assert!(second.contains("observed_at"));
         assert!(second.contains("Quarterly review"));
 
-        // Only the proactive tools were offered: nothing that acts, nothing
-        // that writes memory or sets a schedule.
+        // Only the proactive tools were offered: nothing that acts and
+        // nothing that writes memory. It may note what is pending and plan
+        // a later look for itself.
         let mut offered = calls[0].tool_names.clone();
         offered.sort();
         assert_eq!(
             offered,
             vec![
+                "cards_recent",
                 "context_query",
                 "memory_list",
                 "memory_search",
+                "open_loop_add",
+                "open_loop_close",
+                "open_loop_list",
                 "propose_card",
+                "schedule_wakeup",
                 "stay_quiet"
             ]
         );

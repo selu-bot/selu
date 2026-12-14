@@ -4415,3 +4415,67 @@ entries:
       `passive` (besides `active` and `time-sensitive`); the push relay does
       not carry the level yet. `conversation_runs.trigger` has the new value
       `digest`. The sync endpoint's request and response shapes are unchanged.
+
+  - id: 2026-12-14-wakeups-and-open-loops
+    date: 2026-12-14
+    pr:
+    area: proactive
+    type: changed
+    audience: both
+    summary: "Reminders and later looks are wake-ups; what is pending is kept as open loops; schedules, automations, /schedule and /remind are gone"
+    affected_files:
+      - crates/selu-orchestrator/src/proactive/wakeups.rs
+      - crates/selu-orchestrator/src/proactive/open_loops.rs
+      - crates/selu-orchestrator/src/proactive/loop_tools.rs
+      - crates/selu-orchestrator/src/agents/engine.rs
+      - crates/selu-orchestrator/src/api/timezone.rs
+      - crates/selu-orchestrator/src/api/agents.rs
+      - crates/selu-orchestrator/src/commands/mod.rs
+      - crates/selu-orchestrator/migrations/0080_drop_schedules.sql
+      - ui/src/app/router.tsx
+    docs_sections:
+      - user-guide/agents/subscriptions
+      - user-guide/channels/web-chat
+      - user-guide/security/tool-policies
+      - developer-guide/built-in-tools/emit_event
+      - developer-guide/agent-format/agent-yaml
+      - reference/api
+    details: |
+      For users: there is no "Automations" page and no /schedule or /remind
+      command any more. You simply say it in the chat: "remind me at five to
+      call the dentist", "tell me on Sunday morning whether it will rain",
+      "every Wednesday evening remind me of the bins". A reminder arrives at
+      its time whatever the hour — it is the one thing quiet hours do not
+      hold back, because you asked for it. Anything that needs a look first
+      ("tell me whether …") is looked at at that moment and then told. The
+      Selu also keeps a list of what is pending (something you wait for,
+      something you said you would do, something it promised to check) —
+      from what you tell it and from what it notices in a conversation — and
+      uses it to judge what matters. When nothing new has come in for a few
+      waking hours and something is pending, it takes a look around on its
+      own (eager: after 3 hours, balanced: after 6, quiet: never; never in
+      quiet hours). Nothing of this needs a phone.
+
+      For developers — built-in tools: `set_schedule` and `set_reminder` are
+      removed. Every run now has `schedule_wakeup` (`when` ISO 8601 local
+      time or `in_minutes`, `reason`, optional `repeat` as a five-field cron
+      expression, optional `detail`; in chat also `remind_user` and
+      `asked_by_user`), `open_loop_add` (`kind` waiting_on | commitment |
+      follow_up | watch | question, `title`, optional `detail`, `keywords`,
+      `people`, `due`), `open_loop_close` (`id`, `outcome` done | dropped),
+      `open_loop_list` and `cards_recent` (`days`). They are part of core and
+      not subject to tool policies. A proactive run can plan a look for
+      itself but can never create a reminder or a user request.
+
+      Removed endpoints: `GET/POST /api/v1/automations`,
+      `GET/PUT/DELETE /api/v1/automations/{id}`,
+      `PATCH /api/v1/automations/{id}/state`,
+      `GET /api/v1/automation-destinations`,
+      `PATCH /api/v1/agents/{agent_id}/automation`. Removed fields:
+      `automation` in the agent detail response, `schedule_id` in
+      conversation summaries. `PUT /api/v1/users/me/timezone` is unchanged.
+      The command catalogue contains only `/help`. `conversation_runs.trigger`
+      no longer has the value `schedule`. `agent.yaml` no longer accepts an
+      `automation` block (schedule presets); it is ignored if present.
+      Migration 0080 drops `schedules`, `schedule_pipes` and
+      `threads.schedule_id`; existing schedules are not converted.

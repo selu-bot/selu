@@ -257,7 +257,7 @@ async fn renaming_the_selu_in_chat_changes_how_it_signs_notifications() {
                 &proposal(title, 80),
                 "notify",
                 None,
-                "run",
+                Some("run"),
                 &[],
             )
             .await

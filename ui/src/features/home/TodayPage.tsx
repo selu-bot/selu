@@ -211,9 +211,6 @@ export function TodayPage() {
                 <h1 id="today-timeline-title">{copy.conversations}</h1>
                 <p>{name ? t('homeGreeting').replace('{name}', name) : t('homeGreetingFallback')}</p>
               </div>
-              <nav className="dayline-links" aria-label={copy.conversations}>
-                <Link to="/app/automations" className="text-link"><CalendarClock aria-hidden="true" />{t('schedules')}<ChevronRight aria-hidden="true" /></Link>
-              </nav>
             </header>
             <div className="today-tools">
               <label className="archive-search">

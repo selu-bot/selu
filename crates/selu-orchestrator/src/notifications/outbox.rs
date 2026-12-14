@@ -895,7 +895,7 @@ pub(crate) mod tests {
             &proposal("Fairly important", 87),
             "notify",
             None,
-            "run",
+            Some("run"),
             &[],
         )
         .await
@@ -925,7 +925,7 @@ pub(crate) mod tests {
             &proposal(title, 80),
             "notify",
             None,
-            "run",
+            Some("run"),
             &[],
         )
         .await
