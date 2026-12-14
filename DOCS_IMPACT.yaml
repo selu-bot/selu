@@ -4690,3 +4690,39 @@ entries:
       older bare `{"code"}`; `card.not_open`, `card.not_found`,
       `card.action_unknown` and `card.snooze_invalid` have their own plain
       sentences in English and German.
+
+  - id: 2026-12-14-web-activity-and-phones
+    date: 2026-12-14
+    pr:
+    area: web
+    type: added
+    audience: users
+    summary: "Your Selu shows Activity (what the Selu did and why) and, per paired phone, what it shares"
+    affected_files:
+      - ui/src/features/selu/Activity.tsx
+      - ui/src/features/selu/OnYourPhone.tsx
+      - ui/src/features/selu/activityApi.ts
+      - ui/src/features/selu/YourSeluPage.tsx
+    docs_sections:
+      - user-guide/personality
+      - user-guide/channels/web-chat
+      - user-guide/security/tool-policies
+    details: |
+      Two new sections on `/app/your-selu`.
+
+      "Activity" (`GET /api/v1/activity`, 20 entries at a time, "Show older"
+      for more) lists what the Selu did on its own, newest first and grouped
+      by day in the person's timezone: what it looked through, what it did not
+      pass on and why, what it told the person, and what it kept for the next
+      briefing. Each entry is the server's own sentence with its reason and
+      the time; an entry that belongs to a card has "Show it", which opens the
+      Selu chat at that card. `/app/your-selu#activity` opens the page at this
+      section; the quiet line on Today and in the Selu chat links there.
+
+      "On your phone" (`GET /api/v1/devices`) is read-only: one card per
+      paired phone with its name, when it last shared anything, and one row
+      per thing it can share with its state — On, Some, Not connected, Not
+      allowed on the phone, Not available on this phone — plus Notifications.
+      Changing any of it happens on the phone, in the Selu app under "On this
+      device". With no phone paired the section says so and points to the
+      "Phone" card further down.

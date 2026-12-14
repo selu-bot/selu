@@ -14,6 +14,8 @@ import { ManagementLoading, ManagementSection } from '../management/Management'
 import { AppPageShell } from '../shell/AppPageShell'
 import { PERSONA_KEY, seluApi, type Persona, type PersonaChange } from './api'
 import { PersonalSettings } from '../settings/PersonalSettings'
+import { Activity } from './Activity'
+import { OnYourPhone } from './OnYourPhone'
 import { WhatIKnow } from './WhatIKnow'
 import './YourSeluPage.css'
 
@@ -327,7 +329,11 @@ export function YourSeluPage() {
             options={[{ value: 'selu', label: withName(copy.startSelu) }, { value: 'today', label: copy.startToday }]} />
         </ManagementSection>
 
+        <OnYourPhone name={name} />
+
         <WhatIKnow />
+
+        <Activity name={name} />
 
         <section className="your-selu-account" aria-label={copy.accountTitle}>
           <h2>{copy.accountTitle}</h2>
