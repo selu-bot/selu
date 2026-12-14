@@ -49,10 +49,8 @@ export const seluApi = {
   changePersona: (changes: PersonaChange) => apiRequest<Persona>('/api/v1/selu', {
     method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(changes),
   }),
-  /** The Selu chat's thread, as an ordinary conversation. Created on first use. */
-  mainConversation: async () => {
-    // Either the conversation itself or `{ conversation }`, as the phone app accepts too.
-    const answer = await apiRequest<Conversation | { conversation: Conversation }>('/api/v1/conversations/main')
-    return 'conversation' in answer ? answer.conversation : answer
-  },
+  /** The Selu chat's thread. The server makes it on first use and answers in
+   *  the shape of `GET /conversations/{id}`; only the conversation is used
+   *  here, the messages are read and followed like any other conversation's. */
+  mainConversation: async () => (await apiRequest<{ conversation: Conversation }>('/api/v1/conversations/main')).conversation,
 }

@@ -80,8 +80,8 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
     throw new ApiError(401, 'session.expired')
   }
   if (!response.ok) {
-    const detail = await response.json().catch(() => undefined) as { code?: string; error?: { code?: string; message?: string } } | undefined
-    throw new ApiError(response.status, detail?.code ?? detail?.error?.code, typeof detail?.error?.message === 'string' ? detail.error.message : undefined)
+    const detail = await response.json().catch(() => undefined) as { code?: string; message?: string; error?: { code?: string; message?: string } } | undefined
+    throw new ApiError(response.status, detail?.code ?? detail?.error?.code, [detail?.error?.message, detail?.message].find((text) => typeof text === 'string'))
   }
   return response.status === 204 ? undefined as T : response.json() as Promise<T>
 }
