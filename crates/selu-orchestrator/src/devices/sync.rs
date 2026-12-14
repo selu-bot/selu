@@ -875,6 +875,55 @@ mod tests {
         assert_eq!(zone(db.clone(), user.clone()).await, "UTC");
     }
 
+    /// What the phone does on sign-out: `DELETE /api/v1/devices/{id}`.
+    #[tokio::test]
+    async fn removing_a_device_forgets_its_context_and_what_was_queued_for_it() {
+        let (db, user, device) = seeded().await;
+        handle(
+            &db,
+            &user,
+            &device,
+            request(json!({
+                "seq": 1, "connectors_hash": "h1", "descriptors": [phone_descriptor()],
+                "context": { "calendar": { "mode": "full", "upsert": [
+                    { "id": "a", "title": "Dentist", "start": "2030-12-15T09:00:00Z", "end": "2030-12-15T10:00:00Z" }
+                ] } }
+            })),
+        )
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO notification_outbox (id, user_id, device_id, channel, payload_enc) VALUES ('n1', ?, ?, 'apns_alert', 'x')")
+            .bind(&user)
+            .bind(&device)
+            .execute(&db)
+            .await
+            .unwrap();
+
+        assert!(devices::revoke(&db, &user, &device).await.unwrap());
+        // Removing it again is not an error, just nothing to do.
+        assert!(!devices::revoke(&db, &user, &device).await.unwrap());
+
+        let items: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM context_items")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(items, 0);
+        let signal: (String, Option<String>) = sqlx::query_as("SELECT status, reason FROM signals")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(
+            signal,
+            ("dropped".into(), Some("it is no longer shared".into()))
+        );
+        let queued: String = sqlx::query_scalar("SELECT status FROM notification_outbox")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(queued, "dropped");
+        assert!(devices::get(&db, &user, &device).await.unwrap().is_none());
+    }
+
     #[test]
     fn the_full_wire_request_of_the_plan_parses() {
         let request: SyncRequest = serde_json::from_value(json!({

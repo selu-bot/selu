@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE notification_outbox SET status = 'dropped', last_error = 'device.removed'\n         WHERE device_id = ? AND status = 'queued'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "dbbcaecc930b0d26075cd2687807e7a162a4e689711eb77e02241f2157daeb59"
+}

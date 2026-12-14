@@ -3597,3 +3597,28 @@ entries:
                "cache_write_tokens" } — all integers. input_tokens is the whole prompt;
     cache_read_tokens and cache_write_tokens are the parts of it read from or written to the
     provider's prompt cache.
+
+  - id: 2026-12-14-device-removal-forgets-context
+    date: "2026-12-14"
+    pr:
+    area: api
+    type: changed
+    audience: both
+    summary: "Removing a device or disconnecting something on it deletes what it shared"
+    affected_files:
+      - crates/selu-orchestrator/src/devices/registry.rs
+      - crates/selu-orchestrator/src/devices/sync.rs
+      - crates/selu-orchestrator/src/providers/ingest.rs
+    docs_sections:
+      - user-guide/security/credentials
+      - reference/api
+    details: |
+      `DELETE /api/v1/devices/{id}` (the app calls it on sign-out) now also
+      deletes everything that device shared with Selu (calendar entries and
+      the like), drops what was still waiting to be looked at from it and
+      drops notifications queued for it. The same happens for one kind of
+      data when the user disconnects it on the phone (the sync reports it as
+      `off`). `GET /api/v1/cards?status=open` is unchanged and covered by a
+      test: it returns cards in the states pending, delivered, seen and
+      opened, so it includes cards held for a briefing and cards whose
+      notification never went out.

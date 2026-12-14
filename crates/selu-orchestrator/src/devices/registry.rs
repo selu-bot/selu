@@ -294,7 +294,9 @@ pub async fn update(
     get(db, user_id, device_id).await
 }
 
-/// Revoke a device. Its push token is cleared so nothing is sent to it again.
+/// Revoke a device. Its push token is cleared and what was queued for it is
+/// dropped, so nothing is sent to it again; the context it shared is
+/// forgotten together with signals about it that were still waiting.
 pub async fn revoke(db: &SqlitePool, user_id: &str, device_id: &str) -> Result<bool> {
     let result = sqlx::query!(
         "UPDATE devices SET revoked_at = datetime('now'), push_token = NULL
@@ -304,7 +306,18 @@ pub async fn revoke(db: &SqlitePool, user_id: &str, device_id: &str) -> Result<b
     )
     .execute(db)
     .await?;
-    Ok(result.rows_affected() > 0)
+    if result.rows_affected() == 0 {
+        return Ok(false);
+    }
+    crate::providers::ingest::forget_device_context(db, user_id, device_id, None).await?;
+    sqlx::query!(
+        "UPDATE notification_outbox SET status = 'dropped', last_error = 'device.removed'
+         WHERE device_id = ? AND status = 'queued'",
+        device_id
+    )
+    .execute(db)
+    .await?;
+    Ok(true)
 }
 
 /// A device the server may push to: it has a token and says it can show

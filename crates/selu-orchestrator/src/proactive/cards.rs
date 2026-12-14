@@ -345,6 +345,63 @@ mod tests {
         }
     }
 
+    /// What the phone asks for with `GET /api/v1/cards?status=open`.
+    #[tokio::test]
+    async fn open_includes_held_cards_and_cards_whose_push_never_went_out() {
+        let db = fixtures::test_db().await;
+        let user = fixtures::seed_user(&db).await;
+        let add = |title: &'static str, decision: &'static str| {
+            let db = db.clone();
+            let user = user.clone();
+            async move {
+                insert(&db, &user, &proposal(title), decision, None, "run", &[])
+                    .await
+                    .unwrap()
+            }
+        };
+        // Held for the next briefing: never pushed, still pending.
+        add("Held", "digest").await;
+        // Meant to notify, but the push never went out (no phone, relay down).
+        add("Unsent", "notify").await;
+        // Shown without a notification.
+        add("Done quietly", "silent").await;
+        let delivered = add("Delivered", "notify").await;
+        mark_delivered(&db, &delivered.id).await.unwrap();
+        let seen = add("Seen", "notify").await;
+        set_state(&db, &user, &seen.id, UserState::Seen)
+            .await
+            .unwrap();
+        let dismissed = add("Dismissed", "notify").await;
+        set_state(&db, &user, &dismissed.id, UserState::Dismissed)
+            .await
+            .unwrap();
+
+        let open = parse_status_filter(Some("open")).unwrap();
+        assert_eq!(open, parse_status_filter(None).unwrap());
+        let mut titles: Vec<String> = list(&db, &user, &open, 100)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|card| card.title)
+            .collect();
+        titles.sort();
+        assert_eq!(
+            titles,
+            vec!["Delivered", "Done quietly", "Held", "Seen", "Unsent"]
+        );
+        let held = list(&db, &user, &open, 100)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|card| card.title == "Held")
+            .unwrap();
+        assert_eq!(
+            (held.decision.as_str(), held.status.as_str()),
+            ("digest", "pending")
+        );
+        assert!(held.delivered_at.is_none());
+    }
+
     #[tokio::test]
     async fn cards_move_forward_only_and_stay_with_their_owner() {
         let db = fixtures::test_db().await;
