@@ -129,6 +129,8 @@ const KNOWN_CODES: Record<string, TranslationKey> = {
   'card.not_found': 'errorCardGone',
   'card.action_unknown': 'errorCardActionGone',
   'card.snooze_invalid': 'errorCardSnooze',
+  'source.not_found': 'errorCardGone',
+  'memory.not_found': 'errorCardGone',
   'session.expired': 'errorSessionExpired',
 }
 

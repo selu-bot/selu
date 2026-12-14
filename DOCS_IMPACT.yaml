@@ -5244,3 +5244,48 @@ entries:
       Changing any of it happens on the phone, in the Selu app under "On this
       device". With no phone paired the section says so and points to the
       "Phone" card further down.
+
+  - id: 2026-12-14-web-what-i-watch
+    date: 2026-12-14
+    pr:
+    area: web
+    type: added
+    audience: users
+    summary: "Your Selu shows “What I watch”: what the Selu keeps an eye on, how often and why, with a way to stop each thing"
+    affected_files:
+      - ui/src/features/selu/WhatIWatch.tsx
+      - ui/src/features/selu/watchingApi.ts
+      - ui/src/features/selu/memoriesApi.ts
+      - ui/src/features/selu/YourSeluPage.tsx
+    docs_sections:
+      - user-guide/agents/subscriptions
+      - user-guide/personality
+      - user-guide/security/tool-policies
+    details: |
+      A new section on `/app/your-selu`, below "On your phone": "What I watch"
+      / "Worauf ich achte". It is a window on what the Selu decided, not a
+      list of switches, and is generated entirely from `GET /api/v1/watching`:
+      nothing in the web app names a particular skill or device.
+
+      Things are grouped by where they come from (a skill, the phone, Selu
+      itself), under the name that was declared. Each row shows the name, a
+      state (Watching, Resting, Paused, Stopped, A lot going on), how often it
+      is looked at and why — both are the server's own sentences — when it was
+      last checked, and a problem in plain words when there is one ("I can't
+      read this at the moment.").
+
+      Two things can be changed per row (`PATCH /api/v1/sources/{id}`):
+      "Stop watching this" / "Start again" — a veto the Selu never overrides —
+      and the switch "Only on my machine", which keeps what is seen there to
+      AI running on the person's own machine. Stopping asks once whether to
+      also forget what was noticed there (`DELETE
+      /api/v1/memories/noticed?source_id=…`); notes confirmed with "That's
+      right" stay.
+
+      A group can also carry a note instead of rows: "Needs a newer Selu to
+      watch things for you" (the skill was made for a newer version), "Not set
+      up yet" (a skill that is installed but not set up), or that part of what
+      it could watch is missing because it could not be understood.
+      Administrators get a link to Skills next to these. With nothing to watch
+      at all the section says so and that things appear on their own once a
+      skill is set up or a phone is paired.
