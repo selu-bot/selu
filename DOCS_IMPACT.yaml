@@ -3184,158 +3184,158 @@ entries:
       A run that ends without propose_card or stay_quiet is asked once more and then recorded as
       "stayed quiet: no decision". The outcome is stored on each signal (status and reason).
 
-- id: 2026-12-14-card-delivery
-  date: 2026-12-14
-  pr:
-  area: proactive
-  type: added
-  audience: both
-  summary: "Cards are delivered by a fixed policy: notification to the phone, the Selu chat, and new cards endpoints (proactive Selu M1-S4)"
-  affected_files:
-    - crates/selu-orchestrator/src/proactive/delivery.rs
-    - crates/selu-orchestrator/src/proactive/cards.rs
-    - crates/selu-orchestrator/src/notifications/outbox.rs
-    - crates/selu-orchestrator/src/notifications/relay.rs
-    - crates/selu-orchestrator/src/api/cards.rs
-    - crates/selu-orchestrator/src/config/mod.rs
-    - .env.example
-  docs_sections:
-    - user-guide/agents/sessions
-    - user-guide/self-hosting/env-vars
-    - reference/api
-    - reference/env-vars
-  details: |
-    What the assistant proposes on its own becomes a card, and a fixed set of rules (not the model)
-    decides what happens to it: importance below 20 → no card; the same topic within 24 hours →
-    the earlier card is updated and nothing is announced again; questions and approvals are always
-    delivered; cards that can wait, importance below 65, quiet hours (22:00–07:00 in the user's
-    time zone) or more than 6 notifications that day → the card is held for the morning briefing;
-    importance 90 or more gets through quiet hours and the daily limit. These numbers are fixed for
-    now and become settings later.
+  - id: 2026-12-14-card-delivery
+    date: 2026-12-14
+    pr:
+    area: proactive
+    type: added
+    audience: both
+    summary: "Cards are delivered by a fixed policy: notification to the phone, the Selu chat, and new cards endpoints (proactive Selu M1-S4)"
+    affected_files:
+      - crates/selu-orchestrator/src/proactive/delivery.rs
+      - crates/selu-orchestrator/src/proactive/cards.rs
+      - crates/selu-orchestrator/src/notifications/outbox.rs
+      - crates/selu-orchestrator/src/notifications/relay.rs
+      - crates/selu-orchestrator/src/api/cards.rs
+      - crates/selu-orchestrator/src/config/mod.rs
+      - .env.example
+    docs_sections:
+      - user-guide/agents/sessions
+      - user-guide/self-hosting/env-vars
+      - reference/api
+      - reference/env-vars
+    details: |
+      What the assistant proposes on its own becomes a card, and a fixed set of rules (not the model)
+      decides what happens to it: importance below 20 → no card; the same topic within 24 hours →
+      the earlier card is updated and nothing is announced again; questions and approvals are always
+      delivered; cards that can wait, importance below 65, quiet hours (22:00–07:00 in the user's
+      time zone) or more than 6 notifications that day → the card is held for the morning briefing;
+      importance 90 or more gets through quiet hours and the daily limit. These numbers are fixed for
+      now and become settings later.
 
-    Every card is added as an assistant message to the user's one "main" thread (messages.card_id)
-    and a conversation.changed event with payload { source: "card", card_id } is published. Cards
-    that notify are written to a notification outbox (text encrypted at rest) and sent to each
-    paired phone that allows notifications through the existing relay endpoint
-    POST {relay}/push-device with the card's real title and text, thread_id "card:<card id>" and
-    an extra card_id field. Failed sends are retried up to 5 times with growing pauses and dropped
-    after an hour. The relay address is the new optional setting SELU__PUSH__RELAY_URL (default
-    https://selu.bot/api/relay). Push must be switched on in system settings as before.
+      Every card is added as an assistant message to the user's one "main" thread (messages.card_id)
+      and a conversation.changed event with payload { source: "card", card_id } is published. Cards
+      that notify are written to a notification outbox (text encrypted at rest) and sent to each
+      paired phone that allows notifications through the existing relay endpoint
+      POST {relay}/push-device with the card's real title and text, thread_id "card:<card id>" and
+      an extra card_id field. Failed sends are retried up to 5 times with growing pauses and dropped
+      after an hour. The relay address is the new optional setting SELU__PUSH__RELAY_URL (default
+      https://selu.bot/api/relay). Push must be switched on in system settings as before.
 
-    New endpoints (signed-in session):
-    - GET /api/v1/cards?status=open|all|<state>[,<state>] → { cards: [Card] }, newest first,
-      default open (pending, delivered, seen, opened).
-    - POST /api/v1/cards/{id}/state with { state: "seen" | "opened" | "dismissed" } → Card. A card
-      only moves forward; 404 card.not_found for someone else's card.
-    Card: { id, kind, title, body_md, why, importance, urgency, decision, status, actions,
-    created_at, delivered_at, seen_at }.
+      New endpoints (signed-in session):
+      - GET /api/v1/cards?status=open|all|<state>[,<state>] → { cards: [Card] }, newest first,
+        default open (pending, delivered, seen, opened).
+      - POST /api/v1/cards/{id}/state with { state: "seen" | "opened" | "dismissed" } → Card. A card
+        only moves forward; 404 card.not_found for someone else's card.
+      Card: { id, kind, title, body_md, why, importance, urgency, decision, status, actions,
+      created_at, delivered_at, seen_at }.
 
-- id: 2026-12-14-delivery-without-phone
-  date: 2026-12-14
-  pr:
-  area: proactive
-  type: added
-  audience: both
-  summary: "Cards reach people with no phone: live on the events stream and through their connected messenger (proactive Selu M1-S5)"
-  affected_files:
-    - crates/selu-orchestrator/src/notifications/outbox.rs
-    - crates/selu-orchestrator/src/proactive/deliberate.rs
-    - crates/selu-orchestrator/src/api/cards.rs
-  docs_sections:
-    - user-guide/channels/telegram
-    - user-guide/channels/imessage
-    - user-guide/channels/web-chat
-    - reference/api
-  details: |
-    Nothing in the proactive path needs a phone. Every new card is published on the existing
-    events stream (GET /api/v1/events) as type "card.created" with payload { card: Card } on the
-    user's "main" thread, entity_id = card id; "card.updated" (same payload) follows when a card is
-    delivered, brought up to date by a later look at the same topic, or marked seen / opened /
-    dismissed. An open browser therefore shows a card at once.
+  - id: 2026-12-14-delivery-without-phone
+    date: 2026-12-14
+    pr:
+    area: proactive
+    type: added
+    audience: both
+    summary: "Cards reach people with no phone: live on the events stream and through their connected messenger (proactive Selu M1-S5)"
+    affected_files:
+      - crates/selu-orchestrator/src/notifications/outbox.rs
+      - crates/selu-orchestrator/src/proactive/deliberate.rs
+      - crates/selu-orchestrator/src/api/cards.rs
+    docs_sections:
+      - user-guide/channels/telegram
+      - user-guide/channels/imessage
+      - user-guide/channels/web-chat
+      - reference/api
+    details: |
+      Nothing in the proactive path needs a phone. Every new card is published on the existing
+      events stream (GET /api/v1/events) as type "card.created" with payload { card: Card } on the
+      user's "main" thread, entity_id = card id; "card.updated" (same payload) follows when a card is
+      delivered, brought up to date by a later look at the same topic, or marked seen / opened /
+      dismissed. An open browser therefore shows a card at once.
 
-    A card that is to interrupt goes to every paired phone that allows notifications. When there is
-    no such phone, its full text (title, blank line, text) is sent through the user's connected
-    messenger — Telegram or iMessage — if exactly one is connected. With several messengers none is
-    used until the user can choose one (a later setting); with none the card waits in the web UI.
-    Cards on a messenger are tell-only for now: they cannot be answered there. Web chat, webhook
-    and app pipes are never used for this.
+      A card that is to interrupt goes to every paired phone that allows notifications. When there is
+      no such phone, its full text (title, blank line, text) is sent through the user's connected
+      messenger — Telegram or iMessage — if exactly one is connected. With several messengers none is
+      used until the user can choose one (a later setting); with none the card waits in the web UI.
+      Cards on a messenger are tell-only for now: they cannot be answered there. Web chat, webhook
+      and app pipes are never used for this.
 
-- id: 2026-12-14-inbound-door
-  date: 2026-12-14
-  pr:
-  area: providers
-  type: added
-  audience: both
-  summary: "Inbound doors: scripts and other services can tell Selu that something happened (proactive Selu M1-S6)"
-  affected_files:
-    - crates/selu-orchestrator/src/providers/inbound.rs
-    - crates/selu-orchestrator/src/api/sources.rs
-    - crates/selu-orchestrator/src/services/digest.rs
-  docs_sections:
-    - user-guide/agents/subscriptions
-    - developer-guide/built-in-tools/emit_event
-    - reference/api
-  details: |
-    A user can open "inbound doors": an address plus a token that anything outside Selu (a script,
-    an automation tool, another service's webhook) can post to. Each post is one signal that the
-    assistant looks at on its own and may turn into a card. No phone is needed.
+  - id: 2026-12-14-inbound-door
+    date: 2026-12-14
+    pr:
+    area: providers
+    type: added
+    audience: both
+    summary: "Inbound doors: scripts and other services can tell Selu that something happened (proactive Selu M1-S6)"
+    affected_files:
+      - crates/selu-orchestrator/src/providers/inbound.rs
+      - crates/selu-orchestrator/src/api/sources.rs
+      - crates/selu-orchestrator/src/services/digest.rs
+    docs_sections:
+      - user-guide/agents/subscriptions
+      - developer-guide/built-in-tools/emit_event
+      - reference/api
+    details: |
+      A user can open "inbound doors": an address plus a token that anything outside Selu (a script,
+      an automation tool, another service's webhook) can post to. Each post is one signal that the
+      assistant looks at on its own and may turn into a card. No phone is needed.
 
-    Managing doors (signed-in session):
-    - POST /api/v1/sources with { name, mode?: "inbound" } → 201 { source, token, url }. The token
-      is shown this once and stored encrypted. Up to 20 doors per user. Errors: 422
-      source.name_missing, 422 source.mode_unsupported, 409 source.too_many.
-    - GET /api/v1/sources → { sources: [ { id, name, paused, last_used_at, created_at } ] }.
-    - DELETE /api/v1/sources/{id} → 204 (404 source.not_found).
+      Managing doors (signed-in session):
+      - POST /api/v1/sources with { name, mode?: "inbound" } → 201 { source, token, url }. The token
+        is shown this once and stored encrypted. Up to 20 doors per user. Errors: 422
+        source.name_missing, 422 source.mode_unsupported, 409 source.too_many.
+      - GET /api/v1/sources → { sources: [ { id, name, paused, last_used_at, created_at } ] }.
+      - DELETE /api/v1/sources/{id} → 204 (404 source.not_found).
 
-    Posting a signal (no session; header "Authorization: Bearer <token>"):
-    - POST /api/v1/signals/inbound/{source_id} with
-      { kind, title, dedup_key?, people?, refs?, topic?, occurred_at?, payload? }.
-      kind: small letters, digits, ".", "_", "-", starting with a letter, up to 64 characters; names
-      Selu uses itself (starting with event., task., thing., person., media., place., focus.,
-      device., time., loop., share.) are refused. title: up to 200 characters. dedup_key: the same
-      key through the same door is one signal; without a key every post is new. occurred_at:
-      RFC 3339. people / refs: lists of up to 20 entries. payload: any JSON up to 16 KB.
-    - Answers: 202 { signal_id, status: "accepted" }; 200 { signal_id: null, status: "duplicate" };
-      200 { signal_id: null, status: "paused" } when the door was stopped; 401 signal.not_allowed
-      for an unknown door or a wrong token (the same answer for both); 422 with a code such as
-      signal.kind_missing, signal.kind_invalid, signal.kind_reserved, signal.title_missing,
-      signal.occurred_at_invalid, signal.payload_too_large; 429 signal.too_many with a Retry-After
-      header — a door takes 30 signals per hour.
-    The older webhook pipe is unchanged for now.
+      Posting a signal (no session; header "Authorization: Bearer <token>"):
+      - POST /api/v1/signals/inbound/{source_id} with
+        { kind, title, dedup_key?, people?, refs?, topic?, occurred_at?, payload? }.
+        kind: small letters, digits, ".", "_", "-", starting with a letter, up to 64 characters; names
+        Selu uses itself (starting with event., task., thing., person., media., place., focus.,
+        device., time., loop., share.) are refused. title: up to 200 characters. dedup_key: the same
+        key through the same door is one signal; without a key every post is new. occurred_at:
+        RFC 3339. people / refs: lists of up to 20 entries. payload: any JSON up to 16 KB.
+      - Answers: 202 { signal_id, status: "accepted" }; 200 { signal_id: null, status: "duplicate" };
+        200 { signal_id: null, status: "paused" } when the door was stopped; 401 signal.not_allowed
+        for an unknown door or a wrong token (the same answer for both); 422 with a code such as
+        signal.kind_missing, signal.kind_invalid, signal.kind_reserved, signal.title_missing,
+        signal.occurred_at_invalid, signal.payload_too_large; 429 signal.too_many with a Retry-After
+        header — a door takes 30 signals per hour.
+      The older webhook pipe is unchanged for now.
 
-- id: 2026-12-14-for-you-home
-  date: 2026-12-14
-  pr:
-  area: web-ui
-  type: added
-  audience: both
-  summary: "Home shows \"For you\" — what Selu noticed on its own, live — and a sheet to let things in from outside (proactive Selu M1-U1)"
-  affected_files:
-    - ui/src/features/home/ForYou.tsx
-    - ui/src/features/home/forYouApi.ts
-    - ui/src/features/home/HomePage.tsx
-    - crates/selu-orchestrator/src/api/cards.rs
-    - crates/selu-orchestrator/src/providers/inbound.rs
-  docs_sections:
-    - user-guide/channels/web-chat
-    - getting-started/first-conversation
-    - reference/api
-  details: |
-    The Home page has a new "For you" section above today's timeline. It lists the open cards —
-    what Selu noticed on its own — newest first, each with its title, text, the reason it is shown
-    and the time. New cards appear without a reload (they arrive on the events stream). "Got it"
-    marks a card as seen (it stays, quieter); "Dismiss" removes it, also on other open devices.
-    When nothing is waiting the section says so.
+  - id: 2026-12-14-for-you-home
+    date: 2026-12-14
+    pr:
+    area: web-ui
+    type: added
+    audience: both
+    summary: "Home shows \"For you\" — what Selu noticed on its own, live — and a sheet to let things in from outside (proactive Selu M1-U1)"
+    affected_files:
+      - ui/src/features/home/ForYou.tsx
+      - ui/src/features/home/forYouApi.ts
+      - ui/src/features/home/HomePage.tsx
+      - crates/selu-orchestrator/src/api/cards.rs
+      - crates/selu-orchestrator/src/providers/inbound.rs
+    docs_sections:
+      - user-guide/channels/web-chat
+      - getting-started/first-conversation
+      - reference/api
+    details: |
+      The Home page has a new "For you" section above today's timeline. It lists the open cards —
+      what Selu noticed on its own — newest first, each with its title, text, the reason it is shown
+      and the time. New cards appear without a reload (they arrive on the events stream). "Got it"
+      marks a card as seen (it stays, quieter); "Dismiss" removes it, also on other open devices.
+      When nothing is waiting the section says so.
 
-    "Let things in from outside" opens a sheet: name what it is for (for example "Washing
-    machine"), create it, and the sheet shows an address and a key with copy buttons. The key is
-    shown only once. Whatever is set up with both can tell Selu when something happens; Selu looks
-    at it and only tells the person when it is worth it. The sheet also lists what is already set
-    up, with when it was last used, and lets each one be removed (asks first). Removing one also
-    discards what came through it and had not been looked at yet. English and German.
+      "Let things in from outside" opens a sheet: name what it is for (for example "Washing
+      machine"), create it, and the sheet shows an address and a key with copy buttons. The key is
+      shown only once. Whatever is set up with both can tell Selu when something happens; Selu looks
+      at it and only tells the person when it is worth it. The sheet also lists what is already set
+      up, with when it was last used, and lets each one be removed (asks first). Removing one also
+      discards what came through it and had not been looked at yet. English and German.
 
-    API: GET /api/v1/cards now also returns event_cursor (number) next to cards — open
-    GET /api/v1/events?after=<event_cursor> to receive every later card.created / card.updated.
+      API: GET /api/v1/cards now also returns event_cursor (number) next to cards — open
+      GET /api/v1/events?after=<event_cursor> to receive every later card.created / card.updated.
 
   - id: 2026-12-14-animated-selu-web
     date: 2026-12-14
@@ -3406,87 +3406,87 @@ entries:
       instead. For a connector, `unavailable` now counts like `off`, `denied`
       and `restricted`: the server asks nothing of it. A sync with an already
       seen `seq` still updates the capabilities.
-- id: 2026-12-14-event-bus-removed
-  date: 2026-12-14
-  pr:
-  area: events
-  type: removed
-  audience: developers
-  summary: "The emit_event built-in tool and event subscriptions are gone"
-  affected_files:
-    - crates/selu-orchestrator/src/events/mod.rs
-    - crates/selu-orchestrator/src/events/fanout.rs
-    - crates/selu-orchestrator/src/events/nl_to_cel.rs
-    - crates/selu-orchestrator/src/api/subscriptions.rs
-    - crates/selu-orchestrator/src/permissions/tool_policy.rs
-    - crates/selu-orchestrator/src/agents/bundled.rs
-    - crates/selu-orchestrator/src/config/mod.rs
-    - crates/selu-orchestrator/migrations/0069_drop_event_bus.sql
-    - .env.example
-  docs_sections:
-    - developer-guide/built-in-tools/*
-    - user-guide/agents/*
-    - reference/*
-  details: |
-    The event system was never reachable (nothing emitted events and the model was never offered
-    the tool), so it is removed. Agents can no longer call the built-in `emit_event` tool, and
-    there are no event subscriptions (no subscription API, no fanout of events to other agents,
-    no natural-language-to-CEL filter translation). The `agent_events` and `event_subscriptions`
-    tables are dropped by a migration. `emit_event` no longer appears in the list of built-in
-    tools that get a tool policy. The `SELU__MAX_CHAIN_DEPTH` environment variable is removed —
-    it only limited event chains. Remove the emit_event page from the built-in tools docs, the
-    subscriptions page from the agents user guide, and SELU__MAX_CHAIN_DEPTH from the env var
-    reference. Reacting to things that happen is now the job of signals and the proactivity
-    engine (documented separately).
-- id: 2026-12-14-legacy-api-removed
-  date: 2026-12-14
-  pr:
-  area: api
-  type: removed
-  audience: developers
-  summary: "The legacy unversioned management API and the old management page redirects are removed; use /api/v1 and /app/*"
-  affected_files:
-    - crates/selu-orchestrator/src/api/mod.rs
-    - crates/selu-orchestrator/src/api/pipes.rs
-    - crates/selu-orchestrator/src/api/providers.rs
-    - crates/selu-orchestrator/src/api/credentials.rs
-    - crates/selu-orchestrator/src/api/tool_policies.rs
-    - crates/selu-orchestrator/src/web/mod.rs
-    - Dockerfile
-  docs_sections:
-    - reference/*
-  details: |
-    These unversioned endpoints no longer exist (requests now get 404). Use the
-    versioned replacements:
+  - id: 2026-12-14-event-bus-removed
+    date: 2026-12-14
+    pr:
+    area: events
+    type: removed
+    audience: developers
+    summary: "The emit_event built-in tool and event subscriptions are gone"
+    affected_files:
+      - crates/selu-orchestrator/src/events/mod.rs
+      - crates/selu-orchestrator/src/events/fanout.rs
+      - crates/selu-orchestrator/src/events/nl_to_cel.rs
+      - crates/selu-orchestrator/src/api/subscriptions.rs
+      - crates/selu-orchestrator/src/permissions/tool_policy.rs
+      - crates/selu-orchestrator/src/agents/bundled.rs
+      - crates/selu-orchestrator/src/config/mod.rs
+      - crates/selu-orchestrator/migrations/0069_drop_event_bus.sql
+      - .env.example
+    docs_sections:
+      - developer-guide/built-in-tools/*
+      - user-guide/agents/*
+      - reference/*
+    details: |
+      The event system was never reachable (nothing emitted events and the model was never offered
+      the tool), so it is removed. Agents can no longer call the built-in `emit_event` tool, and
+      there are no event subscriptions (no subscription API, no fanout of events to other agents,
+      no natural-language-to-CEL filter translation). The `agent_events` and `event_subscriptions`
+      tables are dropped by a migration. `emit_event` no longer appears in the list of built-in
+      tools that get a tool policy. The `SELU__MAX_CHAIN_DEPTH` environment variable is removed —
+      it only limited event chains. Remove the emit_event page from the built-in tools docs, the
+      subscriptions page from the agents user guide, and SELU__MAX_CHAIN_DEPTH from the env var
+      reference. Reacting to things that happen is now the job of signals and the proactivity
+      engine (documented separately).
+  - id: 2026-12-14-legacy-api-removed
+    date: 2026-12-14
+    pr:
+    area: api
+    type: removed
+    audience: developers
+    summary: "The legacy unversioned management API and the old management page redirects are removed; use /api/v1 and /app/*"
+    affected_files:
+      - crates/selu-orchestrator/src/api/mod.rs
+      - crates/selu-orchestrator/src/api/pipes.rs
+      - crates/selu-orchestrator/src/api/providers.rs
+      - crates/selu-orchestrator/src/api/credentials.rs
+      - crates/selu-orchestrator/src/api/tool_policies.rs
+      - crates/selu-orchestrator/src/web/mod.rs
+      - Dockerfile
+    docs_sections:
+      - reference/*
+    details: |
+      These unversioned endpoints no longer exist (requests now get 404). Use the
+      versioned replacements:
 
-    - GET/POST /api/pipes, DELETE /api/pipes/{pipe_id}
-      -> GET/POST /api/v1/connectors, DELETE /api/v1/connectors/{pipe_id}
-    - GET /api/providers, PUT /api/providers/{id}/key, PUT /api/providers/{id}/region
-      -> GET /api/v1/providers, GET /api/v1/providers/{id},
-         /api/v1/providers/{id}/configuration
-    - GET/PUT/DELETE /api/credentials/system/{capability_id}[/{name}]
-      -> /api/v1/secrets/system[/{capability_id}[/{name}]]
-    - GET/PUT/DELETE /api/credentials/user/{user_id}/{capability_id}[/{name}]
-      -> /api/v1/secrets/user[/{capability_id}[/{name}]] for the signed-in user,
-         /api/v1/admin/users/{user_id}/secrets/{capability_id}[/{name}] for
-         administrators
-    - GET/PUT/DELETE /api/tool-policies
-      -> /api/v1/agents/{agent_id}/permissions
-    - POST /api/approvals/{id}
-      -> POST /api/v1/approvals/{approval_id}/decision
-    - GET /api/approvals has no replacement; pending approvals reach clients
-      through the conversation they belong to
+      - GET/POST /api/pipes, DELETE /api/pipes/{pipe_id}
+        -> GET/POST /api/v1/connectors, DELETE /api/v1/connectors/{pipe_id}
+      - GET /api/providers, PUT /api/providers/{id}/key, PUT /api/providers/{id}/region
+        -> GET /api/v1/providers, GET /api/v1/providers/{id},
+           /api/v1/providers/{id}/configuration
+      - GET/PUT/DELETE /api/credentials/system/{capability_id}[/{name}]
+        -> /api/v1/secrets/system[/{capability_id}[/{name}]]
+      - GET/PUT/DELETE /api/credentials/user/{user_id}/{capability_id}[/{name}]
+        -> /api/v1/secrets/user[/{capability_id}[/{name}]] for the signed-in user,
+           /api/v1/admin/users/{user_id}/secrets/{capability_id}[/{name}] for
+           administrators
+      - GET/PUT/DELETE /api/tool-policies
+        -> /api/v1/agents/{agent_id}/permissions
+      - POST /api/approvals/{id}
+        -> POST /api/v1/approvals/{approval_id}/decision
+      - GET /api/approvals has no replacement; pending approvals reach clients
+        through the conversation they belong to
 
-    Unchanged: GET /api/health, everything under /api/v1,
-    GET /api/artifacts/{artifact_id}/download, /api/mobile/*, and the inbound
-    webhook POST /api/pipes/{pipe_id}/inbound used by external adapters.
+      Unchanged: GET /api/health, everything under /api/v1,
+      GET /api/artifacts/{artifact_id}/download, /api/mobile/*, and the inbound
+      webhook POST /api/pipes/{pipe_id}/inbound used by external adapters.
 
-    The old management page URLs that redirected into the app are removed too:
-    /login, /setup, /pipes*, /agents*, /subscriptions, /system-updates, /cache,
-    /credentials, /mobile, /providers*, /schedules, /users, /personality* and
-    /feedback now return 404. Only / and /app still redirect to /app/.
+      The old management page URLs that redirected into the app are removed too:
+      /login, /setup, /pipes*, /agents*, /subscriptions, /system-updates, /cache,
+      /credentials, /mobile, /providers*, /schedules, /users, /personality* and
+      /feedback now return 404. Only / and /app still redirect to /app/.
 
-    The Docker image no longer sets the unused SELU__AGENTS_DIR variable.
+      The Docker image no longer sets the unused SELU__AGENTS_DIR variable.
 
   - id: 2026-12-14-time-zone-from-device
     date: "2026-12-14"
@@ -3510,93 +3510,93 @@ entries:
       follow the user's real day. A zone picked in settings (or by an admin)
       is never overwritten, including an explicit choice of UTC. Response
       shapes are unchanged.
-- id: 2026-12-14-usage-accounting-utility-model
-  date: 2026-12-14
-  pr:
-  area: llm
-  type: added
-  audience: both
-  summary: "Selu records how much each AI service is used, can use a second, cheaper model for small helper jobs, and reuses the stable part of the prompt (proactive Selu M2-S7)"
-  affected_files:
-    - crates/selu-orchestrator/migrations/0070_llm_usage.sql
-    - crates/selu-orchestrator/src/llm/usage.rs
-    - crates/selu-orchestrator/src/llm/provider.rs
-    - crates/selu-orchestrator/src/llm/anthropic.rs
-    - crates/selu-orchestrator/src/llm/openai.rs
-    - crates/selu-orchestrator/src/llm/bedrock.rs
-    - crates/selu-orchestrator/src/agents/model.rs
-    - crates/selu-orchestrator/src/agents/context.rs
-    - crates/selu-orchestrator/src/api/agents.rs
-  docs_sections:
-    - user-guide/llm-providers/anthropic
-    - user-guide/llm-providers/openai
-    - user-guide/llm-providers/bedrock
-    - user-guide/llm-providers/pico
-    - reference/api
-  details: |
-    Usage accounting. Every call to an AI service is recorded: which service and model, whether it
-    was the main model or the utility model, what it was for (chat, deliberate = Selu looking
-    around on its own, title, extract = remembering facts, reflect = learning from feedback,
-    profile_dedupe, nl_parse = understanding "every weekday at 7"), and the tokens used (prompt,
-    reply, and how much of the prompt was read from or written to the service's prompt cache).
-    Works with Anthropic, OpenAI, Grok, Amazon Bedrock and local OpenAI-compatible servers (Pico);
-    a server that reports no numbers is still counted as a call, with zero tokens. Prompts and
-    replies are not stored. Nothing to configure.
+  - id: 2026-12-14-usage-accounting-utility-model
+    date: 2026-12-14
+    pr:
+    area: llm
+    type: added
+    audience: both
+    summary: "Selu records how much each AI service is used, can use a second, cheaper model for small helper jobs, and reuses the stable part of the prompt (proactive Selu M2-S7)"
+    affected_files:
+      - crates/selu-orchestrator/migrations/0070_llm_usage.sql
+      - crates/selu-orchestrator/src/llm/usage.rs
+      - crates/selu-orchestrator/src/llm/provider.rs
+      - crates/selu-orchestrator/src/llm/anthropic.rs
+      - crates/selu-orchestrator/src/llm/openai.rs
+      - crates/selu-orchestrator/src/llm/bedrock.rs
+      - crates/selu-orchestrator/src/agents/model.rs
+      - crates/selu-orchestrator/src/agents/context.rs
+      - crates/selu-orchestrator/src/api/agents.rs
+    docs_sections:
+      - user-guide/llm-providers/anthropic
+      - user-guide/llm-providers/openai
+      - user-guide/llm-providers/bedrock
+      - user-guide/llm-providers/pico
+      - reference/api
+    details: |
+      Usage accounting. Every call to an AI service is recorded: which service and model, whether it
+      was the main model or the utility model, what it was for (chat, deliberate = Selu looking
+      around on its own, title, extract = remembering facts, reflect = learning from feedback,
+      profile_dedupe, nl_parse = understanding "every weekday at 7"), and the tokens used (prompt,
+      reply, and how much of the prompt was read from or written to the service's prompt cache).
+      Works with Anthropic, OpenAI, Grok, Amazon Bedrock and local OpenAI-compatible servers (Pico);
+      a server that reports no numbers is still counted as a call, with zero tokens. Prompts and
+      replies are not stored. Nothing to configure.
 
-    Utility model. Besides the main model there is now an optional utility model for small helper
-    jobs: naming a conversation, remembering facts after a chat, learning from feedback, tidying
-    the profile, understanding spoken times for schedules and reminders. It can be a cheaper or a
-    local model. While none is chosen, these jobs use the main model as before. Chat and
-    Selu's own proactive runs always use the main model. (The picker in the web UI follows in a
-    later change; the API is available now.)
+      Utility model. Besides the main model there is now an optional utility model for small helper
+      jobs: naming a conversation, remembering facts after a chat, learning from feedback, tidying
+      the profile, understanding spoken times for schedules and reminders. It can be a cheaper or a
+      local model. While none is chosen, these jobs use the main model as before. Chat and
+      Selu's own proactive runs always use the main model. (The picker in the web UI follows in a
+      later change; the API is available now.)
 
-    API, admin only, additive:
-    - GET /api/v1/agents also returns default_utility_model { provider_id, model_id, temperature:
-      null }; empty ids mean "uses the main model".
-    - PATCH /api/v1/agents/defaults also accepts utility_provider_id and utility_model_id
-      (strings, set together; both empty clears the utility model). 204 on success, 400
-      invalid_request when only one of the two is sent.
+      API, admin only, additive:
+      - GET /api/v1/agents also returns default_utility_model { provider_id, model_id, temperature:
+        null }; empty ids mean "uses the main model".
+      - PATCH /api/v1/agents/defaults also accepts utility_provider_id and utility_model_id
+        (strings, set together; both empty clears the utility model). 204 on success, 400
+        invalid_request when only one of the two is sent.
 
-    Prompt caching. The system prompt is now ordered so the part that never changes comes first
-    and the current date, time and location come last, in their own section. On Anthropic the
-    tools and the stable part are marked for prompt caching; on Amazon Bedrock the same is done
-    for the Claude models AWS lists for prompt caching (other Bedrock models are sent unchanged);
-    OpenAI caches repeated prompt beginnings on its own. This lowers cost and waiting time for
-    longer conversations and needs no setting. Cached tokens show up in the usage summary.
+      Prompt caching. The system prompt is now ordered so the part that never changes comes first
+      and the current date, time and location come last, in their own section. On Anthropic the
+      tools and the stable part are marked for prompt caching; on Amazon Bedrock the same is done
+      for the Claude models AWS lists for prompt caching (other Bedrock models are sent unchanged);
+      OpenAI caches repeated prompt beginnings on its own. This lowers cost and waiting time for
+      longer conversations and needs no setting. Cached tokens show up in the usage summary.
 
-- id: 2026-12-14-usage-summary-endpoint
-  date: 2026-12-14
-  pr:
-  area: api
-  type: added
-  audience: developers
-  summary: "New admin endpoint GET /api/v1/usage summarises AI usage for today, the last 7 and the last 30 days (proactive Selu M2-S7)"
-  affected_files:
-    - crates/selu-orchestrator/src/api/usage.rs
-    - crates/selu-orchestrator/src/services/usage.rs
-  docs_sections:
-    - reference/api
-  details: |
-    GET /api/v1/usage — administrators only (401 without a session, 403 forbidden for other
-    users). Returns usage for everyone on this Selu:
+  - id: 2026-12-14-usage-summary-endpoint
+    date: 2026-12-14
+    pr:
+    area: api
+    type: added
+    audience: developers
+    summary: "New admin endpoint GET /api/v1/usage summarises AI usage for today, the last 7 and the last 30 days (proactive Selu M2-S7)"
+    affected_files:
+      - crates/selu-orchestrator/src/api/usage.rs
+      - crates/selu-orchestrator/src/services/usage.rs
+    docs_sections:
+      - reference/api
+    details: |
+      GET /api/v1/usage — administrators only (401 without a session, 403 forbidden for other
+      users). Returns usage for everyone on this Selu:
 
-      {
-        "generated_at": "2026-12-14T10:42:00.000Z",
-        "today":        Period,   // since midnight in the administrator's time zone
-        "last_7_days":  Period,   // rolling, from now
-        "last_30_days": Period
+        {
+          "generated_at": "2026-12-14T10:42:00.000Z",
+          "today":        Period,   // since midnight in the administrator's time zone
+          "last_7_days":  Period,   // rolling, from now
+          "last_30_days": Period
+        }
+
+      Period = {
+        "since": RFC 3339 UTC string,
+        "totals": Counts,
+        "by_role":  [ { "role": "main" | "utility", ...Counts } ],   // always both, main first
+        "by_model": [ { "provider_id": string, "model_id": string, ...Counts } ]  // busiest first
       }
-
-    Period = {
-      "since": RFC 3339 UTC string,
-      "totals": Counts,
-      "by_role":  [ { "role": "main" | "utility", ...Counts } ],   // always both, main first
-      "by_model": [ { "provider_id": string, "model_id": string, ...Counts } ]  // busiest first
-    }
-    Counts = { "calls", "input_tokens", "output_tokens", "cache_read_tokens",
-               "cache_write_tokens" } — all integers. input_tokens is the whole prompt;
-    cache_read_tokens and cache_write_tokens are the parts of it read from or written to the
-    provider's prompt cache.
+      Counts = { "calls", "input_tokens", "output_tokens", "cache_read_tokens",
+                 "cache_write_tokens" } — all integers. input_tokens is the whole prompt;
+      cache_read_tokens and cache_write_tokens are the parts of it read from or written to the
+      provider's prompt cache.
 
   - id: 2026-12-14-device-removal-forgets-context
     date: "2026-12-14"
@@ -5466,3 +5466,84 @@ entries:
       `/api/v1/sources*` (`source.*`). The inbound door
       (`POST /api/v1/signals/inbound/{id}`, `signal.*`) answers a script and
       stays English.
+
+  - id: 2026-12-14-m3-phone-side
+    date: 2026-12-14
+    pr:
+    area: ios
+    type: added
+    audience: users
+    summary: "The iPhone app in M3: a guided start, reminders and contacts as things to share, and the pages On this device, What I watch and What I know"
+    affected_files:
+      - crates/selu-orchestrator/src/devices/sync.rs
+      - crates/selu-orchestrator/src/providers/concepts.rs
+      - crates/selu-orchestrator/src/providers/people.rs
+      - crates/selu-orchestrator/src/proactive/planner.rs
+      - crates/selu-orchestrator/src/api/devices.rs
+    docs_sections:
+      - getting-started/first-conversation
+      - user-guide/security/credentials
+      - user-guide/personality
+      - user-guide/agents/sessions
+    details: |
+      This entry describes the phone's side of the engine milestone. The app
+      lives in its own repository (selu-ios, commits M3-I1 to M3-I6); the
+      files above are the server parts it talks to. Wording: the app never
+      says "connector", "source" or "agent" — things are named after what
+      they are, with "Connect" / "Disconnect" ("Verbinden" / "Trennen").
+
+      A guided start after sign-in (once per sign-in). The Selu introduces
+      itself on three screens — name, look, tone — with the character showing
+      every choice. Then: whether the app opens on the Selu chat or on Today;
+      notifications; and everything this phone can share, one question at a
+      time, each with what the Selu gets from it and "Not now". Notifications
+      are no longer asked at launch; whoever said "Not now" finds each
+      question again under Your Selu. The start ends with the first upload and
+      the sentence "If there is something worth telling you, it will be
+      waiting": the server then takes one first look and tells or stays quiet
+      (see `2026-12-14-first-look-after-pairing`).
+
+      Reminders. The phone shares open reminders and those ticked off in the
+      last seven days — title, list, due time, done — read-only, with a
+      switch per list. The server plans a look when one passes its due time,
+      and today's reminders stand on Today between the conversations with
+      today's events and what the Selu did.
+
+      Contacts. The phone shares names, nicknames, relations ("sister",
+      "partner") and yearly dates such as birthdays — nothing else: no notes,
+      no phone numbers, no e-mail or postal addresses. The one exception: for
+      the few people the Selu treats as important, the server asks for their
+      e-mail addresses and numbers so that a mail or message from them can be
+      recognised; exactly those people are named on the Contacts page. With
+      access limited to some contacts (iOS's own choice) the row says "Some",
+      the page lists exactly the people shared and offers the system's picker
+      to change them. A few days before a birthday or another yearly date the
+      Selu takes a look and may tell the user.
+
+      "On this device" / "Auf diesem Gerät", under Your Selu. One row per
+      thing the phone can share, with its state: On, Some, Connect, Allow in
+      Settings, or a plain line when it cannot be used on this phone. Each
+      row opens a page in four parts: what your Selu can see (a preview of
+      the real items), what it never gets, what to include (for example per
+      calendar or per list), and where it goes and when — the address of the
+      user's own Selu and the last time something was sent — with
+      "Disconnect". Disconnecting something removes what the phone had shared
+      of it from the server at the next upload. The web shows the same as a
+      read-only list per paired phone ("On your phone").
+
+      "What I watch" / "Worauf ich achte", below it. What the Selu keeps an
+      eye on, how often and why, in the server's own words; "Stop watching
+      this" asks first and offers to forget what was noticed there; "Only on
+      my machine" is a switch per row. A skill that needs a newer Selu says
+      so.
+
+      "What I know": two groups, "You told me" and "I noticed". A noticed
+      note shows where it was seen and when it will be forgotten; "That's
+      right" keeps it for good, and it can be removed.
+
+      Cards on the phone: the Selu's line and "For you" also show without a
+      connection (the last answer of `GET /api/v1/home` is kept on the
+      phone); a card has its own buttons, "Useful" / "Less like this" and
+      "Later"; a card whose moment has passed disappears by itself.
+
+      Schedules no longer exist in the app: no screen, no commands.
