@@ -109,13 +109,11 @@ impl Concept {
 
 /// Kind prefixes core owns. A provider cannot declare or post a kind that
 /// starts with one of them.
-#[allow(dead_code)] // used by the inbound door (M1-S6)
 pub const CORE_KIND_PREFIXES: &[&str] = &[
     "event.", "task.", "thing.", "person.", "media.", "place.", "focus.", "device.", "time.",
     "loop.", "share.",
 ];
 
-#[allow(dead_code)] // used by the inbound door (M1-S6)
 pub fn is_core_kind(kind: &str) -> bool {
     CORE_KIND_PREFIXES
         .iter()

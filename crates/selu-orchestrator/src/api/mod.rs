@@ -20,6 +20,7 @@ pub mod mobile;
 pub mod pipes;
 pub mod provider_admin;
 pub mod providers;
+pub mod sources;
 pub mod system_updates;
 pub mod tool_policies;
 
@@ -34,6 +35,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(jobs::router())
         .merge(cards::router())
         .merge(devices::router())
+        .merge(sources::router())
         .merge(agents::router())
         .merge(connectors::router())
         .merge(system_updates::router())

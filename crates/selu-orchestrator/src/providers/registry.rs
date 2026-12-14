@@ -137,13 +137,11 @@ pub async fn list(db: &SqlitePool, origin: Origin) -> Result<Vec<StoredProvider>
 }
 
 /// One thing one user's Selu watches.
-#[allow(dead_code)] // every field is read once the inbound door exists (M1-S6)
 #[derive(Debug, Clone)]
 pub struct Source {
     pub id: String,
     pub user_id: String,
     pub provider_id: String,
-    pub decl_id: String,
     pub mode: String,
     pub name: String,
     pub sensitivity: String,
@@ -160,14 +158,13 @@ impl Source {
     }
 }
 
-const SOURCE_COLUMNS: &str = "id, user_id, provider_id, decl_id, mode, name, sensitivity, enabled, stopped_by_user, last_ok_at, created_at";
+const SOURCE_COLUMNS: &str = "id, user_id, provider_id, mode, name, sensitivity, enabled, stopped_by_user, last_ok_at, created_at";
 
 pub(crate) fn source_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Source> {
     Ok(Source {
         id: row.try_get("id")?,
         user_id: row.try_get("user_id")?,
         provider_id: row.try_get("provider_id")?,
-        decl_id: row.try_get("decl_id")?,
         mode: row.try_get("mode")?,
         name: row.try_get("name")?,
         sensitivity: row.try_get("sensitivity")?,
@@ -178,7 +175,6 @@ pub(crate) fn source_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Source> {
     })
 }
 
-#[allow(dead_code)] // used by the inbound door (M1-S6)
 pub async fn get_source(db: &SqlitePool, source_id: &str) -> Result<Option<Source>> {
     let sql = format!("SELECT {SOURCE_COLUMNS} FROM sources WHERE id = ?");
     let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))

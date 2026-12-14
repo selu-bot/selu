@@ -89,6 +89,8 @@ pub struct AppState {
     pub push_relay: Arc<dyn crate::notifications::relay::PushRelay>,
     /// Serialises the notification sender, so a row is never sent twice.
     pub outbox_lock: Arc<Mutex<()>>,
+    /// How much came through each inbound door in the last hour.
+    pub door_limiter: crate::providers::inbound::DoorLimiter,
 }
 
 impl AppState {
@@ -129,6 +131,7 @@ impl AppState {
             proactive: crate::proactive::ProactiveRuntime::default(),
             push_relay,
             outbox_lock: Arc::new(Mutex::new(())),
+            door_limiter: Default::default(),
         }
     }
 

@@ -704,6 +704,110 @@ mod tests {
         );
     }
 
+    /// Acceptance 6, whole: no paired device; something posted to an inbound
+    /// door leads to a run and to a card on the events stream and on the
+    /// user's messenger. Nothing on the way asks for a phone.
+    #[tokio::test]
+    async fn a_signal_through_the_inbound_door_reaches_a_user_with_no_phone() {
+        use crate::providers::inbound::{self, Outcome};
+        let app = test_app().await;
+        let db = &app.state.db;
+        let messenger = connect_messenger(&app, "telegram").await;
+        set_local_hour(&app, 12).await;
+        let mut stream = app.state.conversation_events.subscribe();
+
+        let (door, token) =
+            inbound::create_door(db, &app.state.credentials, &app.user_id, "Washing machine")
+                .await
+                .unwrap()
+                .unwrap();
+        let posted = inbound::accept(
+            db,
+            &app.state.credentials,
+            &app.state.door_limiter,
+            &door.id,
+            &token,
+            &json!({
+                "kind": "appliance.finished",
+                "title": "The washing machine has finished",
+                "payload": { "programme": "cotton 40" }
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(posted, Ok(Outcome::Accepted { .. })));
+
+        // The same engine steps the 30-second tick takes.
+        triage::run_tier0(db, Utc::now()).await.unwrap();
+        age_signals(&app).await;
+        app.model
+            .push_tool_call(
+                PROPOSE_CARD,
+                json!({
+                    "title": "The washing is done",
+                    "body_md": "The washing machine has finished.",
+                    "why": "You asked to hear about it.",
+                    "importance": 70, "urgency": "now"
+                }),
+            )
+            .await;
+        run_for_user(&app.state, &app.user_id)
+            .await
+            .unwrap()
+            .unwrap();
+        crate::notifications::outbox::drain(&app.state).await;
+
+        // The run saw what was posted, as data, named after the door.
+        let calls = app.model.calls().await;
+        let asked = calls[0]
+            .messages
+            .last()
+            .unwrap()
+            .content
+            .as_text()
+            .to_string();
+        let fenced = &asked[asked.find(FENCE_OPEN).unwrap()..asked.find(FENCE_CLOSE).unwrap()];
+        assert!(fenced.contains("kind: appliance.finished"));
+        assert!(fenced.contains("reported by: Washing machine"));
+        assert!(fenced.contains("title: The washing machine has finished"));
+        assert!(fenced.contains("cotton 40"));
+
+        // An open browser gets the card without a reload …
+        let mut created = None;
+        while let Ok(event) = stream.try_recv() {
+            if event.event_type == "card.created" {
+                created = Some(event.payload.clone());
+            }
+        }
+        assert_eq!(created.unwrap()["card"]["title"], "The washing is done");
+        // … the messenger gets it as a message …
+        assert_eq!(
+            messenger.said.lock().await.clone(),
+            vec!["The washing is done\n\nThe washing machine has finished.".to_string()]
+        );
+        // … and no device was involved anywhere.
+        let devices: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM devices")
+            .fetch_one(db)
+            .await
+            .unwrap();
+        assert_eq!(devices, 0);
+        let cards = card_rows(&app).await;
+        assert_eq!(
+            (cards[0].0.as_str(), cards[0].1.as_str()),
+            ("notify", "delivered")
+        );
+        let (status, reason): (String, String) =
+            sqlx::query_as("SELECT status, reason FROM signals WHERE source_id = ?")
+                .bind(&door.id)
+                .fetch_one(db)
+                .await
+                .unwrap();
+        assert_eq!(
+            (status.as_str(), reason.as_str()),
+            ("handled", "told you: The washing is done")
+        );
+    }
+
     /// Acceptance 5: the same clash is not announced twice.
     #[tokio::test]
     async fn the_same_clash_is_announced_once() {

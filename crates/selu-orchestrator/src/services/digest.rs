@@ -30,9 +30,30 @@ pub fn random_token(len: usize) -> anyhow::Result<String> {
     Ok(URL_SAFE_NO_PAD.encode(random_bytes(len)?))
 }
 
+/// Compare two secrets without leaking where they differ.
+pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    // Hashing first makes both sides the same length, so neither the length
+    // nor the position of the first difference shows up in the timing.
+    let left = digest(&SHA256, left);
+    let right = digest(&SHA256, right);
+    left.as_ref()
+        .iter()
+        .zip(right.as_ref())
+        .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+        == 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secrets_compare_equal_only_when_identical() {
+        assert!(constant_time_eq(b"token", b"token"));
+        assert!(!constant_time_eq(b"token", b"tokem"));
+        assert!(!constant_time_eq(b"token", b"token-and-more"));
+        assert!(!constant_time_eq(b"", b"token"));
+    }
 
     #[test]
     fn sha256_matches_known_vector() {

@@ -3259,3 +3259,46 @@ entries:
     used until the user can choose one (a later setting); with none the card waits in the web UI.
     Cards on a messenger are tell-only for now: they cannot be answered there. Web chat, webhook
     and app pipes are never used for this.
+
+- id: 2026-12-14-inbound-door
+  date: 2026-12-14
+  pr:
+  area: providers
+  type: added
+  audience: both
+  summary: "Inbound doors: scripts and other services can tell Selu that something happened (proactive Selu M1-S6)"
+  affected_files:
+    - crates/selu-orchestrator/src/providers/inbound.rs
+    - crates/selu-orchestrator/src/api/sources.rs
+    - crates/selu-orchestrator/src/services/digest.rs
+  docs_sections:
+    - user-guide/agents/subscriptions
+    - developer-guide/built-in-tools/emit_event
+    - reference/api
+  details: |
+    A user can open "inbound doors": an address plus a token that anything outside Selu (a script,
+    an automation tool, another service's webhook) can post to. Each post is one signal that the
+    assistant looks at on its own and may turn into a card. No phone is needed.
+
+    Managing doors (signed-in session):
+    - POST /api/v1/sources with { name, mode?: "inbound" } → 201 { source, token, url }. The token
+      is shown this once and stored encrypted. Up to 20 doors per user. Errors: 422
+      source.name_missing, 422 source.mode_unsupported, 409 source.too_many.
+    - GET /api/v1/sources → { sources: [ { id, name, paused, last_used_at, created_at } ] }.
+    - DELETE /api/v1/sources/{id} → 204 (404 source.not_found).
+
+    Posting a signal (no session; header "Authorization: Bearer <token>"):
+    - POST /api/v1/signals/inbound/{source_id} with
+      { kind, title, dedup_key?, people?, refs?, topic?, occurred_at?, payload? }.
+      kind: small letters, digits, ".", "_", "-", starting with a letter, up to 64 characters; names
+      Selu uses itself (starting with event., task., thing., person., media., place., focus.,
+      device., time., loop., share.) are refused. title: up to 200 characters. dedup_key: the same
+      key through the same door is one signal; without a key every post is new. occurred_at:
+      RFC 3339. people / refs: lists of up to 20 entries. payload: any JSON up to 16 KB.
+    - Answers: 202 { signal_id, status: "accepted" }; 200 { signal_id: null, status: "duplicate" };
+      200 { signal_id: null, status: "paused" } when the door was stopped; 401 signal.not_allowed
+      for an unknown door or a wrong token (the same answer for both); 422 with a code such as
+      signal.kind_missing, signal.kind_invalid, signal.kind_reserved, signal.title_missing,
+      signal.occurred_at_invalid, signal.payload_too_large; 429 signal.too_many with a Retry-After
+      header — a door takes 30 signals per hour.
+    The older webhook pipe is unchanged for now.

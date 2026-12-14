@@ -223,7 +223,6 @@ async fn insert_signal(
 
 /// Write one signal. Returns `None` when the same thing was already reported
 /// (same `dedup_key`) or the source is not being watched.
-#[allow(dead_code)] // used by the inbound door (M1-S6)
 pub async fn write_signal(
     db: &SqlitePool,
     source: &Source,

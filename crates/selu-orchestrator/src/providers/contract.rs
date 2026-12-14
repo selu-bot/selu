@@ -22,7 +22,6 @@ pub const CONTRACT_MAX: i64 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
     Device,
-    #[allow(dead_code)] // used by the inbound door (M1-S6)
     Core,
 }
 
