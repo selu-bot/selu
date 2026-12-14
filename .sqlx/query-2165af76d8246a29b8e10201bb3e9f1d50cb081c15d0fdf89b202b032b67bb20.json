@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id as \"id!\", user_id, provider_id, mode, name, sensitivity,\n                  enabled as \"enabled: bool\", stopped_by_user as \"stopped_by_user: bool\",\n                  last_ok_at, created_at\n           FROM sources WHERE user_id = ? AND provider_id = ? AND decl_id = ? AND mode <> 'inbound'",
+  "query": "SELECT id as \"id!\", user_id, provider_id, mode, name, sensitivity,\n                  enabled as \"enabled: bool\", stopped_by_user as \"stopped_by_user: bool\",\n                  last_ok_at, created_at\n           FROM sources WHERE user_id = ? AND provider_id = ? AND decl_id = ? AND target = '' AND mode <> 'inbound'",
   "describe": {
     "columns": [
       {
@@ -130,5 +130,5 @@
       false
     ]
   },
-  "hash": "21a3da14d4fae2e5a73b3476a0412a99f8fef572a523b439bb140cc73a11c63c"
+  "hash": "2165af76d8246a29b8e10201bb3e9f1d50cb081c15d0fdf89b202b032b67bb20"
 }

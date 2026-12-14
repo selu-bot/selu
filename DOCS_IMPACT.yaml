@@ -5669,3 +5669,60 @@ entries:
       `contract_unsupported`, `descriptor_missing` (not written the way Selu
       expects). Any other code gets a general sentence. `unknown_key` is not
       listed. A problem never stops the skill's other abilities.
+
+  - id: 2026-12-14-core-feed-and-page-watches
+    date: 2026-12-14
+    pr:
+    area: providers
+    type: added
+    audience: both
+    summary: "Core ships two watches of its own, a feed and a page, declared and polled like a skill's watcher"
+    affected_files:
+      - crates/selu-orchestrator/src/providers/core/mod.rs
+      - crates/selu-orchestrator/src/providers/core/feed.rs
+      - crates/selu-orchestrator/src/providers/core/web_watch.rs
+      - crates/selu-orchestrator/src/providers/core/fetch.rs
+      - crates/selu-orchestrator/src/providers/core/text.rs
+      - crates/selu-orchestrator/src/providers/watch.rs
+      - crates/selu-orchestrator/migrations/0110_own_watches.sql
+    docs_sections:
+      - user-guide/agents/subscriptions
+      - user-guide/security/tool-policies
+      - developer-guide/capabilities/manifests
+    details: |
+      Selu itself can now keep an eye on two things that belong to no skill:
+      a news feed (RSS or Atom) and a web page. Both are providers with the
+      ids `core:feed` and `core:page`. Each declares one kind and one watcher
+      through the same declaration a skill writes under `proactivity`, is
+      checked by the same rules, and is polled, paced and listed under
+      "What I watch" by the same code. The only difference from a skill is
+      where the declared tool runs: in Selu, not in a container.
+
+      Feed (`core:feed`, kind `core:feed.entry`): the first look only
+      remembers what is already there; after that every entry that was not
+      there before becomes one item (title, link, short summary, date).
+      Page (`core:page`, kind `core:page.change`): each look takes the text a
+      person would read, compares it with last time and, when lines were
+      added, reports one change with those lines. Lines without words
+      (clocks, counters) and text that only went away are not reported. The
+      page itself is not stored, only fingerprints of its lines.
+      Both are looked at between every 15 minutes and every 6 hours, as core
+      decides (more often while the user waits for something there), and use
+      `ETag` / `Last-Modified` so an unchanged address costs one small
+      request.
+
+      What Selu fetches for these: only `http` and `https` addresses on the
+      public internet. An address on the Selu machine itself, in the home
+      network or another private range is refused, also when a public
+      address redirects there; at most 5 redirects, 2 MB and 20 seconds. No
+      cookies, no credentials and nothing about the user are sent. What a
+      page or feed says is treated as data like everything a skill reports.
+
+      For skill developers: a watcher's `args` may now use `{{config.…}}`
+      beside `{{cursor.…}}`. `config` is what one watched thing looks at;
+      only core's own watches have one today (`config.url`), for a skill it
+      is empty.
+
+      Schema: `sources.target` (what one of core's watches looks at; empty
+      for everything a provider declares once per user). The rule "one
+      watched thing per declared entry and user" now includes it.

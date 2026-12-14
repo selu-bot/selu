@@ -9,6 +9,7 @@
 
 pub mod concepts;
 pub mod contract;
+pub mod core;
 pub mod declared;
 pub mod envelope;
 pub mod inbound;

@@ -222,7 +222,7 @@ pub async fn ensure_declared_source(
     sqlx::query!(
         "INSERT INTO sources (id, user_id, provider_id, decl_id, mode, name, enabled, created_by)
          VALUES (?, ?, ?, ?, ?, ?, 1, 'selu')
-         ON CONFLICT(user_id, provider_id, decl_id) WHERE mode <> 'inbound' DO UPDATE SET name = excluded.name",
+         ON CONFLICT(user_id, provider_id, decl_id, target) WHERE mode <> 'inbound' DO UPDATE SET name = excluded.name",
         id,
         user_id,
         provider_id,
@@ -238,7 +238,7 @@ pub async fn ensure_declared_source(
         r#"SELECT id as "id!", user_id, provider_id, mode, name, sensitivity,
                   enabled as "enabled: bool", stopped_by_user as "stopped_by_user: bool",
                   last_ok_at, created_at
-           FROM sources WHERE user_id = ? AND provider_id = ? AND decl_id = ? AND mode <> 'inbound'"#,
+           FROM sources WHERE user_id = ? AND provider_id = ? AND decl_id = ? AND target = '' AND mode <> 'inbound'"#,
         user_id,
         provider_id,
         decl_id
