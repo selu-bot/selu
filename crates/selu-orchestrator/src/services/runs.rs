@@ -44,6 +44,9 @@ pub enum RunTrigger {
     Digest,
     /// The user used an action on a card.
     CardAction,
+    /// A device reported what became of something it was asked to do after
+    /// the run that asked had ended.
+    DeviceResult,
 }
 
 impl RunTrigger {
@@ -54,6 +57,7 @@ impl RunTrigger {
             Self::Wakeup => "wakeup",
             Self::Digest => "digest",
             Self::CardAction => "card_action",
+            Self::DeviceResult => "device_result",
         }
     }
 }

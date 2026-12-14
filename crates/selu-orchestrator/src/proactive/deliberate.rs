@@ -463,6 +463,9 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
     let from_wakeups = signals
         .iter()
         .all(|signal| signal.kind.starts_with("time."));
+    let from_results = signals
+        .iter()
+        .all(|signal| crate::devices::commands::is_result_kind(&signal.kind));
     // A digest moment among the signals makes this a digest run: it is also
     // shown what was held back, and may compose a briefing.
     let briefing = match signals
@@ -513,6 +516,8 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
             pipe_id,
             trigger: if is_digest {
                 RunTrigger::Digest
+            } else if from_results {
+                RunTrigger::DeviceResult
             } else if from_wakeups {
                 RunTrigger::Wakeup
             } else {

@@ -113,8 +113,10 @@ pub async fn start(state: &AppState, user_id: &str, entry_id: &str) -> Result<Un
     new.undo_of = Some(entry_id);
     // The user asked for it just now: worth a tap if the device stays silent.
     new.offer_tap = true;
-    let command = commands::enqueue(db, &new, Utc::now()).await?;
-    commands::publish(state, &command).await;
+    // No device that could do it is left: it cannot be taken back.
+    if commands::dispatch(state, &new).await?.is_none() {
+        return Err(UndoError::NothingToUndo);
+    }
 
     let entry = activity::get(db, user_id, entry_id)
         .await?
@@ -162,6 +164,8 @@ mod tests {
     async fn undo_queues_the_reverse_command_once_and_hands_it_to_an_open_app() {
         let app = test_app().await;
         let db = &app.state.db;
+        crate::devices::commands::tests::pair_phone(db, &app.user_id, json!({ "notes": "full" }))
+            .await;
         let mut events = app.state.conversation_events.subscribe();
 
         let plain = activity::record(

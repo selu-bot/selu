@@ -10,17 +10,37 @@
 //! the connector's descriptor declared it, and the arguments are passed on
 //! as they are.
 
-// The queue arrives with the table; the delivery ladder and the tools that
-// use it arrive with M5-S1 and M5-S2, which remove this line.
-#![allow(dead_code)]
+//!
+//! # The ladder
+//!
+//! [`deliver`] tries, in this order, to get a command done:
+//!
+//! 1. an app that is open is handed it on the event stream;
+//! 2. no app is listening: a silent hint asks the phone to sync;
+//! 3. no result after [`CommandHub::wait`]: the caller is told `Queued` and
+//!    goes on — the command stays in the queue for any later sync;
+//! 4. when it is worth a tap, the user is offered a notification that
+//!    carries the command;
+//! 5. when it runs out, it is marked `expired`.
+//!
+//! A result nobody waited for any more, and an expiry, become a signal the
+//! Selu looks at, so it can follow up or say that it did not happen. Rungs 2
+//! and 4 go through `devices::reach`.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
+use crate::devices::reach::{CommandOffer, PhoneReach};
+use crate::providers::contract::Origin;
+use crate::providers::ingest::{SignalEnvelope, write_core_signal};
 use crate::services::timestamps::to_rfc3339_utc;
 use crate::state::AppState;
 
@@ -29,9 +49,6 @@ pub const EVENT: &str = "device.command";
 
 /// How long a command is worth doing when whoever asked for it does not say.
 pub const DEFAULT_LIFETIME_HOURS: i64 = 24;
-
-/// The error code a device reports for an action it does not know.
-pub const UNSUPPORTED: &str = "unsupported";
 
 pub const PENDING: &str = "pending";
 pub const SENT: &str = "sent";
@@ -453,20 +470,423 @@ pub async fn record_results(
     Ok(settled)
 }
 
-/// Withdraw a command that has not been done. `true` when it was still open.
-pub async fn cancel(db: &SqlitePool, user_id: &str, id: &str, now: DateTime<Utc>) -> Result<bool> {
-    let now_text = to_rfc3339_utc(now);
-    Ok(sqlx::query!(
-        "UPDATE device_commands SET state = 'cancelled', completed_at = ?
-         WHERE id = ? AND user_id = ? AND state IN ('pending', 'sent', 'needs_user')",
-        now_text,
-        id,
+// ── The ladder ───────────────────────────────────────────────────────────────
+
+/// How long a tool call waits for a device before it goes on without it.
+pub const WAIT_SECS: u64 = 30;
+
+/// The name core's own provider for what became of commands goes by.
+const PROVIDER_NAME: &str = "hands";
+
+/// The kinds of signal a command leaves behind.
+pub const KIND_DONE: &str = "device.command_done";
+pub const KIND_FAILED: &str = "device.command_failed";
+pub const KIND_EXPIRED: &str = "device.command_expired";
+
+/// Whether a signal says what became of a command.
+pub fn is_result_kind(kind: &str) -> bool {
+    matches!(kind, KIND_DONE | KIND_FAILED | KIND_EXPIRED)
+}
+
+/// What lives in memory around the queue: who waits for a result, which
+/// devices are listening on the event stream, and the way to a phone that
+/// is not. Nothing here is needed after a restart — the queue is the table.
+#[derive(Clone)]
+pub struct CommandHub {
+    waiters: Arc<Mutex<HashMap<String, oneshot::Sender<DeviceCommand>>>>,
+    listening: Arc<Mutex<HashMap<String, usize>>>,
+    reach: Arc<dyn PhoneReach>,
+    /// How long [`deliver`] waits for a result.
+    pub wait: std::time::Duration,
+}
+
+impl Default for CommandHub {
+    fn default() -> Self {
+        Self::new(Arc::new(crate::devices::reach::NotConnected))
+    }
+}
+
+/// Held for as long as a device is connected to the event stream.
+pub struct Listening {
+    listening: Arc<Mutex<HashMap<String, usize>>>,
+    device_id: String,
+}
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        let mut listening = self.listening.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = listening.get_mut(&self.device_id) {
+            *count -= 1;
+            if *count == 0 {
+                listening.remove(&self.device_id);
+            }
+        }
+    }
+}
+
+impl CommandHub {
+    pub fn new(reach: Arc<dyn PhoneReach>) -> Self {
+        Self {
+            waiters: Arc::default(),
+            listening: Arc::default(),
+            reach,
+            wait: std::time::Duration::from_secs(WAIT_SECS),
+        }
+    }
+
+    /// A device opened the event stream. It counts as listening until what
+    /// is returned is dropped.
+    pub fn listen(&self, device_id: &str) -> Listening {
+        *self
+            .listening
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(device_id.to_string())
+            .or_insert(0) += 1;
+        Listening {
+            listening: self.listening.clone(),
+            device_id: device_id.to_string(),
+        }
+    }
+
+    pub fn is_listening(&self, device_id: &str) -> bool {
+        self.listening
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(device_id)
+    }
+
+    fn wait_for(&self, command_id: &str) -> oneshot::Receiver<DeviceCommand> {
+        let (sender, receiver) = oneshot::channel();
+        self.waiters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(command_id.to_string(), sender);
+        receiver
+    }
+
+    // `deliver` is what a tool that acts on a device calls: M5-S2.
+    #[allow(dead_code)]
+    fn stop_waiting(&self, command_id: &str) {
+        self.waiters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(command_id);
+    }
+
+    /// A command came to its end — done, failed or run out. Whoever still
+    /// waits for it is told. When nobody does, the Selu is: with a signal it
+    /// looks at like at anything else that happens.
+    pub async fn settled(&self, db: &SqlitePool, command: &DeviceCommand, now: DateTime<Utc>) {
+        if let Err(error) = crate::activity::undo::command_settled(db, command, now).await {
+            tracing::error!(command_id = %command.id, "Could not note an undo: {error:#}");
+        }
+        let waiter = self
+            .waiters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&command.id);
+        if waiter.is_some_and(|waiter| waiter.send(command.clone()).is_ok()) {
+            return;
+        }
+        // Only what somebody asked for is worth a follow-up.
+        let asked_for =
+            command.run_id.is_some() || command.approval_id.is_some() || command.undo_of.is_some();
+        // A take-back that worked shows in the activity log; that is enough.
+        let quiet = command.undo_of.is_some() && command.state == DONE;
+        if asked_for && !quiet {
+            if let Err(error) = write_result_signal(db, command, now).await {
+                tracing::error!(command_id = %command.id, "Could not note what became of a command: {error:#}");
+            }
+        }
+    }
+}
+
+/// What became of a command, as the Selu is told when nobody waited.
+async fn write_result_signal(
+    db: &SqlitePool,
+    command: &DeviceCommand,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let kind = match command.state.as_str() {
+        DONE => KIND_DONE,
+        FAILED => KIND_FAILED,
+        EXPIRED => KIND_EXPIRED,
+        _ => return Ok(()),
+    };
+    let declaration = json!({
+        "contract": 1,
+        "id": PROVIDER_NAME,
+        "label": { "en": "What your Selu did", "de": "Was dein Selu getan hat" },
+        "context": [],
+    });
+    let (provider_id, _) =
+        crate::providers::registry::store_declaration(db, Origin::Core, &declaration)
+            .await?
+            .context("the provider for command results could not be declared")?;
+    let outcome = match kind {
+        KIND_DONE => "It was done on the device.",
+        KIND_FAILED => "The device could not do it.",
+        _ => "No device did it in time. It will not be done any more.",
+    };
+    write_core_signal(
+        db,
+        &command.user_id,
+        &provider_id,
+        &SignalEnvelope {
+            kind: kind.to_string(),
+            dedup_key: format!("command:{}:{}", command.id, command.state),
+            title: command.summary.clone(),
+            people: json!([]),
+            refs: json!([]),
+            topic: None,
+            hint_importance: None,
+            hint_urgency: None,
+            payload: json!({
+                "command_id": command.id,
+                "action": command.action,
+                "what_was_asked": command.summary,
+                "outcome": outcome,
+                "result": command.result,
+                "error_code": command.error_code,
+                "asked_in_run": command.run_id,
+                "was_taking_back": command.undo_of.is_some(),
+            }),
+            occurred_at: now,
+            expires_at: None,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// The user's devices that could do a command: the one it names, or every
+/// one that offers the connector.
+pub async fn devices_for(
+    db: &SqlitePool,
+    user_id: &str,
+    device_id: Option<&str>,
+    connector: &str,
+) -> Result<Vec<String>> {
+    let rows = sqlx::query!(
+        r#"SELECT id as "id!", capabilities_json FROM devices
+           WHERE user_id = ? AND revoked_at IS NULL"#,
         user_id
     )
-    .execute(db)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter(|row| device_id.is_none_or(|id| id == row.id))
+        .filter(|row| {
+            serde_json::from_str::<Value>(&row.capabilities_json)
+                .is_ok_and(|capabilities| offers(&capabilities, connector))
+        })
+        .map(|row| row.id)
+        .collect())
+}
+
+/// Rungs one and two: queue a command and let a device know. `None` when
+/// the user has no device that could do it — then nothing is queued.
+///
+/// Nobody waits here. A command worth a tap is offered to the user when no
+/// device has answered after the usual wait.
+pub async fn dispatch(state: &AppState, new: &NewCommand<'_>) -> Result<Option<DeviceCommand>> {
+    let Some((command, _)) = send(state, new, false).await? else {
+        return Ok(None);
+    };
+    if command.offer_tap || command.needs_unlock {
+        let state = state.clone();
+        let (user_id, id) = (command.user_id.clone(), command.id.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(state.commands.wait).await;
+            let offered = match get(&state.db, &user_id, &id).await {
+                Ok(Some(command)) if !command.is_settled() => offer(&state, &command).await,
+                Ok(_) => Ok(false),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = offered {
+                tracing::error!(command_id = %id, "Could not offer a command: {error:#}");
+            }
+        });
+    }
+    Ok(Some(command))
+}
+
+type Waiter = oneshot::Receiver<DeviceCommand>;
+
+async fn send(
+    state: &AppState,
+    new: &NewCommand<'_>,
+    wait: bool,
+) -> Result<Option<(DeviceCommand, Option<Waiter>)>> {
+    let db = &state.db;
+    let hub = &state.commands;
+    let devices = devices_for(db, new.user_id, new.device_id, connector_of(new.action)).await?;
+    if devices.is_empty() {
+        return Ok(None);
+    }
+    let command = enqueue(db, new, Utc::now()).await?;
+    // Whoever settles the command must find the waiter, so it is there
+    // before a device is told. (A sync that runs between the two lines and
+    // answers at once is caught by `deliver`, which reads the row again.)
+    let waiter = wait.then(|| hub.wait_for(&command.id));
+    // An open app is handed it at once …
+    publish(state, &command).await;
+    // … and when none is listening, the phone is asked to come and get it.
+    if !devices.iter().any(|id| hub.is_listening(id))
+        && hub
+            .reach
+            .hint(&command.user_id, command.device_id.as_deref())
+            .await
+    {
+        let now = to_rfc3339_utc(Utc::now());
+        sqlx::query!(
+            "UPDATE device_commands SET hinted_at = ? WHERE id = ?",
+            now,
+            command.id
+        )
+        .execute(db)
+        .await?;
+    }
+    Ok(Some((command, waiter)))
+}
+
+/// How an attempt to get a command done ended, as far as the caller waits.
+#[allow(dead_code)] // called by the concept tools: M5-S2
+#[derive(Debug, Clone, PartialEq)]
+pub enum Delivery {
+    /// A device answered in time: done or failed (or it ran out meanwhile).
+    Settled(DeviceCommand),
+    /// No answer yet. It stays in the queue and will be done at a later
+    /// sync or tap; `offered` says the user was shown a notification for it.
+    Queued {
+        command: DeviceCommand,
+        offered: bool,
+    },
+    /// The user has no device that could do it.
+    NoDevice,
+}
+
+/// The whole ladder for one command, as far as a tool call waits for it.
+#[allow(dead_code)] // called by the concept tools: M5-S2
+pub async fn deliver(state: &AppState, new: &NewCommand<'_>) -> Result<Delivery> {
+    let hub = &state.commands;
+    let Some((command, Some(mut waiter))) = send(state, new, true).await? else {
+        return Ok(Delivery::NoDevice);
+    };
+    if let Ok(Ok(settled)) = tokio::time::timeout(hub.wait, &mut waiter).await {
+        return Ok(Delivery::Settled(settled));
+    }
+    // Stop waiting; a result that slipped in just now is still taken.
+    waiter.close();
+    hub.stop_waiting(&command.id);
+    if let Ok(settled) = waiter.try_recv() {
+        return Ok(Delivery::Settled(settled));
+    }
+    let command = get(&state.db, &command.user_id, &command.id)
+        .await?
+        .unwrap_or(command);
+    if command.is_settled() {
+        return Ok(Delivery::Settled(command));
+    }
+    let offered = (command.offer_tap || command.needs_unlock) && offer(state, &command).await?;
+    Ok(Delivery::Queued { command, offered })
+}
+
+/// Rung four: a notification the user can tap, with the command inside.
+/// `true` when one was sent. A command is offered once.
+pub async fn offer(state: &AppState, command: &DeviceCommand) -> Result<bool> {
+    let now = to_rfc3339_utc(Utc::now());
+    let first = sqlx::query!(
+        "UPDATE device_commands SET offered_at = ?
+         WHERE id = ? AND offered_at IS NULL AND state IN ('pending', 'sent', 'needs_user')",
+        now,
+        command.id
+    )
+    .execute(&state.db)
     .await?
     .rows_affected()
-        == 1)
+        == 1;
+    if !first {
+        return Ok(false);
+    }
+    let sent = state
+        .commands
+        .reach
+        .offer(&CommandOffer {
+            user_id: command.user_id.clone(),
+            device_id: command.device_id.clone(),
+            command: command.wire(),
+            summary: command.summary.clone(),
+            needs_unlock: command.needs_unlock,
+        })
+        .await;
+    if !sent {
+        // Nothing went out: it may be offered when there is a way.
+        sqlx::query!(
+            "UPDATE device_commands SET offered_at = NULL WHERE id = ?",
+            command.id
+        )
+        .execute(&state.db)
+        .await?;
+    }
+    Ok(sent)
+}
+
+/// What a device reported, taken and passed on: the queue is brought up to
+/// date and whoever waits — a tool call, or the Selu — hears of it.
+pub async fn results_arrived(
+    db: &SqlitePool,
+    hub: &CommandHub,
+    user_id: &str,
+    device_id: &str,
+    results: &[Value],
+    now: DateTime<Utc>,
+) -> Result<Vec<DeviceCommand>> {
+    let settled = record_results(db, user_id, device_id, results, now).await?;
+    for command in &settled {
+        hub.settled(db, command, now).await;
+    }
+    Ok(settled)
+}
+
+/// Rung five: what has run out is marked so, and said.
+pub async fn expire_due(
+    db: &SqlitePool,
+    hub: &CommandHub,
+    now: DateTime<Utc>,
+) -> Result<Vec<DeviceCommand>> {
+    let now_text = to_rfc3339_utc(now);
+    let due = sqlx::query!(
+        r#"SELECT id as "id!", user_id FROM device_commands
+           WHERE state IN ('pending', 'sent', 'needs_user') AND expires_at <= ?
+           ORDER BY expires_at LIMIT 200"#,
+        now_text
+    )
+    .fetch_all(db)
+    .await?;
+    let mut expired = Vec::new();
+    for row in due {
+        let marked = sqlx::query!(
+            "UPDATE device_commands SET state = 'expired', completed_at = ?
+             WHERE id = ? AND state IN ('pending', 'sent', 'needs_user')",
+            now_text,
+            row.id
+        )
+        .execute(db)
+        .await?
+        .rows_affected()
+            == 1;
+        if !marked {
+            continue;
+        }
+        if let Some(command) = get(db, &row.user_id, &row.id).await? {
+            hub.settled(db, &command, now).await;
+            expired.push(command);
+        }
+    }
+    Ok(expired)
 }
 
 #[cfg(test)]
@@ -659,7 +1079,7 @@ pub(crate) mod tests {
         .await
         .unwrap();
         assert_eq!(failed[0].state, FAILED);
-        assert_eq!(failed[0].error_code.as_deref(), Some(UNSUPPORTED));
+        assert_eq!(failed[0].error_code.as_deref(), Some("unsupported"));
         assert_eq!(failed[0].undo, None);
     }
 
@@ -696,7 +1116,255 @@ pub(crate) mod tests {
                 .len(),
             1
         );
-        assert!(cancel(&db, &user_id, &command.id, now).await.unwrap());
-        assert!(!cancel(&db, &user_id, &command.id, now).await.unwrap());
+    }
+
+    // ── The ladder ──────────────────────────────────────────────────────────
+
+    use crate::devices::reach::Recording;
+    use crate::proactive::test_support::{TestApp, test_app};
+
+    /// A server whose user has a phone that offers `notes`, with a recording
+    /// stand-in for the push side and a short wait.
+    async fn app_with_phone() -> (TestApp, String, Arc<Recording>) {
+        let mut app = test_app().await;
+        let reach = Arc::new(Recording::default());
+        app.state.commands = CommandHub::new(reach.clone());
+        app.state.commands.wait = std::time::Duration::from_millis(150);
+        let device_id = pair_phone(&app.state.db, &app.user_id, json!({ "notes": "full" })).await;
+        (app, device_id, reach)
+    }
+
+    async fn result_signals(db: &SqlitePool) -> Vec<(String, String, Value)> {
+        sqlx::query_as::<_, (String, String, String)>(
+            "SELECT kind, title, payload_json FROM signals WHERE kind LIKE 'device.command_%' ORDER BY received_at",
+        )
+        .fetch_all(db)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(kind, title, payload)| (kind, title, serde_json::from_str(&payload).unwrap()))
+        .collect()
+    }
+
+    #[tokio::test]
+    async fn an_open_app_is_handed_the_command_and_its_answer_ends_the_wait() {
+        let (mut app, device_id, reach) = app_with_phone().await;
+        app.state.commands.wait = std::time::Duration::from_secs(20);
+        let state = app.state.clone();
+        let _stream = state.commands.listen(&device_id);
+        let mut events = state.conversation_events.subscribe();
+
+        // The app: answers what it is handed on the stream.
+        let phone = {
+            let (state, user_id, device_id) =
+                (state.clone(), app.user_id.clone(), device_id.clone());
+            tokio::spawn(async move {
+                let event = events.recv().await.unwrap();
+                assert_eq!(event.event_type, EVENT);
+                let id = event.payload["command"]["id"].as_str().unwrap().to_string();
+                results_arrived(
+                    &state.db,
+                    &state.commands,
+                    &user_id,
+                    &device_id,
+                    &[done(&id)],
+                    Utc::now(),
+                )
+                .await
+                .unwrap();
+            })
+        };
+
+        let args = json!({ "title": "Milk" });
+        let mut new = NewCommand::new(&app.user_id, "notes.create", &args, "Write down: Milk");
+        new.run_id = Some("run-1");
+        new.offer_tap = true;
+        let started = std::time::Instant::now();
+        let delivery = deliver(&state, &new).await.unwrap();
+        phone.await.unwrap();
+        let Delivery::Settled(command) = delivery else {
+            panic!("the app answered: {delivery:?}");
+        };
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        assert_eq!(command.state, DONE);
+        assert_eq!(command.result, Some(json!({ "identifier": "note-7" })));
+        assert!(command.undo.is_some());
+        // Nothing was pushed, and the Selu is not told a second time.
+        assert!(reach.hints.lock().unwrap().is_empty());
+        assert!(reach.offers.lock().unwrap().is_empty());
+        assert!(result_signals(&state.db).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_silent_phone_is_hinted_then_offered_a_tap_and_the_late_result_becomes_one_signal() {
+        let (app, device_id, reach) = app_with_phone().await;
+        let state = &app.state;
+        let args = json!({ "title": "Milk" });
+        let mut new = NewCommand::new(&app.user_id, "notes.create", &args, "Write down: Milk");
+        new.run_id = Some("run-1");
+        new.offer_tap = true;
+
+        let Delivery::Queued { command, offered } = deliver(state, &new).await.unwrap() else {
+            panic!("nobody answered");
+        };
+        assert!(offered);
+        assert_eq!(
+            *reach.hints.lock().unwrap(),
+            vec![(app.user_id.clone(), None)]
+        );
+        let offers = reach.offers.lock().unwrap().clone();
+        assert_eq!(offers.len(), 1);
+        assert_eq!(offers[0].command, command.wire());
+        assert_eq!(offers[0].summary, "Write down: Milk");
+        // It is offered once.
+        assert!(!offer(state, &command).await.unwrap());
+
+        // The tap: the phone did it from the notification and says so at
+        // its next sync — twice, because the first answer got lost.
+        for _ in 0..2 {
+            results_arrived(
+                &state.db,
+                &state.commands,
+                &app.user_id,
+                &device_id,
+                &[done(&command.id)],
+                Utc::now(),
+            )
+            .await
+            .unwrap();
+        }
+        let signals = result_signals(&state.db).await;
+        assert_eq!(signals.len(), 1, "one result, one signal");
+        let (kind, title, payload) = &signals[0];
+        assert_eq!(kind, KIND_DONE);
+        assert_eq!(title, "Write down: Milk");
+        assert_eq!(payload["command_id"], command.id.as_str());
+        assert_eq!(payload["asked_in_run"], "run-1");
+        assert_eq!(payload["result"], json!({ "identifier": "note-7" }));
+
+        // The Selu looks at it without anyone having to judge it first, in
+        // a run that says why it started.
+        crate::proactive::triage::run_tier0(&state.db, Utc::now())
+            .await
+            .unwrap();
+        let (status, reason): (String, String) =
+            sqlx::query_as("SELECT status, reason FROM signals WHERE kind = ?")
+                .bind(KIND_DONE)
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert_eq!(status, "escalated");
+        assert_eq!(reason, "something it had asked a device to do came back");
+        crate::proactive::test_support::age_signals(&app).await;
+        app.model
+            .push_tool_call("stay_quiet", json!({ "reason": "Already said." }))
+            .await;
+        let run_id = crate::proactive::deliberate::run_for_user(state, &app.user_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let trigger: String =
+            sqlx::query_scalar("SELECT trigger FROM conversation_runs WHERE id = ?")
+                .bind(&run_id)
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert_eq!(trigger, "device_result");
+    }
+
+    #[tokio::test]
+    async fn a_command_without_a_tap_is_only_queued_and_one_nobody_can_do_is_not_queued_at_all() {
+        let (app, _, reach) = app_with_phone().await;
+        let args = json!({});
+        let new = NewCommand::new(
+            &app.user_id,
+            "notes.refresh",
+            &args,
+            "Look at the notes again",
+        );
+        let Delivery::Queued { offered, .. } = deliver(&app.state, &new).await.unwrap() else {
+            panic!("nobody answered");
+        };
+        assert!(!offered);
+        assert!(reach.offers.lock().unwrap().is_empty());
+
+        // No device offers this connector.
+        let new = NewCommand::new(&app.user_id, "lights.set", &args, "Switch the light on");
+        assert_eq!(deliver(&app.state, &new).await.unwrap(), Delivery::NoDevice);
+        assert!(dispatch(&app.state, &new).await.unwrap().is_none());
+        let queued: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM device_commands WHERE action = 'lights.set'")
+                .fetch_one(&app.state.db)
+                .await
+                .unwrap();
+        assert_eq!(queued, 0);
+    }
+
+    #[tokio::test]
+    async fn a_command_nobody_waits_on_is_offered_after_the_wait_when_it_is_worth_a_tap() {
+        let (app, _, reach) = app_with_phone().await;
+        let args = json!({ "identifier": "note-7" });
+        let mut new = NewCommand::new(&app.user_id, "notes.delete", &args, "Take back: Milk");
+        new.offer_tap = true;
+        let command = dispatch(&app.state, &new).await.unwrap().unwrap();
+        assert_eq!(reach.hints.lock().unwrap().len(), 1);
+        assert!(reach.offers.lock().unwrap().is_empty());
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        let offers = reach.offers.lock().unwrap().clone();
+        assert_eq!(offers.len(), 1);
+        assert_eq!(offers[0].command["id"], command.id.as_str());
+    }
+
+    #[tokio::test]
+    async fn what_runs_out_is_marked_expired_and_the_selu_is_told_once() {
+        let (app, device_id, _) = app_with_phone().await;
+        let db = &app.state.db;
+        let args = json!({ "title": "Milk" });
+        let mut new = NewCommand::new(&app.user_id, "notes.create", &args, "Write down: Milk");
+        new.run_id = Some("run-1");
+        new.lifetime = Duration::minutes(5);
+        let Delivery::Queued { command, .. } = deliver(&app.state, &new).await.unwrap() else {
+            panic!("nobody answered");
+        };
+        // Something nobody asked for runs out without a word.
+        let silent = NewCommand {
+            lifetime: Duration::minutes(5),
+            ..NewCommand::new(&app.user_id, "notes.refresh", &args, "Look again")
+        };
+        dispatch(&app.state, &silent).await.unwrap().unwrap();
+
+        let hub = &app.state.commands;
+        assert!(expire_due(db, hub, Utc::now()).await.unwrap().is_empty());
+        let later = Utc::now() + Duration::minutes(6);
+        let expired = expire_due(db, hub, later).await.unwrap();
+        assert_eq!(expired.len(), 2);
+        assert!(expired.iter().all(|command| command.state == EXPIRED));
+        assert!(expire_due(db, hub, later).await.unwrap().is_empty());
+        // An expired command is not handed out any more.
+        assert!(
+            take_for_device(db, &app.user_id, &device_id, later)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let signals = result_signals(db).await;
+        assert_eq!(signals.len(), 1);
+        assert_eq!(signals[0].0, KIND_EXPIRED);
+        assert_eq!(signals[0].2["command_id"], command.id.as_str());
+    }
+
+    #[tokio::test]
+    async fn a_device_counts_as_listening_for_as_long_as_its_stream_is_open() {
+        let hub = CommandHub::default();
+        assert!(!hub.is_listening("phone"));
+        let first = hub.listen("phone");
+        let second = hub.listen("phone");
+        drop(first);
+        assert!(hub.is_listening("phone"));
+        drop(second);
+        assert!(!hub.is_listening("phone"));
+        // With no push side connected, nothing is sent and that is said.
+        let reach = crate::devices::reach::NotConnected;
+        assert!(!PhoneReach::hint(&reach, "user", None).await);
     }
 }

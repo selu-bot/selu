@@ -5719,3 +5719,42 @@ entries:
       `activity.already_undone` and `activity.undo_underway` (409). Entries of
       `GET /api/v1/activity` gain `can_undo`, `undone_at`, `command_id` and
       `approval_id`.
+
+  - id: 2026-12-14-m5-command-ladder
+    date: 2026-12-14
+    pr:
+    area: devices
+    type: added
+    audience: developers
+    summary: "Device commands are delivered step by step: open app, silent hint, queued, a notification to tap, expiry; a late result wakes the Selu"
+    affected_files:
+      - crates/selu-orchestrator/src/devices/commands.rs
+      - crates/selu-orchestrator/src/devices/reach.rs
+      - crates/selu-orchestrator/src/api/conversations.rs
+      - crates/selu-orchestrator/src/services/runs.rs
+      - crates/selu-orchestrator/src/proactive/triage.rs
+    docs_sections:
+      - reference/api
+    details: |
+      A command for a paired device is tried in this order: (1) an app that
+      is connected to `GET /api/v1/events` with its device token gets the
+      event `device.command` at once; (2) when no such app is connected, the
+      phone is sent a silent hint so that it syncs; (3) after 30 seconds
+      without a result the Selu goes on and says the action is queued — the
+      command is handed out with any later sync; (4) a command that matters
+      now or needs the phone unlocked is offered as a notification with the
+      command inside, so a tap does it without a connection to the server;
+      (5) a command that was not done by its `expires_at` becomes `expired`
+      and is not handed out any more.
+
+      Steps 2 and 4 need the push side and do nothing until it is connected
+      (`devices/reach.rs`).
+
+      A device connected to the event stream with a device token counts as
+      listening for as long as the stream is open.
+
+      When a result arrives after the Selu stopped waiting, or a command
+      expires, the Selu takes a look on its own: a signal of kind
+      `device.command_done`, `device.command_failed` or
+      `device.command_expired` starts a run whose `trigger` is
+      `device_result`. The same result reported twice starts one run.

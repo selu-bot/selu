@@ -288,6 +288,25 @@ async fn main() -> Result<()> {
         }
     });
 
+    // Device commands nobody did in time: marked so every minute, and the
+    // Selu is told.
+    let commands_state = state.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            interval.tick().await;
+            if let Err(e) = devices::commands::expire_due(
+                &commands_state.db,
+                &commands_state.commands,
+                chrono::Utc::now(),
+            )
+            .await
+            {
+                tracing::error!("Device command expiry error: {e:#}");
+            }
+        }
+    });
+
     // Web session cleanup: runs every hour
     let ws_db = state.db.clone();
     tokio::spawn(async move {

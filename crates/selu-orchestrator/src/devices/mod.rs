@@ -6,5 +6,6 @@
 //! handler per connector here.
 
 pub mod commands;
+pub mod reach;
 pub mod registry;
 pub mod sync;

@@ -88,6 +88,9 @@ pub struct AppState {
     pub outbox_lock: Arc<Mutex<()>>,
     /// How much came through each inbound door in the last hour.
     pub door_limiter: crate::providers::inbound::DoorLimiter,
+    /// Who waits for a device command, which devices are listening, and the
+    /// way to a phone that is not (`devices::reach`).
+    pub commands: crate::devices::commands::CommandHub,
 }
 
 impl AppState {
@@ -127,6 +130,11 @@ impl AppState {
             push_relay,
             outbox_lock: Arc::new(Mutex::new(())),
             door_limiter: Default::default(),
+            // The push side connects here: hand `CommandHub::new` the
+            // `PhoneReach` that sends silent hints and command offers.
+            commands: crate::devices::commands::CommandHub::new(Arc::new(
+                crate::devices::reach::NotConnected,
+            )),
         }
     }
 

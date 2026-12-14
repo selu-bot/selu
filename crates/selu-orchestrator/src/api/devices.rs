@@ -29,6 +29,7 @@ use crate::state::AppState;
 struct DevicesApiState {
     db: SqlitePool,
     credentials: CredentialStore,
+    commands: commands::CommandHub,
 }
 
 impl FromRef<AppState> for DevicesApiState {
@@ -36,6 +37,7 @@ impl FromRef<AppState> for DevicesApiState {
         Self {
             db: state.db.clone(),
             credentials: state.credentials.clone(),
+            commands: state.commands.clone(),
         }
     }
 }
@@ -264,17 +266,17 @@ async fn sync_device(
     // else the upload holds: a result is never lost to a stale sequence.
     let now = chrono::Utc::now();
     let results = std::mem::take(&mut request.results);
-    match commands::record_results(&state.db, &principal.user_id, &device_id, &results, now).await {
-        Ok(settled) => {
-            for command in &settled {
-                if let Err(error) =
-                    crate::activity::undo::command_settled(&state.db, command, now).await
-                {
-                    tracing::error!(command_id = %command.id, "Could not note an undo: {error:#}");
-                }
-            }
-        }
-        Err(error) => return failed("Could not take a device's results", error),
+    if let Err(error) = commands::results_arrived(
+        &state.db,
+        &state.commands,
+        &principal.user_id,
+        &device_id,
+        &results,
+        now,
+    )
+    .await
+    {
+        return failed("Could not take a device's results", error);
     }
     match sync::handle(&state.db, &principal.user_id, &device_id, request).await {
         Ok(mut response) => {
@@ -319,6 +321,7 @@ mod tests {
         let state = DevicesApiState {
             db: db.clone(),
             credentials: test_credentials(&db),
+            commands: Default::default(),
         };
         (routes::<DevicesApiState>().with_state(state), db)
     }

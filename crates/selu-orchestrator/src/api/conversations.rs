@@ -787,8 +787,17 @@ struct EventQuery {
 async fn events(
     user: ApiPrincipal,
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Query(query): Query<EventQuery>,
 ) -> Response {
+    // A paired device that listens here can be handed commands at once; it
+    // counts as listening for as long as the stream is open.
+    let listening = match crate::api::auth::authenticate(&headers, &state.db).await {
+        Ok(crate::api::auth::Caller::Device(device)) => {
+            Some(state.commands.listen(&device.device_id))
+        }
+        _ => None,
+    };
     if let Some(ref conversation_id) = query.conversation_id {
         if !owns_conversation(&state, &user, conversation_id).await {
             return not_found(&user);
@@ -818,6 +827,8 @@ async fn events(
     let event_stream = stream::unfold(
         (VecDeque::from(historical), receiver, replay_cursor),
         move |(mut queued, mut receiver, mut cursor)| {
+            // Held by the stream: dropped when the connection goes away.
+            let _listening = &listening;
             let user_id = user_id.clone();
             let filter_conversation_id = filter_conversation_id.clone();
             async move {
