@@ -42,8 +42,9 @@ pub struct SyncRequest {
     /// One block per connector id.
     #[serde(default)]
     pub context: Map<String, Value>,
-    /// Results of device commands. There are no commands before M5.
-    #[allow(dead_code)]
+    /// What the device did with commands it was handed:
+    /// `{ command_id, state, result?, error_code?, undo? }` each. Taken by
+    /// `devices::commands` before anything else in the upload.
     #[serde(default)]
     pub results: Vec<Value>,
 }
@@ -53,7 +54,8 @@ pub struct SyncResponse {
     pub ack_seq: i64,
     /// What the server wants next time, keyed by connector id.
     pub want: Map<String, Value>,
-    /// Always empty until the command queue exists (M5).
+    /// What the device is asked to do: `{ id, action, args, expires_at,
+    /// needs_unlock }` each. Filled in by the API handler from the queue.
     pub commands: Vec<Value>,
     /// Set when the server has no descriptors for `connectors_hash`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE device_commands\n             SET state = CASE WHEN state = 'pending' THEN 'sent' ELSE state END,\n                 attempts = attempts + 1, sent_at = ?\n             WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "6e3687a3e14f2352e6b88ae5a30ad1fd9a030cf1059e358adabb303fff86f9c5"
+}

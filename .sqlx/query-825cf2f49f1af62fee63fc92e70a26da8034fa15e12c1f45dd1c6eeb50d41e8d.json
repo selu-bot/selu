@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE device_commands SET state = 'needs_user', device_id = COALESCE(device_id, ?)\n                     WHERE id = ? AND user_id = ? AND state IN ('pending', 'sent')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "825cf2f49f1af62fee63fc92e70a26da8034fa15e12c1f45dd1c6eeb50d41e8d"
+}

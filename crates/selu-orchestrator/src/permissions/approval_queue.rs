@@ -3,13 +3,13 @@
 /// When an "ask" policy fires on a non-interactive threaded channel, the
 /// tool loop suspends and an approval prompt is sent to the user via the
 /// channel's registered `ChannelSender`. The pending approval is tracked
-/// in the `pending_tool_approvals` table and an in-memory oneshot channel
+/// in the `approvals` table and an in-memory oneshot channel
 /// so that the user's inline-reply can resolve the waiting task.
 use anyhow::Result;
 use sqlx::{Row, SqlitePool};
 use tracing::{debug, info, warn};
-use uuid::Uuid;
 
+use crate::permissions::approvals;
 use crate::state::AppState;
 
 /// Create a pending approval in the database.
@@ -21,41 +21,41 @@ pub async fn create_pending(
     user_id: &str,
     thread_id: &str,
     pipe_id: &str,
-    agent_id: &str,
     capability_id: &str,
     tool_name: &str,
-    args_json: &str,
-    tool_call_id: &str,
+    call_name: &str,
+    args: &serde_json::Value,
+    tool_label: &str,
+    summary: &str,
 ) -> Result<String> {
-    let id = Uuid::new_v4().to_string();
-
-    sqlx::query!(
-        "INSERT INTO pending_tool_approvals
-            (id, user_id, thread_id, pipe_id, agent_id,
-             capability_id, tool_name, args_json, tool_call_id, status, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending',
-                 '9999-12-31 23:59:59')",
-        id,
-        user_id,
-        thread_id,
-        pipe_id,
-        agent_id,
-        capability_id,
-        tool_name,
-        args_json,
-        tool_call_id,
+    let approval = approvals::create(
+        db,
+        &approvals::NewApproval {
+            user_id,
+            run_id: None,
+            thread_id: Some(thread_id),
+            pipe_id: Some(pipe_id),
+            mode: approvals::Mode::Chat,
+            capability_id,
+            tool_name,
+            call_name,
+            args,
+            tool_label,
+            summary,
+            risk: "destructive",
+        },
+        chrono::Utc::now(),
     )
-    .execute(db)
     .await?;
 
     debug!(
-        approval_id = %id,
+        approval_id = %approval.id,
         thread_id = %thread_id,
         tool_name = %tool_name,
         "Created pending tool approval"
     );
 
-    Ok(id)
+    Ok(approval.id)
 }
 
 /// Try to resolve a pending approval for a thread.
@@ -69,7 +69,7 @@ pub async fn create_pending(
 pub async fn try_resolve_pending(state: &AppState, thread_id: &str) -> bool {
     // Check DB for a pending approval on this thread
     let pending = sqlx::query(
-        "SELECT id FROM pending_tool_approvals
+        "SELECT id FROM approvals
          WHERE thread_id = ? AND status = 'pending'
          ORDER BY created_at ASC LIMIT 1",
     )
@@ -86,7 +86,7 @@ pub async fn try_resolve_pending(state: &AppState, thread_id: &str) -> bool {
     };
 
     // Mark as approved in DB
-    let _ = sqlx::query("UPDATE pending_tool_approvals SET status = 'approved' WHERE id = ?")
+    let _ = sqlx::query("UPDATE approvals SET status = 'approved', decided_via = 'channel', decided_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?")
         .bind(&approval_id)
         .execute(&state.db)
         .await;
@@ -123,7 +123,7 @@ pub async fn try_resolve_pending_for_user_pipe(
     pipe_id: &str,
 ) -> bool {
     let rows = match sqlx::query(
-        "SELECT id FROM pending_tool_approvals
+        "SELECT id FROM approvals
          WHERE user_id = ? AND pipe_id = ? AND status = 'pending'
          ORDER BY created_at ASC LIMIT 2",
     )
@@ -154,7 +154,7 @@ pub async fn try_resolve_pending_for_user_pipe(
         Err(_) => return false,
     };
 
-    let _ = sqlx::query("UPDATE pending_tool_approvals SET status = 'approved' WHERE id = ?")
+    let _ = sqlx::query("UPDATE approvals SET status = 'approved', decided_via = 'channel', decided_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?")
         .bind(&approval_id)
         .execute(&state.db)
         .await;

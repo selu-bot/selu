@@ -1,4 +1,5 @@
 pub mod approval_queue;
+pub mod approvals;
 pub mod enforcer;
 pub mod network_policy;
 pub mod store;

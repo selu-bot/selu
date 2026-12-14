@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id as \"id!\", kind, summary, why, run_id, card_id, created_at\n           FROM activity_log WHERE user_id = ? AND created_at < ?\n           ORDER BY created_at DESC, id LIMIT ?",
+  "query": "SELECT id as \"id!\", kind, summary, why, run_id, card_id, command_id, approval_id,\n                  undo_json IS NOT NULL AND undone_at IS NULL as \"can_undo!: bool\",\n                  undone_at, created_at\n           FROM activity_log WHERE user_id = ? AND created_at < ?\n           ORDER BY created_at DESC, id LIMIT ?",
   "describe": {
     "columns": [
       {
@@ -70,8 +70,47 @@
         }
       },
       {
-        "name": "created_at",
+        "name": "command_id",
         "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "activity_log",
+            "name": "command_id"
+          }
+        }
+      },
+      {
+        "name": "approval_id",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "activity_log",
+            "name": "approval_id"
+          }
+        }
+      },
+      {
+        "name": "can_undo!: bool",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "undone_at",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "activity_log",
+            "name": "undone_at"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 10,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -91,8 +130,12 @@
       true,
       true,
       true,
+      true,
+      true,
+      false,
+      true,
       false
     ]
   },
-  "hash": "f20ba44656c7f048afa62a054f95b5362e53fb930d5b64548436420a14025c71"
+  "hash": "6882fdf69938cd18d0def26ddfdf61c36c5e95a0b03c256c710f3d4d364c399f"
 }

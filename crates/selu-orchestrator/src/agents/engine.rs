@@ -1671,7 +1671,7 @@ async fn check_policy_and_dispatch<F, Fut>(
     namespaced_name: &str,
     args: &serde_json::Value,
     channel: &ChannelKind,
-    owner_id: &str,
+    _owner_id: &str,
     approved: bool,
     user_confirmed_this_turn: bool,
     terminal_on_success: bool,
@@ -1820,22 +1820,6 @@ where
 
                     let queue_start = Instant::now();
                     // Queue an async approval
-                    let args_json = serde_json::to_string(args).unwrap_or_default();
-                    let tool_call_id = Uuid::new_v4().to_string();
-
-                    let approval_id = approval_queue::create_pending(
-                        &state.db,
-                        user_id,
-                        chan_thread,
-                        chan_pipe,
-                        owner_id,
-                        capability_id,
-                        tool_name,
-                        &args_json,
-                        &tool_call_id,
-                    )
-                    .await?;
-
                     // Build a human-readable approval prompt
                     let prompt_text = build_approval_prompt(
                         user_language,
@@ -1843,6 +1827,27 @@ where
                         approval_message.clone(),
                         args,
                     );
+                    let summary = approval_message.clone().unwrap_or_else(|| {
+                        crate::i18n::t_with_tool(
+                            user_language,
+                            "approval.action",
+                            &localized_tool_label,
+                        )
+                    });
+
+                    let approval_id = approval_queue::create_pending(
+                        &state.db,
+                        user_id,
+                        chan_thread,
+                        chan_pipe,
+                        capability_id,
+                        tool_name,
+                        namespaced_name,
+                        args,
+                        &localized_tool_label,
+                        &summary,
+                    )
+                    .await?;
 
                     // Send the approval prompt via the channel
                     // Look up the thread's origin_message_ref for reply-to

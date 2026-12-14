@@ -2,19 +2,69 @@
 
 use axum::{
     Json, Router,
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
 
+use crate::activity::undo::{self, UndoError};
 use crate::activity::{self, Entry};
 use crate::api::auth::{ApiPrincipal, internal_error, json_error_in};
 use crate::state::AppState;
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/api/v1/activity", get(list))
+    Router::new()
+        .route("/api/v1/activity", get(list))
+        .route("/api/v1/activity/{id}/undo", post(undo_entry))
+}
+
+/// `POST /api/v1/activity/{id}/undo` — take back what the entry says was done.
+///
+/// Answers `{ "status": "done" | "queued", "entry": … }`: `queued` when a
+/// device has to do it and cannot be reached right now.
+async fn undo_entry(
+    principal: ApiPrincipal,
+    State(state): State<AppState>,
+    Path(entry_id): Path<String>,
+) -> Response {
+    let language = &principal.language;
+    match undo::start(&state, &principal.user_id, &entry_id).await {
+        Ok(started) => Json(started).into_response(),
+        Err(UndoError::NotFound) => json_error_in(
+            language,
+            StatusCode::NOT_FOUND,
+            "activity.not_found",
+            "This entry is not there any more.",
+            "Diesen Eintrag gibt es nicht mehr.",
+        ),
+        Err(UndoError::NothingToUndo) => json_error_in(
+            language,
+            StatusCode::CONFLICT,
+            "activity.nothing_to_undo",
+            "This can't be taken back.",
+            "Das lässt sich nicht rückgängig machen.",
+        ),
+        Err(UndoError::AlreadyUndone) => json_error_in(
+            language,
+            StatusCode::CONFLICT,
+            "activity.already_undone",
+            "This was already taken back.",
+            "Das wurde schon rückgängig gemacht.",
+        ),
+        Err(UndoError::Underway) => json_error_in(
+            language,
+            StatusCode::CONFLICT,
+            "activity.undo_underway",
+            "I'm already taking this back — it will be done as soon as your phone can be reached.",
+            "Ich mache das schon rückgängig – sobald dein Telefon erreichbar ist, ist es erledigt.",
+        ),
+        Err(UndoError::Internal(error)) => {
+            tracing::error!("Could not take back an activity entry: {error:#}");
+            internal_error()
+        }
+    }
 }
 
 #[derive(Deserialize)]

@@ -5669,3 +5669,53 @@ entries:
       `contract_unsupported`, `descriptor_missing` (not written the way Selu
       expects). Any other code gets a general sentence. `unknown_key` is not
       listed. A problem never stops the skill's other abilities.
+
+  - id: 2026-12-14-m5-hands-data-api
+    date: 2026-12-14
+    pr:
+    area: api
+    type: changed
+    audience: developers
+    summary: "Devices are handed commands in the sync call and report results there; approvals are stored; an activity entry can be taken back"
+    affected_files:
+      - crates/selu-orchestrator/migrations/0100_hands.sql
+      - crates/selu-orchestrator/src/devices/commands.rs
+      - crates/selu-orchestrator/src/api/devices.rs
+      - crates/selu-orchestrator/src/permissions/approvals.rs
+      - crates/selu-orchestrator/src/api/approvals.rs
+      - crates/selu-orchestrator/src/activity/undo.rs
+      - crates/selu-orchestrator/src/api/activity.rs
+    docs_sections:
+      - reference/api
+      - user-guide/security/tool-policies
+    details: |
+      Device sync (`POST /api/v1/devices/{id}/sync`): the response field
+      `commands` is now filled. Each command is
+      `{ "id", "action": "<connector>.<verb>", "args": {…}, "expires_at",
+      "needs_unlock" }`. The request field `results` is now read, before
+      anything else in the upload and also when `seq` is not new. Each result
+      is `{ "command_id", "state": "done" | "failed" | "needs_user",
+      "result"?: {…}, "error_code"?: "…", "undo"?: { "action", "args" } }`.
+      The same result sent twice counts once. `needs_user` keeps the command
+      open so it is handed out again. `undo` must name an action of the same
+      connector; it is what lets the user take the action back later.
+
+      Event stream (`GET /api/v1/events`): a new event `device.command` with
+      the payload `{ "command": <command as above>, "device_id": "…" | null }`
+      hands a command to an open app at once. It is not stored (`id` 0), so a
+      missed one arrives with the next sync.
+
+      `GET /api/v1/approvals?status=pending|decided|all` (default `pending`)
+      lists what waits for the user's yes or no:
+      `{ "approvals": [{ "id", "status", "mode": "chat" | "proactive",
+      "tool_name", "summary", "risk", "arguments", "conversation_id",
+      "run_id", "card_id", "created_at", "expires_at", "decided_at",
+      "decided_via", "outcome" }] }`. Approvals now live in a table and
+      survive a restart; the table `pending_tool_approvals` is gone.
+
+      `POST /api/v1/activity/{id}/undo` takes back what an entry of the
+      activity log did. It answers `{ "status": "queued" | "done", "entry" }`;
+      errors are `activity.not_found` (404), `activity.nothing_to_undo`,
+      `activity.already_undone` and `activity.undo_underway` (409). Entries of
+      `GET /api/v1/activity` gain `can_undo`, `undone_at`, `command_id` and
+      `approval_id`.

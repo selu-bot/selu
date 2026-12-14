@@ -706,7 +706,6 @@ mod tests {
             ("thread_artifacts", 1),
             ("thread_reply_guids", 1),
             ("agent_memories", 1),
-            ("pending_tool_approvals", 1),
         ] {
             let count: i64 =
                 sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
@@ -715,13 +714,15 @@ mod tests {
                     .unwrap();
             assert_eq!(count, expected, "{table} kept its rows");
         }
-        let approval: (String, String, String) = sqlx::query_as(
-            "SELECT thread_id, tool_name, status FROM pending_tool_approvals WHERE id = 'ap1'",
+        // What waited for an answer back then was replaced by durable
+        // approvals later; the old table is gone.
+        let old_approvals: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'pending_tool_approvals'",
         )
         .fetch_one(&db)
         .await
         .unwrap();
-        assert_eq!(approval, ("t-trip".into(), "draw".into(), "pending".into()));
+        assert_eq!(old_approvals, 0);
 
         // ── Workspaces: by conversation where there was exactly one ──────────
         let workspaces: Vec<(String, String, String, i64, Option<String>)> = sqlx::query_as(
@@ -758,12 +759,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(gone, 0, "the session tables are dropped");
-        for table in [
-            "threads",
-            "messages",
-            "workspaces",
-            "pending_tool_approvals",
-        ] {
+        for table in ["threads", "messages", "workspaces"] {
             let leftover: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{OLD_COLUMN}'"
             )))

@@ -7,6 +7,7 @@ use axum::{
 pub mod accounts;
 pub mod activity;
 pub mod agents;
+pub mod approvals;
 pub mod artifacts;
 pub mod auth;
 pub mod cache_admin;
@@ -35,6 +36,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(conversations::router())
         .merge(jobs::router())
         .merge(activity::router())
+        .merge(approvals::router())
         .merge(cards::router())
         .merge(home::router())
         .merge(devices::router())

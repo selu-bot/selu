@@ -357,7 +357,7 @@ pub async fn delete_conversation(
     .collect::<Vec<_>>();
 
     for statement in [
-        "DELETE FROM pending_tool_approvals WHERE thread_id = ?",
+        "DELETE FROM approvals WHERE thread_id = ?",
         "DELETE FROM thread_reply_guids WHERE thread_id = ?",
         "DELETE FROM thread_artifacts WHERE thread_id = ?",
         "DELETE FROM conversation_events WHERE thread_id = ?",

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE device_commands SET state = 'cancelled', completed_at = ?\n         WHERE id = ? AND user_id = ? AND state IN ('pending', 'sent', 'needs_user')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "c68cdb603cf44103ca8d0ca682da362e5d44fa836dc32e8c6a7c11b1e9834aa4"
+}

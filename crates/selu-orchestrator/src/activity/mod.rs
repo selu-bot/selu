@@ -5,6 +5,7 @@
 //! entry is written where the decision is taken, never reconstructed later.
 
 pub mod retention;
+pub mod undo;
 
 use anyhow::Result;
 use chrono::{DateTime, Duration, TimeZone, Utc};
@@ -38,6 +39,12 @@ pub struct NewEntry<'a> {
     pub why: Option<&'a str>,
     pub run_id: Option<&'a str>,
     pub card_id: Option<&'a str>,
+    /// The device command the entry is about.
+    pub command_id: Option<&'a str>,
+    /// The approval the entry is about.
+    pub approval_id: Option<&'a str>,
+    /// How to take back what the entry says was done (see `undo`).
+    pub undo: Option<&'a serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -48,6 +55,13 @@ pub struct Entry {
     pub why: Option<String>,
     pub run_id: Option<String>,
     pub card_id: Option<String>,
+    pub command_id: Option<String>,
+    pub approval_id: Option<String>,
+    /// What the entry says was done can be taken back with
+    /// `POST /api/v1/activity/{id}/undo`.
+    pub can_undo: bool,
+    /// When it was taken back.
+    pub undone_at: Option<String>,
     pub created_at: String,
 }
 
@@ -83,9 +97,12 @@ async fn record_at(
         .map(|why| clip(why, MAX_WHY_CHARS))
         .filter(|why| !why.is_empty());
     let created_at = to_rfc3339_utc(at);
+    let undo_json = entry.undo.map(serde_json::Value::to_string);
     sqlx::query!(
-        "INSERT INTO activity_log (id, user_id, kind, summary, why, run_id, card_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO activity_log
+            (id, user_id, kind, summary, why, run_id, card_id, command_id, approval_id,
+             undo_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id,
         user_id,
         entry.kind,
@@ -93,6 +110,9 @@ async fn record_at(
         why,
         entry.run_id,
         entry.card_id,
+        entry.command_id,
+        entry.approval_id,
+        undo_json,
         created_at
     )
     .execute(db)
@@ -165,6 +185,7 @@ pub async fn card_decided(
             why: Some(&why),
             run_id,
             card_id: Some(&card.id),
+            ..NewEntry::default()
         },
     )
     .await;
@@ -232,7 +253,7 @@ pub async fn stayed_quiet(
             summary: &summary,
             why,
             run_id: Some(run_id),
-            card_id: None,
+            ..NewEntry::default()
         },
     )
     .await;
@@ -260,7 +281,7 @@ pub async fn not_worth_telling(db: &SqlitePool, user_id: &str, run_id: &str, tit
             summary: &summary,
             why: Some(why),
             run_id: Some(run_id),
-            card_id: None,
+            ..NewEntry::default()
         },
     )
     .await;
@@ -424,7 +445,9 @@ pub async fn list(
     let limit = limit.clamp(1, MAX_PAGE);
     let before = before.unwrap_or("9999");
     let rows = sqlx::query!(
-        r#"SELECT id as "id!", kind, summary, why, run_id, card_id, created_at
+        r#"SELECT id as "id!", kind, summary, why, run_id, card_id, command_id, approval_id,
+                  undo_json IS NOT NULL AND undone_at IS NULL as "can_undo!: bool",
+                  undone_at, created_at
            FROM activity_log WHERE user_id = ? AND created_at < ?
            ORDER BY created_at DESC, id LIMIT ?"#,
         user_id,
@@ -442,9 +465,40 @@ pub async fn list(
             why: row.why,
             run_id: row.run_id,
             card_id: row.card_id,
+            command_id: row.command_id,
+            approval_id: row.approval_id,
+            can_undo: row.can_undo,
+            undone_at: row.undone_at,
             created_at: row.created_at,
         })
         .collect())
+}
+
+/// One entry of the user's log.
+pub async fn get(db: &SqlitePool, user_id: &str, id: &str) -> Result<Option<Entry>> {
+    let row = sqlx::query!(
+        r#"SELECT id as "id!", kind, summary, why, run_id, card_id, command_id, approval_id,
+                  undo_json IS NOT NULL AND undone_at IS NULL as "can_undo!: bool",
+                  undone_at, created_at
+           FROM activity_log WHERE user_id = ? AND id = ?"#,
+        user_id,
+        id
+    )
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|row| Entry {
+        id: row.id,
+        kind: row.kind,
+        summary: row.summary,
+        why: row.why,
+        run_id: row.run_id,
+        card_id: row.card_id,
+        command_id: row.command_id,
+        approval_id: row.approval_id,
+        can_undo: row.can_undo,
+        undone_at: row.undone_at,
+        created_at: row.created_at,
+    }))
 }
 
 #[cfg(test)]

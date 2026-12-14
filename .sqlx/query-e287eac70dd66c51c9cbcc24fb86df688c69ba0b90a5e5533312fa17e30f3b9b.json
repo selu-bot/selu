@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE approvals SET status = ?, decided_via = ?, decided_at = ?\n         WHERE id = ? AND user_id = ? AND status = 'pending' AND expires_at > ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "e287eac70dd66c51c9cbcc24fb86df688c69ba0b90a5e5533312fa17e30f3b9b"
+}

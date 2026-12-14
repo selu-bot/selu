@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE activity_log SET undone_at = ? WHERE id = ? AND user_id = ? AND undone_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "bad7340b100d420dbe8007dfe80b339837a283a82f0ef0cd63ad394397c96bb2"
+}
