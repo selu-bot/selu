@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM recall_index WHERE item_type = 'card' AND item_id = ? AND user_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "60ac19680509ccce4a31da747af1dca7203fd61256aabda68bfad0cb520aeaeb"
+}

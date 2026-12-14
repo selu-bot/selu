@@ -102,6 +102,36 @@ pub async fn wake_snoozed(state: &AppState, now: DateTime<Utc>) -> Result<usize>
     Ok(woken.len())
 }
 
+/// Close the cards whose time has passed. One nobody looked at counts
+/// against its topic, so the Selu learns what is not worth telling; every
+/// open client drops the card, and it is no longer found when something new
+/// is compared with what is already known.
+pub async fn expire_due(state: &AppState, now: DateTime<Utc>) -> Result<usize> {
+    let expired = cards::expire_due(&state.db, now).await?;
+    for cards::Expired {
+        user_id,
+        card,
+        unseen,
+    } in &expired
+    {
+        if *unseen {
+            attention::note(&state.db, user_id, &card.id, Outcome::Ignored).await;
+        }
+        if let Err(error) = sqlx::query!(
+            "DELETE FROM recall_index WHERE item_type = 'card' AND item_id = ? AND user_id = ?",
+            card.id,
+            user_id
+        )
+        .execute(&state.db)
+        .await
+        {
+            tracing::warn!(card_id = %card.id, "Could not forget an expired card: {error:#}");
+        }
+        outbox::publish_card(state, user_id, "card.updated", card).await;
+    }
+    Ok(expired.len())
+}
+
 /// "Useful", "Not useful", "Less like this", "More like this".
 pub async fn give_feedback(
     state: &AppState,

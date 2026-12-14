@@ -166,6 +166,10 @@ pub async fn tick(state: &AppState) {
     if let Err(error) = crate::services::cards::wake_snoozed(state, now).await {
         tracing::error!("Bringing back snoozed cards failed: {error:#}");
     }
+    // A card whose time has passed leaves "For you" by itself.
+    if let Err(error) = crate::services::cards::expire_due(state, now).await {
+        tracing::error!("Closing cards whose time has passed failed: {error:#}");
+    }
     // What the user asked to be reminded of is told by core, on time.
     if let Err(error) = wakeups::deliver_due_reminders(state, now).await {
         tracing::error!("Delivering reminders failed: {error:#}");

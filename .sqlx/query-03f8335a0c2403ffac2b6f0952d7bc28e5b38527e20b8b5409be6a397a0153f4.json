@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE attention_stats SET ignored = MAX(0, ignored + ?) WHERE user_id = ? AND topic_key = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "03f8335a0c2403ffac2b6f0952d7bc28e5b38527e20b8b5409be6a397a0153f4"
+}

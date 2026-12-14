@@ -1,6 +1,7 @@
 //! Cards: what the user sees of a proactive run.
 
 use anyhow::Result;
+use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
@@ -166,6 +167,9 @@ pub struct Card {
     pub feedback: Option<String>,
     /// When a snoozed card comes back.
     pub snoozed_until: Option<String>,
+    /// When the card stops being of use and leaves "For you" by itself.
+    /// `None`: it stays until the user has dealt with it.
+    pub expires_at: Option<String>,
 }
 
 /// The columns a `Card` is built from.
@@ -185,6 +189,7 @@ struct CardRow {
     seen_at: Option<String>,
     feedback: Option<String>,
     deliver_after: Option<String>,
+    expires_at: Option<String>,
 }
 
 impl From<CardRow> for Card {
@@ -204,6 +209,7 @@ impl From<CardRow> for Card {
             seen_at: row.seen_at,
             feedback: row.feedback,
             snoozed_until: row.deliver_after.filter(|_| row.status == "snoozed"),
+            expires_at: row.expires_at,
             status: row.status,
         }
     }
@@ -213,7 +219,8 @@ pub async fn get(db: &SqlitePool, user_id: &str, card_id: &str) -> Result<Option
     let row = sqlx::query_as!(
         CardRow,
         r#"SELECT id as "id!", kind, title, body_md, why, importance, urgency, decision, status,
-                  actions_json, created_at, delivered_at, seen_at, feedback, deliver_after
+                  actions_json, created_at, delivered_at, seen_at, feedback, deliver_after,
+                  expires_at
            FROM cards WHERE id = ? AND user_id = ?"#,
         card_id,
         user_id
@@ -221,6 +228,72 @@ pub async fn get(db: &SqlitePool, user_id: &str, card_id: &str) -> Result<Option
     .fetch_optional(db)
     .await?;
     Ok(row.map(Card::from))
+}
+
+/// How long a card stays in front of the user when nothing it is about says
+/// when it stops being of use: by how soon it wanted to be read.
+const LIFETIME_HOURS: &[(&str, i64)] = &[("now", 24), ("today", 48), ("whenever", 7 * 24)];
+
+/// When a new card stops being of use.
+///
+/// - A card that waits for an answer never expires by itself.
+/// - A card for right now is about the moment: when everything it came from
+///   says until when it is worth a look, the card lasts as long as the last
+///   of those (a heads-up before something begins ends when it begins).
+/// - Anything else lasts for the lifetime of its urgency.
+///
+/// `signal_expiries` has one entry per signal the card came from: `None` for
+/// a signal that does not say until when it matters.
+pub fn expiry(
+    kind: &str,
+    urgency: &str,
+    signal_expiries: &[Option<DateTime<Utc>>],
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    if matches!(kind, "approval" | "question") {
+        return None;
+    }
+    if urgency == "now" && !signal_expiries.is_empty() {
+        let all: Option<Vec<DateTime<Utc>>> = signal_expiries.iter().copied().collect();
+        if let Some(latest) = all
+            .and_then(|all| all.into_iter().max())
+            .filter(|latest| *latest > now)
+        {
+            return Some(latest);
+        }
+    }
+    let hours = LIFETIME_HOURS
+        .iter()
+        .find(|(known, _)| *known == urgency)
+        .map(|(_, hours)| *hours)
+        .unwrap_or(48);
+    Some(now + Duration::hours(hours))
+}
+
+/// Until when each of the given signals is worth a look, one entry per id.
+async fn signal_expiries(
+    db: &SqlitePool,
+    user_id: &str,
+    signal_ids: &[String],
+) -> Result<Vec<Option<DateTime<Utc>>>> {
+    let ids = serde_json::to_string(signal_ids)?;
+    let rows = sqlx::query!(
+        r#"SELECT id as "id!", expires_at FROM signals
+           WHERE user_id = ? AND id IN (SELECT value FROM json_each(?))"#,
+        user_id,
+        ids
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(signal_ids
+        .iter()
+        .map(|id| {
+            rows.iter()
+                .find(|row| &row.id == id)
+                .and_then(|row| row.expires_at.as_deref())
+                .and_then(|raw| crate::services::timestamps::parse_utc(raw).ok())
+        })
+        .collect())
 }
 
 /// Store a proposal as a card with the decision the delivery policy made.
@@ -234,12 +307,19 @@ pub async fn insert(
     signal_ids: &[String],
 ) -> Result<Card> {
     let id = Uuid::new_v4().to_string();
-    let signal_ids = serde_json::to_string(signal_ids)?;
     let actions = actions_json(&proposal.actions);
+    let expires_at = expiry(
+        &proposal.kind,
+        &proposal.urgency,
+        &signal_expiries(db, user_id, signal_ids).await?,
+        Utc::now(),
+    )
+    .map(crate::services::timestamps::to_rfc3339_utc);
+    let signal_ids = serde_json::to_string(signal_ids)?;
     sqlx::query!(
         "INSERT INTO cards (id, user_id, kind, title, body_md, why, topic_key, importance, urgency,
-                            decision, decision_note, signal_ids, run_id, actions_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            decision, decision_note, signal_ids, run_id, actions_json, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id,
         user_id,
         proposal.kind,
@@ -253,7 +333,8 @@ pub async fn insert(
         decision_note,
         signal_ids,
         run_id,
-        actions
+        actions,
+        expires_at
     )
     .execute(db)
     .await?;
@@ -336,7 +417,8 @@ pub async fn list(
     let rows = sqlx::query_as!(
         CardRow,
         r#"SELECT id as "id!", kind, title, body_md, why, importance, urgency, decision, status,
-                  actions_json, created_at, delivered_at, seen_at, feedback, deliver_after
+                  actions_json, created_at, delivered_at, seen_at, feedback, deliver_after,
+                  expires_at
            FROM cards WHERE user_id = ? AND status IN (SELECT value FROM json_each(?))
            ORDER BY created_at DESC, id LIMIT ?"#,
         user_id,
@@ -423,7 +505,8 @@ pub async fn snooze(
     Ok(get(db, user_id, card_id).await?.map(|card| (card, changed)))
 }
 
-/// Bring back the cards whose snooze is over. Each comes back once.
+/// Bring back the cards whose snooze is over. Each comes back once — and
+/// stays until the user has dealt with it: they asked to see it again.
 pub async fn wake_snoozed(
     db: &SqlitePool,
     now: chrono::DateTime<chrono::Utc>,
@@ -440,7 +523,7 @@ pub async fn wake_snoozed(
     let mut woken = Vec::new();
     for row in due {
         let claimed = sqlx::query!(
-            "UPDATE cards SET status = 'pending', deliver_after = NULL
+            "UPDATE cards SET status = 'pending', deliver_after = NULL, expires_at = NULL
              WHERE id = ? AND status = 'snoozed'",
             row.id
         )
@@ -455,6 +538,56 @@ pub async fn wake_snoozed(
         }
     }
     Ok(woken)
+}
+
+/// A card whose time has passed.
+#[derive(Debug, Clone)]
+pub struct Expired {
+    pub user_id: String,
+    pub card: Card,
+    /// The user never looked at it.
+    pub unseen: bool,
+}
+
+/// Close the cards that are still in front of their user after the moment
+/// they stopped being of use. A card that was put away is left alone: it
+/// comes back when the user asked for it. Each card expires once.
+pub async fn expire_due(db: &SqlitePool, now: DateTime<Utc>) -> Result<Vec<Expired>> {
+    let now = crate::services::timestamps::to_rfc3339_utc(now);
+    let open = serde_json::to_string(OPEN_STATES)?;
+    let due = sqlx::query!(
+        r#"SELECT id as "id!", user_id, seen_at FROM cards
+           WHERE expires_at IS NOT NULL AND expires_at <= ?
+             AND status IN (SELECT value FROM json_each(?))
+           ORDER BY expires_at"#,
+        now,
+        open
+    )
+    .fetch_all(db)
+    .await?;
+    let mut expired = Vec::new();
+    for row in due {
+        let claimed = sqlx::query!(
+            "UPDATE cards SET status = 'expired'
+             WHERE id = ? AND status IN (SELECT value FROM json_each(?))",
+            row.id,
+            open
+        )
+        .execute(db)
+        .await?
+        .rows_affected();
+        if claimed == 0 {
+            continue;
+        }
+        if let Some(card) = get(db, &row.user_id, &row.id).await? {
+            expired.push(Expired {
+                user_id: row.user_id,
+                unseen: card.seen_at.is_none() && row.seen_at.is_none(),
+                card,
+            });
+        }
+    }
+    Ok(expired)
 }
 
 pub const FEEDBACK: &[&str] = &["useful", "not_useful", "less_like_this", "more_like_this"];
@@ -723,5 +856,175 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(no_topic.topic_key, "hello there");
+    }
+
+    fn at(text: &str) -> DateTime<Utc> {
+        crate::services::timestamps::parse_utc(text).unwrap()
+    }
+
+    #[test]
+    fn a_card_lasts_as_long_as_what_it_is_about_or_for_its_urgency() {
+        let now = at("2026-12-14T08:00:00Z");
+        let nine = at("2026-12-14T09:00:00Z");
+        let ten = at("2026-12-14T10:00:00Z");
+        // For right now, and everything it came from says until when.
+        assert_eq!(expiry("heads_up", "now", &[Some(nine)], now), Some(nine));
+        assert_eq!(
+            expiry("heads_up", "now", &[Some(ten), Some(nine)], now),
+            Some(ten)
+        );
+        // One of them does not say: the card may be about that one.
+        assert_eq!(
+            expiry("heads_up", "now", &[Some(nine), None], now),
+            Some(now + Duration::hours(24))
+        );
+        // Already over when the card is made: the lifetime of its urgency.
+        assert_eq!(
+            expiry("heads_up", "now", &[Some(now - Duration::minutes(1))], now),
+            Some(now + Duration::hours(24))
+        );
+        // Not for right now: how long a look is worth says nothing about it.
+        assert_eq!(
+            expiry("suggestion", "today", &[Some(nine)], now),
+            Some(now + Duration::hours(48))
+        );
+        assert_eq!(
+            expiry("done", "whenever", &[], now),
+            Some(now + Duration::days(7))
+        );
+        // What waits for an answer waits.
+        assert_eq!(expiry("question", "now", &[Some(nine)], now), None);
+        assert_eq!(expiry("approval", "today", &[], now), None);
+    }
+
+    async fn signal_until(db: &SqlitePool, user: &str, id: &str, expires_at: Option<&str>) {
+        sqlx::query(
+            "INSERT INTO signals (id, user_id, provider_id, kind, dedup_key, title, payload_json,
+                                  occurred_at, expires_at)
+             VALUES (?, ?, 'skill:ledger', 'skill:ledger.entry', ?, 'An entry', '{}',
+                     '2026-01-01T00:00:00.000Z', ?)",
+        )
+        .bind(id)
+        .bind(user)
+        .bind(id)
+        .bind(expires_at)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_new_card_takes_its_expiry_from_its_signals() {
+        let db = fixtures::test_db().await;
+        let user = fixtures::seed_user(&db).await;
+        // Whatever the provider wrote, the card stores the one format.
+        signal_until(&db, &user, "s1", Some("2999-01-01T09:00:00+01:00")).await;
+        signal_until(&db, &user, "s2", None).await;
+        let about_one = insert(
+            &db,
+            &user,
+            &proposal("Starts soon"),
+            "notify",
+            None,
+            Some("run"),
+            &["s1".into()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            about_one.expires_at.as_deref(),
+            Some("2999-01-01T08:00:00.000Z")
+        );
+        let about_both = insert(
+            &db,
+            &user,
+            &proposal("Two things"),
+            "notify",
+            None,
+            Some("run"),
+            &["s1".into(), "s2".into()],
+        )
+        .await
+        .unwrap();
+        let default = at(about_both.expires_at.as_deref().unwrap());
+        assert!(default < Utc::now() + Duration::hours(25));
+        let mut question = proposal("Shall I?");
+        question.kind = "question".into();
+        let question = insert(&db, &user, &question, "ask", None, None, &["s1".into()])
+            .await
+            .unwrap();
+        assert_eq!(question.expires_at, None);
+    }
+
+    #[tokio::test]
+    async fn cards_expire_once_and_only_while_in_front_of_the_user() {
+        let db = fixtures::test_db().await;
+        let user = fixtures::seed_user(&db).await;
+        let mut ids = Vec::new();
+        for title in ["Unseen", "Seen", "Dismissed", "Put away", "Not yet"] {
+            let card = insert(&db, &user, &proposal(title), "notify", None, None, &[])
+                .await
+                .unwrap();
+            ids.push(card.id);
+        }
+        let now = Utc::now();
+        let past = crate::services::timestamps::to_rfc3339_utc(now - Duration::minutes(5));
+        sqlx::query("UPDATE cards SET expires_at = ? WHERE title <> 'Not yet'")
+            .bind(&past)
+            .execute(&db)
+            .await
+            .unwrap();
+        set_state(&db, &user, &ids[1], UserState::Seen)
+            .await
+            .unwrap();
+        set_state(&db, &user, &ids[2], UserState::Dismissed)
+            .await
+            .unwrap();
+        snooze(&db, &user, &ids[3], now + Duration::hours(1))
+            .await
+            .unwrap();
+
+        let mut expired: Vec<(String, bool, String)> = expire_due(&db, now)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|expired| (expired.card.title, expired.unseen, expired.card.status))
+            .collect();
+        expired.sort();
+        assert_eq!(
+            expired,
+            vec![
+                ("Seen".to_string(), false, "expired".to_string()),
+                ("Unseen".to_string(), true, "expired".to_string()),
+            ]
+        );
+        assert!(expire_due(&db, now).await.unwrap().is_empty());
+        // Gone from what is in front of the user; the rest is as it was.
+        let open: Vec<String> = list(&db, &user, OPEN_STATES, 50)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|card| card.title)
+            .collect();
+        assert_eq!(open, vec!["Not yet"]);
+        // Nothing can be done to an expired card any more.
+        let (still, changed) = set_state(&db, &user, &ids[0], UserState::Opened)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!changed);
+        assert_eq!(still.status, "expired");
+
+        // A card that was put away comes back and then stays.
+        let woken = wake_snoozed(&db, now + Duration::hours(2)).await.unwrap();
+        assert_eq!(woken.len(), 1);
+        assert_eq!(woken[0].1.expires_at, None);
+        assert!(
+            expire_due(&db, now + Duration::days(400))
+                .await
+                .unwrap()
+                .iter()
+                .all(|expired| expired.card.title == "Not yet")
+        );
     }
 }

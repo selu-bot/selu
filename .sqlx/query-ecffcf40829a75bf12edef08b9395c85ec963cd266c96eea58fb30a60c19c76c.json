@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT delivered, opened, dismissed FROM attention_stats WHERE user_id = ? AND topic_key = ?",
+  "query": "SELECT delivered, opened, dismissed, ignored FROM attention_stats WHERE user_id = ? AND topic_key = ?",
   "describe": {
     "columns": [
       {
@@ -35,6 +35,17 @@
             "name": "dismissed"
           }
         }
+      },
+      {
+        "name": "ignored",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "attention_stats",
+            "name": "ignored"
+          }
+        }
       }
     ],
     "parameters": {
@@ -43,8 +54,9 @@
     "nullable": [
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "53ffe79dca615738e9cec2062177549a664945278a92b0e222f471488f31df50"
+  "hash": "ecffcf40829a75bf12edef08b9395c85ec963cd266c96eea58fb30a60c19c76c"
 }

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE cards SET status = 'expired'\n             WHERE id = ? AND status IN (SELECT value FROM json_each(?))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "3f3b7ed152d8151014dbb3bd63b6c483e25d8edb2dde450e586b9fee6906622e"
+}

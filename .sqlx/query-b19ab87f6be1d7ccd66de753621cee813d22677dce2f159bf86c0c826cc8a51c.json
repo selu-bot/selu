@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id as \"id!\", kind, title, body_md, why, importance, urgency, decision, status,\n                  actions_json, created_at, delivered_at, seen_at, feedback, deliver_after\n           FROM cards WHERE id = ? AND user_id = ?",
+  "query": "SELECT id as \"id!\", kind, title, body_md, why, importance, urgency, decision, status,\n                  actions_json, created_at, delivered_at, seen_at, feedback, deliver_after,\n                  expires_at\n           FROM cards WHERE id = ? AND user_id = ?",
   "describe": {
     "columns": [
       {
@@ -167,6 +167,17 @@
             "name": "deliver_after"
           }
         }
+      },
+      {
+        "name": "expires_at",
+        "ordinal": 15,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "expires_at"
+          }
+        }
       }
     ],
     "parameters": {
@@ -187,8 +198,9 @@
       true,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "3209dc40c3f42d2d6615becc29b98227b9da7476c2a8836169faad07b6552ba2"
+  "hash": "b19ab87f6be1d7ccd66de753621cee813d22677dce2f159bf86c0c826cc8a51c"
 }

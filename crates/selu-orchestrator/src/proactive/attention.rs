@@ -18,6 +18,8 @@ pub enum Outcome {
     Opened,
     Acted,
     Dismissed,
+    /// The card's time passed without the user ever looking at it.
+    Ignored,
 }
 
 /// The keys a card's outcomes are counted under.
@@ -76,6 +78,10 @@ async fn bump(db: &SqlitePool, user_id: &str, card_id: &str, column: &str, by: i
                 "UPDATE attention_stats SET dismissed = MAX(0, dismissed + ?) WHERE user_id = ? AND topic_key = ?",
                 by, user_id, key
             ).execute(db).await?,
+            "ignored" => sqlx::query!(
+                "UPDATE attention_stats SET ignored = MAX(0, ignored + ?) WHERE user_id = ? AND topic_key = ?",
+                by, user_id, key
+            ).execute(db).await?,
             "useful" => sqlx::query!(
                 "UPDATE attention_stats SET useful = MAX(0, useful + ?) WHERE user_id = ? AND topic_key = ?",
                 by, user_id, key
@@ -98,6 +104,7 @@ pub async fn note(db: &SqlitePool, user_id: &str, card_id: &str, outcome: Outcom
         Outcome::Opened => "opened",
         Outcome::Acted => "acted",
         Outcome::Dismissed => "dismissed",
+        Outcome::Ignored => "ignored",
     };
     if let Err(error) = bump(db, user_id, card_id, column, 1).await {
         tracing::warn!(card_id, "Could not count a card outcome: {error:#}");

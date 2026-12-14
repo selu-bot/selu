@@ -619,3 +619,86 @@ async fn home_is_one_snapshot_of_the_selu_the_cards_the_day_and_what_it_did() {
         "Ich brauche 2 Antworten von dir."
     );
 }
+
+/// A card nobody looked at before its time passed counts against what it
+/// was about; one that was seen only leaves.
+#[tokio::test]
+async fn a_card_that_expires_unseen_counts_as_ignored_and_leaves_for_you() {
+    let app = test_app().await;
+    let db = &app.state.db;
+    set_local_hour(&app, 12).await;
+    let unseen = card_from_a_look(&app, "Invoice", json!({})).await;
+    let seen = card_from_a_look(&app, "Receipt", json!({})).await;
+    assert!(unseen.expires_at.is_some(), "a new card has a lifetime");
+    set_state(&app.state, &app.user_id, &seen.id, UserState::Seen)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO recall_index (text, user_id, item_type, item_id) VALUES ('invoice', ?, 'card', ?)",
+    )
+    .bind(&app.user_id)
+    .bind(&unseen.id)
+    .execute(db)
+    .await
+    .unwrap();
+    let updates = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM conversation_events WHERE event_type = 'card.updated' AND user_id = ?",
+        )
+        .bind(&app.user_id)
+        .fetch_one(db)
+        .await
+        .unwrap()
+    };
+    let updates_before = updates().await;
+    let now = Utc::now();
+
+    assert_eq!(expire_due(&app.state, now).await.unwrap(), 0, "not yet");
+    let later = now + Duration::days(2);
+    assert_eq!(expire_due(&app.state, later).await.unwrap(), 2);
+    assert_eq!(expire_due(&app.state, later).await.unwrap(), 0, "once");
+
+    let ignored: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT topic_key, ignored FROM attention_stats WHERE user_id = ? ORDER BY topic_key",
+    )
+    .bind(&app.user_id)
+    .fetch_all(db)
+    .await
+    .unwrap();
+    assert_eq!(
+        ignored,
+        vec![
+            ("skill:ledger.entry".to_string(), 1),
+            ("topic:invoice".to_string(), 1),
+            ("topic:receipt".to_string(), 0),
+        ]
+    );
+    assert_eq!(updates().await, updates_before + 2);
+    let home = home::snapshot(db, &app.user_id, later).await.unwrap();
+    assert!(home.cards.is_empty());
+    assert_eq!(home.selu.state, "quiet");
+    let gone = cards::get(db, &app.user_id, &unseen.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(gone.status, "expired");
+    let indexed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM recall_index WHERE item_id = ?")
+        .bind(&unseen.id)
+        .fetch_one(db)
+        .await
+        .unwrap();
+    assert_eq!(indexed, 0);
+    // The cheap tier reads it with the other counts.
+    let (picture, _) = crate::proactive::triage::load_picture(
+        db,
+        &app.user_id,
+        &["skill:ledger.entry".to_string()],
+        later,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        picture.priors.get("skill:ledger.entry").map(String::as_str),
+        Some("shown 2 / opened 0 / dismissed 0 / never looked at 1")
+    );
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE cards SET status = 'pending', deliver_after = NULL, expires_at = NULL\n             WHERE id = ? AND status = 'snoozed'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "4a9e170953122295759a7cd0e583c10025e82ee899602a397eeccab74a90f100"
+}

@@ -593,7 +593,8 @@ pub struct UserPicture {
     pub people: Vec<String>,
     pub rules: Vec<String>,
     pub told: Vec<String>,
-    /// Per kind: "shown 41 / opened 17 / dismissed 12".
+    /// Per kind: "shown 41 / opened 17 / dismissed 12", and
+    /// " / never looked at 3" when cards about it ran out unseen.
     pub priors: HashMap<String, String>,
 }
 
@@ -1017,20 +1018,21 @@ pub async fn load_picture(
     let mut priors = HashMap::new();
     for kind in kinds {
         let row = sqlx::query!(
-            "SELECT delivered, opened, dismissed FROM attention_stats WHERE user_id = ? AND topic_key = ?",
+            "SELECT delivered, opened, dismissed, ignored FROM attention_stats WHERE user_id = ? AND topic_key = ?",
             user_id,
             kind
         )
         .fetch_optional(db)
         .await?;
         if let Some(row) = row.filter(|row| row.delivered > 0) {
-            priors.insert(
-                kind.clone(),
-                format!(
-                    "shown {} / opened {} / dismissed {}",
-                    row.delivered, row.opened, row.dismissed
-                ),
+            let mut prior = format!(
+                "shown {} / opened {} / dismissed {}",
+                row.delivered, row.opened, row.dismissed
             );
+            if row.ignored > 0 {
+                prior.push_str(&format!(" / never looked at {}", row.ignored));
+            }
+            priors.insert(kind.clone(), prior);
         }
     }
 

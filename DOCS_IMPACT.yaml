@@ -4629,3 +4629,49 @@ entries:
       optional `expected`, `recorded` and `closer_look`) is described at the
       top of `src/proactive/replay.rs`; the first fixture is the 172
       hand-labelled signals of the triage spike.
+
+  - id: 2026-12-14-cards-expire
+    date: 2026-12-14
+    pr:
+    area: proactive
+    type: added
+    audience: both
+    summary: "Cards expire by themselves; a card nobody looked at counts against its topic"
+    affected_files:
+      - crates/selu-orchestrator/src/proactive/cards.rs
+      - crates/selu-orchestrator/src/proactive/attention.rs
+      - crates/selu-orchestrator/src/proactive/mod.rs
+      - crates/selu-orchestrator/src/proactive/triage.rs
+      - crates/selu-orchestrator/src/services/cards.rs
+    docs_sections:
+      - user-guide/agents/sessions
+      - reference/api
+    details: |
+      Every card object (`GET /api/v1/cards`, `GET /api/v1/home`, the
+      `card.created` / `card.updated` events, the answers of the card
+      endpoints) has a new field `expires_at` (RFC 3339 UTC, or `null`): the
+      moment the card stops being of use.
+
+      How it is set when a card is made:
+      - a card that waits for an answer (`kind` `approval` or `question`) has
+        none — it stays until it is answered or dismissed;
+      - a card for right now (`urgency: "now"`) whose every underlying item
+        says until when it matters lasts until the last of those moments — a
+        heads-up before something begins ends when it begins;
+      - anything else lasts by its urgency: `now` 24 hours, `today` 48 hours,
+        `whenever` 7 days.
+
+      Once the moment has passed, the engine's regular pass (every 30 seconds)
+      moves a card that is still open (`pending`, `delivered`, `seen`,
+      `opened`) to the status `expired` and publishes `card.updated`. An
+      expired card is no longer in `GET /api/v1/cards?status=open`, "For you"
+      or home; it can still be listed with `?status=expired` or `all`, and
+      nothing can be done to it any more (state changes answer with the
+      unchanged card, actions with `card.not_open`). A snoozed card does not
+      expire while it is put away, and when it comes back it has no
+      `expires_at` any more: the user asked to see it again.
+
+      Learning: a card that expires without ever having been seen counts as
+      "ignored" for its topic and for the kinds of things it came from, next
+      to opened / dismissed. The cheap model that decides what is worth a
+      closer look reads that count ("… / never looked at 3").
