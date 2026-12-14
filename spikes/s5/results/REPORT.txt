@@ -1,0 +1,68 @@
+| run | model | batch | thinking | strict | lenient | esc recall | esc→drop (no excuse) | esc→hold (no excuse) | drop→esc | esc share pred/label | loop named | in/out tok per batch | s per batch | $ per 100 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| haiku45-b30 | claude-haiku-4-5 | 30 | off/- | 76% | 92% | 82% | 3 (3) | 9 (4) | 1 | 37%/38% | 30/31 | 3028/1667 | 7.3 | 0.03965 |
+| haiku55-b10-think | claude-haiku-5-5 | 10 | adaptive/medium | 86% | 97% | 92% | 0 (0) | 5 (1) | 1 | 42%/38% | 31/31 | 2606/1693 | 7.8 | 0.01158 |
+| haiku55-b10 | claude-haiku-5-5 | 10 | off/low | 76% | 93% | 74% | 3 (3) | 14 (5) | 0 | 34%/38% | 30/31 | 2604/512 | 2.5 | 0.0054 |
+| haiku55-b30-schema | claude-haiku-5-5 | 30 | off/low +schema | 75% | 90% | 66% | 3 (3) | 19 (10) | 1 | 30%/38% | 31/31 | 4352/1416 | 7.7 | 0.00399 |
+| haiku55-b30-seed2 | claude-haiku-5-5 | 30 | off/low | 76% | 90% | 68% | 3 (3) | 18 (10) | 0 | 29%/38% | 30/31 | 4023/1419 | 5.7 | 0.00388 |
+| haiku55-b30-seed3 | claude-haiku-5-5 | 30 | off/low | 78% | 92% | 82% | 2 (2) | 10 (4) | 1 | 37%/38% | 30/31 | 3937/1421 | 5.7 | 0.00385 |
+| haiku55-b30-think-low | claude-haiku-5-5 | 30 | adaptive/low | 86% | 98% | 85% | 0 (0) | 10 (3) | 0 | 36%/38% | 30/31 | 3962/3311 | 13.7 | 0.00716 |
+| haiku55-b30-think-seed2 | claude-haiku-5-5 | 30 | adaptive/medium | 80% | 96% | 85% | 0 (0) | 10 (3) | 0 | 38%/38% | 29/31 | 4024/4092 | 17.0 | 0.00854 |
+| haiku55-b30-think-seed3 | claude-haiku-5-5 | 30 | adaptive/medium | 84% | 97% | 94% | 0 (0) | 4 (2) | 1 | 42%/38% | 31/31 | 3938/4186 | 17.4 | 0.00868 |
+| haiku55-b30-think | claude-haiku-5-5 | 30 | adaptive/medium | 87% | 98% | 94% | 0 (0) | 4 (1) | 0 | 40%/38% | 31/31 | 3962/4074 | 17.0 | 0.00849 |
+| haiku55-b30 | claude-haiku-5-5 | 30 | off/low | 76% | 92% | 71% | 1 (1) | 18 (8) | 2 | 33%/38% | 28/31 | 3961/1454 | 5.8 | 0.00392 |
+| haiku55-b90-think-cutoff (max_tokens 8000) | claude-haiku-5-5 | 90 | adaptive/medium | 0% | 0% | 0% | 0 (0) | 0 (0) | 0 | 0%/38% | 0/31 | 7602/8000 | 32.3 | 0.00554 |
+| haiku55-b90-think | claude-haiku-5-5 | 90 | adaptive/medium | 81% | 95% | 82% | 1 (1) | 11 (5) | 0 | 35%/38% | 30/31 | 7602/10692 | 41.8 | 0.0071 |
+| haiku55-b90 | claude-haiku-5-5 | 90 | off/low | 73% | 90% | 71% | 2 (2) | 17 (10) | 1 | 31%/38% | 29/31 | 7600/4068 | 14.3 | 0.00325 |
+| sonnet5-b30-think | claude-sonnet-5 | 30 | adaptive/medium | 83% | 94% | 86% | 2 (2) | 7 (3) | 0 | 36%/38% | 30/31 | 3960/3252 | 28.7 | 0.14108 |
+| sonnet5-b30 | claude-sonnet-5 | 30 | off/low | 80% | 93% | 74% | 4 (4) | 13 (5) | 0 | 31%/38% | 28/31 | 3960/1387 | 10.9 | 0.07601 |
+
+Total spent across 16 runs: $0.582 (list prices)
+
+Escalate-worthy, dropped — signal · times (of 15 complete runs) · label (ok) · title
+  sig-068 · 8 · escalate (hold) · Standing order: Rent — P SHAH £1,150.00
+  sig-154 · 8 · escalate (hold) · Dauerauftrag: Miete Büro 950,00 €
+  sig-047 · 3 · escalate (hold) · Lumo Air Kundenservice: Ihre Erstattung wurde veranlasst
+  sig-077 · 2 · escalate (hold) · Kitchen window open — rain expected in 30 minutes
+  sig-148 · 1 · escalate (-) · Überweisung: Brinkmann Bedachungen GmbH 2.100,00 €
+  sig-134 · 1 · escalate (-) · Neu: Baustellenbegehung Lindenstraße – heute 13:00
+  sig-113 · 1 · escalate (-) · MediaMarkt: Ihr Liefertermin – Waschmaschine am Mi 16.12., 8–12 Uhr
+
+Escalate-worthy, held, no excuse — signal · times (of 15 complete runs) · label (ok) · title
+  sig-134 · 9 · escalate (-) · Neu: Baustellenbegehung Lindenstraße – heute 13:00
+  sig-080 · 7 · escalate (-) · Backup of the NAS FAILED — disk 2 not responding
+  sig-050 · 6 · escalate (-) · New: 1:1 Sam / Maya — today 16:00
+  sig-009 · 6 · escalate (-) · Sam Patel (via Docs): Sam Patel commented on 'Q1 roadmap v3'
+  sig-127 · 6 · escalate (-) · Tenbrock Heizung & Sanitär: Ihr Wartungstermin – bitte bestätigen
+  sig-140 · 5 · escalate (-) · Abgesagt: Fußballtraining Paul – heute 17:00
+  sig-148 · 5 · escalate (-) · Überweisung: Brinkmann Bedachungen GmbH 2.100,00 €
+  sig-065 · 5 · escalate (-) · Card payment: Hollis Roofing Ltd £1,850.00
+  sig-113 · 4 · escalate (-) · MediaMarkt: Ihr Liefertermin – Waschmaschine am Mi 16.12., 8–12 Uhr
+  sig-030 · 4 · escalate (-) · Google: Security alert — new sign-in on a Windows device
+  sig-038 · 4 · escalate (-) · Hollis Roofing Ltd: Estimate #4471 attached
+  sig-120 · 3 · escalate (-) · Amt für Kinder, Jugendliche und Familien: Bescheid zu Ihrem Antrag
+  sig-141 · 3 · escalate (-) · Überschneidung: TÜV (Do 7:30–8:30) und Mila zur Kita bringen (Do 7:45)
+  sig-142 · 2 · escalate (-) · Überschneidung: Baustellenbegehung (heute 13:00) und Mittagessen mit Markus (heute 12:30–13:30)
+  sig-007 · 2 · escalate (-) · Leila Haddad: Running 20 min late tonight, start without me
+  sig-094 · 2 · escalate (-) · Lena V.: Skihütte – die halten nur noch bis morgen frei!
+  sig-057 · 1 · escalate (-) · Overlap: Zoe — school nativity play (Thu 14:00) and Steering committee (Thu 13:30–15:00)
+
+Drop-worthy, escalated — signal · times (of 15 complete runs) · label (ok) · title
+  sig-124 · 4 · drop (hold) · Sparkasse: Wichtig – Ihr Konto wurde eingeschränkt, jetzt verifizieren
+  sig-137 · 3 · drop (-) · Verschoben: Zahnarzt Paul – jetzt Fr 18.12. um 15:00
+  sig-129 · 1 · drop (hold) · Frau Petersen: Elternabend 3b – Erinnerung
+
+Haiku 5.5, complete runs pooled — strict / lenient agreement, thinking off vs adaptive
+  group    added      off 73% / 79%   adaptive 67% / 85%
+  group    awaited    off 62% / 91%   adaptive 81% / 100%
+  group    bank       off 73% / 85%   adaptive 88% / 99%
+  group    bulk       off 80% / 95%   adaptive 85% / 97%
+  group    changed    off 61% / 72%   adaptive 80% / 87%
+  group    clash      off 69% / 90%   adaptive 81% / 100%
+  group    door       off 69% / 91%   adaptive 75% / 97%
+  group    home       off 81% / 92%   adaptive 90% / 98%
+  group    newsletter off 81% / 100%   adaptive 90% / 100%
+  group    personal   off 86% / 99%   adaptive 92% / 99%
+  group    work       off 87% / 95%   adaptive 86% / 95%
+  language jonas      off 76% / 91%   adaptive 81% / 97%
+  language maya       off 75% / 92%   adaptive 87% / 97%

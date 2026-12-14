@@ -1,0 +1,39 @@
+id: spike-poll-30m
+class: tool
+image: selu-cap-spike-s9:latest
+
+tools:
+  - name: get_forecast
+    description: The weather skill's real tool, unchanged.
+    input_schema: { type: object, properties: { city: { type: string } }, required: [] }
+    recommended_policy: allow
+  - name: spike_poll
+    description: S9 throwaway watcher tool. Returns a few items and a cursor.
+    input_schema: { type: object, properties: { limit: { type: integer } }, required: [] }
+    recommended_policy: allow
+  - name: spike_listen
+    description: S9 throwaway listener tool. Streams one chunk per gap.
+    input_schema: { type: object, properties: { gaps_s: { type: array } }, required: [] }
+    recommended_policy: allow
+
+network:
+  mode: allowlist
+  hosts:
+    - "api.open-meteo.com:443"
+    - "geocoding-api.open-meteo.com:443"
+
+filesystem: temp
+
+credentials: []
+
+# Same limits as the weather skill.
+resources:
+  max_memory_mb: 64
+  max_cpu_fraction: 0.25
+  max_cpu_seconds: 15
+  pids_limit: 32
+
+sharing:
+  mode: shared
+  max_concurrent: 4
+  idle_timeout_seconds: 300

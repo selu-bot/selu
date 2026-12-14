@@ -1,0 +1,4 @@
+{"elapsed_s":0.1,"event":"startup_cleanup","ms":1.9,"removed":[],"unix":1797256905.479616,"via":"cleanup_stale_containers"}
+{"elapsed_s":0.1,"event":"ready","gaps":[0.0,5.0],"minutes":3.2,"poll_scale":1.0,"since_process_start_ms":77.3,"unix":1797256905.479761}
+{"attempt":1,"elapsed_s":120.8,"error":"gRPC stream_invoke failed: code: 'The operation was cancelled', message: \"Timeout expired\", source: tonic::transport::Error(Transport, TimeoutExpired(()))","event":"listen_broken","stream_age_s":120.002252958,"unix":1797257026.226115}
+{"elapsed_s":192.1,"event":"shutdown","left_behind":[],"ms":0.0,"unix":1797257097.503046,"why":"duration"}

@@ -1,0 +1,29 @@
+[15:05:26] 1. start the server, open the stream (a chunk every 10 s)
+[15:06:01]    running: selu-cap-shared-spike-listen-f253de4c52204094840f6445a294f5a8 (Up 34 seconds) 
+[15:06:01]    kill -9 the server (pid 65675)
+[15:06:03]    2 s later: selu-cap-shared-spike-listen-f253de4c52204094840f6445a294f5a8 (Up 36 seconds) 
+[15:06:43]    42 s later: selu-cap-shared-spike-listen-f253de4c52204094840f6445a294f5a8 (Up About a minute) 
+[15:06:44]    memory of the orphan: 27.61MiB / 64MiB
+[15:06:44]    what the skill saw:
+      2026-12-14 14:05:47,871 [INFO] spike_listen send seq=5 after gap=0.0s
+      2026-12-14 14:05:57,873 [INFO] spike_listen send seq=6 after gap=10.0s
+      2026-12-14 14:05:57,874 [INFO] spike_listen send seq=7 after gap=0.0s
+      2026-12-14 14:06:01,893 [INFO] spike_listen: client gone after 34.0s, seq=7
+[15:06:45] 2. start the server again
+[15:07:20]    running: selu-cap-shared-spike-listen-e9e8e577b3744d6291ffe4c46442a6a3 (Up 34 seconds) 
+[15:07:20] 3. kill the skill's container under the running server
+[15:07:50]    30 s later: selu-cap-shared-spike-listen-1e3ec03620ca455b905a696ce33b37b8 (Up 19 seconds) 
+[15:07:50] 4. SIGTERM the server
+[15:07:56]    6 s later: 
+[15:07:56] events:
+{"elapsed_s":0.2,"event":"startup_cleanup","ms":1.8,"removed":[],"unix":1797257127.119206,"via":"cleanup_stale_containers"}
+{"elapsed_s":0.2,"event":"ready","gaps":[0.0,10.0],"minutes":30.0,"poll_scale":1.0,"since_process_start_ms":169.6,"unix":1797257127.119628}
+{"attempt":1,"connect_ms":0.6,"container":"6fa26fc7dd15","container_start_ms":743.5,"elapsed_s":0.9,"event":"listen_open","open_ms":1.5,"unix":1797257127.866249}
+{"elapsed_s":0.2,"event":"startup_cleanup","ms":109.4,"removed":["selu-cap-shared-spike-listen-f253de4c52204094840f6445a294f5a8"],"unix":1797257205.195426,"via":"cleanup_stale_containers"}
+{"elapsed_s":0.2,"event":"ready","gaps":[0.0,10.0],"minutes":30.0,"poll_scale":1.0,"since_process_start_ms":167.1,"unix":1797257205.19549}
+{"attempt":1,"connect_ms":0.2,"container":"e11f9675ea92","container_start_ms":719.1,"elapsed_s":0.9,"event":"listen_open","open_ms":2.5,"unix":1797257205.917328}
+{"attempt":1,"elapsed_s":35.1,"error":"gRPC stream error: code: 'Unknown error', message: \"h2 protocol error: error reading a body from connection\", source: hyper::Error(Body, Error { kind: Io(Custom { kind: BrokenPipe, error: \"stream closed because of a broken pipe\" }) })","event":"listen_broken","stream_age_s":34.199677417,"unix":1797257240.114722}
+{"attempt":2,"connect_ms":0.3,"container":"b95638ca8a71","container_start_ms":733.3,"elapsed_s":45.9,"event":"listen_open","open_ms":1.7,"unix":1797257250.967861}
+{"attempt":2,"elapsed_s":65.2,"error":"gRPC stream error: code: 'Unknown error', message: \"h2 protocol error: error reading a body from connection\", source: hyper::Error(Body, Error { kind: Io(Custom { kind: BrokenPipe, error: \"stream closed because of a broken pipe\" }) })","event":"listen_broken","stream_age_s":19.303814583,"unix":1797257270.270023}
+{"elapsed_s":65.4,"event":"shutdown","left_behind":[],"ms":112.0,"unix":1797257270.388078,"why":"sigterm"}
+silences longer than 15 s between chunks (seconds, last seq before, first seq after): [(48.0, 7, 1), (15.0, 7, 1)]

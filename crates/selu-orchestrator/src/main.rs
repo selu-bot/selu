@@ -22,6 +22,9 @@ mod proactive;
 mod providers;
 mod schedules;
 mod services;
+// M0 spike S9 — throwaway harness, lives under spikes/ (never merge into main).
+#[path = "../../../spikes/s9/spike_s9.rs"]
+mod spike_s9;
 mod state;
 mod telegram;
 mod telemetry;
@@ -46,6 +49,10 @@ async fn main() -> Result<()> {
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cfg = config::AppConfig::load()?;
+
+    if args.first().map(String::as_str) == Some("spike-s9") {
+        return spike_s9::run(&args[1..], &cfg).await;
+    }
 
     if let Some(cmd) = admin::parse(&args)? {
         if matches!(cmd, admin::AdminCommand::Help) {

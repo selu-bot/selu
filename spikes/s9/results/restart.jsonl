@@ -1,0 +1,27 @@
+{"elapsed_s":0.2,"event":"startup_cleanup","ms":1.8,"removed":[],"unix":1797257127.119206,"via":"cleanup_stale_containers"}
+{"elapsed_s":0.2,"event":"ready","gaps":[0.0,10.0],"minutes":30.0,"poll_scale":1.0,"since_process_start_ms":169.6,"unix":1797257127.119628}
+{"attempt":1,"connect_ms":0.6,"container":"6fa26fc7dd15","container_start_ms":743.5,"elapsed_s":0.9,"event":"listen_open","open_ms":1.5,"unix":1797257127.866249}
+{"attempt":1,"chunks":1,"delivery_ms":1.6,"elapsed_s":0.9,"event":"listen_chunk","gap_s":0.0,"rss_kb":49564,"seq":1,"silence_s":0.0,"stream_age_s":0,"threads":3,"unix":1797257127.866369}
+{"attempt":1,"chunks":2,"delivery_ms":2.2,"elapsed_s":10.9,"event":"listen_chunk","gap_s":10.0,"rss_kb":49568,"seq":2,"silence_s":10.0,"stream_age_s":10,"threads":3,"unix":1797257137.870295}
+{"attempt":1,"chunks":3,"delivery_ms":2.1,"elapsed_s":10.9,"event":"listen_chunk","gap_s":0.0,"rss_kb":49568,"seq":3,"silence_s":0.0,"stream_age_s":10,"threads":3,"unix":1797257137.870848}
+{"attempt":1,"chunks":4,"delivery_ms":2.1,"elapsed_s":20.9,"event":"listen_chunk","gap_s":10.0,"rss_kb":49568,"seq":4,"silence_s":10.0,"stream_age_s":20,"threads":3,"unix":1797257147.87308}
+{"attempt":1,"chunks":5,"delivery_ms":1.8,"elapsed_s":20.9,"event":"listen_chunk","gap_s":0.0,"rss_kb":49568,"seq":5,"silence_s":0.0,"stream_age_s":20,"threads":3,"unix":1797257147.873382}
+{"attempt":1,"chunks":6,"delivery_ms":2.2,"elapsed_s":30.9,"event":"listen_chunk","gap_s":10.0,"rss_kb":49568,"seq":6,"silence_s":10.0,"stream_age_s":30,"threads":3,"unix":1797257157.875883}
+{"attempt":1,"chunks":7,"delivery_ms":1.7,"elapsed_s":30.9,"event":"listen_chunk","gap_s":0.0,"rss_kb":49568,"seq":7,"silence_s":0.0,"stream_age_s":30,"threads":3,"unix":1797257157.875996}
+{"elapsed_s":0.2,"event":"startup_cleanup","ms":109.4,"removed":["selu-cap-shared-spike-listen-f253de4c52204094840f6445a294f5a8"],"unix":1797257205.195426,"via":"cleanup_stale_containers"}
+{"elapsed_s":0.2,"event":"ready","gaps":[0.0,10.0],"minutes":30.0,"poll_scale":1.0,"since_process_start_ms":167.1,"unix":1797257205.19549}
+{"attempt":1,"connect_ms":0.2,"container":"e11f9675ea92","container_start_ms":719.1,"elapsed_s":0.9,"event":"listen_open","open_ms":2.5,"unix":1797257205.917328}
+{"attempt":1,"chunks":1,"delivery_ms":1.8,"elapsed_s":0.9,"event":"listen_chunk","gap_s":0.0,"rss_kb":51412,"seq":1,"silence_s":0.0,"stream_age_s":0,"threads":3,"unix":1797257205.917417}
+{"attempt":1,"chunks":2,"delivery_ms":3.2,"elapsed_s":10.9,"event":"listen_chunk","gap_s":10.0,"rss_kb":51416,"seq":2,"silence_s":10.0,"stream_age_s":10,"threads":3,"unix":1797257215.92302}
+{"attempt":1,"chunks":3,"delivery_ms":2.3,"elapsed_s":10.9,"event":"listen_chunk","gap_s":0.0,"rss_kb":51416,"seq":3,"silence_s":0.0,"stream_age_s":10,"threads":3,"unix":1797257215.923479}
+{"attempt":1,"chunks":4,"delivery_ms":2.7,"elapsed_s":20.9,"event":"listen_chunk","gap_s":10.0,"rss_kb":51416,"seq":4,"silence_s":10.0,"stream_age_s":20,"threads":3,"unix":1797257225.926418}
+{"attempt":1,"chunks":5,"delivery_ms":2.2,"elapsed_s":20.9,"event":"listen_chunk","gap_s":0.0,"rss_kb":51416,"seq":5,"silence_s":0.0,"stream_age_s":20,"threads":3,"unix":1797257225.926597}
+{"attempt":1,"chunks":6,"delivery_ms":3.0,"elapsed_s":30.9,"event":"listen_chunk","gap_s":10.0,"rss_kb":51416,"seq":6,"silence_s":10.0,"stream_age_s":30,"threads":3,"unix":1797257235.932201}
+{"attempt":1,"chunks":7,"delivery_ms":2.2,"elapsed_s":30.9,"event":"listen_chunk","gap_s":0.0,"rss_kb":51416,"seq":7,"silence_s":0.0,"stream_age_s":30,"threads":3,"unix":1797257235.932456}
+{"attempt":1,"elapsed_s":35.1,"error":"gRPC stream error: code: 'Unknown error', message: \"h2 protocol error: error reading a body from connection\", source: hyper::Error(Body, Error { kind: Io(Custom { kind: BrokenPipe, error: \"stream closed because of a broken pipe\" }) })","event":"listen_broken","stream_age_s":34.199677417,"unix":1797257240.114722}
+{"attempt":2,"connect_ms":0.3,"container":"b95638ca8a71","container_start_ms":733.3,"elapsed_s":45.9,"event":"listen_open","open_ms":1.7,"unix":1797257250.967861}
+{"attempt":2,"chunks":1,"delivery_ms":1.3,"elapsed_s":45.9,"event":"listen_chunk","gap_s":0.0,"rss_kb":49548,"seq":1,"silence_s":0.0,"stream_age_s":0,"threads":3,"unix":1797257250.968019}
+{"attempt":2,"chunks":2,"delivery_ms":2.8,"elapsed_s":55.9,"event":"listen_chunk","gap_s":10.0,"rss_kb":49556,"seq":2,"silence_s":10.0,"stream_age_s":10,"threads":3,"unix":1797257260.970993}
+{"attempt":2,"chunks":3,"delivery_ms":1.9,"elapsed_s":55.9,"event":"listen_chunk","gap_s":0.0,"rss_kb":49556,"seq":3,"silence_s":0.0,"stream_age_s":10,"threads":3,"unix":1797257260.971532}
+{"attempt":2,"elapsed_s":65.2,"error":"gRPC stream error: code: 'Unknown error', message: \"h2 protocol error: error reading a body from connection\", source: hyper::Error(Body, Error { kind: Io(Custom { kind: BrokenPipe, error: \"stream closed because of a broken pipe\" }) })","event":"listen_broken","stream_age_s":19.303814583,"unix":1797257270.270023}
+{"elapsed_s":65.4,"event":"shutdown","left_behind":[],"ms":112.0,"unix":1797257270.388078,"why":"sigterm"}
