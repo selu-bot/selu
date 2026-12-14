@@ -226,6 +226,35 @@ pub struct ImageConstraints {
 }
 
 /// Provider-agnostic LLM interface
+/// How much thought a call is worth, for models that can be told. It is a
+/// request in the caller's words, not a provider parameter: each provider
+/// turns it into its own setting, and a model that cannot be told ignores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReasoningEffort {
+    Low,
+    Medium,
+    High,
+}
+
+impl ReasoningEffort {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+}
+
+/// What a single call may ask for beyond messages, tools and temperature.
+/// Everything is optional; the default asks for nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CallOptions {
+    /// Think before answering, this hard. `None`: whatever the model does
+    /// when nothing is said.
+    pub reasoning_effort: Option<ReasoningEffort>,
+}
+
 #[async_trait]
 pub trait LlmProvider: Send + Sync {
     fn id(&self) -> &str;
@@ -264,6 +293,19 @@ pub trait LlmProvider: Send + Sync {
             self.chat(messages, tools, temperature).await?,
             TokenUsage::default(),
         ))
+    }
+
+    /// As `chat_with_usage`, with what the caller asks for on top. A
+    /// provider that has nothing to map the options to answers as usual.
+    async fn chat_with_options(
+        &self,
+        messages: &[ChatMessage],
+        tools: &[ToolSpec],
+        temperature: f32,
+        options: &CallOptions,
+    ) -> Result<(LlmResponse, TokenUsage)> {
+        let _ = options;
+        self.chat_with_usage(messages, tools, temperature).await
     }
 
     /// Streaming chat — yields StreamChunk items

@@ -7,9 +7,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tracing::debug;
 
+use super::model_capabilities::ReasoningControl;
 use super::provider::{
-    ChatMessage, ChunkStream, ImageConstraints, LlmProvider, LlmResponse, MessageContent,
-    StreamChunk, TokenUsage, ToolCall, ToolSpec,
+    CallOptions, ChatMessage, ChunkStream, ImageConstraints, LlmProvider, LlmResponse,
+    MessageContent, StreamChunk, TokenUsage, ToolCall, ToolSpec,
 };
 
 pub struct AnthropicProvider {
@@ -291,6 +292,24 @@ fn build_request(
     req
 }
 
+/// Tell a model that can be told how hard to think. Thinking and a chosen
+/// temperature do not go together, so the temperature is left to the model.
+fn apply_reasoning_effort(body: &mut Value, model: &str, options: &CallOptions) {
+    let Some(effort) = options.reasoning_effort else {
+        return;
+    };
+    if super::model_capabilities::reasoning_control("anthropic", model)
+        != Some(ReasoningControl::AdaptiveThinking)
+    {
+        return;
+    }
+    body["thinking"] = json!({ "type": "adaptive" });
+    body["output_config"] = json!({ "effort": effort.as_str() });
+    if let Some(fields) = body.as_object_mut() {
+        fields.remove("temperature");
+    }
+}
+
 #[async_trait]
 impl LlmProvider for AnthropicProvider {
     fn id(&self) -> &str {
@@ -322,7 +341,19 @@ impl LlmProvider for AnthropicProvider {
         tools: &[ToolSpec],
         temperature: f32,
     ) -> Result<(LlmResponse, TokenUsage)> {
-        let body = build_request(messages, tools, &self.model, temperature, false);
+        self.chat_with_options(messages, tools, temperature, &CallOptions::default())
+            .await
+    }
+
+    async fn chat_with_options(
+        &self,
+        messages: &[ChatMessage],
+        tools: &[ToolSpec],
+        temperature: f32,
+        options: &CallOptions,
+    ) -> Result<(LlmResponse, TokenUsage)> {
+        let mut body = build_request(messages, tools, &self.model, temperature, false);
+        apply_reasoning_effort(&mut body, &self.model, options);
         debug!(provider = "anthropic", "Sending chat request");
 
         let resp = self
@@ -428,6 +459,32 @@ impl LlmProvider for AnthropicProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::llm::provider::ReasoningEffort;
+
+    #[test]
+    fn a_requested_effort_becomes_adaptive_thinking_where_the_model_takes_it() {
+        let messages = vec![ChatMessage::user("hello")];
+        let low = CallOptions {
+            reasoning_effort: Some(ReasoningEffort::Low),
+        };
+
+        let mut told = build_request(&messages, &[], "claude-sonnet-4-6", 0.0, false);
+        assert!(told.get("temperature").is_some());
+        apply_reasoning_effort(&mut told, "claude-sonnet-4-6", &low);
+        assert_eq!(told["thinking"], json!({ "type": "adaptive" }));
+        assert_eq!(told["output_config"], json!({ "effort": "low" }));
+        assert!(told.get("temperature").is_none());
+
+        // Nothing asked for, or a model that cannot be told: as before.
+        let before = build_request(&messages, &[], "claude-haiku-5-5", 0.0, false);
+        let mut same = before.clone();
+        apply_reasoning_effort(&mut same, "claude-haiku-5-5", &CallOptions::default());
+        assert_eq!(same, before);
+        let before = build_request(&messages, &[], "claude-haiku-4-5", 0.0, false);
+        let mut same = before.clone();
+        apply_reasoning_effort(&mut same, "claude-haiku-4-5", &low);
+        assert_eq!(same, before);
+    }
 
     #[test]
     fn omits_temperature_for_managed_sampling_models() {

@@ -1098,6 +1098,13 @@ async fn the_cheap_model_judges_what_the_rules_left_and_names_the_loop_it_belong
     assert!(first.contains("s1 · skill:bank.booking · Gutschrift 212,00 · hints: normal, today"));
     // One call for the batch, one more for the signal that was left out.
     assert_eq!(calls.len(), 2);
+    // Each asks the model to think, but not for long — in words every
+    // provider maps to its own setting, never by naming a model.
+    assert_eq!(app.model.options().await, vec![TIER1_CALL; 2]);
+    assert_eq!(
+        TIER1_CALL.reasoning_effort,
+        Some(crate::llm::provider::ReasoningEffort::Low)
+    );
 
     // The calls are accounted for as triage on the utility role.
     let (count, role): (i64, String) = sqlx::query_as(

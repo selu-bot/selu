@@ -4780,3 +4780,47 @@ entries:
       - 500 `conversation.unavailable`
 
       The web client already reads both shapes, so it needed no change.
+
+  - id: 2026-12-14-triage-reasoning-effort
+    date: 2026-12-14
+    pr:
+    area: llm
+    type: changed
+    audience: both
+    summary: "The cheap model that sorts incoming things is asked to think briefly (low effort) where the model supports it"
+    affected_files:
+      - crates/selu-orchestrator/src/llm/provider.rs
+      - crates/selu-orchestrator/src/llm/model_capabilities.rs
+      - crates/selu-orchestrator/src/llm/anthropic.rs
+      - crates/selu-orchestrator/src/llm/bedrock.rs
+      - crates/selu-orchestrator/src/llm/openai.rs
+      - crates/selu-orchestrator/src/llm/usage.rs
+      - crates/selu-orchestrator/src/proactive/triage.rs
+    docs_sections:
+      - user-guide/llm-providers/anthropic
+      - user-guide/llm-providers/bedrock
+      - user-guide/llm-providers/openai
+    details: |
+      A single model call can now carry an optional "reasoning effort"
+      (`low`, `medium`, `high`) that each provider maps to its own setting.
+      Only one caller uses it so far: the utility model's pass over incoming
+      things (triage, tier 1) asks for `low`, which measured best for quality
+      against cost. Chat and every other call are unchanged.
+
+      What is sent, and to which models:
+      - Anthropic: `thinking: {"type": "adaptive"}` and
+        `output_config: {"effort": "low"}`; no `temperature` on that call.
+        Sent to Claude Opus 4.6 / Sonnet 4.6 and later, all generation-5
+        models and the Fable and Mythos lines. Older models (for example
+        Haiku 4.5) get the request as before.
+      - Amazon Bedrock (Converse): the same two fields inside
+        `additionalModelRequestFields`, for the same Anthropic models; no
+        `temperature` in `inferenceConfig` on that call. Other vendors'
+        models on Bedrock get the request as before.
+      - OpenAI: `reasoning_effort: "low"` for its reasoning models (GPT-5
+        family, o-series). Other models, and other servers that speak the
+        same protocol (local models, Grok), get the request as before.
+
+      Thinking tokens are billed as output tokens by the AI service and show
+      up in the usage figures under the utility model. Nothing is
+      configurable: there is no new setting or environment variable.

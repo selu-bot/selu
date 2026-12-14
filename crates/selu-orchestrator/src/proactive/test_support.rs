@@ -13,7 +13,7 @@ use crate::capabilities::{CapabilityEngine, egress_proxy, runner::CapabilityRunn
 use crate::channels::ChannelRegistry;
 use crate::config::{AppConfig, DatabaseConfig, ServerConfig};
 use crate::llm::provider::{
-    ChatMessage, ChunkStream, LlmProvider, LlmResponse, ToolCall, ToolSpec,
+    CallOptions, ChatMessage, ChunkStream, LlmProvider, LlmResponse, TokenUsage, ToolCall, ToolSpec,
 };
 use crate::permissions::CredentialStore;
 use crate::services::docker_storage::DockerStorage;
@@ -45,6 +45,7 @@ pub struct ScriptedModel {
     script: Mutex<VecDeque<LlmResponse>>,
     calls: Mutex<Vec<RecordedCall>>,
     failures: Mutex<u32>,
+    options: Mutex<Vec<CallOptions>>,
 }
 
 impl ScriptedModel {
@@ -65,6 +66,11 @@ impl ScriptedModel {
     /// Make the next `count` calls fail, as an unreachable AI service would.
     pub async fn fail_next(&self, count: u32) {
         *self.failures.lock().await = count;
+    }
+
+    /// What each call made with options asked for, in order.
+    pub async fn options(&self) -> Vec<CallOptions> {
+        self.options.lock().await.clone()
     }
 
     pub async fn calls(&self) -> Vec<RecordedCall> {
@@ -101,6 +107,17 @@ impl LlmProvider for ScriptedModel {
             .await
             .pop_front()
             .unwrap_or_else(|| LlmResponse::Text("Nothing more to add.".to_string())))
+    }
+
+    async fn chat_with_options(
+        &self,
+        messages: &[ChatMessage],
+        tools: &[ToolSpec],
+        temperature: f32,
+        options: &CallOptions,
+    ) -> Result<(LlmResponse, TokenUsage)> {
+        self.options.lock().await.push(*options);
+        self.chat_with_usage(messages, tools, temperature).await
     }
 
     async fn chat_stream(

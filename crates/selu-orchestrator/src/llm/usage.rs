@@ -17,8 +17,8 @@ use sqlx::SqlitePool;
 use tracing::{debug, warn};
 
 use super::provider::{
-    ChatMessage, ChunkStream, ImageConstraints, LlmProvider, LlmResponse, StreamChunk, TokenUsage,
-    ToolSpec,
+    CallOptions, ChatMessage, ChunkStream, ImageConstraints, LlmProvider, LlmResponse, StreamChunk,
+    TokenUsage, ToolSpec,
 };
 use crate::agents::model::{ModelRole, ResolvedModel};
 use crate::permissions::store::CredentialStore;
@@ -206,6 +206,21 @@ impl LlmProvider for MeteredProvider {
         let (response, usage) = self
             .inner
             .chat_with_usage(messages, tools, temperature)
+            .await?;
+        record(&self.db, &self.ctx, usage).await;
+        Ok((response, usage))
+    }
+
+    async fn chat_with_options(
+        &self,
+        messages: &[ChatMessage],
+        tools: &[ToolSpec],
+        temperature: f32,
+        options: &CallOptions,
+    ) -> Result<(LlmResponse, TokenUsage)> {
+        let (response, usage) = self
+            .inner
+            .chat_with_options(messages, tools, temperature, options)
             .await?;
         record(&self.db, &self.ctx, usage).await;
         Ok((response, usage))

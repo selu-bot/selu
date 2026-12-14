@@ -37,7 +37,7 @@ use serde_json::Value;
 use sqlx::SqlitePool;
 
 use crate::agents::model::{ModelRole, resolve_model_for_role};
-use crate::llm::provider::{ChatMessage, LlmProvider, LlmResponse};
+use crate::llm::provider::{CallOptions, ChatMessage, LlmProvider, LlmResponse, ReasoningEffort};
 use crate::llm::usage::{UsageContext, metered, purpose};
 use crate::proactive::rules_cel::{self, CelSignal};
 use crate::proactive::user_time_zone;
@@ -860,6 +860,13 @@ pub fn parse_reply(text: &str, count: usize) -> Vec<Option<Judgement>> {
     out
 }
 
+/// How the cheap model is asked: to think, but not for long. Measured as
+/// the best trade of quality against cost for this judgement; a model that
+/// cannot be told how hard to think is asked as it always was.
+pub const TIER1_CALL: CallOptions = CallOptions {
+    reasoning_effort: Some(ReasoningEffort::Low),
+};
+
 /// Ask the cheap model about a batch. When the reply is cut off or cannot be
 /// read for some signals, those are asked again in two halves, down to single
 /// signals. What is still unanswered then comes back as `None` — the caller
@@ -885,8 +892,11 @@ pub async fn judge(
             ChatMessage::system(TIER1_SYSTEM),
             ChatMessage::user(render_batch(kinds, picture, &part)),
         ];
-        let reply = match model.chat(&messages, &[], 0.0).await {
-            Ok(LlmResponse::Text(text)) => text,
+        let reply = match model
+            .chat_with_options(&messages, &[], 0.0, &TIER1_CALL)
+            .await
+        {
+            Ok((LlmResponse::Text(text), _)) => text,
             Ok(_) => String::new(),
             // Unreachable on the very first call: nothing is known, try later.
             Err(error) if first_call => {

@@ -7,9 +7,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tracing::debug;
 
+use super::model_capabilities::ReasoningControl;
 use super::provider::{
-    ChatMessage, ChunkStream, ImageConstraints, LlmProvider, LlmResponse, MessageContent,
-    StreamChunk, TokenUsage, ToolCall, ToolSpec,
+    CallOptions, ChatMessage, ChunkStream, ImageConstraints, LlmProvider, LlmResponse,
+    MessageContent, StreamChunk, TokenUsage, ToolCall, ToolSpec,
 };
 
 pub struct OpenAiProvider {
@@ -128,6 +129,22 @@ impl OpenAiProvider {
         }
 
         body
+    }
+}
+
+impl OpenAiProvider {
+    /// Tell a reasoning model how hard to think. Only OpenAI's own reasoning
+    /// models are known to take `reasoning_effort`; everything else that
+    /// speaks this protocol is left alone.
+    fn apply_reasoning_effort(&self, body: &mut Value, options: &CallOptions) {
+        let Some(effort) = options.reasoning_effort else {
+            return;
+        };
+        if super::model_capabilities::reasoning_control(self.provider_id, &self.default_model)
+            == Some(ReasoningControl::ReasoningEffort)
+        {
+            body["reasoning_effort"] = json!(effort.as_str());
+        }
     }
 }
 
@@ -297,9 +314,21 @@ impl LlmProvider for OpenAiProvider {
         tools: &[ToolSpec],
         temperature: f32,
     ) -> Result<(LlmResponse, TokenUsage)> {
+        self.chat_with_options(messages, tools, temperature, &CallOptions::default())
+            .await
+    }
+
+    async fn chat_with_options(
+        &self,
+        messages: &[ChatMessage],
+        tools: &[ToolSpec],
+        temperature: f32,
+        options: &CallOptions,
+    ) -> Result<(LlmResponse, TokenUsage)> {
         debug!(provider = self.id(), "Sending chat request");
 
-        let body = self.build_body(messages, tools, temperature, false);
+        let mut body = self.build_body(messages, tools, temperature, false);
+        self.apply_reasoning_effort(&mut body, options);
 
         let resp = self
             .client
@@ -411,6 +440,28 @@ impl LlmProvider for OpenAiProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::llm::provider::ReasoningEffort;
+
+    #[test]
+    fn a_requested_effort_reaches_reasoning_models_only() {
+        let messages = vec![ChatMessage::user("hello")];
+        let low = CallOptions {
+            reasoning_effort: Some(ReasoningEffort::Low),
+        };
+
+        let reasoning = OpenAiProvider::new("test-key", "gpt-5.6");
+        let mut body = reasoning.build_body(&messages, &[], 0.0, false);
+        reasoning.apply_reasoning_effort(&mut body, &low);
+        assert_eq!(body["reasoning_effort"], "low");
+        let mut body = reasoning.build_body(&messages, &[], 0.0, false);
+        reasoning.apply_reasoning_effort(&mut body, &CallOptions::default());
+        assert!(body.get("reasoning_effort").is_none());
+
+        let plain = OpenAiProvider::new("test-key", "gpt-4o");
+        let mut body = plain.build_body(&messages, &[], 0.0, false);
+        plain.apply_reasoning_effort(&mut body, &low);
+        assert!(body.get("reasoning_effort").is_none());
+    }
 
     #[test]
     fn omits_temperature_for_openai_reasoning_models() {

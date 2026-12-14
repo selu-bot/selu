@@ -22,9 +22,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tracing::{debug, trace, warn};
 
+use super::model_capabilities::ReasoningControl;
 use super::provider::{
-    ChatMessage, ChunkStream, ImageConstraints, LlmProvider, LlmResponse, MessageContent,
-    StreamChunk, TokenUsage, ToolCall, ToolSpec,
+    CallOptions, ChatMessage, ChunkStream, ImageConstraints, LlmProvider, LlmResponse,
+    MessageContent, StreamChunk, TokenUsage, ToolCall, ToolSpec,
 };
 
 const BEDROCK_MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
@@ -393,7 +394,7 @@ fn build_converse_body(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::llm::provider::{ChatMessage, ContentPart, MessageContent};
+    use crate::llm::provider::{ChatMessage, ContentPart, MessageContent, ReasoningEffort};
 
     #[test]
     fn estimates_base64_length() {
@@ -545,6 +546,34 @@ mod tests {
     }
 
     #[test]
+    fn a_requested_effort_travels_in_the_additional_model_fields() {
+        let messages = vec![ChatMessage::user("hello")];
+        let low = CallOptions {
+            reasoning_effort: Some(ReasoningEffort::Low),
+        };
+
+        let mut told = build_converse_body(&messages, &[], Some(0.0), false);
+        apply_reasoning_effort(&mut told, "eu.anthropic.claude-sonnet-4-6", &low);
+        assert_eq!(
+            told["additionalModelRequestFields"],
+            json!({ "thinking": { "type": "adaptive" }, "output_config": { "effort": "low" } })
+        );
+        assert!(told["inferenceConfig"].get("temperature").is_none());
+        assert_eq!(told["inferenceConfig"]["maxTokens"], 16384);
+
+        let before = build_converse_body(&messages, &[], Some(0.0), false);
+        for (model, options) in [
+            ("global.anthropic.claude-haiku-5-5", CallOptions::default()),
+            ("us.anthropic.claude-haiku-4-5-20251001-v1:0", low),
+            ("amazon.nova-pro-v1:0", low),
+        ] {
+            let mut same = before.clone();
+            apply_reasoning_effort(&mut same, model, &options);
+            assert_eq!(same, before, "{model}");
+        }
+    }
+
+    #[test]
     fn optional_temperature_is_omitted_from_inference_config() {
         let messages = vec![ChatMessage::user("hello")];
 
@@ -556,6 +585,28 @@ mod tests {
             .as_f64()
             .expect("temperature should be numeric");
         assert!((temperature - 0.7).abs() < 1e-6);
+    }
+}
+
+/// Tell a model that can be told how hard to think. Converse passes what is
+/// particular to a model family in `additionalModelRequestFields`. Thinking
+/// and a chosen temperature do not go together, so the temperature is left
+/// to the model.
+fn apply_reasoning_effort(body: &mut Value, model_id: &str, options: &CallOptions) {
+    let Some(effort) = options.reasoning_effort else {
+        return;
+    };
+    if super::model_capabilities::reasoning_control("bedrock", model_id)
+        != Some(ReasoningControl::AdaptiveThinking)
+    {
+        return;
+    }
+    body["additionalModelRequestFields"] = json!({
+        "thinking": { "type": "adaptive" },
+        "output_config": { "effort": effort.as_str() },
+    });
+    if let Some(config) = body["inferenceConfig"].as_object_mut() {
+        config.remove("temperature");
     }
 }
 
@@ -590,15 +641,27 @@ impl LlmProvider for BedrockProvider {
         tools: &[ToolSpec],
         temperature: f32,
     ) -> Result<(LlmResponse, TokenUsage)> {
+        self.chat_with_options(messages, tools, temperature, &CallOptions::default())
+            .await
+    }
+
+    async fn chat_with_options(
+        &self,
+        messages: &[ChatMessage],
+        tools: &[ToolSpec],
+        temperature: f32,
+        options: &CallOptions,
+    ) -> Result<(LlmResponse, TokenUsage)> {
         let temperature =
             super::model_capabilities::supports_configurable_temperature("bedrock", &self.model_id)
                 .then_some(temperature);
-        let body = build_converse_body(
+        let mut body = build_converse_body(
             messages,
             tools,
             temperature,
             supports_cache_points(&self.model_id),
         );
+        apply_reasoning_effort(&mut body, &self.model_id, options);
         debug!(provider = "bedrock", model = %self.model_id, "Sending converse request");
 
         let resp = self
