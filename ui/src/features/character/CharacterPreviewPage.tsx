@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { BrandMark } from '../../components/BrandMark'
 import { SeluCharacter, describeSeluState } from '../../components/SeluCharacter'
 import { SELU_STATES, resolveLook, seluCatalogue, type SeluLook, type SeluState } from '../../components/seluCharacterModel'
+import { characterLabels } from './labels'
 import { defineTranslations, useLanguage, useTranslations } from '../../i18n'
 import './CharacterPreviewPage.css'
 
@@ -23,32 +24,9 @@ const messages = defineTranslations(
     unknownTitle: 'A look this version does not know',
     unknownHint: 'Parts that are not known fall back to the classic Selu.',
     brandTitle: 'The classic Selu',
-    'state.resting': 'Resting',
-    'state.thinking': 'Thinking',
-    'state.has-something': 'Has something for you',
-    'state.pleased': 'Pleased',
-    'state.sorry': 'Sorry',
-    'state.asleep': 'Asleep',
-    'body.round': 'Round',
-    'body.square': 'Squarer',
-    'body.tall': 'Taller',
-    'body.drop': 'Drop',
-    'ears.round': 'round ears',
-    'ears.pointed': 'pointed ears',
-    'ears.floppy': 'floppy ears',
-    'ears.none': 'no ears',
-    'palette.blush': 'Blush',
-    'palette.sunrise': 'Sunrise',
-    'palette.lilac': 'Lilac',
-    'palette.sky': 'Sky',
-    'palette.mint': 'Mint',
-    'accessory.glasses': 'Glasses',
-    'accessory.hat': 'Hat',
-    'accessory.beanie': 'Beanie',
-    'accessory.bow': 'Bow',
-    'accessory.headphones': 'Headphones',
-    'accessory.scarf': 'Scarf',
-    'accessory.bowtie': 'Bow tie',
+    stillTitle: 'Holding still',
+    stillHint: 'What Selu looks like where nothing may move.',
+    levelLabel: 'How loud (for listening and speaking)',
   },
   {
     title: 'Lerne dein Selu kennen',
@@ -67,48 +45,28 @@ const messages = defineTranslations(
     unknownTitle: 'Ein Aussehen, das diese Version nicht kennt',
     unknownHint: 'Unbekannte Teile werden durch das klassische Selu ersetzt.',
     brandTitle: 'Das klassische Selu',
-    'state.resting': 'Ruhig',
-    'state.thinking': 'Denkt nach',
-    'state.has-something': 'Hat etwas für dich',
-    'state.pleased': 'Freut sich',
-    'state.sorry': 'Tut ihm leid',
-    'state.asleep': 'Schläft',
-    'body.round': 'Rund',
-    'body.square': 'Eckiger',
-    'body.tall': 'Höher',
-    'body.drop': 'Tropfen',
-    'ears.round': 'runde Ohren',
-    'ears.pointed': 'spitze Ohren',
-    'ears.floppy': 'Schlappohren',
-    'ears.none': 'keine Ohren',
-    'palette.blush': 'Rosé',
-    'palette.sunrise': 'Sonnenaufgang',
-    'palette.lilac': 'Flieder',
-    'palette.sky': 'Himmel',
-    'palette.mint': 'Minze',
-    'accessory.glasses': 'Brille',
-    'accessory.hat': 'Hut',
-    'accessory.beanie': 'Mütze',
-    'accessory.bow': 'Schleife',
-    'accessory.headphones': 'Kopfhörer',
-    'accessory.scarf': 'Schal',
-    'accessory.bowtie': 'Fliege',
+    stillTitle: 'Ganz ruhig',
+    stillHint: 'So sieht Selu aus, wo sich nichts bewegen darf.',
+    levelLabel: 'Wie laut (beim Zuhören und Sprechen)',
   },
 )
 
 const dressedUp: SeluLook = { body: 'tall', ears: 'pointed', colors: { from: '#8fd3ff', to: '#3a6ff2' }, accessories: ['glasses', 'scarf'] }
+const cosy: SeluLook = { body: 'drop', ears: 'floppy', palette: 'mint', accessories: ['beanie', 'bowtie', 'headphones'] }
 const freeColors: SeluLook = { colors: { from: '#f6a13c', to: '#d9482b' } }
 const paleColors: SeluLook = { colors: { from: '#fff6c9', to: '#fdfdfd' } }
 const unknownLook = { body: 'cube-from-the-future', ears: 'antennae', palette: 'aurora', accessories: ['jetpack'] }
 
 export function CharacterPreviewPage() {
-  const copy = useTranslations(messages) as Record<string, string>
+  const copy = useTranslations(messages)
+  const labels = useTranslations(characterLabels) as Record<string, string>
+  const [level, setLevel] = useState(0)
   const language = useLanguage()
   const [state, setState] = useState<SeluState>('resting')
   const [name, setName] = useState('Mira')
   // A fresh key replays a one-off mood when it is chosen again.
   const [round, setRound] = useState(0)
-  const label = (group: string, id: string) => copy[`${group}.${id}`] ?? id
+  const label = (group: string, id: string) => labels[`${group}.${id}`] ?? id
 
   return <main className="character-preview">
     <header>
@@ -120,12 +78,13 @@ export function CharacterPreviewPage() {
       <h2 id="character-try">{copy.tryTitle}</h2>
       <p>{copy.tryHint}</p>
       <div className="character-stage-row">
-        <SeluCharacter key={round} look={dressedUp} state={state} name={name} size={144} />
+        <SeluCharacter key={round} look={dressedUp} state={state} level={level} name={name} size={144} />
         <div className="character-stage-controls">
           <label>{copy.nameLabel}<input value={name} onChange={(event) => setName(event.target.value)} /></label>
           <div className="character-chips" role="group" aria-label={copy.tryTitle}>
             {SELU_STATES.map((id) => <button key={id} type="button" aria-pressed={state === id} onClick={() => { setState(id); if (id === state) setRound((value) => value + 1) }}>{label('state', id)}</button>)}
           </div>
+          <label>{copy.levelLabel}<input type="range" min="0" max="1" step="0.05" value={level} onChange={(event) => setLevel(Number(event.target.value))} /></label>
           <p className="character-caption" aria-hidden="true">{describeSeluState(state, name, language)}</p>
         </div>
       </div>
@@ -137,6 +96,14 @@ export function CharacterPreviewPage() {
 
     <Section title={copy.dressedUp}>
       {SELU_STATES.map((id) => <Tile key={id} caption={label('state', id)}><SeluCharacter look={dressedUp} state={id} name={name} announce={false} size={88} /></Tile>)}
+    </Section>
+
+    <Section title={copy.dressedUp}>
+      {SELU_STATES.map((id) => <Tile key={id} caption={label('state', id)}><SeluCharacter look={cosy} state={id} name={name} announce={false} size={88} /></Tile>)}
+    </Section>
+
+    <Section title={copy.stillTitle} hint={copy.stillHint}>
+      {SELU_STATES.map((id) => <Tile key={id} caption={label('state', id)}><SeluCharacter look={dressedUp} state={id} name={name} announce={false} animated={false} size={88} /></Tile>)}
     </Section>
 
     <Section title={copy.shapesTitle}>
@@ -155,6 +122,9 @@ export function CharacterPreviewPage() {
       {seluCatalogue.accessories.map((part) => <Tile key={part.id} caption={label('accessory', part.id)}><SeluCharacter look={{ accessories: [part.id] }} name={name} announce={false} size={72} /></Tile>)}
       {seluCatalogue.bodies.map((body) => <Tile key={body.id} caption={`${copy.wornTogether}: ${label('body', body.id)}`}>
         <SeluCharacter look={{ body: body.id, ears: 'floppy', palette: 'lilac', accessories: ['hat', 'glasses', 'bowtie', 'headphones'] }} name={name} announce={false} size={72} />
+      </Tile>)}
+      {seluCatalogue.bodies.map((body) => <Tile key={body.id} caption={`${copy.wornTogether}: ${label('body', body.id)}`}>
+        <SeluCharacter look={{ body: body.id, ears: 'pointed', palette: 'sun', accessories: ['beanie', 'scarf'] }} name={name} announce={false} size={72} />
       </Tile>)}
     </Section>
 
