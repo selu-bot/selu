@@ -5289,3 +5289,36 @@ entries:
       Administrators get a link to Skills next to these. With nothing to watch
       at all the section says so and that things appear on their own once a
       skill is set up or a phone is paired.
+
+  - id: 2026-12-14-web-what-i-know-noticed
+    date: 2026-12-14
+    pr:
+    area: web
+    type: changed
+    audience: users
+    summary: "“What I know” in Your Selu has two groups, “You told me” and “I noticed”, with where each noticed thing was seen"
+    affected_files:
+      - ui/src/features/selu/WhatIKnow.tsx
+      - ui/src/features/selu/memoriesApi.ts
+    docs_sections:
+      - user-guide/personality
+    details: |
+      "What I know" / "Was ich weiß" on `/app/your-selu` now shows the Selu's
+      notes (`GET /api/v1/memories`) next to the profile details it already
+      showed, in two groups.
+
+      "You told me" / "Das hast du mir gesagt": the profile details (add,
+      edit, remove, as before) and the notes the person wrote or told the
+      Selu (`source` `manual` or `agent`). A note can be edited
+      (`PUT /api/v1/memories/{id}`) or removed. A note that started as
+      something the Selu noticed and was confirmed keeps its line about where
+      it was seen, followed by "You said that's right".
+
+      "I noticed" / "Das ist mir aufgefallen": what the Selu saw on its own
+      in the things it watches (`source` `observed`). Each shows the server's
+      origin line ("Seen in a mail on 12 Dec") and when it will be forgotten
+      unless it comes up again. Two actions: "That's right" / "Stimmt"
+      (`POST /api/v1/memories/{id}/confirm`) moves it to "You told me" and it
+      is no longer forgotten; "Remove" deletes it after a confirmation
+      (`DELETE /api/v1/memories/{id}`). With nothing noticed yet the group
+      says so. Noticed notes are hints, not facts, and the group says that.

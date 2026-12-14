@@ -7,4 +7,11 @@
 .about-fact p { margin: 0; color: var(--ink); font-size: 13px; line-height: 1.55; white-space: pre-wrap; }
 .about-fact small { display: block; margin-top: 7px; color: var(--muted); font-size: 10px; }
 .about-fact-actions { display: flex; flex: none; gap: 5px; }
-@media (max-width: 640px) { .about-fact { display: grid; } .about-fact-actions { justify-content: flex-end; } }
+@media (max-width: 640px) { .about-fact { display: grid; } .about-fact-actions { justify-content: flex-start; margin-left: -8px; } }
+.know-groups { display: grid; gap: 26px; }
+.know-group { display: grid; gap: 10px; min-width: 0; }
+.know-group > h3 { margin: 0; color: var(--ink); font-size: 14px; font-weight: 760; letter-spacing: -.015em; }
+.know-group-description { margin: -4px 0 4px; color: var(--ink-soft); font-size: 12px; line-height: 1.5; }
+.about-fact small.know-origin { color: var(--ink-soft); font-size: 11px; font-weight: 620; }
+.about-fact small.know-origin + small { margin-top: 2px; }
+.about-fact p { overflow-wrap: anywhere; }
