@@ -1038,7 +1038,8 @@ async fn run_update_job(state: AppState, entry: MarketplaceEntry, job_id: String
                 .to_string();
                 job.done = true;
                 job.success = true;
-                job.redirect_to = setup_required.then(|| format!("{}/app/agents", state.base_path));
+                job.redirect_to =
+                    setup_required.then(|| format!("{}/app/system/skills", state.base_path));
                 job.updated_at = Instant::now();
             }
         }

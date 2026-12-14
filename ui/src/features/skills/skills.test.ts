@@ -100,7 +100,7 @@ describe('update progress', () => {
   it('tells a finished update from one that needs set-up and one that failed', () => {
     expect(updatePhase({ ...job, done: true, success: true, progress: 100, message_key: 'agents.update.success.updated' })).toBe('done')
     expect(updatePhase({ ...job, done: true, success: true, progress: 100, message_key: 'agents.update.success.setup_required' })).toBe('needs-setup')
-    expect(updatePhase({ ...job, done: true, success: true, progress: 100, message_key: 'x', redirect_to: '/app/agents' })).toBe('needs-setup')
+    expect(updatePhase({ ...job, done: true, success: true, progress: 100, message_key: 'x', redirect_to: '/app/system/skills' })).toBe('needs-setup')
     expect(updatePhase({ ...job, done: true, success: false, progress: 100, message_key: 'agents.update.error.failed' })).toBe('failed')
   })
 })
