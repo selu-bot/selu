@@ -333,7 +333,14 @@ pub async fn delete_conversation(
     user_id: &str,
     conversation_id: &str,
 ) -> Result<Vec<DeletedArtifact>> {
-    let mut tx = db.begin().await.context("begin conversation delete")?;
+    // The transaction reads before it writes. Taking the write lock at the
+    // start makes it wait its turn; a deferred one would be refused outright
+    // ("database is locked") whenever something else wrote in between — the
+    // steps after a turn do exactly that.
+    let mut tx = db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .context("begin conversation delete")?;
     let artifacts = sqlx::query_as::<_, (String, String)>(
         "SELECT id, file_path FROM thread_artifacts WHERE thread_id = ? AND user_id = ?",
     )
