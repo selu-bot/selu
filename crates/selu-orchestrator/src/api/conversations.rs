@@ -19,7 +19,7 @@ use crate::{
         engine::{ChannelKind, InboundAttachmentInput},
         improvement,
     },
-    api::auth::ApiPrincipal,
+    api::auth::{ApiPrincipal, json_error},
     commands,
     services::conversations::{self, ConversationRun},
     services::runs::{self, Run, RunInput, RunMode, RunRequest, RunStatus, RunTrigger, RunWatch},
@@ -106,11 +106,11 @@ async fn list(
     {
         Some(Ok(cursor)) => Some(cursor),
         Some(Err(_)) => {
-            return (
+            return refused(
+                &user,
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "code": "conversation.invalid_cursor" })),
-            )
-                .into_response();
+                "conversation.invalid_cursor",
+            );
         }
         None => None,
     };
@@ -128,7 +128,7 @@ async fn list(
             next_cursor: page.next_cursor.map(|cursor| cursor.encode()),
         })
         .into_response(),
-        Err(error) => internal_error(error),
+        Err(error) => internal_error(&user, error),
     }
 }
 
@@ -147,28 +147,20 @@ async fn update(
     Json(request): Json<UpdateConversationRequest>,
 ) -> Response {
     if !owns_conversation(&state, &user, &conversation_id).await {
-        return StatusCode::NOT_FOUND.into_response();
+        return not_found(&user);
     }
     let title = match request.title {
         Some(value) => {
             let value: String = value.trim().chars().take(120).collect();
             if value.is_empty() {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({ "code": "conversation.invalid_title" })),
-                )
-                    .into_response();
+                return refused(&user, StatusCode::BAD_REQUEST, "conversation.invalid_title");
             }
             Some(value)
         }
         None => None,
     };
     if title.is_none() && request.saved.is_none() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "code": "conversation.no_changes" })),
-        )
-            .into_response();
+        return refused(&user, StatusCode::BAD_REQUEST, "conversation.no_changes");
     }
     if request.saved.is_some() {
         let kind = match sqlx::query_scalar::<_, String>(
@@ -180,26 +172,18 @@ async fn update(
         .await
         {
             Ok(Some(kind)) => kind,
-            Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-            Err(error) => return internal_error(error.into()),
+            Ok(None) => return not_found(&user),
+            Err(error) => return internal_error(&user, error.into()),
         };
         if !conversations::can_be_saved(&kind) && kind != "schedule" {
-            return (
-                StatusCode::CONFLICT,
-                Json(serde_json::json!({
-                    "code": "conversation.cannot_be_saved"
-                })),
-            )
-                .into_response();
+            return refused(&user, StatusCode::CONFLICT, "conversation.cannot_be_saved");
         }
         if kind == "schedule" {
-            return (
+            return refused(
+                &user,
                 StatusCode::CONFLICT,
-                Json(serde_json::json!({
-                    "code": "conversation.schedule_cannot_be_saved"
-                })),
-            )
-                .into_response();
+                "conversation.schedule_cannot_be_saved",
+            );
         }
     }
     let saved = request.saved.map(i64::from);
@@ -223,7 +207,7 @@ async fn update(
     .execute(&state.db)
     .await
     {
-        return internal_error(error.into());
+        return internal_error(&user, error.into());
     }
     if let Err(error) = state
         .conversation_events
@@ -238,12 +222,12 @@ async fn update(
         )
         .await
     {
-        return internal_error(error);
+        return internal_error(&user, error);
     }
     match conversations::get_conversation(&state.db, &user.user_id, &conversation_id).await {
         Ok(Some(conversation)) => Json(conversation).into_response(),
-        Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(error) => internal_error(error),
+        Ok(None) => not_found(&user),
+        Err(error) => internal_error(&user, error),
     }
 }
 
@@ -256,36 +240,29 @@ async fn delete(
     Path(conversation_id): Path<String>,
 ) -> Response {
     if !owns_conversation(&state, &user, &conversation_id).await {
-        return StatusCode::NOT_FOUND.into_response();
+        return not_found(&user);
     }
     let active: i64 = match sqlx::query_scalar(
         "SELECT COUNT(*) FROM conversation_runs WHERE thread_id = ? AND status IN ('queued','running','waiting_for_approval','cancelling')",
     ).bind(&conversation_id).fetch_one(&state.db).await {
         Ok(value) => value,
-        Err(error) => return internal_error(error.into()),
+        Err(error) => return internal_error(&user, error.into()),
     };
     if active > 0 {
-        return (
-            StatusCode::CONFLICT,
-            Json(serde_json::json!({ "code": "conversation.run_in_progress" })),
-        )
-            .into_response();
+        return refused(&user, StatusCode::CONFLICT, "conversation.run_in_progress");
     }
     // The Selu chat is the one ongoing chat and the notebook is the Selu's
     // own: neither is a conversation on the list, and neither can be deleted.
     match conversations::get_conversation(&state.db, &user.user_id, &conversation_id).await {
         Ok(Some(conversation)) if !conversations::can_be_deleted(&conversation.kind) => {
-            return (
+            return refused(
+                &user,
                 StatusCode::CONFLICT,
-                Json(serde_json::json!({
-                    "code": "conversation.cannot_be_deleted",
-                    "message": crate::i18n::t(&user.language, "conversation.cannot_be_deleted"),
-                })),
-            )
-                .into_response();
+                "conversation.cannot_be_deleted",
+            );
         }
         Ok(_) => {}
-        Err(error) => return internal_error(error),
+        Err(error) => return internal_error(&user, error),
     }
     let artifacts = match conversations::delete_conversation(
         &state.db,
@@ -295,7 +272,7 @@ async fn delete(
     .await
     {
         Ok(artifacts) => artifacts,
-        Err(error) => return internal_error(error),
+        Err(error) => return internal_error(&user, error),
     };
     if !artifacts.is_empty() {
         let mut store = state.artifacts.write().await;
@@ -354,8 +331,14 @@ async fn create(
     .await
     {
         Ok(Some(pipe_id)) => pipe_id,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(error) => return internal_error(error.into()),
+        Ok(None) => {
+            return refused(
+                &user,
+                StatusCode::NOT_FOUND,
+                "conversation.channel_not_found",
+            );
+        }
+        Err(error) => return internal_error(&user, error.into()),
     };
     let thread = match crate::agents::thread::create_thread(
         &state.db,
@@ -366,12 +349,16 @@ async fn create(
     .await
     {
         Ok(thread) => thread,
-        Err(error) => return internal_error(error),
+        Err(error) => return internal_error(&user, error),
     };
     match conversations::get_conversation(&state.db, &user.user_id, &thread.id.to_string()).await {
         Ok(Some(conversation)) => Json(conversation).into_response(),
-        Ok(None) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-        Err(error) => internal_error(error),
+        Ok(None) => refused(
+            &user,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "conversation.unavailable",
+        ),
+        Err(error) => internal_error(&user, error),
     }
 }
 
@@ -381,7 +368,7 @@ async fn create(
 async fn main_conversation(user: ApiPrincipal, State(state): State<AppState>) -> Response {
     match crate::agents::main_thread::get_or_create(&state.db, &user.user_id).await {
         Ok((_, conversation_id)) => snapshot(user, State(state), Path(conversation_id)).await,
-        Err(error) => internal_error(error),
+        Err(error) => internal_error(&user, error),
     }
 }
 
@@ -403,16 +390,16 @@ async fn snapshot(
     Path(conversation_id): Path<String>,
 ) -> Response {
     if !owns_conversation(&state, &user, &conversation_id).await {
-        return StatusCode::NOT_FOUND.into_response();
+        return not_found(&user);
     }
 
     let conversation =
         match conversations::get_conversation(&state.db, &user.user_id, &conversation_id).await {
             Ok(conversation) => conversation,
-            Err(error) => return internal_error(error),
+            Err(error) => return internal_error(&user, error),
         };
     let Some(conversation) = conversation else {
-        return StatusCode::NOT_FOUND.into_response();
+        return not_found(&user);
     };
 
     // Establish the replay boundary before reading the snapshot. Reading the
@@ -425,7 +412,7 @@ async fn snapshot(
     .await
     {
         Ok(value) => value.unwrap_or(0),
-        Err(error) => return internal_error(error.into()),
+        Err(error) => return internal_error(&user, error.into()),
     };
     let (messages, runs, latest_turn_rating) = tokio::join!(
         conversations::list_messages(&state.db, &conversation_id, 200),
@@ -484,7 +471,7 @@ async fn snapshot(
             })
             .into_response()
         }
-        (Err(error), _) | (_, Err(error)) => internal_error(error),
+        (Err(error), _) | (_, Err(error)) => internal_error(&user, error),
     }
 }
 
@@ -609,24 +596,22 @@ async fn send_message(
     if (text.is_empty() && request.attachments.is_empty())
         || Uuid::parse_str(&request.client_message_id).is_err()
     {
-        return (
+        return refused(
+            &user,
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "code": "conversation.invalid_message",
-            })),
-        )
-            .into_response();
+            "conversation.invalid_message",
+        );
     }
     let Some((owner_id, pipe_id)) =
         (match conversations::conversation_owner(&state.db, &conversation_id).await {
             Ok(owner) => owner,
-            Err(error) => return internal_error(error),
+            Err(error) => return internal_error(&user, error),
         })
     else {
-        return StatusCode::NOT_FOUND.into_response();
+        return not_found(&user);
     };
     if owner_id != user.user_id {
-        return StatusCode::NOT_FOUND.into_response();
+        return not_found(&user);
     }
 
     // An idempotent retry wins over the active-run guard.
@@ -639,41 +624,27 @@ async fn send_message(
         };
         return match run.canonicalized() {
             Ok(run) => Json(SendMessageResponse { run }).into_response(),
-            Err(error) => internal_error(error),
+            Err(error) => internal_error(&user, error),
         };
     }
     let attachments = match decode_photos(request.attachments) {
         Ok(attachments) => attachments,
         Err(code) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "code": code })),
-            )
-                .into_response();
+            return refused(&user, StatusCode::BAD_REQUEST, code);
         }
     };
     // Commands don't accept images; never silently discard a photo.
     if let Err(code) = validate_photo_command(&text, &attachments) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "code": code })),
-        )
-            .into_response();
+        return refused(&user, StatusCode::BAD_REQUEST, code);
     }
     let active: i64 = match sqlx::query_scalar(
         "SELECT COUNT(*) FROM conversation_runs WHERE thread_id = ? AND status IN ('queued','running','waiting_for_approval','cancelling')",
     ).bind(&conversation_id).fetch_one(&state.db).await {
         Ok(value) => value,
-        Err(error) => return internal_error(error.into()),
+        Err(error) => return internal_error(&user, error.into()),
     };
     if active > 0 {
-        return (
-            StatusCode::CONFLICT,
-            Json(serde_json::json!({
-                "code": "conversation.run_in_progress",
-            })),
-        )
-            .into_response();
+        return refused(&user, StatusCode::CONFLICT, "conversation.run_in_progress");
     }
 
     let is_command = commands::is_command(&text);
@@ -698,7 +669,7 @@ async fn send_message(
     // the turn itself happens after.
     let run = match runs::open_run(&state, &request).await {
         Ok(run) => run,
-        Err(error) => return internal_error(error),
+        Err(error) => return internal_error(&user, error),
     };
     let response = SendMessageResponse { run: run.record() };
     if is_command {
@@ -783,38 +754,34 @@ async fn rate_latest_turn(
     Json(request): Json<TurnFeedbackRequest>,
 ) -> Response {
     if !matches!(request.rating, 1 | -1) {
-        return (
+        return refused(
+            &user,
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "code": "conversation.invalid_feedback" })),
-        )
-            .into_response();
+            "conversation.invalid_feedback",
+        );
     }
     if !owns_conversation(&state, &user, &conversation_id).await {
-        return StatusCode::NOT_FOUND.into_response();
+        return not_found(&user);
     }
     let active: i64 = match sqlx::query_scalar(
         "SELECT COUNT(*) FROM conversation_runs WHERE thread_id = ? AND status IN ('queued','running','waiting_for_approval','cancelling')",
     ).bind(&conversation_id).fetch_one(&state.db).await {
         Ok(value) => value,
-        Err(error) => return internal_error(error.into()),
+        Err(error) => return internal_error(&user, error.into()),
     };
     if active > 0 {
-        return (
-            StatusCode::CONFLICT,
-            Json(serde_json::json!({ "code": "conversation.run_in_progress" })),
-        )
-            .into_response();
+        return refused(&user, StatusCode::CONFLICT, "conversation.run_in_progress");
     }
     match improvement::rate_turn(&state.db, &user.user_id, &conversation_id, request.rating).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         // The turn signal is written shortly after a reply completes; a
         // conversation without one has nothing the rating could apply to.
-        Ok(false) => (
+        Ok(false) => refused(
+            &user,
             StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "code": "conversation.feedback_unavailable" })),
-        )
-            .into_response(),
-        Err(error) => internal_error(error),
+            "conversation.feedback_unavailable",
+        ),
+        Err(error) => internal_error(&user, error),
     }
 }
 
@@ -831,7 +798,7 @@ async fn events(
 ) -> Response {
     if let Some(ref conversation_id) = query.conversation_id {
         if !owns_conversation(&state, &user, conversation_id).await {
-            return StatusCode::NOT_FOUND.into_response();
+            return not_found(&user);
         }
     }
     // Subscribe before reading the durable replay window. Otherwise an event
@@ -847,7 +814,7 @@ async fn events(
     .await
     {
         Ok(events) => events,
-        Err(error) => return internal_error(error),
+        Err(error) => return internal_error(&user, error),
     };
     let replay_cursor = historical
         .last()
@@ -936,7 +903,11 @@ async fn decide_approval(
         }
     };
     let Some((_owner, conversation_id, run_id)) = context else {
-        return StatusCode::NOT_FOUND.into_response();
+        return refused(
+            &user,
+            StatusCode::NOT_FOUND,
+            "conversation.approval_expired",
+        );
     };
     match state
         .pending_confirmations
@@ -957,11 +928,11 @@ async fn decide_approval(
             .await;
             StatusCode::NO_CONTENT.into_response()
         }
-        None => (
+        None => refused(
+            &user,
             StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "code": "conversation.approval_expired" })),
-        )
-            .into_response(),
+            "conversation.approval_expired",
+        ),
     }
 }
 
@@ -969,13 +940,97 @@ async fn owns_conversation(state: &AppState, user: &ApiPrincipal, conversation_i
     matches!(conversations::conversation_owner(&state.db, conversation_id).await, Ok(Some((owner, _))) if owner == user.user_id)
 }
 
-fn internal_error(error: anyhow::Error) -> Response {
+/// What every conversation error says, in the caller's language. The code
+/// is what clients act on; the sentence is for showing as it is.
+fn error_message(language: &str, code: &str) -> &'static str {
+    let de = language.starts_with("de");
+    let (english, german) = match code {
+        "conversation.not_found" => (
+            "This conversation is no longer here.",
+            "Diese Unterhaltung gibt es nicht mehr.",
+        ),
+        "conversation.invalid_cursor" => (
+            "The list could not be continued. Open it again from the start.",
+            "Die Liste konnte nicht fortgesetzt werden. Öffne sie noch einmal von vorn.",
+        ),
+        "conversation.invalid_title" => (
+            "Give the conversation a name with at least one letter.",
+            "Gib der Unterhaltung einen Namen mit mindestens einem Zeichen.",
+        ),
+        "conversation.no_changes" => ("There was nothing to change.", "Es gab nichts zu ändern."),
+        "conversation.cannot_be_saved" | "conversation.schedule_cannot_be_saved" => (
+            "This conversation can't be saved.",
+            "Diese Unterhaltung kann nicht gespeichert werden.",
+        ),
+        "conversation.cannot_be_deleted" => (
+            "This chat is always here for you, so it can't be deleted.",
+            "Dieser Chat ist immer für dich da und kann deshalb nicht gelöscht werden.",
+        ),
+        "conversation.run_in_progress" => (
+            "Your Selu is still busy with something. Try again in a moment.",
+            "Dein Selu ist noch mit etwas beschäftigt. Versuch es gleich noch einmal.",
+        ),
+        "conversation.invalid_message" => (
+            "The message was empty or could not be read. Try sending it again.",
+            "Die Nachricht war leer oder nicht lesbar. Schick sie bitte noch einmal.",
+        ),
+        "conversation.too_many_photos" => (
+            "That is too many photos for one message. Send fewer at a time.",
+            "Das sind zu viele Fotos für eine Nachricht. Schick weniger auf einmal.",
+        ),
+        "conversation.photo_too_large" => (
+            "A photo is too large. Try a smaller one.",
+            "Ein Foto ist zu groß. Versuch es mit einem kleineren.",
+        ),
+        "conversation.invalid_photo" => (
+            "A photo could not be read. Use a JPEG, PNG, GIF or WebP picture.",
+            "Ein Foto konnte nicht gelesen werden. Nimm ein Bild als JPEG, PNG, GIF oder WebP.",
+        ),
+        "conversation.photo_command" => (
+            "Photos can't be sent together with a command. Send them separately.",
+            "Fotos können nicht zusammen mit einem Befehl geschickt werden. Schick sie einzeln.",
+        ),
+        "conversation.invalid_feedback" => (
+            "Choose thumbs up or thumbs down.",
+            "Wähle Daumen hoch oder Daumen runter.",
+        ),
+        "conversation.feedback_unavailable" => (
+            "There is no reply to rate yet.",
+            "Es gibt noch keine Antwort zum Bewerten.",
+        ),
+        "conversation.approval_expired" => (
+            "This question is no longer open. Ask your Selu again if you still need it.",
+            "Diese Frage ist nicht mehr offen. Frag dein Selu noch einmal, wenn du es noch brauchst.",
+        ),
+        "conversation.channel_not_found" => (
+            "Selu could not find where to start this conversation. Try again from the app.",
+            "Selu konnte nicht finden, wo diese Unterhaltung beginnen soll. Versuch es noch einmal aus der App.",
+        ),
+        // `conversation.unavailable` and anything without words of its own.
+        _ => (
+            "That didn't work just now. Try again in a moment.",
+            "Das hat gerade nicht geklappt. Versuch es gleich noch einmal.",
+        ),
+    };
+    if de { german } else { english }
+}
+
+/// The shared `/api/v1` error envelope, `{"error": {"code", "message"}}`.
+fn refused(user: &ApiPrincipal, status: StatusCode, code: &'static str) -> Response {
+    json_error(status, code, error_message(&user.language, code))
+}
+
+fn not_found(user: &ApiPrincipal) -> Response {
+    refused(user, StatusCode::NOT_FOUND, "conversation.not_found")
+}
+
+fn internal_error(user: &ApiPrincipal, error: anyhow::Error) -> Response {
     tracing::error!(error = %error, "Conversation API request failed");
-    (
+    refused(
+        user,
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(serde_json::json!({ "code": "conversation.unavailable" })),
+        "conversation.unavailable",
     )
-        .into_response()
 }
 
 #[cfg(test)]
@@ -1222,13 +1277,13 @@ mod main_conversation_tests {
         )
         .await;
         assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(body["code"], "conversation.cannot_be_saved");
+        assert_eq!(body["error"]["code"], "conversation.cannot_be_saved");
 
         let (status, body) = call(&app, "DELETE", &path, Some(&session), None).await;
         assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(body["code"], "conversation.cannot_be_deleted");
+        assert_eq!(body["error"]["code"], "conversation.cannot_be_deleted");
         assert_eq!(
-            body["message"],
+            body["error"]["message"],
             "This chat is always here for you, so it can't be deleted."
         );
         sqlx::query("UPDATE users SET language = 'de' WHERE id = ?")
@@ -1238,7 +1293,7 @@ mod main_conversation_tests {
             .unwrap();
         let (_, body) = call(&app, "DELETE", &path, Some(&session), None).await;
         assert_eq!(
-            body["message"],
+            body["error"]["message"],
             "Dieser Chat ist immer für dich da und kann deshalb nicht gelöscht werden."
         );
         let (status, still) = call(&app, "GET", &path, Some(&session), None).await;
@@ -1263,7 +1318,7 @@ mod main_conversation_tests {
         )
         .await;
         assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(body["code"], "conversation.cannot_be_deleted");
+        assert_eq!(body["error"]["code"], "conversation.cannot_be_deleted");
 
         // An ordinary conversation is deleted as before; somebody else's Selu
         // chat is not there for me at all.
@@ -1301,5 +1356,230 @@ mod main_conversation_tests {
         assert_ne!(theirs["conversation"]["id"], id.as_str());
         let (status, _) = call(&app, "GET", &path, Some(&other_session), None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    /// Every error of the conversation endpoints is the shared envelope,
+    /// with a sentence in the caller's language.
+    #[tokio::test]
+    async fn errors_use_the_shared_envelope_in_the_callers_language() {
+        let app = test_app().await;
+        let session = session(&app, &app.user_id).await;
+        let envelope = |body: &Value| -> (String, String) {
+            assert_eq!(keys(body), ["error"], "{body}");
+            assert_eq!(keys(&body["error"]), ["code", "message"], "{body}");
+            (
+                body["error"]["code"].as_str().unwrap().to_string(),
+                body["error"]["message"].as_str().unwrap().to_string(),
+            )
+        };
+
+        // A conversation that is not there, on every endpoint that takes one.
+        let missing = format!("/api/v1/conversations/{}", uuid::Uuid::new_v4());
+        for (method, path, body) in [
+            ("GET", missing.clone(), None),
+            ("PATCH", missing.clone(), Some(json!({"title": "x"}))),
+            ("DELETE", missing.clone(), None),
+            (
+                "POST",
+                format!("{missing}/messages"),
+                Some(json!({"text": "hi", "client_message_id": uuid::Uuid::new_v4().to_string()})),
+            ),
+            (
+                "POST",
+                format!("{missing}/feedback"),
+                Some(json!({"rating": 1})),
+            ),
+            (
+                "GET",
+                format!("/api/v1/events?conversation_id={}", uuid::Uuid::new_v4()),
+                None,
+            ),
+        ] {
+            let (status, body) = call(&app, method, &path, Some(&session), body).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
+            assert_eq!(
+                envelope(&body),
+                (
+                    "conversation.not_found".to_string(),
+                    "This conversation is no longer here.".to_string()
+                ),
+                "{method} {path}"
+            );
+        }
+
+        let (status, body) = call(
+            &app,
+            "GET",
+            "/api/v1/conversations?before=nonsense",
+            Some(&session),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(envelope(&body).0, "conversation.invalid_cursor");
+
+        let (_, created) = call(
+            &app,
+            "POST",
+            "/api/v1/conversations",
+            Some(&session),
+            Some(json!({})),
+        )
+        .await;
+        let conversation = format!("/api/v1/conversations/{}", created["id"].as_str().unwrap());
+        for (method, path, body, status, code) in [
+            (
+                "PATCH",
+                conversation.clone(),
+                json!({"title": "  "}),
+                StatusCode::BAD_REQUEST,
+                "conversation.invalid_title",
+            ),
+            (
+                "PATCH",
+                conversation.clone(),
+                json!({}),
+                StatusCode::BAD_REQUEST,
+                "conversation.no_changes",
+            ),
+            (
+                "POST",
+                format!("{conversation}/messages"),
+                json!({"text": "", "client_message_id": "not-an-id"}),
+                StatusCode::BAD_REQUEST,
+                "conversation.invalid_message",
+            ),
+            (
+                "POST",
+                format!("{conversation}/messages"),
+                json!({"text": "look", "client_message_id": uuid::Uuid::new_v4().to_string(),
+                       "attachments": [{"filename": "a.png", "mime_type": "image/png", "data_base64": "bm90IGEgcG5n"}]}),
+                StatusCode::BAD_REQUEST,
+                "conversation.invalid_photo",
+            ),
+            (
+                "POST",
+                format!("{conversation}/feedback"),
+                json!({"rating": 5}),
+                StatusCode::BAD_REQUEST,
+                "conversation.invalid_feedback",
+            ),
+            (
+                "POST",
+                format!("{conversation}/feedback"),
+                json!({"rating": 1}),
+                StatusCode::NOT_FOUND,
+                "conversation.feedback_unavailable",
+            ),
+            (
+                "POST",
+                "/api/v1/conversations".to_string(),
+                json!({"pipe_id": "not-mine"}),
+                StatusCode::NOT_FOUND,
+                "conversation.channel_not_found",
+            ),
+            (
+                "POST",
+                "/api/v1/approvals/unknown/decision".to_string(),
+                json!({"approved": true}),
+                StatusCode::NOT_FOUND,
+                "conversation.approval_expired",
+            ),
+        ] {
+            let (got, body) = call(&app, method, &path, Some(&session), Some(body)).await;
+            assert_eq!(got, status, "{method} {path}");
+            let (got_code, message) = envelope(&body);
+            assert_eq!(got_code, code, "{method} {path}");
+            assert!(!message.is_empty() && message != code);
+        }
+
+        // The same answer in German for someone who reads German.
+        sqlx::query("UPDATE users SET language = 'de' WHERE id = ?")
+            .bind(&app.user_id)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        let (_, body) = call(&app, "GET", &missing, Some(&session), None).await;
+        assert_eq!(
+            envelope(&body),
+            (
+                "conversation.not_found".to_string(),
+                "Diese Unterhaltung gibt es nicht mehr.".to_string()
+            )
+        );
+        let main = call(
+            &app,
+            "GET",
+            "/api/v1/conversations/main",
+            Some(&session),
+            None,
+        )
+        .await
+        .1;
+        let main_path = format!(
+            "/api/v1/conversations/{}",
+            main["conversation"]["id"].as_str().unwrap()
+        );
+        let (status, body) = call(&app, "DELETE", &main_path, Some(&session), None).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            envelope(&body),
+            (
+                "conversation.cannot_be_deleted".to_string(),
+                "Dieser Chat ist immer für dich da und kann deshalb nicht gelöscht werden."
+                    .to_string()
+            )
+        );
+    }
+
+    /// No sentence a person reads uses a word of the machinery, and every
+    /// code has one in both languages.
+    #[test]
+    fn every_code_has_plain_words_in_both_languages() {
+        const CODES: &[&str] = &[
+            "conversation.not_found",
+            "conversation.invalid_cursor",
+            "conversation.invalid_title",
+            "conversation.no_changes",
+            "conversation.cannot_be_saved",
+            "conversation.schedule_cannot_be_saved",
+            "conversation.cannot_be_deleted",
+            "conversation.run_in_progress",
+            "conversation.invalid_message",
+            "conversation.too_many_photos",
+            "conversation.photo_too_large",
+            "conversation.invalid_photo",
+            "conversation.photo_command",
+            "conversation.invalid_feedback",
+            "conversation.feedback_unavailable",
+            "conversation.approval_expired",
+            "conversation.channel_not_found",
+            "conversation.unavailable",
+        ];
+        let fallback = error_message("en", "conversation.unavailable");
+        for code in CODES {
+            let (en, de) = (error_message("en", code), error_message("de", code));
+            assert_ne!(en, de, "{code}");
+            if *code != "conversation.unavailable" {
+                assert_ne!(en, fallback, "{code} has no words of its own");
+            }
+            for text in [en, de] {
+                let lower = text.to_lowercase();
+                for word in [
+                    "agent",
+                    "trigger",
+                    "schedule",
+                    "source",
+                    "connector",
+                    "plugin",
+                    "signal",
+                    "provider",
+                    "watcher",
+                    "listener",
+                ] {
+                    assert!(!lower.contains(word), "{code}: {text}");
+                }
+            }
+        }
     }
 }

@@ -4734,3 +4734,49 @@ entries:
       is made on first use, exactly as `/conversations/main` makes it. A
       person who also has a messaging channel still gets the in-app one here
       (before, someone with only a messaging channel got that one).
+
+  - id: 2026-12-14-conversation-error-envelope
+    date: 2026-12-14
+    pr:
+    area: api
+    type: changed
+    audience: developers
+    summary: "Conversation endpoints answer errors with the shared `{\"error\": {\"code\", \"message\"}}` envelope"
+    affected_files:
+      - crates/selu-orchestrator/src/api/conversations.rs
+    docs_sections:
+      - reference/api
+    details: |
+      Breaking for clients that read the old shape. The endpoints in
+      `api/conversations.rs` — `/api/v1/conversations`,
+      `/api/v1/conversations/main`, `/api/v1/conversations/{id}`,
+      `…/{id}/messages`, `…/{id}/feedback`, `/api/v1/events` and
+      `/api/v1/approvals/{id}/decision` — used to answer an error as
+      `{"code": "…"}` and a missing conversation as a 404 with no body. They
+      now answer like every other `/api/v1` endpoint:
+
+          { "error": { "code": "conversation.not_found",
+                       "message": "This conversation is no longer here." } }
+
+      `message` is one plain sentence in the caller's language (English or
+      German); `code` is what clients should act on. Status codes are
+      unchanged. Codes:
+
+      - 404 `conversation.not_found` — the conversation does not exist or is
+        not the caller's (new; was a bare 404)
+      - 404 `conversation.channel_not_found` — `POST /conversations` with a
+        `pipe_id` that is not the caller's (new; was a bare 404)
+      - 404 `conversation.approval_expired` — the approval is unknown, not
+        the caller's or no longer open (the unknown case was a bare 404)
+      - 404 `conversation.feedback_unavailable`
+      - 400 `conversation.invalid_cursor`, `conversation.invalid_title`,
+        `conversation.no_changes`, `conversation.invalid_message`,
+        `conversation.too_many_photos`, `conversation.photo_too_large`,
+        `conversation.invalid_photo`, `conversation.photo_command`,
+        `conversation.invalid_feedback`
+      - 409 `conversation.run_in_progress`, `conversation.cannot_be_saved`,
+        `conversation.schedule_cannot_be_saved`,
+        `conversation.cannot_be_deleted`
+      - 500 `conversation.unavailable`
+
+      The web client already reads both shapes, so it needed no change.
