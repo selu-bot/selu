@@ -3622,3 +3622,24 @@ entries:
       test: it returns cards in the states pending, delivered, seen and
       opened, so it includes cards held for a briefing and cards whose
       notification never went out.
+
+  - id: 2026-12-14-saved-conversations-kinds
+    date: "2026-12-14"
+    pr:
+    area: api
+    type: changed
+    audience: developers
+    summary: "The Selu chat and the notebook cannot be saved; saved conversations otherwise unchanged"
+    affected_files:
+      - crates/selu-orchestrator/src/api/conversations.rs
+      - crates/selu-orchestrator/src/services/conversations.rs
+    docs_sections:
+      - reference/api
+    details: |
+      Saving conversations already existed (`saved` on
+      `PATCH /api/v1/conversations/{id}`, `saved_at` and `can_save` in
+      conversation responses, `saved=true|false` on
+      `GET /api/v1/conversations`). New: `can_save` is `false` for the
+      thread kinds `main` (the Selu chat) and `notebook`, and a PATCH with
+      `saved` on them answers 409 with code `conversation.cannot_be_saved`
+      (schedule threads keep `conversation.schedule_cannot_be_saved`).

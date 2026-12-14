@@ -216,6 +216,13 @@ impl ConversationEvent {
     }
 }
 
+/// Whether a conversation of this kind can be saved. Schedule threads belong
+/// to their automation; the Selu chat (`main`) and the Selu's own notebook
+/// are not conversations on the list at all.
+pub fn can_be_saved(kind: &str) -> bool {
+    !matches!(kind, "schedule" | "main" | "notebook")
+}
+
 pub async fn list_conversations(
     db: &SqlitePool,
     user_id: &str,
@@ -285,7 +292,7 @@ pub async fn list_conversations(
                 channel_name: r.2,
                 title: r.3,
                 status: r.4,
-                can_save: r.5 != "schedule",
+                can_save: can_be_saved(&r.5),
                 kind: r.5,
                 schedule_id: r.6,
                 created_at: r.7,
@@ -414,7 +421,7 @@ pub async fn get_conversation(
         channel_name: r.2,
         title: r.3,
         status: r.4,
-        can_save: r.5 != "schedule",
+        can_save: can_be_saved(&r.5),
         kind: r.5,
         schedule_id: r.6,
         created_at: r.7,
@@ -819,6 +826,36 @@ mod tests {
             .unwrap();
         assert_eq!(schedule.schedule_id.as_deref(), Some("daily-briefing"));
         assert!(!schedule.can_save);
+
+        // The Selu chat and the notebook are not on the list — not even when
+        // a `saved_at` found its way onto them — and cannot be saved.
+        let main = seed_thread(&db, &user_id, &pipe_id, "2026-09-08 09:00:00", "main").await;
+        let notebook =
+            seed_thread(&db, &user_id, &pipe_id, "2026-09-08 09:30:00", "notebook").await;
+        sqlx::query("UPDATE threads SET saved_at = '2026-09-08 12:00:00' WHERE id IN (?, ?)")
+            .bind(&main)
+            .bind(&notebook)
+            .execute(&db)
+            .await
+            .unwrap();
+        for filter in [None, Some(true), Some(false)] {
+            let page = list_conversations(&db, &user_id, 20, None, filter)
+                .await
+                .unwrap();
+            assert!(
+                page.conversations
+                    .iter()
+                    .all(|item| item.id != main && item.id != notebook)
+            );
+        }
+        let fetched = get_conversation(&db, &user_id, &main)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(fetched.kind, "main");
+        assert!(!fetched.can_save);
+        assert!(can_be_saved("conversation"));
+        assert!(!can_be_saved("notebook"));
     }
 
     #[tokio::test]

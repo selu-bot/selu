@@ -182,6 +182,15 @@ async fn update(
             Ok(None) => return StatusCode::NOT_FOUND.into_response(),
             Err(error) => return internal_error(error.into()),
         };
+        if !conversations::can_be_saved(&kind) && kind != "schedule" {
+            return (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "code": "conversation.cannot_be_saved"
+                })),
+            )
+                .into_response();
+        }
         if kind == "schedule" {
             return (
                 StatusCode::CONFLICT,
