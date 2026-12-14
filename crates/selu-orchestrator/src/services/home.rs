@@ -37,7 +37,7 @@ pub struct Home {
     pub event_cursor: i64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct SeluNow {
     pub name: String,
     pub look: Value,
@@ -57,7 +57,7 @@ pub struct Today {
     pub reminders: Vec<DayReminder>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DayEvent {
     pub id: String,
     pub title: String,
@@ -144,17 +144,9 @@ pub fn status_line(
     }
 }
 
-pub async fn snapshot(db: &SqlitePool, user_id: &str, now: DateTime<Utc>) -> Result<Home> {
-    // The cursor first: whatever changes while this is read is then also on
-    // the stream, never lost between the two.
-    let event_cursor = sqlx::query_scalar!(
-        r#"SELECT MAX(id) as "cursor?: i64" FROM conversation_events WHERE user_id = ?"#,
-        user_id
-    )
-    .fetch_one(db)
-    .await?
-    .unwrap_or(0);
-
+/// The Selu as it is right now and the cards in front of its user: what
+/// needs an answer first, then the newest.
+async fn selu_and_cards(db: &SqlitePool, user_id: &str) -> Result<(SeluNow, Vec<Card>)> {
     let mut open = cards::list(db, user_id, OPEN_STATES, MAX_CARDS).await?;
     // Newest first already; what needs an answer moves to the front.
     open.sort_by_key(|card| !needs_answer(card));
@@ -167,25 +159,60 @@ pub async fn snapshot(db: &SqlitePool, user_id: &str, now: DateTime<Utc>) -> Res
         .ok()
         .filter(Value::is_object)
         .unwrap_or_else(|| Value::Object(Default::default()));
+    Ok((
+        SeluNow {
+            name: persona.name,
+            look,
+            state,
+            status_line: line,
+        },
+        open,
+    ))
+}
+
+/// What is known to take place during `[from, until)`, whoever reported it.
+async fn events_between(
+    db: &SqlitePool,
+    user_id: &str,
+    from: DateTime<Utc>,
+    until: DateTime<Utc>,
+) -> Result<Vec<DayEvent>> {
+    Ok(
+        context_store::query(db, user_id, "event", from, until, MAX_EVENTS)
+            .await?
+            .into_iter()
+            .map(|item| DayEvent {
+                all_day: item
+                    .data
+                    .get("all_day")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                id: item.match_key,
+                title: item.title,
+                starts_at: item.starts_at,
+                ends_at: item.ends_at,
+                source: item.source_name,
+            })
+            .collect(),
+    )
+}
+
+pub async fn snapshot(db: &SqlitePool, user_id: &str, now: DateTime<Utc>) -> Result<Home> {
+    // The cursor first: whatever changes while this is read is then also on
+    // the stream, never lost between the two.
+    let event_cursor = sqlx::query_scalar!(
+        r#"SELECT MAX(id) as "cursor?: i64" FROM conversation_events WHERE user_id = ?"#,
+        user_id
+    )
+    .fetch_one(db)
+    .await?
+    .unwrap_or(0);
+
+    let (selu, open) = selu_and_cards(db, user_id).await?;
 
     let tz = user_time_zone(db, user_id).await;
     let (day_start, day_end) = local_day(tz, now);
-    let events = context_store::query(db, user_id, "event", day_start, day_end, MAX_EVENTS)
-        .await?
-        .into_iter()
-        .map(|item| DayEvent {
-            all_day: item
-                .data
-                .get("all_day")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            id: item.match_key,
-            title: item.title,
-            starts_at: item.starts_at,
-            ends_at: item.ends_at,
-            source: item.source_name,
-        })
-        .collect();
+    let events = events_between(db, user_id, day_start, day_end).await?;
     let until = to_rfc3339_utc(day_end);
     let reminders = sqlx::query!(
         r#"SELECT id as "id!", reason, due_at, recurrence FROM wakeups
@@ -208,12 +235,7 @@ pub async fn snapshot(db: &SqlitePool, user_id: &str, now: DateTime<Utc>) -> Res
     .collect();
 
     Ok(Home {
-        selu: SeluNow {
-            name: persona.name,
-            look,
-            state,
-            status_line: line,
-        },
+        selu,
         cards: open,
         today: Today {
             date: now.with_timezone(&tz).date_naive().to_string(),
@@ -223,5 +245,58 @@ pub async fn snapshot(db: &SqlitePool, user_id: &str, now: DateTime<Utc>) -> Res
         },
         activity: activity::list(db, user_id, None, RECENT_ACTIVITY).await?,
         event_cursor,
+    })
+}
+
+/// How far ahead the next thing on the calendar is looked for.
+const NEXT_EVENT_DAYS: i64 = 7;
+
+/// Home in small: what a widget shows. It is the same Selu, the same cards
+/// in the same order and the same events as [`snapshot`] — only less of each.
+#[derive(Debug, Clone, Serialize)]
+pub struct CompactHome {
+    pub selu: SeluNow,
+    /// The cards in front of the user, as one line each.
+    pub cards: Vec<CardLine>,
+    /// The next thing with a time that has not ended yet, within a week.
+    /// Whole-day entries are not "next": they have no moment to wait for.
+    pub next_event: Option<DayEvent>,
+    /// When this was put together.
+    pub as_of: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CardLine {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub urgency: String,
+    pub status: String,
+    pub created_at: String,
+    pub expires_at: Option<String>,
+}
+
+pub async fn compact(db: &SqlitePool, user_id: &str, now: DateTime<Utc>) -> Result<CompactHome> {
+    let (selu, open) = selu_and_cards(db, user_id).await?;
+    let next_event = events_between(db, user_id, now, now + Duration::days(NEXT_EVENT_DAYS))
+        .await?
+        .into_iter()
+        .find(|event| !event.all_day);
+    Ok(CompactHome {
+        selu,
+        cards: open
+            .into_iter()
+            .map(|card| CardLine {
+                id: card.id,
+                kind: card.kind,
+                title: card.title,
+                urgency: card.urgency,
+                status: card.status,
+                created_at: card.created_at,
+                expires_at: card.expires_at,
+            })
+            .collect(),
+        next_event,
+        as_of: to_rfc3339_utc(now),
     })
 }

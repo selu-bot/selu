@@ -58,6 +58,9 @@ pub struct SyncResponse {
     /// Set when the server has no descriptors for `connectors_hash`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub want_descriptors: bool,
+    /// Home in small, for widgets. Filled in by the API handler.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub home: Option<crate::services::home::CompactHome>,
 }
 
 const KNOWN_WAKES: &[&str] = &[

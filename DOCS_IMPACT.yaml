@@ -4675,3 +4675,43 @@ entries:
       "ignored" for its topic and for the kinds of things it came from, next
       to opened / dismissed. The cheap model that decides what is worth a
       closer look reads that count ("… / never looked at 3").
+
+  - id: 2026-12-14-sync-home-snapshot
+    date: 2026-12-14
+    pr:
+    area: devices
+    type: added
+    audience: developers
+    summary: "The device sync response carries `home`: a compact snapshot for widgets"
+    affected_files:
+      - crates/selu-orchestrator/src/services/home.rs
+      - crates/selu-orchestrator/src/api/devices.rs
+      - crates/selu-orchestrator/src/devices/sync.rs
+    docs_sections:
+      - reference/api
+    details: |
+      `POST /api/v1/devices/{id}/sync` now answers with a `home` object next
+      to `ack_seq`, `want` and `commands` — also when the upload was stale.
+      It is built by the same service as `GET /api/v1/home` and never
+      disagrees with it; it is only smaller:
+
+          "home": {
+            "selu": { "name": string, "look": object,
+                      "state": "quiet" | "has_news" | "needs_you",
+                      "status_line": string },          // same as /home `selu`
+            "cards": [ { "id": string, "kind": string, "title": string,
+                         "urgency": "now" | "today" | "whenever",
+                         "status": string, "created_at": string,
+                         "expires_at": string | null } ],
+            "next_event": { "id": string, "title": string,
+                            "starts_at": string | null, "ends_at": string | null,
+                            "all_day": false, "source": string } | null,
+            "as_of": string                              // RFC 3339 UTC
+          }
+
+      `cards` are the open cards in the order of `/home` (what needs an
+      answer first, then the newest), one line each — no body, reason or
+      actions; fetch `GET /api/v1/cards` for those. `next_event` is the next
+      entry with a time that has not ended yet within the coming seven days,
+      from whatever reported it; whole-day entries are skipped. `home` is
+      left out only if it could not be read; the sync itself still succeeds.

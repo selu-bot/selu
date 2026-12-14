@@ -21,6 +21,7 @@ use crate::devices::{
     sync::{self, SyncRequest},
 };
 use crate::permissions::CredentialStore;
+use crate::services::home;
 use crate::state::AppState;
 
 #[derive(Clone)]
@@ -244,7 +245,15 @@ async fn sync_device(
         Err(error) => return failed("Could not load a device", error),
     }
     match sync::handle(&state.db, &principal.user_id, &device_id, request).await {
-        Ok(response) => Json(response).into_response(),
+        Ok(mut response) => {
+            // What the widgets show, as it is after this upload. The upload
+            // was taken either way, so a problem here does not fail it.
+            match home::compact(&state.db, &principal.user_id, chrono::Utc::now()).await {
+                Ok(home) => response.home = Some(home),
+                Err(error) => tracing::error!("Could not read home for a sync: {error:#}"),
+            }
+            Json(response).into_response()
+        }
         Err(error) => failed("Device sync failed", error),
     }
 }
@@ -618,5 +627,163 @@ mod tests {
         body["pairing_token"] = json!(pairing_code(&db, &user).await);
         let (status, _) = call(&app, "POST", "/api/v1/devices", As::Nobody, Some(body)).await;
         assert_eq!(status, StatusCode::CREATED);
+    }
+
+    /// Every sync answers with home in small: the same Selu, cards and
+    /// events `GET /api/v1/home` gives, one line each.
+    #[tokio::test]
+    async fn a_sync_answers_with_home_in_small_for_the_widgets() {
+        use crate::proactive::cards::{self, Proposal};
+        use chrono::{Duration, Utc};
+
+        let (app, db) = test_app().await;
+        let user = seed_user(&db).await;
+        let cookie = session(&db, &user).await;
+        let (id, token) = register_phone(&app, &cookie).await;
+        let uri = format!("/api/v1/devices/{id}/sync");
+
+        let (status, quiet) = call(
+            &app,
+            "POST",
+            &uri,
+            As::Token(&token),
+            Some(json!({"seq": 1})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(quiet["home"]["selu"]["state"], "quiet");
+        assert_eq!(quiet["home"]["selu"]["status_line"], "All quiet.");
+        assert_eq!(quiet["home"]["cards"], json!([]));
+        assert_eq!(quiet["home"]["next_event"], Value::Null);
+
+        let proposal = |title: &str, kind: &str| Proposal {
+            kind: kind.into(),
+            title: title.into(),
+            body_md: "A longer text no widget has room for.".into(),
+            why: "Why".into(),
+            topic_key: title.to_lowercase(),
+            importance: 70,
+            urgency: "today".into(),
+            actions: Vec::new(),
+        };
+        cards::insert(
+            &db,
+            &user,
+            &proposal("Invoice", "heads_up"),
+            "notify",
+            None,
+            None,
+            &[],
+        )
+        .await
+        .unwrap();
+        let question = cards::insert(
+            &db,
+            &user,
+            &proposal("Which day suits you?", "question"),
+            "ask",
+            None,
+            None,
+            &[],
+        )
+        .await
+        .unwrap();
+        // Something core has never heard of reports what is coming up: a
+        // whole-day entry, something that is over, and two still to come.
+        sqlx::query("INSERT INTO providers (id, origin, contract, declaration_json, declaration_hash) VALUES ('skill:club', 'skill', 1, '{}', 'h')")
+            .execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO sources (id, user_id, provider_id, decl_id, mode, name) VALUES ('src', ?, 'skill:club', 'fixtures', 'watch', 'Club fixtures')")
+            .bind(&user).execute(&db).await.unwrap();
+        let now = Utc::now();
+        let stamp = crate::services::timestamps::to_rfc3339_utc;
+        for (event, title, starts, data) in [
+            (
+                "e0",
+                "Club day",
+                now - Duration::hours(3),
+                r#"{"all_day":true}"#,
+            ),
+            ("e1", "Breakfast", now - Duration::hours(5), "{}"),
+            ("e2", "Away game", now + Duration::hours(30), "{}"),
+            ("e3", "Training", now + Duration::hours(50), "{}"),
+        ] {
+            let hours = if event == "e0" { 24 } else { 1 };
+            sqlx::query(
+                "INSERT INTO context_items (user_id, source_id, concept, external_id, match_key, title, data_json,
+                                            starts_at, ends_at, content_hash, observed_at)
+                 VALUES (?, 'src', 'event', ?, ?, ?, ?, ?, ?, 'h', ?)",
+            )
+            .bind(&user).bind(event).bind(event).bind(title).bind(data)
+            .bind(stamp(starts)).bind(stamp(starts + Duration::hours(hours))).bind(stamp(now))
+            .execute(&db).await.unwrap();
+        }
+
+        let (status, body) = call(
+            &app,
+            "POST",
+            &uri,
+            As::Token(&token),
+            Some(json!({"seq": 2})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["ack_seq"], 2);
+        let home = &body["home"];
+        let keys =
+            |value: &Value| -> Vec<String> { value.as_object().unwrap().keys().cloned().collect() };
+        assert_eq!(keys(home), ["as_of", "cards", "next_event", "selu"]);
+        assert_eq!(
+            keys(&home["selu"]),
+            ["look", "name", "state", "status_line"]
+        );
+        assert_eq!(home["selu"]["state"], "needs_you");
+        assert_eq!(home["selu"]["status_line"], "I need an answer from you.");
+        // What needs an answer first; one line each, no body.
+        assert_eq!(
+            keys(&home["cards"][0]),
+            [
+                "created_at",
+                "expires_at",
+                "id",
+                "kind",
+                "status",
+                "title",
+                "urgency"
+            ]
+        );
+        assert_eq!(home["cards"][0]["id"], question.id);
+        assert_eq!(home["cards"][1]["title"], "Invoice");
+        assert_eq!(home["cards"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            keys(&home["next_event"]),
+            ["all_day", "ends_at", "id", "source", "starts_at", "title"]
+        );
+        assert_eq!(home["next_event"]["title"], "Away game");
+        assert_eq!(home["next_event"]["source"], "Club fixtures");
+
+        // It is the same as what `GET /api/v1/home` is built from.
+        let full = home::snapshot(&db, &user, now).await.unwrap();
+        assert_eq!(home["selu"], serde_json::to_value(&full.selu).unwrap());
+        let listed: Vec<&str> = home["cards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|card| card["id"].as_str().unwrap())
+            .collect();
+        let full_ids: Vec<&str> = full.cards.iter().map(|card| card.id.as_str()).collect();
+        assert_eq!(listed, full_ids);
+
+        // An upload that came too late is answered with home as well.
+        let (status, stale) = call(
+            &app,
+            "POST",
+            &uri,
+            As::Token(&token),
+            Some(json!({"seq": 1})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(stale["ack_seq"], 2);
+        assert_eq!(stale["home"]["cards"].as_array().unwrap().len(), 2);
     }
 }
