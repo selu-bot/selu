@@ -939,6 +939,7 @@ async fn execute_run(
             inbound_attachments: attachments,
             delegation_trace: Vec::new(),
             location_context: None,
+            proactive: None,
         },
         sender,
     );

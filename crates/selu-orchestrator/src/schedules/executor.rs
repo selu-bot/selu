@@ -224,6 +224,7 @@ async fn execute_on_pipe(
         inbound_attachments: Vec::new(),
         delegation_trace: Vec::new(),
         location_context: None,
+        proactive: None,
     };
 
     let turn_result = run_turn(state, params, noop_sender()).await;

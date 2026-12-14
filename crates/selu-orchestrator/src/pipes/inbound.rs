@@ -378,6 +378,7 @@ async fn handle_inbound(
             inbound_attachments,
             delegation_trace: Vec::new(),
             location_context: None,
+            proactive: None,
         };
 
         let reply = run_turn(&state, params, noop_sender()).await;

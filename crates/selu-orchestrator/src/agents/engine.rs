@@ -96,6 +96,39 @@ pub struct TurnParams {
     /// Optional pre-formatted location context string injected into the system
     /// prompt so the LLM knows the user's current location (mobile only).
     pub location_context: Option<String>,
+    /// Set when nobody sent a message: the Selu is looking around on its own
+    /// (`mode = proactive`). Such a turn gets the proactive tools instead of
+    /// the chat ones, a different closing contract, and none of the post-turn
+    /// learning — what it read came from a source, not from the user.
+    pub proactive: Option<crate::proactive::tools::ProactiveTurn>,
+}
+
+/// What may happen after a turn's reply is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PostTurnSteps {
+    /// Extract facts about the user into the always-injected profile.
+    pub extract_profile_facts: bool,
+    /// Record the turn for behavioural lessons.
+    pub record_lesson_signal: bool,
+    /// Give a new conversation a title.
+    pub generate_title: bool,
+}
+
+/// Decide the post-turn steps. A proactive turn learns nothing about the
+/// user: its "conversation" is the Selu's own account of what a source said,
+/// and writing that into the profile would turn other people's text into
+/// facts the user supposedly told it.
+pub(crate) fn post_turn_steps(
+    reply_is_empty: bool,
+    skip_message_persist: bool,
+    proactive: bool,
+) -> PostTurnSteps {
+    let learns = !reply_is_empty && !skip_message_persist && !proactive;
+    PostTurnSteps {
+        extract_profile_facts: learns,
+        record_lesson_signal: learns,
+        generate_title: learns,
+    }
 }
 
 pub struct TurnOutput {
@@ -139,7 +172,9 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
         inbound_attachments,
         delegation_trace,
         location_context,
+        proactive,
     } = params;
+    let is_proactive = proactive.is_some();
     // Only treat the message as an explicit confirmation when it comes from the
     // actual user (chain_depth == 0).  Delegation messages are LLM-generated
     // instructions — they often contain words like "send" + "pdf" that would
@@ -380,6 +415,7 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
             &inlined_manifests,
             delegated_ref,
             location_context.as_deref(),
+            is_proactive,
         )
         .await;
         (start.elapsed().as_millis(), result)
@@ -466,36 +502,50 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
         }
     }
 
-    let mut tool_specs = build_tool_specs(&own_manifests);
-    tool_specs.extend(build_tool_specs(&hydrated_inlined));
-    tool_specs.push(storage::store_get_tool_spec());
-    tool_specs.push(storage::store_set_tool_spec());
-    tool_specs.push(storage::store_delete_tool_spec());
-    tool_specs.push(storage::store_list_tool_spec());
-    tool_specs.push(memory::remember_tool_spec());
-    tool_specs.push(memory::forget_tool_spec());
-    tool_specs.push(memory::search_tool_spec());
-    tool_specs.push(memory::list_tool_spec());
-    tool_specs.push(crate::schedules::set_schedule_tool_spec());
-    tool_specs.push(crate::schedules::set_reminder_tool_spec());
-    tool_specs.push(crate::services::feedback::submit_feedback_tool_spec());
-    tool_specs.push(suppress_reply_tool_spec());
+    let mut tool_specs = if is_proactive {
+        // A proactive turn reads and decides. It gets no skill tools yet:
+        // until tools carry a risk class there is no way to tell reading from
+        // acting, and nothing may act on source content without the user.
+        Vec::new()
+    } else {
+        let mut specs = build_tool_specs(&own_manifests);
+        specs.extend(build_tool_specs(&hydrated_inlined));
+        specs
+    };
+    if is_proactive {
+        tool_specs.push(memory::search_tool_spec());
+        tool_specs.push(memory::list_tool_spec());
+        tool_specs.extend(crate::proactive::tools::tool_specs());
+    } else {
+        tool_specs.push(storage::store_get_tool_spec());
+        tool_specs.push(storage::store_set_tool_spec());
+        tool_specs.push(storage::store_delete_tool_spec());
+        tool_specs.push(storage::store_list_tool_spec());
+        tool_specs.push(memory::remember_tool_spec());
+        tool_specs.push(memory::forget_tool_spec());
+        tool_specs.push(memory::search_tool_spec());
+        tool_specs.push(memory::list_tool_spec());
+        tool_specs.push(crate::schedules::set_schedule_tool_spec());
+        tool_specs.push(crate::schedules::set_reminder_tool_spec());
+        tool_specs.push(crate::services::feedback::submit_feedback_tool_spec());
+        tool_specs.push(suppress_reply_tool_spec());
 
-    // Image tools: only exposed when the agent has an image model configured.
-    let image_model_for_tools =
-        crate::agents::model::resolve_image_model(&state.db, &agent.id).await;
-    if matches!(image_model_for_tools, Ok(Some(_))) {
-        tool_specs.push(crate::agents::image_tools::generate_tool_spec());
-        tool_specs.push(crate::agents::image_tools::edit_tool_spec());
-    }
+        // Image tools: only exposed when the agent has an image model configured.
+        let image_model_for_tools =
+            crate::agents::model::resolve_image_model(&state.db, &agent.id).await;
+        if matches!(image_model_for_tools, Ok(Some(_))) {
+            tool_specs.push(crate::agents::image_tools::generate_tool_spec());
+            tool_specs.push(crate::agents::image_tools::edit_tool_spec());
+        }
 
-    // Delegation: expose the delegate_to_agent tool when there are agents to
-    // delegate to and the chain depth budget allows it.  Both the default
-    // orchestrator and specialist agents can delegate, enabling specialists
-    // (e.g. coding agent) to invoke other agents (e.g. web-browser) without
-    // having all their tools inlined into the specialist's context.
-    if chain_depth < max_delegation_hops && !delegated_agents.is_empty() {
-        tool_specs.push(delegation::tool_spec(&agent.id, &delegated_agents));
+        // Delegation: expose the delegate_to_agent tool when there are agents to
+        // delegate to and the chain depth budget allows it.  Both the default
+        // orchestrator and specialist agents can delegate, enabling specialists
+        // (e.g. coding agent) to invoke other agents (e.g. web-browser) without
+        // having all their tools inlined into the specialist's context.
+        if chain_depth < max_delegation_hops && !delegated_agents.is_empty() {
+            tool_specs.push(delegation::tool_spec(&agent.id, &delegated_agents));
+        }
     }
     let tool_names: Vec<String> = tool_specs.iter().map(|t| t.name.clone()).collect();
     info!(
@@ -538,6 +588,8 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
     let delegated_attachments_for_dispatch = delegated_attachments.clone();
     let loop_approval_ids = Arc::new(Mutex::new(Vec::<String>::new()));
     let loop_approval_ids_for_dispatch = loop_approval_ids.clone();
+    let proactive_for_dispatch = proactive.clone();
+    let offered_tools: HashSet<String> = tool_specs.iter().map(|t| t.name.clone()).collect();
 
     debug!(
         setup_ms = turn_start.elapsed().as_millis(),
@@ -647,9 +699,27 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
             let loop_approval_tracker = Some(loop_approval_ids_for_dispatch.clone());
             let user_confirmed_this_turn = explicit_turn_confirmation;
             let delegation_trace_for_call = delegation_trace_for_dispatch.clone();
+            let proactive_turn = proactive_for_dispatch.clone();
+            let offered = offered_tools.contains(&name);
 
             Box::pin(async move {
                 let invoke_args = strip_internal_tool_args(&args);
+
+                // ── Proactive turns: only what was offered ───────────────
+                if let Some(turn) = proactive_turn.as_ref() {
+                    if !offered {
+                        return Ok(ToolDispatchResult::Blocked(
+                            "This tool is not available while looking around on your own."
+                                .to_string(),
+                        ));
+                    }
+                    if let Some(result) =
+                        crate::proactive::tools::dispatch(&state, &user, turn, &name, &invoke_args)
+                            .await
+                    {
+                        return result;
+                    }
+                }
 
                 // ── Built-in tools: persistent agent storage ─────────────
                 if let Some(builtin_store_name) = match name.as_str() {
@@ -1391,9 +1461,10 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
     } else {
         None
     };
-    if !reply.is_empty() && !skip_message_persist {
+    let post_turn = post_turn_steps(reply.is_empty(), skip_message_persist, is_proactive);
+    {
         // ── Personality extraction (best-effort, non-blocking) ────────────────
-        {
+        if post_turn.extract_profile_facts {
             let db = state.db.clone();
             let creds = state.credentials.clone();
             let uid = user_id.clone();
@@ -1419,7 +1490,7 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
         }
 
         // ── Self-improvement: record turn signal (best-effort, non-blocking) ─
-        {
+        if post_turn.record_lesson_signal {
             let db = state.db.clone();
             let creds = state.credentials.clone();
             let uid = user_id.clone();
@@ -1465,7 +1536,7 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
         }
 
         // ── Auto-generate thread title (first reply only) ────────────────────
-        if let Some(ref tid) = thread_id {
+        if let Some(tid) = thread_id.as_ref().filter(|_| post_turn.generate_title) {
             let title_needed = sqlx::query("SELECT title FROM threads WHERE id = ?")
                 .bind(tid.as_str())
                 .fetch_optional(&state.db)
@@ -2338,6 +2409,7 @@ fn dispatch_delegation(
             inbound_attachments: Vec::new(),
             delegation_trace: next_delegation_trace,
             location_context: None,
+            proactive: None,
         };
 
         // Create a filtered sender that forwards only confirmation events

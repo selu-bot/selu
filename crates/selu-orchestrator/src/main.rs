@@ -17,6 +17,7 @@ mod llm;
 mod permissions;
 mod persistence;
 mod pipes;
+mod proactive;
 mod providers;
 mod schedules;
 mod services;
@@ -391,6 +392,19 @@ async fn main() -> Result<()> {
         loop {
             interval.tick().await;
             schedules::executor::tick(&schedule_state).await;
+        }
+    });
+
+    // Proactive engine: fires due wake-ups, runs the rule tier over new
+    // signals and starts deliberation runs. Runs on the server alone — it
+    // never waits for a device.
+    let proactive_state = state.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            proactive::tick(&proactive_state).await;
         }
     });
 

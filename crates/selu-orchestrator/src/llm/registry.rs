@@ -63,6 +63,21 @@ impl ProviderCache {
         Ok(provider)
     }
 
+    /// Put a provider into the cache directly, so a test can run real turns
+    /// against a scripted model.
+    #[cfg(test)]
+    pub async fn insert_for_test(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        provider: Arc<dyn LlmProvider>,
+    ) {
+        self.inner
+            .lock()
+            .await
+            .insert((provider_id.to_string(), model_id.to_string()), provider);
+    }
+
     /// Invalidate all cached providers. Call this when provider settings
     /// (API keys, base URLs) are changed.
     pub async fn invalidate(&self) {

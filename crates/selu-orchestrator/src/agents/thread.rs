@@ -73,6 +73,52 @@ pub async fn find_or_create_schedule_thread(
     .await
 }
 
+/// The one thread of a kind a user has exactly one of: `main` (the Selu
+/// chat, where cards land) or `notebook` (hidden; proactive runs write here).
+///
+/// Neither is a conversation on the list: they are created without a start
+/// marker and the list leaves them out.
+pub async fn find_or_create_singleton_thread(
+    db: &SqlitePool,
+    pipe_id: &str,
+    user_id: &str,
+    agent_id: &str,
+    thread_kind: &str,
+) -> Result<String> {
+    anyhow::ensure!(
+        matches!(thread_kind, "main" | "notebook"),
+        "'{thread_kind}' is not a one-per-user thread kind"
+    );
+    let find = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT id FROM threads WHERE user_id = ? AND thread_kind = ? LIMIT 1",
+        )
+        .bind(user_id)
+        .bind(thread_kind)
+        .fetch_optional(db)
+        .await
+    };
+    if let Some(id) = find().await? {
+        return Ok(id);
+    }
+    match create_thread_with_origin(
+        db,
+        pipe_id,
+        user_id,
+        agent_id,
+        false,
+        None,
+        thread_kind,
+        None,
+    )
+    .await
+    {
+        Ok(thread) => Ok(thread.id.to_string()),
+        // Two callers raced for the one allowed row: use the winner's.
+        Err(error) => find().await?.ok_or(error),
+    }
+}
+
 async fn create_thread_with_origin(
     db: &SqlitePool,
     pipe_id: &str,

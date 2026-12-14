@@ -3147,3 +3147,39 @@ entries:
       unknown_concept, concept_not_available_yet (task, person, thing, place, media are known but not
       handled yet), sync_missing, map_missing, map_field_missing, bad_path, unknown_key (noted only),
       descriptor_missing.
+  - id: 2026-12-14-proactive-engine-skeleton
+    date: "2026-12-14"
+    pr:
+    area: agents
+    type: added
+    audience: both
+    summary: "Adds the proactive engine skeleton: wake-ups, rule tier, and deliberation runs in a hidden notebook thread (proactive Selu M1-S3)"
+    affected_files:
+      - crates/selu-orchestrator/src/proactive/mod.rs
+      - crates/selu-orchestrator/src/proactive/planner.rs
+      - crates/selu-orchestrator/src/proactive/triage.rs
+      - crates/selu-orchestrator/src/proactive/deliberate.rs
+      - crates/selu-orchestrator/src/proactive/tools.rs
+      - crates/selu-orchestrator/src/agents/engine.rs
+      - crates/selu-orchestrator/src/agents/context.rs
+      - crates/selu-orchestrator/src/main.rs
+    docs_sections:
+      - user-guide/agents/sessions
+      - developer-guide/built-in-tools/emit_event
+    details: |
+      A background loop (every 30 seconds, no model involved) now plans wake-ups from stored
+      context — a look 45 minutes before each timed event and one at the start of the day (07:00 in
+      the user's time zone) — turns due wake-ups into signals, drops signals that are stale or whose
+      source is not watched, and after a 60 second pause starts one run per user over everything
+      that is waiting. At most 24 such runs per user and day, 40 signals per run.
+
+      The run is a normal assistant turn in a hidden per-user thread (thread kind "notebook", never
+      listed as a conversation; kind "main" is reserved for the Selu chat). It is recorded in
+      conversation_runs with mode "proactive" and trigger "signal" or "wakeup". In this mode the
+      assistant gets only memory_search, memory_list and three new built-in tools: context_query
+      { concept, from?, to? }, propose_card { kind?, title, body_md, why, topic_key?, importance,
+      urgency } and stay_quiet { reason }. It gets no skill tools, cannot save notes, schedule or
+      delegate, and the automatic fact extraction, lesson signals and title generation are skipped.
+      Everything a source reported is shown to the model between <provider_data> markers as data.
+      A run that ends without propose_card or stay_quiet is asked once more and then recorded as
+      "stayed quiet: no decision". The outcome is stored on each signal (status and reason).

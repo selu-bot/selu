@@ -83,6 +83,8 @@ pub struct AppState {
     pub provider_cache: ProviderCache,
     /// Session-scoped artifact payloads (e.g. generated PDFs) referenced by ID
     pub artifacts: crate::agents::artifacts::ArtifactStore,
+    /// Which users have a proactive run in flight.
+    pub proactive: crate::proactive::ProactiveRuntime,
 }
 
 impl AppState {
@@ -117,6 +119,7 @@ impl AppState {
             conversation_events: ConversationEventBus::new(),
             provider_cache: ProviderCache::new(),
             artifacts: crate::agents::artifacts::new_store(),
+            proactive: crate::proactive::ProactiveRuntime::default(),
         }
     }
 

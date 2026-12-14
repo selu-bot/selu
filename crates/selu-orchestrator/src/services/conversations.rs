@@ -249,6 +249,7 @@ pub async fn list_conversations(
                FROM threads t JOIN pipes p ON p.id = t.pipe_id
                WHERE t.user_id = ?
                  AND (t.started_at IS NOT NULL OR t.thread_kind = 'schedule')
+                 AND t.thread_kind NOT IN ('main', 'notebook')
                  AND (? IS NULL
                       OR (? = 1 AND t.saved_at IS NOT NULL)
                       OR (? = 0 AND t.saved_at IS NULL))

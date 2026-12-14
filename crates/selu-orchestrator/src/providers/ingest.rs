@@ -166,9 +166,30 @@ pub struct SignalEnvelope {
     pub expires_at: Option<String>,
 }
 
+/// Where a signal belongs: the user, and the source and provider it came
+/// from. Core's own signals (time, results) have no source.
+#[derive(Debug, Clone, Copy)]
+pub struct SignalTarget<'a> {
+    pub user_id: &'a str,
+    pub source_id: Option<&'a str>,
+    pub provider_id: &'a str,
+    pub sensitivity: &'a str,
+}
+
+impl Source {
+    fn target(&self) -> SignalTarget<'_> {
+        SignalTarget {
+            user_id: &self.user_id,
+            source_id: Some(&self.id),
+            provider_id: &self.provider_id,
+            sensitivity: &self.sensitivity,
+        }
+    }
+}
+
 async fn insert_signal(
     tx: &mut Transaction<'_, Sqlite>,
-    source: &Source,
+    target: SignalTarget<'_>,
     envelope: &SignalEnvelope,
 ) -> Result<Option<String>> {
     let id = Uuid::new_v4().to_string();
@@ -179,9 +200,9 @@ async fn insert_signal(
          ON CONFLICT(user_id, dedup_key) DO NOTHING",
     )
     .bind(&id)
-    .bind(&source.user_id)
-    .bind(&source.id)
-    .bind(&source.provider_id)
+    .bind(target.user_id)
+    .bind(target.source_id)
+    .bind(target.provider_id)
     .bind(&envelope.kind)
     .bind(&envelope.dedup_key)
     .bind(clip(&envelope.title, MAX_TITLE_CHARS))
@@ -190,7 +211,7 @@ async fn insert_signal(
     .bind(&envelope.topic)
     .bind(&envelope.hint_importance)
     .bind(&envelope.hint_urgency)
-    .bind(&source.sensitivity)
+    .bind(target.sensitivity)
     .bind(envelope.payload.to_string())
     .bind(to_rfc3339_utc(envelope.occurred_at))
     .bind(&envelope.expires_at)
@@ -212,7 +233,31 @@ pub async fn write_signal(
         return Ok(None);
     }
     let mut tx = db.begin().await?;
-    let id = insert_signal(&mut tx, source, envelope).await?;
+    let id = insert_signal(&mut tx, source.target(), envelope).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// Write a signal core raises itself (a wake-up that came due, a result).
+/// It has the same envelope and goes down the same path as any other.
+pub async fn write_core_signal(
+    db: &SqlitePool,
+    user_id: &str,
+    provider_id: &str,
+    envelope: &SignalEnvelope,
+) -> Result<Option<String>> {
+    let mut tx = db.begin().await?;
+    let id = insert_signal(
+        &mut tx,
+        SignalTarget {
+            user_id,
+            source_id: None,
+            provider_id,
+            sensitivity: "normal",
+        },
+        envelope,
+    )
+    .await?;
     tx.commit().await?;
     Ok(id)
 }
@@ -375,7 +420,7 @@ pub async fn ingest_context(
             mapped.ends_at.as_deref().or(mapped.starts_at.as_deref()),
             batch.observed_at,
         );
-        if let Some(id) = insert_signal(&mut tx, source, &envelope).await? {
+        if let Some(id) = insert_signal(&mut tx, source.target(), &envelope).await? {
             report.signal_ids.push(id);
         }
     }
@@ -448,7 +493,7 @@ pub async fn ingest_context(
             known.ends_at.as_deref().or(known.starts_at.as_deref()),
             batch.observed_at,
         );
-        if let Some(id) = insert_signal(&mut tx, source, &envelope).await? {
+        if let Some(id) = insert_signal(&mut tx, source.target(), &envelope).await? {
             report.signal_ids.push(id);
         }
     }

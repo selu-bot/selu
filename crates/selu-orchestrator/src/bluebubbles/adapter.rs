@@ -1047,6 +1047,7 @@ async fn dispatch_message(
         inbound_attachments: inbound_attachment_inputs,
         delegation_trace: Vec::new(),
         location_context: None,
+        proactive: None,
     };
 
     let reply = run_turn(&state, params, noop_sender()).await;
