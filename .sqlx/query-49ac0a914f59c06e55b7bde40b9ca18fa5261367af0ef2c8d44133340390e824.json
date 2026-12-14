@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE messages SET attachments_json = ? WHERE id = ? AND role = 'user'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "49ac0a914f59c06e55b7bde40b9ca18fa5261367af0ef2c8d44133340390e824"
+}

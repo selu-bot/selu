@@ -20,8 +20,12 @@ use crate::agents::loader::SkillDefinition;
 use crate::agents::toolbox::Toolbox;
 use crate::agents::{context, localization, memory, storage, thread as thread_mgr};
 use crate::capabilities::build_tool_specs;
-use crate::llm::provider::{ChatMessage, ContentPart, LlmResponse, MessageContent, ToolSpec};
-use crate::llm::tool_loop::{LoopEvent, LoopOutput, LoopSender, ToolDispatchResult, run_loop};
+use crate::llm::provider::{
+    ChatMessage, ContentPart, LlmProvider, LlmResponse, MessageContent, ToolSpec,
+};
+use crate::llm::tool_loop::{
+    LoopEvent, LoopOutput, LoopSender, ToolDispatchResult, run_loop as run_tool_loop,
+};
 use crate::permissions::approval_queue;
 use crate::permissions::tool_policy::{
     self, BUILTIN_CAPABILITY_ID, BUILTIN_IMAGE_EDIT, BUILTIN_IMAGE_GENERATE, BUILTIN_MEMORY_FORGET,
@@ -91,6 +95,9 @@ pub struct TurnParams {
     /// the chat ones, a different closing contract, and none of the post-turn
     /// learning — what it read came from a source, not from the user.
     pub proactive: Option<crate::proactive::tools::ProactiveTurn>,
+    /// The `conversation_runs` row this turn belongs to, so its model calls
+    /// are recorded under it. Set by `services::runs`.
+    pub run_id: Option<String>,
 }
 
 /// What may happen after a turn's reply is stored.
@@ -128,19 +135,87 @@ pub struct InboundAttachmentInput {
     pub data: Vec<u8>,
 }
 
-/// Run one turn end-to-end:
-///   1. Collect every installed skill's tools and instructions
-///   2. Persist the user message
-///   3. Build context window + tool specs
-///   4. Run the tool loop (capability dispatch + built-ins)
-///   5. Persist the assistant reply
-///   6. Extract personality facts (background)
+/// What a prepared turn knows about itself. The loop and the persist phase
+/// both read it; nothing in it changes after `prepare`.
+struct Turn {
+    id: String,
+    started: Instant,
+    pipe_id: String,
+    user_id: String,
+    thread_id: String,
+    channel_kind: ChannelKind,
+    enable_streaming: bool,
+    proactive: Option<crate::proactive::tools::ProactiveTurn>,
+    /// The message as it was written, before attachment notes were added.
+    user_text: String,
+    user_language: String,
+    /// The user's message is itself a clear "yes, do it".
+    explicit_confirmation: bool,
+    selu: Arc<SkillDefinition>,
+    toolbox: Arc<Toolbox>,
+    /// Artifacts the thread had before this turn, and the ones the user sent
+    /// with it: neither is something the reply produced.
+    artifacts_before: HashSet<String>,
+    inbound_artifact_ids: HashSet<String>,
+    timings: PrepareTimings,
+}
+
+/// How long the parts of `prepare` took, for the timing line at the end.
+#[derive(Default)]
+struct PrepareTimings {
+    toolbox_ms: u128,
+    user_persist_ms: u128,
+    prep_ms: u128,
+    context_ms: u128,
+    provider_ms: u128,
+}
+
+/// Everything the model is called with.
+struct ModelCall {
+    provider: Arc<dyn LlmProvider>,
+    temperature: f32,
+    messages: Vec<ChatMessage>,
+    tool_specs: Vec<ToolSpec>,
+}
+
+/// The inbound message once it is stored.
+struct StoredInbound {
+    /// The text the model sees: the user's text plus notes on attachments.
+    text_for_model: String,
+    multimodal_parts: Option<Vec<ContentPart>>,
+    artifacts_before: HashSet<String>,
+    inbound_artifact_ids: HashSet<String>,
+    /// How long storing the user message took.
+    persist_ms: u128,
+}
+
+/// Run one turn end-to-end, in three phases:
+///   1. `prepare` — collect every installed skill's tools and instructions,
+///      persist the user message, build the context window and tool specs
+///   2. `run_loop` — the model / tool loop (capability dispatch + built-ins)
+///   3. `persist` — store the reply and what it produced, start the
+///      post-turn steps (profile facts, lesson signal, title)
 ///
 /// Streaming tokens are sent to `tx`. Pass a throwaway channel for
-/// non-streaming callers (inbound, schedules).
+/// non-streaming callers.
 ///
-/// Returns the assistant reply text.
+/// Callers outside the engine start turns through
+/// `services::runs::start_run`, which records the run around this.
 pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> Result<TurnOutput> {
+    let (turn, call) = prepare(state, params, &tx).await?;
+    let finished = run_loop(state, &turn, call, &tx).await?;
+    persist(state, turn, finished, &tx).await
+}
+
+// ── Phase 1: prepare ─────────────────────────────────────────────────────────
+
+/// Load the assistant and its toolbox, store the inbound message, and build
+/// what the model will be called with.
+async fn prepare(
+    state: &AppState,
+    params: TurnParams,
+    tx: &LoopSender,
+) -> Result<(Turn, ModelCall)> {
     let turn_start = Instant::now();
     let turn_id = Uuid::new_v4().to_string();
     let TurnParams {
@@ -155,8 +230,8 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
         inbound_attachments,
         location_context,
         proactive,
+        run_id,
     } = params;
-    let is_proactive = proactive.is_some();
     let explicit_turn_confirmation = is_explicit_confirmation_message(&message);
     info!(
         turn_id = %turn_id,
@@ -185,16 +260,86 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
     toolbox.load_discovered_tools(&state.db).await;
     let toolbox = Arc::new(toolbox);
     let toolbox_ms = toolbox_start.elapsed().as_millis();
-    let effective_text = message;
+    let user_language = crate::i18n::user_language(&state.db, &user_id).await;
 
-    // ── Persist user message ──────────────────────────────────────────────────
-    let before_artifacts = crate::agents::artifacts::list_thread_artifacts(
-        &state.artifacts,
-        &user_id,
-        &thread_id,
-        256,
+    let mut turn = Turn {
+        id: turn_id,
+        started: turn_start,
+        pipe_id,
+        user_id,
+        thread_id,
+        channel_kind,
+        enable_streaming,
+        proactive,
+        user_text: message,
+        user_language,
+        explicit_confirmation: explicit_turn_confirmation,
+        selu,
+        toolbox,
+        artifacts_before: HashSet::new(),
+        inbound_artifact_ids: HashSet::new(),
+        timings: PrepareTimings {
+            toolbox_ms,
+            ..PrepareTimings::default()
+        },
+    };
+
+    let inbound = store_inbound_message(
+        state,
+        &turn,
+        inbound_attachments,
+        skip_user_persist,
+        client_message_id,
+        tx,
     )
-    .await;
+    .await?;
+    turn.timings.user_persist_ms = inbound.persist_ms;
+    turn.artifacts_before = inbound.artifacts_before;
+    turn.inbound_artifact_ids = inbound.inbound_artifact_ids;
+
+    let (provider, temperature, messages) = build_model_input(
+        state,
+        &mut turn,
+        &inbound.text_for_model,
+        inbound.multimodal_parts,
+        skip_user_persist,
+        location_context.as_deref(),
+        run_id,
+    )
+    .await?;
+    let tool_specs = offered_tool_specs(state, &turn).await;
+
+    debug!(
+        setup_ms = turn.started.elapsed().as_millis(),
+        "Turn setup complete, entering tool loop"
+    );
+    Ok((
+        turn,
+        ModelCall {
+            provider,
+            temperature,
+            messages,
+            tool_specs,
+        },
+    ))
+}
+
+/// Store what came in: attachments as thread artifacts first, then the user
+/// message with stable references to them.
+async fn store_inbound_message(
+    state: &AppState,
+    turn: &Turn,
+    inbound_attachments: Vec<InboundAttachmentInput>,
+    skip_user_persist: bool,
+    client_message_id: Option<String>,
+    tx: &LoopSender,
+) -> Result<StoredInbound> {
+    let (pipe_id, user_id, thread_id) = (&turn.pipe_id, &turn.user_id, &turn.thread_id);
+    let effective_text = &turn.user_text;
+
+    let before_artifacts =
+        crate::agents::artifacts::list_thread_artifacts(&state.artifacts, user_id, thread_id, 256)
+            .await;
     let before_ids: HashSet<String> = before_artifacts
         .into_iter()
         .map(|a| a.artifact_id)
@@ -206,8 +351,8 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
     for attachment in inbound_attachments {
         match crate::agents::artifacts::store_inbound_attachment(
             &state.artifacts,
-            &user_id,
-            &thread_id,
+            user_id,
+            thread_id,
             &attachment.filename,
             &attachment.mime_type,
             attachment.data,
@@ -229,25 +374,24 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
             &state.db,
             &state.artifacts,
             &state.config.database.url,
-            &thread_id,
-            &user_id,
+            thread_id,
+            user_id,
             &inbound_attachment_refs,
         )
         .await;
     }
     let effective_user_text =
-        normalize_user_text_for_inbound_attachments(&effective_text, &inbound_attachment_refs);
+        normalize_user_text_for_inbound_attachments(effective_text, &inbound_attachment_refs);
     // Build multimodal parts AFTER normalizing the text so the artifact_id
     // metadata is included in the text content part.  Without this the LLM
     // sees the image but has no artifact_id to pass to image_edit.
     let multimodal_user_parts = build_multimodal_user_parts(
         &state.artifacts,
-        &user_id,
+        user_id,
         &effective_user_text,
         &inbound_attachment_refs,
     )
     .await;
-    let user_language = crate::i18n::user_language(&state.db, &user_id).await;
 
     // Persist user message (fire-and-forget timing)
     // Skip for schedule-triggered turns — the prompt should not show as a
@@ -269,11 +413,11 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
             Ok(_) => {
                 if !inbound_attachment_refs.is_empty() {
                     let attachment_json = serde_json::to_string(&inbound_attachment_refs)?;
-                    sqlx::query(
+                    sqlx::query!(
                         "UPDATE messages SET attachments_json = ? WHERE id = ? AND role = 'user'",
+                        attachment_json,
+                        msg_id
                     )
-                    .bind(attachment_json)
-                    .bind(&msg_id)
                     .execute(&state.db)
                     .await?;
                     let _ = tx
@@ -289,25 +433,42 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
             Err(e) => error!("Failed to persist user message: {e}"),
         }
     }
-    let user_persist_ms = user_persist_start.elapsed().as_millis();
 
-    // ── Context + provider (parallelized) ─────────────────────────────────────
-    // These operations are independent and can run concurrently:
-    //   1. Build context window (hits DB for profile + history)
-    //   2. Resolve the model + load provider (hits DB for the model + provider key)
+    Ok(StoredInbound {
+        persist_ms: user_persist_start.elapsed().as_millis(),
+        text_for_model: effective_user_text,
+        multimodal_parts: multimodal_user_parts,
+        artifacts_before: before_ids,
+        inbound_artifact_ids: inbound_attachment_ids,
+    })
+}
+
+/// Build the context window and load the model, side by side: the two are
+/// independent (profile + history on one side, model + provider key on the
+/// other).
+async fn build_model_input(
+    state: &AppState,
+    turn: &mut Turn,
+    text_for_model: &str,
+    multimodal_parts: Option<Vec<ContentPart>>,
+    skip_user_persist: bool,
+    location_context: Option<&str>,
+    run_id: Option<String>,
+) -> Result<(Arc<dyn LlmProvider>, f32, Vec<ChatMessage>)> {
     let prep_start = Instant::now();
+    let is_proactive = turn.proactive.is_some();
 
     let context_fut = async {
         let start = Instant::now();
         let result = context::build(
             &state.db,
-            &selu,
-            &toolbox,
-            &pipe_id,
-            &thread_id,
-            &user_id,
-            &user_language,
-            location_context.as_deref(),
+            &turn.selu,
+            &turn.toolbox,
+            &turn.pipe_id,
+            &turn.thread_id,
+            &turn.user_id,
+            &turn.user_language,
+            location_context,
             is_proactive,
         )
         .await;
@@ -326,7 +487,8 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
                 &state.credentials,
             )
             .await?;
-        // Every model call of this turn is recorded in `llm_usage`.
+        // Every model call of this turn is recorded in `llm_usage`, under
+        // the run it belongs to.
         let provider = crate::llm::usage::metered(
             provider,
             &state.db,
@@ -339,9 +501,9 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
                     crate::llm::usage::purpose::CHAT
                 },
             )
-            .user(user_id.clone())
-            .run(proactive.as_ref().map(|run| run.run_id.clone()))
-            .thread(Some(thread_id.clone())),
+            .user(turn.user_id.clone())
+            .run(run_id.or_else(|| turn.proactive.as_ref().map(|run| run.run_id.clone())))
+            .thread(Some(turn.thread_id.clone())),
         );
         Ok::<_, anyhow::Error>((start.elapsed().as_millis(), provider, resolved.temperature))
     };
@@ -354,15 +516,15 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
         (ms, result?)
     };
     let (provider_ms, provider, temperature) = provider_result?;
-    if let Some(parts) = multimodal_user_parts {
-        inject_multimodal_user_message(&mut messages, &effective_user_text, parts);
+    if let Some(parts) = multimodal_parts {
+        inject_multimodal_user_message(&mut messages, text_for_model, parts);
     }
     // A schedule's prompt is not persisted as a user message (skip_user_persist),
     // so context::build won't find it in history.  Append it now so the LLM sees
     // the request and the conversation ends with a user message (required
     // by Bedrock / Converse API).
-    if skip_user_persist && !effective_user_text.is_empty() {
-        messages.push(ChatMessage::user(&effective_user_text));
+    if skip_user_persist && !text_for_model.is_empty() {
+        messages.push(ChatMessage::user(text_for_model));
     }
     crate::llm::context_budget::trim_to_budget(&mut messages, provider.as_ref());
     let prep_ms = prep_start.elapsed().as_millis();
@@ -380,15 +542,23 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
         context_msgs = messages.len(),
         "Context + provider ready"
     );
+    turn.timings.prep_ms = prep_ms;
+    turn.timings.context_ms = context_ms;
+    turn.timings.provider_ms = provider_ms;
+    Ok((provider, temperature, messages))
+}
 
-    // ── Tool specs: every skill's tools + built-ins ───────────────────────────
+/// The tools this turn is offered: every skill's tools plus the built-ins,
+/// or the proactive set.
+async fn offered_tool_specs(state: &AppState, turn: &Turn) -> Vec<ToolSpec> {
+    let is_proactive = turn.proactive.is_some();
     let mut tool_specs = if is_proactive {
         // A proactive turn reads and decides. It gets no skill tools yet:
         // until tools carry a risk class there is no way to tell reading from
         // acting, and nothing may act on source content without the user.
         Vec::new()
     } else {
-        build_tool_specs(&toolbox.manifests)
+        build_tool_specs(&turn.toolbox.manifests)
     };
     if is_proactive {
         tool_specs.push(memory::search_tool_spec());
@@ -424,30 +594,49 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
         tool_names = ?tool_names,
         "Tools available for turn"
     );
+    tool_specs
+}
 
-    // ── Dispatcher ────────────────────────────────────────────────────────────
-    let cap_engine = state.capabilities.clone();
-    let cred_store = state.credentials.clone();
-    let dispatch_toolbox = toolbox.clone();
-    let status_toolbox = toolbox.clone();
-    let status_selu = selu.clone();
-    let dispatcher_selu = selu.clone();
-    let tid = thread_id.clone();
-    let uid = user_id.clone();
-    let dispatcher_state = state.clone();
-    let dispatcher_channel = channel_kind.clone();
-    let dispatcher_pipe = pipe_id.clone();
-    let user_language_pref = user_language.clone();
-    let user_language_for_status = user_language.clone();
+// ── Phase 2: run_loop ────────────────────────────────────────────────────────
+
+/// What the loop left behind.
+struct FinishedLoop {
+    output: LoopOutput,
+    tool_loop_ms: u128,
+}
+
+/// Call the model until it has a reply, dispatching the tools it asks for.
+/// Tool messages are stored as they happen.
+async fn run_loop(
+    state: &AppState,
+    turn: &Turn,
+    call: ModelCall,
+    tx: &LoopSender,
+) -> Result<FinishedLoop> {
+    let ModelCall {
+        provider,
+        temperature,
+        messages,
+        tool_specs,
+    } = call;
     let loop_approval_ids = Arc::new(Mutex::new(Vec::<String>::new()));
-    let loop_approval_ids_for_dispatch = loop_approval_ids.clone();
-    let proactive_for_dispatch = proactive.clone();
-    let offered_tools: HashSet<String> = tool_specs.iter().map(|t| t.name.clone()).collect();
-
-    debug!(
-        setup_ms = turn_start.elapsed().as_millis(),
-        "Turn setup complete, entering tool loop"
-    );
+    let dispatch = ToolDispatch {
+        state: state.clone(),
+        toolbox: turn.toolbox.clone(),
+        selu: turn.selu.clone(),
+        thread_id: turn.thread_id.clone(),
+        user_id: turn.user_id.clone(),
+        pipe_id: turn.pipe_id.clone(),
+        channel: turn.channel_kind.clone(),
+        language: turn.user_language.clone(),
+        approval_ids: loop_approval_ids.clone(),
+        user_confirmed: turn.explicit_confirmation,
+        proactive: turn.proactive.clone(),
+        offered: Arc::new(tool_specs.iter().map(|t| t.name.clone()).collect()),
+    };
+    let status_toolbox = turn.toolbox.clone();
+    let status_selu = turn.selu.clone();
+    let user_language_for_status = turn.user_language.clone();
 
     // ── Interceptor channel for incremental persistence ──────────────────────
     // Intercept ToolMessage events to persist them to the DB as they happen.
@@ -455,8 +644,8 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
         let (intercept_tx, mut intercept_rx) = mpsc::channel::<LoopEvent>(64);
         let fwd_tx = tx.clone();
         let int_state = state.clone();
-        let int_pipe_id = pipe_id.clone();
-        let int_thread_id = thread_id.clone();
+        let int_pipe_id = turn.pipe_id.clone();
+        let int_thread_id = turn.thread_id.clone();
         let handle = tokio::spawn(async move {
             while let Some(event) = intercept_rx.recv().await {
                 match &event {
@@ -485,15 +674,15 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
     };
 
     let tool_loop_start = Instant::now();
-    let loop_output = run_loop(
+    let loop_output = run_tool_loop(
         provider,
         messages,
         tool_specs,
         temperature,
         MAX_TOOL_LOOP_ITERATIONS,
         loop_tx,
-        enable_streaming,
-        user_language.clone(),
+        turn.enable_streaming,
+        turn.user_language.clone(),
         move |tool_name| {
             if let Some((cap_id, bare_tool)) = tool_name.split_once("__") {
                 let owner = status_toolbox
@@ -510,526 +699,7 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
             }
             humanize_identifier(tool_name)
         },
-        move |name, args, approved| {
-            let engine = cap_engine.clone();
-            let store = cred_store.clone();
-            let toolbox = dispatch_toolbox.clone();
-            let thread = tid.clone();
-            let user = uid.clone();
-            let selu = dispatcher_selu.clone();
-            let state = dispatcher_state.clone();
-            let channel = dispatcher_channel.clone();
-            let pipe = dispatcher_pipe.clone();
-            let preferred_language = user_language_pref.clone();
-            let loop_approval_tracker = Some(loop_approval_ids_for_dispatch.clone());
-            let user_confirmed_this_turn = explicit_turn_confirmation;
-            let proactive_turn = proactive_for_dispatch.clone();
-            let offered = offered_tools.contains(&name);
-
-            Box::pin(async move {
-                let invoke_args = strip_internal_tool_args(&args);
-
-                // ── Proactive turns: only what was offered ───────────────
-                if let Some(turn) = proactive_turn.as_ref() {
-                    if !offered {
-                        return Ok(ToolDispatchResult::Blocked(
-                            "This tool is not available while looking around on your own."
-                                .to_string(),
-                        ));
-                    }
-                    if let Some(result) =
-                        crate::proactive::tools::dispatch(&state, &user, turn, &name, &invoke_args)
-                            .await
-                    {
-                        return result;
-                    }
-                }
-
-                // ── Built-in tools: persistent keyed storage ─────────────
-                if let Some(builtin_store_name) = match name.as_str() {
-                    "store_get" => Some(BUILTIN_STORE_GET),
-                    "store_set" => Some(BUILTIN_STORE_SET),
-                    "store_delete" => Some(BUILTIN_STORE_DELETE),
-                    "store_list" => Some(BUILTIN_STORE_LIST),
-                    _ => None,
-                } {
-                    let result = check_policy_and_dispatch(
-                        &state,
-                        &user,
-                        &selu,
-                        &preferred_language,
-                        BUILTIN_CAPABILITY_ID,
-                        builtin_store_name,
-                        &name,
-                        &args,
-                        &channel,
-                        SELU_ID,
-                        approved,
-                        user_confirmed_this_turn,
-                        false,
-                        loop_approval_tracker.clone(),
-                        || {
-                            let db = state.db.clone();
-                            let user = user.clone();
-                            let args = invoke_args.clone();
-                            let tool = name.clone();
-                            Box::pin(async move {
-                                match tool.as_str() {
-                                    "store_get" => {
-                                        storage::dispatch_store_get(&db, SELU_ID, &user, &args)
-                                            .await
-                                    }
-                                    "store_set" => {
-                                        storage::dispatch_store_set(&db, SELU_ID, &user, &args)
-                                            .await
-                                    }
-                                    "store_delete" => {
-                                        storage::dispatch_store_delete(&db, SELU_ID, &user, &args)
-                                            .await
-                                    }
-                                    "store_list" => {
-                                        storage::dispatch_store_list(&db, SELU_ID, &user, &args)
-                                            .await
-                                    }
-                                    _ => unreachable!(),
-                                }
-                            })
-                        },
-                    )
-                    .await;
-                    return result;
-                }
-
-                // ── Built-in tools: unified BM25 memory (user-scoped) ────
-                if let Some(builtin_memory_name) = match name.as_str() {
-                    "memory_remember" => Some(BUILTIN_MEMORY_REMEMBER),
-                    "memory_forget" => Some(BUILTIN_MEMORY_FORGET),
-                    "memory_search" => Some(BUILTIN_MEMORY_SEARCH),
-                    "memory_list" => Some(BUILTIN_MEMORY_LIST),
-                    _ => None,
-                } {
-                    let result = check_policy_and_dispatch(
-                        &state,
-                        &user,
-                        &selu,
-                        &preferred_language,
-                        BUILTIN_CAPABILITY_ID,
-                        builtin_memory_name,
-                        &name,
-                        &args,
-                        &channel,
-                        SELU_ID,
-                        approved,
-                        user_confirmed_this_turn,
-                        false,
-                        loop_approval_tracker.clone(),
-                        || {
-                            let db = state.db.clone();
-                            let user = user.clone();
-                            let args = invoke_args.clone();
-                            let tool = name.clone();
-                            Box::pin(async move {
-                                match tool.as_str() {
-                                    "memory_remember" => {
-                                        memory::dispatch_remember(&db, SELU_ID, &user, &args).await
-                                    }
-                                    "memory_forget" => {
-                                        memory::dispatch_forget(&db, &user, &args).await
-                                    }
-                                    "memory_search" => {
-                                        memory::dispatch_search(&db, &user, &args).await
-                                    }
-                                    "memory_list" => {
-                                        memory::dispatch_list(&db, &user, &args).await
-                                    }
-                                    _ => unreachable!(),
-                                }
-                            })
-                        },
-                    )
-                    .await;
-                    return result;
-                }
-
-                // ── Built-in tool: set_schedule ─────────────────────
-                if name == "set_schedule" {
-                    let result = check_policy_and_dispatch(
-                        &state,
-                        &user,
-                        &selu,
-                        &preferred_language,
-                        BUILTIN_CAPABILITY_ID,
-                        BUILTIN_SET_SCHEDULE,
-                        &name,
-                        &args,
-                        &channel,
-                        SELU_ID,
-                        approved,
-                        user_confirmed_this_turn,
-                        false,
-                        loop_approval_tracker.clone(),
-                        || {
-                            let db = state.db.clone();
-                            let user = user.clone();
-                            let pipe = pipe.clone();
-                            let args = invoke_args.clone();
-                            Box::pin(async move {
-                                crate::schedules::dispatch_set_schedule(
-                                    &db, &user, &pipe, SELU_ID, &args,
-                                )
-                                .await
-                            })
-                        },
-                    )
-                    .await;
-                    return result;
-                }
-
-                // ── Built-in tool: set_reminder ─────────────────────
-                if name == "set_reminder" {
-                    let result = check_policy_and_dispatch(
-                        &state,
-                        &user,
-                        &selu,
-                        &preferred_language,
-                        BUILTIN_CAPABILITY_ID,
-                        BUILTIN_SET_REMINDER,
-                        &name,
-                        &args,
-                        &channel,
-                        SELU_ID,
-                        approved,
-                        user_confirmed_this_turn,
-                        false,
-                        loop_approval_tracker.clone(),
-                        || {
-                            let db = state.db.clone();
-                            let user = user.clone();
-                            let pipe = pipe.clone();
-                            let args = invoke_args.clone();
-                            Box::pin(async move {
-                                crate::schedules::dispatch_set_reminder(
-                                    &db, &user, &pipe, SELU_ID, &args,
-                                )
-                                .await
-                            })
-                        },
-                    )
-                    .await;
-                    return result;
-                }
-
-                // ── Built-in tool: update_persona ───────────────────
-                if name == crate::persona::tool::TOOL_NAME {
-                    let result = check_policy_and_dispatch(
-                        &state,
-                        &user,
-                        &selu,
-                        &preferred_language,
-                        BUILTIN_CAPABILITY_ID,
-                        BUILTIN_UPDATE_PERSONA,
-                        &name,
-                        &args,
-                        &channel,
-                        SELU_ID,
-                        approved,
-                        user_confirmed_this_turn,
-                        false,
-                        loop_approval_tracker.clone(),
-                        || {
-                            let db = state.db.clone();
-                            let user = user.clone();
-                            let args = invoke_args.clone();
-                            Box::pin(async move {
-                                crate::persona::tool::dispatch_update_persona(&db, &user, &args)
-                                    .await
-                            })
-                        },
-                    )
-                    .await;
-                    return result;
-                }
-
-                // ── Built-in tool: submit_feedback ───────────────────
-                if name == "submit_feedback" {
-                    let result = check_policy_and_dispatch(
-                        &state,
-                        &user,
-                        &selu,
-                        &preferred_language,
-                        BUILTIN_CAPABILITY_ID,
-                        BUILTIN_SUBMIT_FEEDBACK,
-                        &name,
-                        &args,
-                        &channel,
-                        SELU_ID,
-                        approved,
-                        user_confirmed_this_turn,
-                        false,
-                        loop_approval_tracker.clone(),
-                        || {
-                            let marketplace_url = state.config.marketplace_url.clone();
-                            let db = state.db.clone();
-                            let args = invoke_args.clone();
-                            Box::pin(async move {
-                                let args_str = args.to_string();
-                                crate::services::feedback::dispatch_submit_feedback(
-                                    &marketplace_url,
-                                    &db,
-                                    &args_str,
-                                )
-                                .await
-                            })
-                        },
-                    )
-                    .await;
-                    return result;
-                }
-
-                // ── Built-in tools: image generation / editing ─────────
-                if let Some(builtin_image_name) = match name.as_str() {
-                    "image_generate" => Some(BUILTIN_IMAGE_GENERATE),
-                    "image_edit" => Some(BUILTIN_IMAGE_EDIT),
-                    _ => None,
-                } {
-                    let result = check_policy_and_dispatch(
-                        &state,
-                        &user,
-                        &selu,
-                        &preferred_language,
-                        BUILTIN_CAPABILITY_ID,
-                        builtin_image_name,
-                        &name,
-                        &args,
-                        &channel,
-                        SELU_ID,
-                        approved,
-                        user_confirmed_this_turn,
-                        false,
-                        loop_approval_tracker.clone(),
-                        || {
-                            let db = state.db.clone();
-                            let credentials = state.credentials.clone();
-                            let artifact_store = state.artifacts.clone();
-                            let user = user.clone();
-                            let thread = thread.clone();
-                            let args = invoke_args.clone();
-                            let tool = name.clone();
-                            Box::pin(async move {
-                                match tool.as_str() {
-                                    "image_generate" => {
-                                        crate::agents::image_tools::dispatch_generate(
-                                            &db,
-                                            &credentials,
-                                            &artifact_store,
-                                            &user,
-                                            &thread,
-                                            &args,
-                                        )
-                                        .await
-                                    }
-                                    "image_edit" => {
-                                        crate::agents::image_tools::dispatch_edit(
-                                            &db,
-                                            &credentials,
-                                            &artifact_store,
-                                            &user,
-                                            &thread,
-                                            &args,
-                                        )
-                                        .await
-                                    }
-                                    _ => unreachable!(),
-                                }
-                            })
-                        },
-                    )
-                    .await;
-                    return result;
-                }
-
-                // ── suppress_reply ────────────────────────────────────────
-                if name == "suppress_reply" {
-                    let reason = args
-                        .get("reason")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("(no reason given)");
-                    info!(
-                        reason = %reason,
-                        "suppress_reply called — turn will complete with empty reply"
-                    );
-                    // DoneAndReturn with an empty string exits the tool loop
-                    // immediately. The engine will see an empty reply and the
-                    // schedule executor's existing guard skips delivery.
-                    return Ok(ToolDispatchResult::DoneAndReturn(String::new()));
-                }
-
-                // ── Capability tools ──────────────────────────────────────
-                // Parse namespaced tool name to get capability_id and bare tool name
-                let (cap_id, bare_tool) = if let Some((c, t)) = name.split_once("__") {
-                    (c.to_string(), t.to_string())
-                } else {
-                    // Shouldn't happen with properly namespaced tools
-                    (name.clone(), name.clone())
-                };
-
-                // The skill the capability came with: its locale bundle names
-                // the tool in approval prompts, and its id is what the
-                // capability engine runs the container under.
-                let owner = toolbox.owner(&cap_id).cloned().unwrap_or(selu);
-                let owner_id = owner.id.clone();
-
-                // Look up the tool's terminal_on_success flag from its
-                // capability manifest so the tool loop exits immediately
-                // after a successful invocation (e.g. PDF generation).
-                let terminal = toolbox
-                    .manifests
-                    .get(&cap_id)
-                    .and_then(|m| m.tools.iter().find(|t| t.name == bare_tool))
-                    .map(|t| t.terminal_on_success)
-                    .unwrap_or(false);
-
-                let result = check_policy_and_dispatch(
-                    &state,
-                    &user,
-                    &owner,
-                    &preferred_language,
-                    &cap_id,
-                    &bare_tool,
-                    &name,
-                    &args,
-                    &channel,
-                    &owner_id,
-                    approved,
-                    user_confirmed_this_turn,
-                    terminal,
-                    loop_approval_tracker.clone(),
-                    || {
-                        let engine = engine.clone();
-                        let toolbox = toolbox.clone();
-                        let name = name.clone();
-                        let args = invoke_args.clone();
-                        let thread = thread.clone();
-                        let user = user.clone();
-                        let store = store.clone();
-                        let db = state.db.clone();
-                        let artifacts = state.artifacts.clone();
-                        let cap_id_for_touch = cap_id.clone();
-                        let owner_id = owner_id.clone();
-                        Box::pin(async move {
-                            let manifests = &toolbox.manifests;
-                            if let Some(manifest) = manifests.get(&cap_id_for_touch) {
-                                if let Err(e) = crate::capabilities::touch_workspace_activity(
-                                    &db, manifest, &thread,
-                                )
-                                .await
-                                {
-                                    warn!(
-                                        capability_id = %cap_id_for_touch,
-                                        thread_id = %thread,
-                                        "Failed to touch workspace activity: {e}"
-                                    );
-                                }
-                                if let Err(e) = crate::capabilities::touch_cache_volume_activity(
-                                    &db, manifest, &user,
-                                )
-                                .await
-                                {
-                                    warn!(
-                                        capability_id = %cap_id_for_touch,
-                                        user_id = %user,
-                                        "Failed to touch cache volume activity: {e}"
-                                    );
-                                }
-                            }
-
-                            let prepared_args =
-                                crate::agents::artifacts::prepare_attachment_artifacts_for_capability(
-                                    &artifacts,
-                                    &user,
-                                    &thread,
-                                    &args,
-                                    |artifact| {
-                                        let engine = engine.clone();
-                                        let toolbox = toolbox.clone();
-                                        let cap_id = cap_id_for_touch.clone();
-                                        let thread = thread.clone();
-                                        let user = user.clone();
-                                        let owner_id = owner_id.clone();
-                                        let db = db.clone();
-                                        let filename = artifact.filename.clone();
-                                        let mime_type = artifact.mime_type.clone();
-                                        let data = artifact.data.clone();
-                                        async move {
-                                            engine
-                                                .upload_input_artifact(
-                                                    &toolbox.manifests,
-                                                    &cap_id,
-                                                    &thread,
-                                                    &user,
-                                                    &owner_id,
-                                                    &db,
-                                                    &filename,
-                                                    &mime_type,
-                                                    &data,
-                                                )
-                                                .await
-                                        }
-                                    },
-                                )
-                                .await?;
-
-                            let result = engine
-                                .invoke(
-                                    manifests,
-                                    &name,
-                                    prepared_args,
-                                    &thread,
-                                    &user,
-                                    &owner_id,
-                                    &store,
-                                    &db,
-                                )
-                                .await?;
-
-                            crate::agents::artifacts::capture_artifacts_from_result(
-                                &artifacts,
-                                &user,
-                                &thread,
-                                &result,
-                                |capability_artifact_id| {
-                                    let engine = engine.clone();
-                                    let toolbox = toolbox.clone();
-                                    let cap_id = cap_id_for_touch.clone();
-                                    let thread = thread.clone();
-                                    let user = user.clone();
-                                    let owner_id = owner_id.clone();
-                                    let db = db.clone();
-                                    let capability_artifact_id = capability_artifact_id.to_string();
-                                    async move {
-                                        engine
-                                            .download_output_artifact(
-                                                &toolbox.manifests,
-                                                &cap_id,
-                                                &thread,
-                                                &user,
-                                                &owner_id,
-                                                &db,
-                                                &capability_artifact_id,
-                                            )
-                                            .await
-                                    }
-                                },
-                            )
-                            .await
-                        })
-                    },
-                )
-                .await;
-
-                result
-            })
-        },
+        move |name, args, approved| Box::pin(dispatch_tool(dispatch.clone(), name, args, approved)),
     )
     .await;
 
@@ -1045,20 +715,565 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
         }
     }
 
-    let loop_output = loop_output?;
+    let output = loop_output?;
 
     // Wait for the interceptor to finish processing any remaining events.
     // The interceptor's input channel was dropped when run_loop returned,
     // so this will complete promptly.
     let _ = interceptor_handle.await;
 
-    let LoopOutput {
-        reply,
-        tool_messages,
-        iterations_used,
-        elapsed_secs,
-    } = loop_output;
-    let tool_loop_ms = tool_loop_start.elapsed().as_millis();
+    Ok(FinishedLoop {
+        output,
+        tool_loop_ms: tool_loop_start.elapsed().as_millis(),
+    })
+}
+
+/// What one tool call needs to know about the turn it belongs to.
+#[derive(Clone)]
+struct ToolDispatch {
+    state: AppState,
+    toolbox: Arc<Toolbox>,
+    selu: Arc<SkillDefinition>,
+    thread_id: String,
+    user_id: String,
+    pipe_id: String,
+    channel: ChannelKind,
+    language: String,
+    /// Approvals queued during this loop, so they can be cleared afterwards.
+    approval_ids: Arc<Mutex<Vec<String>>>,
+    user_confirmed: bool,
+    proactive: Option<crate::proactive::tools::ProactiveTurn>,
+    /// The names of the tools the model was offered this turn.
+    offered: Arc<HashSet<String>>,
+}
+
+/// Run one tool the model asked for: proactive tools, built-ins, or a
+/// capability tool — each behind the user's tool policy.
+async fn dispatch_tool(
+    turn: ToolDispatch,
+    name: String,
+    args: serde_json::Value,
+    approved: bool,
+) -> Result<ToolDispatchResult> {
+    let ToolDispatch {
+        state,
+        toolbox,
+        selu,
+        thread_id: thread,
+        user_id: user,
+        pipe_id: pipe,
+        channel,
+        language: preferred_language,
+        approval_ids,
+        user_confirmed: user_confirmed_this_turn,
+        proactive: proactive_turn,
+        offered,
+    } = turn;
+    let engine = state.capabilities.clone();
+    let store = state.credentials.clone();
+    let loop_approval_tracker = Some(approval_ids);
+    let offered = offered.contains(&name);
+
+    let invoke_args = strip_internal_tool_args(&args);
+
+    // ── Proactive turns: only what was offered ───────────────
+    if let Some(turn) = proactive_turn.as_ref() {
+        if !offered {
+            return Ok(ToolDispatchResult::Blocked(
+                "This tool is not available while looking around on your own.".to_string(),
+            ));
+        }
+        if let Some(result) =
+            crate::proactive::tools::dispatch(&state, &user, turn, &name, &invoke_args).await
+        {
+            return result;
+        }
+    }
+
+    // ── Built-in tools: persistent keyed storage ─────────────
+    if let Some(builtin_store_name) = match name.as_str() {
+        "store_get" => Some(BUILTIN_STORE_GET),
+        "store_set" => Some(BUILTIN_STORE_SET),
+        "store_delete" => Some(BUILTIN_STORE_DELETE),
+        "store_list" => Some(BUILTIN_STORE_LIST),
+        _ => None,
+    } {
+        let result = check_policy_and_dispatch(
+            &state,
+            &user,
+            &selu,
+            &preferred_language,
+            BUILTIN_CAPABILITY_ID,
+            builtin_store_name,
+            &name,
+            &args,
+            &channel,
+            SELU_ID,
+            approved,
+            user_confirmed_this_turn,
+            false,
+            loop_approval_tracker.clone(),
+            || {
+                let db = state.db.clone();
+                let user = user.clone();
+                let args = invoke_args.clone();
+                let tool = name.clone();
+                Box::pin(async move {
+                    match tool.as_str() {
+                        "store_get" => {
+                            storage::dispatch_store_get(&db, SELU_ID, &user, &args).await
+                        }
+                        "store_set" => {
+                            storage::dispatch_store_set(&db, SELU_ID, &user, &args).await
+                        }
+                        "store_delete" => {
+                            storage::dispatch_store_delete(&db, SELU_ID, &user, &args).await
+                        }
+                        "store_list" => {
+                            storage::dispatch_store_list(&db, SELU_ID, &user, &args).await
+                        }
+                        _ => unreachable!(),
+                    }
+                })
+            },
+        )
+        .await;
+        return result;
+    }
+
+    // ── Built-in tools: unified BM25 memory (user-scoped) ────
+    if let Some(builtin_memory_name) = match name.as_str() {
+        "memory_remember" => Some(BUILTIN_MEMORY_REMEMBER),
+        "memory_forget" => Some(BUILTIN_MEMORY_FORGET),
+        "memory_search" => Some(BUILTIN_MEMORY_SEARCH),
+        "memory_list" => Some(BUILTIN_MEMORY_LIST),
+        _ => None,
+    } {
+        let result = check_policy_and_dispatch(
+            &state,
+            &user,
+            &selu,
+            &preferred_language,
+            BUILTIN_CAPABILITY_ID,
+            builtin_memory_name,
+            &name,
+            &args,
+            &channel,
+            SELU_ID,
+            approved,
+            user_confirmed_this_turn,
+            false,
+            loop_approval_tracker.clone(),
+            || {
+                let db = state.db.clone();
+                let user = user.clone();
+                let args = invoke_args.clone();
+                let tool = name.clone();
+                Box::pin(async move {
+                    match tool.as_str() {
+                        "memory_remember" => {
+                            memory::dispatch_remember(&db, SELU_ID, &user, &args).await
+                        }
+                        "memory_forget" => memory::dispatch_forget(&db, &user, &args).await,
+                        "memory_search" => memory::dispatch_search(&db, &user, &args).await,
+                        "memory_list" => memory::dispatch_list(&db, &user, &args).await,
+                        _ => unreachable!(),
+                    }
+                })
+            },
+        )
+        .await;
+        return result;
+    }
+
+    // ── Built-in tool: set_schedule ─────────────────────
+    if name == "set_schedule" {
+        let result = check_policy_and_dispatch(
+            &state,
+            &user,
+            &selu,
+            &preferred_language,
+            BUILTIN_CAPABILITY_ID,
+            BUILTIN_SET_SCHEDULE,
+            &name,
+            &args,
+            &channel,
+            SELU_ID,
+            approved,
+            user_confirmed_this_turn,
+            false,
+            loop_approval_tracker.clone(),
+            || {
+                let db = state.db.clone();
+                let user = user.clone();
+                let pipe = pipe.clone();
+                let args = invoke_args.clone();
+                Box::pin(async move {
+                    crate::schedules::dispatch_set_schedule(&db, &user, &pipe, SELU_ID, &args).await
+                })
+            },
+        )
+        .await;
+        return result;
+    }
+
+    // ── Built-in tool: set_reminder ─────────────────────
+    if name == "set_reminder" {
+        let result = check_policy_and_dispatch(
+            &state,
+            &user,
+            &selu,
+            &preferred_language,
+            BUILTIN_CAPABILITY_ID,
+            BUILTIN_SET_REMINDER,
+            &name,
+            &args,
+            &channel,
+            SELU_ID,
+            approved,
+            user_confirmed_this_turn,
+            false,
+            loop_approval_tracker.clone(),
+            || {
+                let db = state.db.clone();
+                let user = user.clone();
+                let pipe = pipe.clone();
+                let args = invoke_args.clone();
+                Box::pin(async move {
+                    crate::schedules::dispatch_set_reminder(&db, &user, &pipe, SELU_ID, &args).await
+                })
+            },
+        )
+        .await;
+        return result;
+    }
+
+    // ── Built-in tool: update_persona ───────────────────
+    if name == crate::persona::tool::TOOL_NAME {
+        let result = check_policy_and_dispatch(
+            &state,
+            &user,
+            &selu,
+            &preferred_language,
+            BUILTIN_CAPABILITY_ID,
+            BUILTIN_UPDATE_PERSONA,
+            &name,
+            &args,
+            &channel,
+            SELU_ID,
+            approved,
+            user_confirmed_this_turn,
+            false,
+            loop_approval_tracker.clone(),
+            || {
+                let db = state.db.clone();
+                let user = user.clone();
+                let args = invoke_args.clone();
+                Box::pin(async move {
+                    crate::persona::tool::dispatch_update_persona(&db, &user, &args).await
+                })
+            },
+        )
+        .await;
+        return result;
+    }
+
+    // ── Built-in tool: submit_feedback ───────────────────
+    if name == "submit_feedback" {
+        let result = check_policy_and_dispatch(
+            &state,
+            &user,
+            &selu,
+            &preferred_language,
+            BUILTIN_CAPABILITY_ID,
+            BUILTIN_SUBMIT_FEEDBACK,
+            &name,
+            &args,
+            &channel,
+            SELU_ID,
+            approved,
+            user_confirmed_this_turn,
+            false,
+            loop_approval_tracker.clone(),
+            || {
+                let marketplace_url = state.config.marketplace_url.clone();
+                let db = state.db.clone();
+                let args = invoke_args.clone();
+                Box::pin(async move {
+                    let args_str = args.to_string();
+                    crate::services::feedback::dispatch_submit_feedback(
+                        &marketplace_url,
+                        &db,
+                        &args_str,
+                    )
+                    .await
+                })
+            },
+        )
+        .await;
+        return result;
+    }
+
+    // ── Built-in tools: image generation / editing ─────────
+    if let Some(builtin_image_name) = match name.as_str() {
+        "image_generate" => Some(BUILTIN_IMAGE_GENERATE),
+        "image_edit" => Some(BUILTIN_IMAGE_EDIT),
+        _ => None,
+    } {
+        let result = check_policy_and_dispatch(
+            &state,
+            &user,
+            &selu,
+            &preferred_language,
+            BUILTIN_CAPABILITY_ID,
+            builtin_image_name,
+            &name,
+            &args,
+            &channel,
+            SELU_ID,
+            approved,
+            user_confirmed_this_turn,
+            false,
+            loop_approval_tracker.clone(),
+            || {
+                let db = state.db.clone();
+                let credentials = state.credentials.clone();
+                let artifact_store = state.artifacts.clone();
+                let user = user.clone();
+                let thread = thread.clone();
+                let args = invoke_args.clone();
+                let tool = name.clone();
+                Box::pin(async move {
+                    match tool.as_str() {
+                        "image_generate" => {
+                            crate::agents::image_tools::dispatch_generate(
+                                &db,
+                                &credentials,
+                                &artifact_store,
+                                &user,
+                                &thread,
+                                &args,
+                            )
+                            .await
+                        }
+                        "image_edit" => {
+                            crate::agents::image_tools::dispatch_edit(
+                                &db,
+                                &credentials,
+                                &artifact_store,
+                                &user,
+                                &thread,
+                                &args,
+                            )
+                            .await
+                        }
+                        _ => unreachable!(),
+                    }
+                })
+            },
+        )
+        .await;
+        return result;
+    }
+
+    // ── suppress_reply ────────────────────────────────────────
+    if name == "suppress_reply" {
+        let reason = args
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("(no reason given)");
+        info!(
+            reason = %reason,
+            "suppress_reply called — turn will complete with empty reply"
+        );
+        // DoneAndReturn with an empty string exits the tool loop
+        // immediately. The engine will see an empty reply and the
+        // schedule executor's existing guard skips delivery.
+        return Ok(ToolDispatchResult::DoneAndReturn(String::new()));
+    }
+
+    // ── Capability tools ──────────────────────────────────────
+    // Parse namespaced tool name to get capability_id and bare tool name
+    let (cap_id, bare_tool) = if let Some((c, t)) = name.split_once("__") {
+        (c.to_string(), t.to_string())
+    } else {
+        // Shouldn't happen with properly namespaced tools
+        (name.clone(), name.clone())
+    };
+
+    // The skill the capability came with: its locale bundle names
+    // the tool in approval prompts, and its id is what the
+    // capability engine runs the container under.
+    let owner = toolbox.owner(&cap_id).cloned().unwrap_or(selu);
+    let owner_id = owner.id.clone();
+
+    // Look up the tool's terminal_on_success flag from its
+    // capability manifest so the tool loop exits immediately
+    // after a successful invocation (e.g. PDF generation).
+    let terminal = toolbox
+        .manifests
+        .get(&cap_id)
+        .and_then(|m| m.tools.iter().find(|t| t.name == bare_tool))
+        .map(|t| t.terminal_on_success)
+        .unwrap_or(false);
+
+    let result = check_policy_and_dispatch(
+        &state,
+        &user,
+        &owner,
+        &preferred_language,
+        &cap_id,
+        &bare_tool,
+        &name,
+        &args,
+        &channel,
+        &owner_id,
+        approved,
+        user_confirmed_this_turn,
+        terminal,
+        loop_approval_tracker.clone(),
+        || {
+            let engine = engine.clone();
+            let toolbox = toolbox.clone();
+            let name = name.clone();
+            let args = invoke_args.clone();
+            let thread = thread.clone();
+            let user = user.clone();
+            let store = store.clone();
+            let db = state.db.clone();
+            let artifacts = state.artifacts.clone();
+            let cap_id_for_touch = cap_id.clone();
+            let owner_id = owner_id.clone();
+            Box::pin(async move {
+                let manifests = &toolbox.manifests;
+                if let Some(manifest) = manifests.get(&cap_id_for_touch) {
+                    if let Err(e) =
+                        crate::capabilities::touch_workspace_activity(&db, manifest, &thread).await
+                    {
+                        warn!(
+                            capability_id = %cap_id_for_touch,
+                            thread_id = %thread,
+                            "Failed to touch workspace activity: {e}"
+                        );
+                    }
+                    if let Err(e) =
+                        crate::capabilities::touch_cache_volume_activity(&db, manifest, &user).await
+                    {
+                        warn!(
+                            capability_id = %cap_id_for_touch,
+                            user_id = %user,
+                            "Failed to touch cache volume activity: {e}"
+                        );
+                    }
+                }
+
+                let prepared_args =
+                    crate::agents::artifacts::prepare_attachment_artifacts_for_capability(
+                        &artifacts,
+                        &user,
+                        &thread,
+                        &args,
+                        |artifact| {
+                            let engine = engine.clone();
+                            let toolbox = toolbox.clone();
+                            let cap_id = cap_id_for_touch.clone();
+                            let thread = thread.clone();
+                            let user = user.clone();
+                            let owner_id = owner_id.clone();
+                            let db = db.clone();
+                            let filename = artifact.filename.clone();
+                            let mime_type = artifact.mime_type.clone();
+                            let data = artifact.data.clone();
+                            async move {
+                                engine
+                                    .upload_input_artifact(
+                                        &toolbox.manifests,
+                                        &cap_id,
+                                        &thread,
+                                        &user,
+                                        &owner_id,
+                                        &db,
+                                        &filename,
+                                        &mime_type,
+                                        &data,
+                                    )
+                                    .await
+                            }
+                        },
+                    )
+                    .await?;
+
+                let result = engine
+                    .invoke(
+                        manifests,
+                        &name,
+                        prepared_args,
+                        &thread,
+                        &user,
+                        &owner_id,
+                        &store,
+                        &db,
+                    )
+                    .await?;
+
+                crate::agents::artifacts::capture_artifacts_from_result(
+                    &artifacts,
+                    &user,
+                    &thread,
+                    &result,
+                    |capability_artifact_id| {
+                        let engine = engine.clone();
+                        let toolbox = toolbox.clone();
+                        let cap_id = cap_id_for_touch.clone();
+                        let thread = thread.clone();
+                        let user = user.clone();
+                        let owner_id = owner_id.clone();
+                        let db = db.clone();
+                        let capability_artifact_id = capability_artifact_id.to_string();
+                        async move {
+                            engine
+                                .download_output_artifact(
+                                    &toolbox.manifests,
+                                    &cap_id,
+                                    &thread,
+                                    &user,
+                                    &owner_id,
+                                    &db,
+                                    &capability_artifact_id,
+                                )
+                                .await
+                        }
+                    },
+                )
+                .await
+            })
+        },
+    )
+    .await;
+
+    result
+}
+
+// ── Phase 3: persist ─────────────────────────────────────────────────────────
+
+/// Store the reply and what it produced, start the post-turn steps, and tell
+/// the caller's stream that the turn is over.
+async fn persist(
+    state: &AppState,
+    turn: Turn,
+    finished: FinishedLoop,
+    tx: &LoopSender,
+) -> Result<TurnOutput> {
+    let FinishedLoop {
+        output:
+            LoopOutput {
+                reply,
+                tool_messages,
+                iterations_used,
+                elapsed_secs,
+            },
+        tool_loop_ms,
+    } = finished;
 
     info!(
         iterations_used,
@@ -1071,178 +1286,18 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
     // The interceptor already persisted the tool interaction messages one by
     // one, as they happened.
     let persist_start = Instant::now();
-
-    // ── Persist assistant reply ───────────────────────────────────────────────
-    let reply_msg_id = if !reply.is_empty() {
-        let reply_id = Uuid::new_v4().to_string();
-        let asst_role = Role::Assistant.to_string();
-        let now_ms = chrono::Utc::now()
-            .format("%Y-%m-%dT%H:%M:%S%.3f")
-            .to_string();
-        if let Err(e) = sqlx::query!(
-            "INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-            reply_id, pipe_id, thread_id, asst_role, reply, now_ms
-        )
-        .execute(&state.db)
-        .await
-        {
-            error!("Failed to persist assistant reply: {e}");
-        }
-        Some(reply_id)
-    } else {
-        None
-    };
-    let post_turn = post_turn_steps(reply.is_empty(), is_proactive);
-    {
-        // ── Personality extraction (best-effort, non-blocking) ────────────────
-        if post_turn.extract_profile_facts {
-            let db = state.db.clone();
-            let creds = state.credentials.clone();
-            let uid = user_id.clone();
-            let conv_msg = effective_text.clone();
-            let conv_reply = reply.clone();
-            let lang = user_language.clone();
-            tokio::spawn(async move {
-                if let Err(e) = crate::agents::personality::extract_from_conversation(
-                    &db,
-                    &creds,
-                    &uid,
-                    SELU_ID,
-                    &conv_msg,
-                    &conv_reply,
-                    &lang,
-                )
-                .await
-                {
-                    debug!("Personality extraction failed (non-fatal): {e}");
-                }
-            });
-        }
-
-        // ── Self-improvement: record turn signal (best-effort, non-blocking) ─
-        if post_turn.record_lesson_signal {
-            let db = state.db.clone();
-            let creds = state.credentials.clone();
-            let uid = user_id.clone();
-            let tid = thread_id.clone();
-            let preview = effective_text.chars().take(200).collect::<String>();
-
-            // Count tool calls and failures from tool_messages
-            let mut tc_count: i64 = 0;
-            let mut tc_failures: i64 = 0;
-            let mut tools_used: Vec<String> = Vec::new();
-            for msg in &tool_messages {
-                for tc in &msg.tool_calls {
-                    tc_count += 1;
-                    tools_used.push(tc.name.clone());
-                }
-                // Count structured tool failures (set at dispatch time)
-                if msg.tool_call_id.is_some() && msg.is_error {
-                    tc_failures += 1;
-                }
-            }
-            tools_used.sort();
-            tools_used.dedup();
-
-            let iters = iterations_used as i64;
-            tokio::spawn(async move {
-                let data = crate::agents::improvement::TurnSignalData {
-                    agent_id: SELU_ID.to_string(),
-                    user_id: uid,
-                    thread_id: Some(tid),
-                    user_message_preview: Some(preview),
-                    tool_calls_count: tc_count,
-                    tool_failures_count: tc_failures,
-                    tool_loop_iterations: iters,
-                    agent_tools_used: tools_used,
-                };
-                if let Err(e) =
-                    crate::agents::improvement::process_turn_signal(&db, &creds, data).await
-                {
-                    debug!("Turn signal recording failed (non-fatal): {e}");
-                }
-            });
-        }
-
-        // ── Auto-generate thread title (first reply only) ────────────────────
-        if post_turn.generate_title {
-            let tid = &thread_id;
-            let title_needed = sqlx::query("SELECT title FROM threads WHERE id = ?")
-                .bind(tid.as_str())
-                .fetch_optional(&state.db)
-                .await
-                .ok()
-                .flatten()
-                .map(|r| {
-                    r.try_get::<Option<String>, _>("title")
-                        .ok()
-                        .flatten()
-                        .is_none()
-                })
-                .unwrap_or(false);
-
-            if title_needed {
-                let db = state.db.clone();
-                let creds = state.credentials.clone();
-                let tid = tid.clone();
-                let msg = effective_text.clone();
-                let uid = user_id.clone();
-                tokio::spawn(async move {
-                    if let Err(e) = generate_thread_title(&db, &creds, &tid, &msg, &uid).await {
-                        debug!("Failed to generate thread title: {e}");
-                    }
-                });
-            }
-        }
-    }
+    let reply_msg_id = store_reply(state, &turn, &reply).await;
+    start_post_turn_steps(state, &turn, &reply, &tool_messages, iterations_used).await;
     let persist_ms = persist_start.elapsed().as_millis();
 
-    info!(total_ms = turn_start.elapsed().as_millis(), "Turn complete");
+    info!(
+        total_ms = turn.started.elapsed().as_millis(),
+        "Turn complete"
+    );
 
     let artifacts_scan_start = Instant::now();
-    let after_artifacts = crate::agents::artifacts::list_thread_artifacts(
-        &state.artifacts,
-        &user_id,
-        &thread_id,
-        256,
-    )
-    .await;
+    let merged_attachments = store_new_artifacts(state, &turn, reply_msg_id.as_deref()).await;
     let artifacts_scan_ms = artifacts_scan_start.elapsed().as_millis();
-    let new_attachments = after_artifacts
-        .into_iter()
-        .filter(|a| {
-            !before_ids.contains(&a.artifact_id) && !inbound_attachment_ids.contains(&a.artifact_id)
-        })
-        .collect::<Vec<_>>();
-    let merged_attachments = new_attachments;
-    if !merged_attachments.is_empty() {
-        crate::agents::artifacts::persist_refs_for_thread(
-            &state.db,
-            &state.artifacts,
-            &state.config.database.url,
-            &thread_id,
-            &user_id,
-            &merged_attachments,
-        )
-        .await;
-    }
-
-    // Persist attachment metadata on the reply message so it survives reload.
-    if !merged_attachments.is_empty() {
-        if let Some(ref mid) = reply_msg_id {
-            let att_json = serde_json::to_string(&merged_attachments).unwrap_or_default();
-            if let Err(e) = sqlx::query!(
-                "UPDATE messages SET attachments_json = ? WHERE id = ?",
-                att_json,
-                mid
-            )
-            .execute(&state.db)
-            .await
-            {
-                error!("Failed to persist attachments_json: {e}");
-            }
-        }
-    }
 
     // Emit structured artifact event before Done so all transports receive it
     // in the correct order (artifacts first, then done).
@@ -1253,29 +1308,218 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
     }
     let _ = tx.send(LoopEvent::Done).await;
 
+    let PrepareTimings {
+        toolbox_ms,
+        user_persist_ms,
+        prep_ms,
+        context_ms,
+        provider_ms,
+    } = turn.timings;
+    info!(
+        turn_id = %turn.id,
+        thread_id = %turn.thread_id,
+        toolbox_ms,
+        user_persist_ms,
+        prep_ms,
+        context_ms,
+        provider_ms,
+        tool_loop_ms,
+        persist_ms,
+        artifacts_scan_ms,
+        total_ms = turn.started.elapsed().as_millis(),
+        reply_len = reply.len(),
+        attachments = merged_attachments.len(),
+        "Turn timing breakdown"
+    );
     Ok(TurnOutput {
         reply_text: reply,
         attachments: merged_attachments,
     })
-    .map(|output| {
-        info!(
-            turn_id = %turn_id,
-            thread_id = %thread_id,
-            toolbox_ms,
-            user_persist_ms,
-            prep_ms,
-            context_ms,
-            provider_ms,
-            tool_loop_ms,
-            persist_ms,
-            artifacts_scan_ms,
-            total_ms = turn_start.elapsed().as_millis(),
-            reply_len = output.reply_text.len(),
-            attachments = output.attachments.len(),
-            "Turn timing breakdown"
-        );
-        output
-    })
+}
+
+/// Store the assistant's reply. An empty reply stores nothing.
+async fn store_reply(state: &AppState, turn: &Turn, reply: &str) -> Option<String> {
+    if reply.is_empty() {
+        return None;
+    }
+    let reply_id = Uuid::new_v4().to_string();
+    let asst_role = Role::Assistant.to_string();
+    let now_ms = chrono::Utc::now()
+        .format("%Y-%m-%dT%H:%M:%S%.3f")
+        .to_string();
+    if let Err(e) = sqlx::query!(
+        "INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        reply_id, turn.pipe_id, turn.thread_id, asst_role, reply, now_ms
+    )
+    .execute(&state.db)
+    .await
+    {
+        error!("Failed to persist assistant reply: {e}");
+    }
+    Some(reply_id)
+}
+
+/// Start what happens after a reply, in the background: profile facts, the
+/// lesson signal, and a title for a new conversation.
+async fn start_post_turn_steps(
+    state: &AppState,
+    turn: &Turn,
+    reply: &str,
+    tool_messages: &[ChatMessage],
+    iterations_used: u32,
+) {
+    let post_turn = post_turn_steps(reply.is_empty(), turn.proactive.is_some());
+
+    // ── Personality extraction (best-effort, non-blocking) ────────────────
+    if post_turn.extract_profile_facts {
+        let db = state.db.clone();
+        let creds = state.credentials.clone();
+        let uid = turn.user_id.clone();
+        let conv_msg = turn.user_text.clone();
+        let conv_reply = reply.to_string();
+        let lang = turn.user_language.clone();
+        tokio::spawn(async move {
+            if let Err(e) = crate::agents::personality::extract_from_conversation(
+                &db,
+                &creds,
+                &uid,
+                SELU_ID,
+                &conv_msg,
+                &conv_reply,
+                &lang,
+            )
+            .await
+            {
+                debug!("Personality extraction failed (non-fatal): {e}");
+            }
+        });
+    }
+
+    // ── Self-improvement: record turn signal (best-effort, non-blocking) ─
+    if post_turn.record_lesson_signal {
+        let db = state.db.clone();
+        let creds = state.credentials.clone();
+        let uid = turn.user_id.clone();
+        let tid = turn.thread_id.clone();
+        let preview = turn.user_text.chars().take(200).collect::<String>();
+
+        // Count tool calls and failures from tool_messages
+        let mut tc_count: i64 = 0;
+        let mut tc_failures: i64 = 0;
+        let mut tools_used: Vec<String> = Vec::new();
+        for msg in tool_messages {
+            for tc in &msg.tool_calls {
+                tc_count += 1;
+                tools_used.push(tc.name.clone());
+            }
+            // Count structured tool failures (set at dispatch time)
+            if msg.tool_call_id.is_some() && msg.is_error {
+                tc_failures += 1;
+            }
+        }
+        tools_used.sort();
+        tools_used.dedup();
+
+        let iters = iterations_used as i64;
+        tokio::spawn(async move {
+            let data = crate::agents::improvement::TurnSignalData {
+                agent_id: SELU_ID.to_string(),
+                user_id: uid,
+                thread_id: Some(tid),
+                user_message_preview: Some(preview),
+                tool_calls_count: tc_count,
+                tool_failures_count: tc_failures,
+                tool_loop_iterations: iters,
+                agent_tools_used: tools_used,
+            };
+            if let Err(e) = crate::agents::improvement::process_turn_signal(&db, &creds, data).await
+            {
+                debug!("Turn signal recording failed (non-fatal): {e}");
+            }
+        });
+    }
+
+    // ── Auto-generate thread title (first reply only) ────────────────────
+    if post_turn.generate_title {
+        let tid = &turn.thread_id;
+        let title_needed = sqlx::query("SELECT title FROM threads WHERE id = ?")
+            .bind(tid.as_str())
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten()
+            .map(|r| {
+                r.try_get::<Option<String>, _>("title")
+                    .ok()
+                    .flatten()
+                    .is_none()
+            })
+            .unwrap_or(false);
+
+        if title_needed {
+            let db = state.db.clone();
+            let creds = state.credentials.clone();
+            let tid = tid.clone();
+            let msg = turn.user_text.clone();
+            let uid = turn.user_id.clone();
+            tokio::spawn(async move {
+                if let Err(e) = generate_thread_title(&db, &creds, &tid, &msg, &uid).await {
+                    debug!("Failed to generate thread title: {e}");
+                }
+            });
+        }
+    }
+}
+
+/// Find the artifacts this turn produced, keep them beyond the in-memory
+/// TTL, and note them on the reply so they survive a reload.
+async fn store_new_artifacts(
+    state: &AppState,
+    turn: &Turn,
+    reply_msg_id: Option<&str>,
+) -> Vec<crate::agents::artifacts::ArtifactRef> {
+    let after_artifacts = crate::agents::artifacts::list_thread_artifacts(
+        &state.artifacts,
+        &turn.user_id,
+        &turn.thread_id,
+        256,
+    )
+    .await;
+    let merged_attachments = after_artifacts
+        .into_iter()
+        .filter(|a| {
+            !turn.artifacts_before.contains(&a.artifact_id)
+                && !turn.inbound_artifact_ids.contains(&a.artifact_id)
+        })
+        .collect::<Vec<_>>();
+    if merged_attachments.is_empty() {
+        return merged_attachments;
+    }
+    crate::agents::artifacts::persist_refs_for_thread(
+        &state.db,
+        &state.artifacts,
+        &state.config.database.url,
+        &turn.thread_id,
+        &turn.user_id,
+        &merged_attachments,
+    )
+    .await;
+
+    // Persist attachment metadata on the reply message so it survives reload.
+    if let Some(mid) = reply_msg_id {
+        let att_json = serde_json::to_string(&merged_attachments).unwrap_or_default();
+        if let Err(e) = sqlx::query!(
+            "UPDATE messages SET attachments_json = ? WHERE id = ?",
+            att_json,
+            mid
+        )
+        .execute(&state.db)
+        .await
+        {
+            error!("Failed to persist attachments_json: {e}");
+        }
+    }
+    merged_attachments
 }
 
 // ── Incremental tool message persistence ─────────────────────────────────────
@@ -2088,6 +2332,7 @@ mod tests {
                 inbound_attachments: Vec::new(),
                 location_context: None,
                 proactive: None,
+                run_id: None,
             },
             noop_sender(),
         )
@@ -2211,6 +2456,7 @@ mod tests {
                 inbound_attachments: Vec::new(),
                 location_context: None,
                 proactive: None,
+                run_id: None,
             },
             noop_sender(),
         )

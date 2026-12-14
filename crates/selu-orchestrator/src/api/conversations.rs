@@ -12,18 +12,17 @@ use axum::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures::stream;
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::{
     agents::{
-        engine::{ChannelKind, InboundAttachmentInput, TurnParams, run_turn},
+        engine::{ChannelKind, InboundAttachmentInput},
         improvement,
     },
     api::auth::ApiPrincipal,
     commands,
-    llm::tool_loop::LoopEvent,
     services::conversations::{self, ConversationRun},
+    services::runs::{self, Run, RunInput, RunMode, RunRequest, RunStatus, RunTrigger, RunWatch},
     state::AppState,
 };
 
@@ -648,141 +647,57 @@ async fn send_message(
             .into_response();
     }
 
-    let run_id = Uuid::new_v4().to_string();
-    let created_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let mut tx = match state.db.begin().await {
-        Ok(tx) => tx,
-        Err(error) => return internal_error(error.into()),
-    };
-    if let Err(error) = sqlx::query(
-        "UPDATE threads SET started_at = COALESCE(started_at, ?) WHERE id = ? AND user_id = ?",
-    )
-    .bind(&created_at)
-    .bind(&conversation_id)
-    .bind(&user.user_id)
-    .execute(&mut *tx)
-    .await
-    {
-        return internal_error(error.into());
-    }
-    if let Err(error) = sqlx::query(
-        "INSERT INTO conversation_runs (id, thread_id, user_id, client_message_id, status) VALUES (?, ?, ?, ?, 'queued')",
-    )
-    .bind(&run_id)
-    .bind(&conversation_id)
-    .bind(&user.user_id)
-    .bind(&request.client_message_id)
-    .execute(&mut *tx)
-    .await
-    {
-        return internal_error(error.into());
-    }
-    if let Err(error) = tx.commit().await {
-        return internal_error(error.into());
-    }
-    let run = ConversationRun {
-        id: run_id.clone(),
-        client_message_id: request.client_message_id.clone(),
-        status: "queued".to_owned(),
-        error_code: None,
-        created_at: created_at.clone(),
-        started_at: None,
-        completed_at: None,
-    };
-    if let Err(error) = state
-        .conversation_events
-        .publish(
-            &state.db,
-            &user.user_id,
-            &conversation_id,
-            Some(&run_id),
-            "run.created",
-            Some(&run_id),
-            serde_json::json!({ "run": run }),
-        )
-        .await
-    {
-        return internal_error(error);
-    }
-
-    // Text-only messages have no artifact persistence dependency and keep the
-    // immediate event timing older clients expect. Photo messages are emitted
-    // by the engine once their stable artifact references are durable.
-    if attachments.is_empty() {
-        let message = conversations::ConversationMessage {
-            id: request.client_message_id.clone(),
-            role: "user".to_owned(),
-            content: text.clone(),
-            created_at: created_at.clone(),
-            tool_calls: None,
-            tool_call_id: None,
-            attachments: None,
-            compacted: false,
-        };
-        if let Err(error) = state
-            .conversation_events
-            .publish(
-                &state.db,
-                &user.user_id,
-                &conversation_id,
-                Some(&run_id),
-                "message.created",
-                Some(&request.client_message_id),
-                serde_json::json!({ "message": message }),
-            )
-            .await
-        {
-            return internal_error(error);
-        }
-    }
-
-    if commands::is_command(&text) {
-        tokio::spawn(execute_command_run(
-            state,
-            user.user_id.clone(),
-            conversation_id,
-            run_id,
-            request.client_message_id,
-            text,
-        ));
-    } else {
-        tokio::spawn(execute_run(
-            state,
-            user.user_id.clone(),
-            pipe_id,
-            conversation_id,
-            run_id,
-            request.client_message_id,
+    let is_command = commands::is_command(&text);
+    let request = RunRequest {
+        user_id: user.user_id.clone(),
+        thread_id: conversation_id,
+        pipe_id,
+        trigger: RunTrigger::UserMessage,
+        trigger_ref: None,
+        mode: RunMode::Chat,
+        input: RunInput {
             text,
             attachments,
-        ));
+            location_context: None,
+            client_message_id: Some(request.client_message_id),
+            skip_user_persist: false,
+        },
+        channel_kind: ChannelKind::Interactive,
+        watch: RunWatch::Live,
+    };
+    // The run is recorded before the response, so the client can follow it;
+    // the turn itself happens after.
+    let run = match runs::open_run(&state, &request).await {
+        Ok(run) => run,
+        Err(error) => return internal_error(error),
+    };
+    let response = SendMessageResponse { run: run.record() };
+    if is_command {
+        tokio::spawn(execute_command_run(state, run, request.input.text));
+    } else {
+        tokio::spawn(async move {
+            // The run records how it ended, and the client follows it there.
+            let _ = run.drive(&state, request.input).await;
+        });
     }
-    Json(SendMessageResponse { run }).into_response()
+    Json(response).into_response()
 }
 
 /// A slash command is a run like any other, so clients see the reply through
 /// the same events, but it completes without the agent engine and without
 /// Live Activity notifications.
-async fn execute_command_run(
-    state: AppState,
-    user_id: String,
-    conversation_id: String,
-    run_id: String,
-    client_message_id: String,
-    text: String,
-) {
-    if let Err(error) =
-        set_run_status(&state, &user_id, &conversation_id, &run_id, "running", None).await
-    {
+async fn execute_command_run(state: AppState, run: Run, text: String) {
+    let run_id = run.id.as_str();
+    if let Err(error) = run.set_status(&state, RunStatus::Running, None).await {
         tracing::error!(run_id, "Could not start command run: {error:#}");
         return;
     }
     let reply = commands::try_handle_message(
         &state,
-        &user_id,
-        &conversation_id,
+        &run.user_id,
+        &run.thread_id,
         &text,
-        Some(&client_message_id),
+        Some(run.client_message_id()),
     )
     .await;
     let Some(reply) = reply else {
@@ -790,15 +705,9 @@ async fn execute_command_run(
             run_id,
             "Slash command could not be handled for this conversation"
         );
-        let _ = set_run_status(
-            &state,
-            &user_id,
-            &conversation_id,
-            &run_id,
-            "failed",
-            Some("conversation.agent_failed"),
-        )
-        .await;
+        let _ = run
+            .set_status(&state, RunStatus::Failed, Some("conversation.agent_failed"))
+            .await;
         return;
     };
     let message = conversations::ConversationMessage {
@@ -811,31 +720,18 @@ async fn execute_command_run(
         attachments: None,
         compacted: false,
     };
-    if let Err(error) = state
-        .conversation_events
+    if let Err(error) = run
         .publish(
-            &state.db,
-            &user_id,
-            &conversation_id,
-            Some(&run_id),
+            &state,
             "message.created",
-            Some(&reply.reply_message_id),
+            &reply.reply_message_id,
             serde_json::json!({ "message": message }),
         )
         .await
     {
         tracing::warn!(run_id, "Could not publish command reply: {error:#}");
     }
-    if let Err(error) = set_run_status(
-        &state,
-        &user_id,
-        &conversation_id,
-        &run_id,
-        "completed",
-        None,
-    )
-    .await
-    {
+    if let Err(error) = run.set_status(&state, RunStatus::Completed, None).await {
         tracing::error!(run_id, "Could not finish command run: {error:#}");
     }
 }
@@ -890,344 +786,6 @@ async fn rate_latest_turn(
             .into_response(),
         Err(error) => internal_error(error),
     }
-}
-
-async fn execute_run(
-    state: AppState,
-    user_id: String,
-    pipe_id: String,
-    conversation_id: String,
-    run_id: String,
-    client_message_id: String,
-    text: String,
-    attachments: Vec<InboundAttachmentInput>,
-) {
-    if let Err(error) =
-        set_run_status(&state, &user_id, &conversation_id, &run_id, "running", None).await
-    {
-        tracing::error!(run_id, "Could not start conversation run: {error:#}");
-        return;
-    }
-    notify_run_started(&state, &user_id, &pipe_id, &conversation_id, &run_id, &text).await;
-    let (sender, mut receiver) = mpsc::channel::<LoopEvent>(128);
-    let turn = run_turn(
-        &state,
-        TurnParams {
-            pipe_id: pipe_id.clone(),
-            user_id: user_id.clone(),
-            message: text,
-            thread_id: conversation_id.clone(),
-            channel_kind: ChannelKind::Interactive,
-            skip_user_persist: false,
-            client_message_id: Some(client_message_id),
-            enable_streaming: true,
-            inbound_attachments: attachments,
-            location_context: None,
-            proactive: None,
-        },
-        sender,
-    );
-    tokio::pin!(turn);
-    let mut terminal_error: Option<String> = None;
-    let mut turn_finished = false;
-    loop {
-        tokio::select! {
-            result = &mut turn, if !turn_finished => {
-                if let Err(error) = result {
-                    tracing::error!(run_id, "Conversation run failed: {error:#}");
-                    terminal_error = Some(error.to_string());
-                }
-                turn_finished = true;
-            }
-            event = receiver.recv() => match event {
-                Some(event) => handle_engine_event(&state, &user_id, &conversation_id, &run_id, event).await,
-                // Every sender (the turn and its stream forwarder) has been
-                // dropped, so the trailing `Done`/artifact events buffered
-                // before the turn returned have all been published.
-                None => break,
-            },
-            _ = tokio::time::sleep(Duration::from_secs(10)), if turn_finished => {
-                tracing::warn!(run_id, "Engine stream stayed open after the turn finished; closing run");
-                break;
-            }
-        }
-    }
-    let final_status = if terminal_error.is_some() {
-        "failed"
-    } else {
-        "completed"
-    };
-    let error_code = terminal_error
-        .as_deref()
-        .map(|_| "conversation.agent_failed");
-    if let Err(error) = set_run_status(
-        &state,
-        &user_id,
-        &conversation_id,
-        &run_id,
-        final_status,
-        error_code,
-    )
-    .await
-    {
-        tracing::error!(run_id, "Could not finish conversation run: {error:#}");
-    }
-    notify_run_finished(&state, &user_id, &pipe_id, &conversation_id, &run_id).await;
-}
-
-/// A Live Activity is a delivery hint. The run snapshot and event journal stay
-/// authoritative when APNs is delayed, unavailable, or a device is offline.
-async fn notify_run_started(
-    state: &AppState,
-    user_id: &str,
-    pipe_id: &str,
-    conversation_id: &str,
-    run_id: &str,
-    text: &str,
-) {
-    if !crate::services::system_updates::push_notifications_enabled(state).await {
-        return;
-    }
-    let Ok(instance_id) = crate::persistence::db::get_instance_id(&state.db).await else {
-        return;
-    };
-    let Ok(tokens) = crate::devices::registry::push_tokens(&state.db, user_id).await else {
-        return;
-    };
-    let title: String = text.chars().take(80).collect();
-    let client = reqwest::Client::new();
-    for device_token in tokens {
-        let payload = serde_json::json!({
-            "instance_id": instance_id,
-            "pipe_id": pipe_id,
-            "thread_id": conversation_id,
-            "run_id": run_id,
-            "thread_title": title,
-            "device_token": device_token,
-        });
-        if let Err(error) = client
-            .post("https://selu.bot/api/relay/start-activity")
-            .header("X-Instance-Id", &instance_id)
-            .json(&payload)
-            .send()
-            .await
-        {
-            tracing::warn!(run_id, error = %error, "Could not start Live Activity for conversation run");
-        }
-    }
-}
-
-async fn notify_run_finished(
-    state: &AppState,
-    user_id: &str,
-    pipe_id: &str,
-    conversation_id: &str,
-    run_id: &str,
-) {
-    if !crate::services::system_updates::push_notifications_enabled(state).await {
-        return;
-    }
-    let Ok(instance_id) = crate::persistence::db::get_instance_id(&state.db).await else {
-        return;
-    };
-    let language = crate::i18n::user_language(&state.db, user_id).await;
-    let body = if language.starts_with("de") {
-        "Agent ist fertig"
-    } else {
-        "Agent completed"
-    };
-    let payload = serde_json::json!({
-        "instance_id": instance_id,
-        "pipe_id": pipe_id,
-        "thread_id": conversation_id,
-        "run_id": run_id,
-        "event": "end",
-        "title": "selu",
-        "body": body,
-    });
-    if let Err(error) = reqwest::Client::new()
-        .post("https://selu.bot/api/relay/push")
-        .header("X-Instance-Id", &instance_id)
-        .json(&payload)
-        .send()
-        .await
-    {
-        tracing::warn!(run_id, error = %error, "Could not finish Live Activity for conversation run");
-    }
-}
-
-fn persisted_user_message(
-    id: String,
-    content: String,
-    created_at: String,
-    attachments: Vec<crate::agents::artifacts::ArtifactRef>,
-) -> conversations::ConversationMessage {
-    conversations::ConversationMessage {
-        id,
-        role: "user".to_owned(),
-        content,
-        created_at,
-        tool_calls: None,
-        tool_call_id: None,
-        attachments: (!attachments.is_empty()).then(|| serde_json::json!(attachments)),
-        compacted: false,
-    }
-}
-
-async fn handle_engine_event(
-    state: &AppState,
-    user_id: &str,
-    conversation_id: &str,
-    run_id: &str,
-    event: LoopEvent,
-) {
-    let (event_type, entity_id, payload) = match event {
-        LoopEvent::UserMessagePersisted {
-            id,
-            content,
-            created_at,
-            attachments,
-        } => {
-            let entity_id = id.clone();
-            let message = persisted_user_message(id, content, created_at, attachments);
-            (
-                "message.created",
-                entity_id,
-                serde_json::json!({ "message": message }),
-            )
-        }
-        LoopEvent::Token(text) => (
-            "message.text_delta",
-            run_id.to_owned(),
-            serde_json::json!({ "text": text }),
-        ),
-        LoopEvent::AssistantPartFinished => (
-            "message.part_finished",
-            run_id.to_owned(),
-            serde_json::json!({}),
-        ),
-        LoopEvent::CapabilityStatus(label) => (
-            "run.progress",
-            run_id.to_owned(),
-            serde_json::json!({ "label": label }),
-        ),
-        LoopEvent::Artifacts(artifacts) => (
-            "message.artifacts",
-            run_id.to_owned(),
-            serde_json::json!({ "artifacts": artifacts }),
-        ),
-        LoopEvent::Done => (
-            "run.output_finished",
-            run_id.to_owned(),
-            serde_json::json!({}),
-        ),
-        // Clients only get a stable code; the engine's message is for the log.
-        LoopEvent::Error(message) => {
-            tracing::warn!(run_id, "Agent reported an error during the run: {message}");
-            (
-                "run.error",
-                run_id.to_owned(),
-                serde_json::json!({ "code": "conversation.agent_failed" }),
-            )
-        }
-        LoopEvent::ConfirmationRequired(request) => {
-            let approval_id = Uuid::new_v4().to_string();
-            state
-                .pending_confirmations
-                .lock()
-                .await
-                .insert(approval_id.clone(), request.reply);
-            state.conversation_confirmation_owners.lock().await.insert(
-                approval_id.clone(),
-                (
-                    user_id.to_owned(),
-                    conversation_id.to_owned(),
-                    run_id.to_owned(),
-                ),
-            );
-            let _ = set_run_status(
-                state,
-                user_id,
-                conversation_id,
-                run_id,
-                "waiting_for_approval",
-                None,
-            )
-            .await;
-            (
-                "approval.requested",
-                run_id.to_owned(),
-                serde_json::json!({
-                    "approval_id": approval_id,
-                    "tool_name": request.tool_display_name,
-                    "message": request.approval_message,
-                    "arguments": request.arguments,
-                }),
-            )
-        }
-        LoopEvent::ApprovalQueued {
-            tool_display_name,
-            approval_message,
-            approval_id,
-        } => (
-            "approval.queued",
-            run_id.to_owned(),
-            serde_json::json!({
-                "approval_id": approval_id,
-                "tool_name": tool_display_name,
-                "message": approval_message,
-            }),
-        ),
-        LoopEvent::ToolMessage(_) => (
-            "conversation.changed",
-            run_id.to_owned(),
-            serde_json::json!({}),
-        ),
-    };
-    if let Err(error) = state
-        .conversation_events
-        .publish(
-            &state.db,
-            user_id,
-            conversation_id,
-            Some(run_id),
-            event_type,
-            Some(&entity_id),
-            payload,
-        )
-        .await
-    {
-        tracing::warn!(run_id, "Could not publish conversation event: {error:#}");
-    }
-}
-
-async fn set_run_status(
-    state: &AppState,
-    user_id: &str,
-    conversation_id: &str,
-    run_id: &str,
-    status: &str,
-    error_code: Option<&str>,
-) -> anyhow::Result<()> {
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    sqlx::query("UPDATE conversation_runs SET status = ?, error_code = ?, started_at = CASE WHEN ? = 'running' THEN COALESCE(started_at, ?) ELSE started_at END, completed_at = CASE WHEN ? IN ('completed','failed','cancelled','interrupted') THEN ? ELSE completed_at END WHERE id = ?")
-        .bind(status).bind(error_code).bind(status).bind(&now).bind(status).bind(&now).bind(run_id)
-        .execute(&state.db).await?;
-    state
-        .conversation_events
-        .publish(
-            &state.db,
-            user_id,
-            conversation_id,
-            Some(run_id),
-            "run.updated",
-            Some(run_id),
-            serde_json::json!({
-                "run_id": run_id, "status": status, "error_code": error_code,
-            }),
-        )
-        .await?;
-    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -1358,12 +916,12 @@ async fn decide_approval(
     {
         Some(sender) => {
             let _ = sender.send(decision.approved);
-            let _ = set_run_status(
+            let _ = runs::set_run_status(
                 &state,
                 &user.user_id,
                 &conversation_id,
                 &run_id,
-                "running",
+                RunStatus::Running,
                 None,
             )
             .await;
@@ -1460,33 +1018,5 @@ mod photo_tests {
         let result = decode_photos(vec![input]).unwrap();
         assert!(!result[0].filename.contains('/'));
         assert!(!result[0].filename.contains('\n'));
-    }
-
-    #[test]
-    fn persisted_photo_event_message_includes_artifact_references() {
-        let message = persisted_user_message(
-            "message-1".into(),
-            "".into(),
-            "2026-09-08T12:00:00.000".into(),
-            vec![crate::agents::artifacts::ArtifactRef {
-                artifact_id: "artifact-1".into(),
-                filename: "garden.jpg".into(),
-                mime_type: "image/jpeg".into(),
-                size_bytes: 4,
-            }],
-        );
-        let payload = serde_json::json!({ "message": message });
-
-        assert_eq!(payload["message"]["id"], "message-1");
-        assert_eq!(payload["message"]["content"], "");
-        assert_eq!(
-            payload["message"]["attachments"][0]["artifact_id"],
-            "artifact-1"
-        );
-        assert_eq!(
-            payload["message"]["attachments"][0]["filename"],
-            "garden.jpg"
-        );
-        assert!(!payload["message"]["attachments"].is_null());
     }
 }

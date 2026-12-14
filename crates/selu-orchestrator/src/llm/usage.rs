@@ -580,6 +580,7 @@ mod tests {
                 inbound_attachments: Vec::new(),
                 location_context: None,
                 proactive: None,
+                run_id: None,
             },
             noop_sender(),
         )

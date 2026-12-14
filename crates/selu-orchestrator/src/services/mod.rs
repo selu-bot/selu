@@ -11,6 +11,7 @@ pub mod feedback;
 pub mod jobs;
 pub mod pipes;
 pub mod provider_admin;
+pub mod runs;
 pub mod system_updates;
 pub mod timestamps;
 pub mod usage;

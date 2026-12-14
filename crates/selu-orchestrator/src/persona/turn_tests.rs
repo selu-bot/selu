@@ -35,6 +35,7 @@ async fn chat_turn(app: &TestApp, message: &str) -> TurnOutput {
             inbound_attachments: Vec::new(),
             location_context: None,
             proactive: None,
+            run_id: None,
         },
         noop_sender(),
     )

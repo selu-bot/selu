@@ -9,10 +9,11 @@ use std::sync::Arc;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
-use crate::agents::engine::{ChannelKind, TurnParams, noop_sender, run_turn};
+use crate::agents::engine::ChannelKind;
 use crate::agents::thread as thread_mgr;
 use crate::channels::WebhookSender;
 use crate::permissions::approval_queue;
+use crate::services::runs::{RunInput, RunMode, RunRequest, RunTrigger, RunWatch, start_run};
 use crate::state::AppState;
 
 pub fn router() -> Router<AppState> {
@@ -346,21 +347,23 @@ async fn handle_inbound(
         };
 
         let reply_pipe_id = pipe_id_str.clone();
-        let params = TurnParams {
-            pipe_id: pipe_id_str,
+        let request = RunRequest {
             user_id: resolved_user_id.clone(),
-            message: message_text,
             thread_id: thread_id.clone(),
+            pipe_id: pipe_id_str,
+            trigger: RunTrigger::UserMessage,
+            trigger_ref: None,
+            mode: RunMode::Chat,
+            input: RunInput {
+                text: message_text,
+                attachments: inbound_attachments,
+                ..RunInput::default()
+            },
             channel_kind,
-            skip_user_persist: false,
-            client_message_id: None,
-            enable_streaming: true,
-            inbound_attachments,
-            location_context: None,
-            proactive: None,
+            watch: RunWatch::Status,
         };
 
-        let reply = run_turn(&state, params, noop_sender()).await;
+        let reply = start_run(&state, request).await;
 
         let output = match reply {
             Ok(t) if !t.reply_text.is_empty() || !t.attachments.is_empty() => t,

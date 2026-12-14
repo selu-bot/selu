@@ -29,11 +29,9 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
 
-use crate::agents::{
-    engine::{ChannelKind, TurnParams, noop_sender, run_turn},
-    thread as thread_mgr,
-};
+use crate::agents::{engine::ChannelKind, thread as thread_mgr};
 use crate::permissions::approval_queue;
+use crate::services::runs::{RunInput, RunMode, RunRequest, RunTrigger, RunWatch, start_run};
 use crate::state::AppState;
 
 // ---------------------------------------------------------------------------
@@ -1007,24 +1005,26 @@ async fn dispatch_message(
     start_typing(&http, &server_url, &server_password, &chat_guid).await;
     mark_as_read(&http, &server_url, &server_password, &chat_guid).await;
 
-    let params = TurnParams {
-        pipe_id: pipe_id.clone(),
+    let request = RunRequest {
         user_id: user_id.clone(),
-        message: inbound_envelope.text.clone(),
         thread_id: thread_id.clone(),
+        pipe_id: pipe_id.clone(),
+        trigger: RunTrigger::UserMessage,
+        trigger_ref: None,
+        mode: RunMode::Chat,
+        input: RunInput {
+            text: inbound_envelope.text.clone(),
+            attachments: inbound_attachment_inputs,
+            ..RunInput::default()
+        },
         channel_kind: ChannelKind::ThreadedNonInteractive {
             pipe_id: pipe_id.clone(),
             thread_id: thread_id.clone(),
         },
-        skip_user_persist: false,
-        client_message_id: None,
-        enable_streaming: true,
-        inbound_attachments: inbound_attachment_inputs,
-        location_context: None,
-        proactive: None,
+        watch: RunWatch::Status,
     };
 
-    let reply = run_turn(&state, params, noop_sender()).await;
+    let reply = start_run(&state, request).await;
 
     let output = match reply {
         Ok(t) if !t.reply_text.is_empty() || !t.attachments.is_empty() => t,

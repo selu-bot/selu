@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE conversation_runs\n         SET status = ?, error_code = ?,\n             started_at = CASE WHEN ? = 'running' THEN COALESCE(started_at, ?) ELSE started_at END,\n             completed_at = CASE WHEN ? IN ('completed','failed','cancelled','interrupted') THEN ? ELSE completed_at END\n         WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "b954b69e3530730ccc88f6c124c7022493c8eb806e3378e59de54026be307b84"
+}

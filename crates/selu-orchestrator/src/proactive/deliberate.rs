@@ -10,15 +10,17 @@ use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Tz;
 use serde_json::Value;
 use sqlx::SqlitePool;
-use uuid::Uuid;
 
-use crate::agents::engine::{ChannelKind, TurnParams, noop_sender, run_turn};
+use crate::agents::engine::ChannelKind;
 use crate::agents::thread as thread_mgr;
 use crate::proactive::cards::{self, Proposal};
 use crate::proactive::context_store::{self, local_time};
 use crate::proactive::delivery::{self, Route};
 use crate::proactive::tools::ProactiveTurn;
 use crate::proactive::{DEBOUNCE_SECONDS, MAX_RUNS_PER_DAY, MAX_SIGNALS_PER_RUN, user_time_zone};
+use crate::services::runs::{
+    self, Run, RunInput, RunMode, RunRequest, RunStatus, RunTrigger, RunWatch,
+};
 use crate::services::timestamps::to_rfc3339_utc;
 use crate::state::AppState;
 
@@ -282,51 +284,9 @@ pub async fn home_pipe(db: &SqlitePool, user_id: &str) -> Result<String> {
     find().await?.context("the user has no home pipe")
 }
 
-async fn finish_run(
-    db: &SqlitePool,
-    run_id: &str,
-    status: &str,
-    error_code: Option<&str>,
-) -> Result<()> {
-    sqlx::query!(
-        "UPDATE conversation_runs SET status = ?, error_code = ?, completed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?",
-        status,
-        error_code,
-        run_id
-    )
-    .execute(db)
-    .await?;
-    Ok(())
-}
-
-async fn one_turn(
-    state: &AppState,
-    user_id: &str,
-    pipe_id: &str,
-    thread_id: &str,
-    message: String,
-    turn: &ProactiveTurn,
-) -> Result<()> {
-    run_turn(
-        state,
-        TurnParams {
-            pipe_id: pipe_id.to_string(),
-            user_id: user_id.to_string(),
-            message,
-            thread_id: thread_id.to_string(),
-            // Nobody is watching: a tool that would ask is blocked.
-            channel_kind: ChannelKind::NonInteractive,
-            skip_user_persist: false,
-            client_message_id: None,
-            enable_streaming: false,
-            inbound_attachments: Vec::new(),
-            location_context: None,
-            proactive: Some(turn.clone()),
-        },
-        noop_sender(),
-    )
-    .await
-    .map(|_| ())
+/// One turn of a proactive run, in the notebook thread the run was opened on.
+async fn one_turn(state: &AppState, run: &Run, message: String) -> Result<()> {
+    run.turn(state, RunInput::text(message)).await.map(|_| ())
 }
 
 /// Run one deliberation over a user's waiting signals. Returns the run id, or
@@ -345,26 +305,35 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
     let thread_id =
         thread_mgr::find_or_create_singleton_thread(db, &pipe_id, user_id, "notebook").await?;
 
-    let run_id = Uuid::new_v4().to_string();
     let from_wakeups = signals
         .iter()
         .all(|signal| signal.kind.starts_with("time."));
-    let client_message_id = format!("proactive:{run_id}");
-    let trigger = if from_wakeups { "wakeup" } else { "signal" };
-    let trigger_ref = &signal_ids[0];
-    sqlx::query!(
-        r#"INSERT INTO conversation_runs (id, thread_id, user_id, client_message_id, status, started_at, "trigger", trigger_ref, mode)
-           VALUES (?, ?, ?, ?, 'running', strftime('%Y-%m-%dT%H:%M:%fZ','now'), ?, ?, 'proactive')"#,
-        run_id,
-        thread_id,
-        user_id,
-        client_message_id,
-        trigger,
-        trigger_ref
+    // One run, however many turns it takes. Nobody is watching: nothing is
+    // journaled for the hidden notebook, and a tool that would ask is blocked.
+    let run = runs::open_run(
+        state,
+        &RunRequest {
+            user_id: user_id.to_string(),
+            thread_id,
+            pipe_id,
+            trigger: if from_wakeups {
+                RunTrigger::Wakeup
+            } else {
+                RunTrigger::Signal
+            },
+            trigger_ref: Some(signal_ids[0].clone()),
+            mode: RunMode::Proactive {
+                signal_ids: signal_ids.clone(),
+            },
+            input: RunInput::default(),
+            channel_kind: ChannelKind::NonInteractive,
+            watch: RunWatch::Silent,
+        },
     )
-    .execute(db)
     .await
     .context("create proactive run")?;
+    run.set_status(state, RunStatus::Running, None).await?;
+    let run_id = run.id.clone();
     for id in &signal_ids {
         sqlx::query!(
             "UPDATE signals SET run_id = ?, tier = 2 WHERE id = ?",
@@ -393,9 +362,12 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
             Vec::new()
         };
 
-    let turn = ProactiveTurn::new(run_id.clone(), signal_ids.clone());
+    let turn = run
+        .proactive()
+        .context("a proactive run collects what its turns decide")?
+        .clone();
     let prompt = build_prompt(&signals, &held_cards, tz);
-    let mut result = one_turn(state, user_id, &pipe_id, &thread_id, prompt.clone(), &turn).await;
+    let mut result = one_turn(state, &run, prompt.clone()).await;
     // A look that failed before deciding anything (the AI service was
     // unreachable, say) is tried once more after a short pause. Once only:
     // a failing run must not be able to loop.
@@ -407,21 +379,13 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
                 "Proactive turn failed, trying once more: {error:#}"
             );
             tokio::time::sleep(RETRY_BACKOFF).await;
-            result = one_turn(state, user_id, &pipe_id, &thread_id, prompt, &turn).await;
+            result = one_turn(state, &run, prompt).await;
         }
     }
     // The run must end with a card or with `stay_quiet`: ask once more, then
     // record the silence ourselves.
     if result.is_ok() && !turn.outcome.lock().await.decided() {
-        result = one_turn(
-            state,
-            user_id,
-            &pipe_id,
-            &thread_id,
-            REPROMPT.to_string(),
-            &turn,
-        )
-        .await;
+        result = one_turn(state, &run, REPROMPT.to_string()).await;
     }
 
     let outcome = turn.outcome.lock().await.clone();
@@ -432,20 +396,20 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
             (
                 "held",
                 "the look could not be finished".to_string(),
-                "failed",
+                RunStatus::Failed,
                 Some("proactive.run_failed"),
             )
         }
         _ if !outcome.cards.is_empty() => (
             "handled",
             format!("told you: {}", outcome.cards.join("; ")),
-            "completed",
+            RunStatus::Completed,
             None,
         ),
         _ if !outcome.declined.is_empty() => (
             "handled",
             format!("not told: {}", outcome.declined.join("; ")),
-            "completed",
+            RunStatus::Completed,
             None,
         ),
         _ => (
@@ -454,7 +418,7 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
                 "stayed quiet: {}",
                 outcome.quiet_reason.as_deref().unwrap_or("no decision")
             ),
-            "completed",
+            RunStatus::Completed,
             None,
         ),
     };
@@ -467,7 +431,7 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
     )
     .execute(db)
     .await?;
-    finish_run(db, &run_id, run_status, error_code).await?;
+    run.set_status(state, run_status, error_code).await?;
     tracing::info!(user_id, run_id, signals = signal_ids.len(), outcome = %reason, "Proactive run finished");
     Ok(Some(run_id))
 }
@@ -998,6 +962,15 @@ mod tests {
             (mode.as_str(), trigger.as_str(), status.as_str()),
             ("proactive", "signal", "completed")
         );
+        // One run for the whole look, however many turns it took, and
+        // nothing journaled for the hidden notebook.
+        let (runs, run_events): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM conversation_runs), (SELECT COUNT(*) FROM conversation_events WHERE run_id IS NOT NULL)",
+        )
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+        assert_eq!((runs, run_events), (1, 0));
 
         // Neither the notebook thread nor the Selu chat the card went into
         // is a conversation on the list.

@@ -6,9 +6,10 @@
 /// to the pipe via the channel registry (iMessage, webhooks, etc.).
 use tracing::{debug, error, info, warn};
 
-use crate::agents::engine::{ChannelKind, TurnParams, noop_sender, run_turn};
+use crate::agents::engine::ChannelKind;
 use crate::agents::thread as thread_mgr;
 use crate::channels::ChannelMessage;
+use crate::services::runs::{RunInput, RunMode, RunRequest, RunTrigger, RunWatch, start_run};
 use crate::state::AppState;
 
 /// Check for and execute all due schedules.
@@ -119,8 +120,8 @@ async fn execute_on_pipe(
     // No label row is written for the run. One used to be inserted here with
     // the role `status`, which `messages.role` has never allowed (CHECK), so
     // the insert always failed and the error was discarded. The prompt is
-    // persisted as a normal "user" message by run_turn — the LLM requires
-    // the conversation to start with one.
+    // not stored as a "user" message either; the engine appends it to what
+    // the model sees, which has to end with one.
     // Determine the channel kind: if a sender is registered for this pipe
     // (e.g. BlueBubbles/iMessage), use ThreadedNonInteractive so that
     // "Ask" tool policies trigger async approval prompts. Otherwise fall
@@ -161,22 +162,25 @@ async fn execute_on_pipe(
     };
     let full_prompt = format!("{}{}{}", lang_instruction, delivery_hint, prompt);
 
-    let params = TurnParams {
-        pipe_id: pipe_id.to_string(),
+    let request = RunRequest {
         user_id: user_id.to_string(),
-        message: full_prompt,
         thread_id: thread_id.clone(),
+        pipe_id: pipe_id.to_string(),
+        trigger: RunTrigger::Schedule,
+        trigger_ref: Some(schedule_id.to_string()),
+        mode: RunMode::Chat,
+        input: RunInput {
+            text: full_prompt,
+            // The prompt is the schedule's, not something the user wrote here.
+            skip_user_persist: true,
+            ..RunInput::default()
+        },
         channel_kind,
-        skip_user_persist: true,
-        client_message_id: None,
-        enable_streaming: true,
-        inbound_attachments: Vec::new(),
-        location_context: None,
-        proactive: None,
+        watch: RunWatch::Status,
     };
 
-    let turn_result = run_turn(state, params, noop_sender()).await;
-    // Scheduled turns bypass the v1 run pipeline, so tell connected chat
+    let turn_result = start_run(state, request).await;
+    // Nothing is streamed for a scheduled turn, so tell connected chat
     // clients that the schedule thread changed and they should refetch it.
     if let Err(e) = state
         .conversation_events

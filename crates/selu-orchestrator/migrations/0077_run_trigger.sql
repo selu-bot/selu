@@ -1,0 +1,12 @@
+-- Every turn now starts through `services/runs.rs`, which records why the
+-- run started ("trigger": user_message | schedule | signal | wakeup) and
+-- what kind of turn it took (mode: chat | proactive) on each row.
+--
+-- Until now only proactive runs wrote `mode`; the chat API left it NULL.
+-- Every row without a mode is therefore a chat run. Say so, so that
+-- `mode = 'chat'` finds the runs from before this change too.
+--
+-- Forward only; no row is added or removed. Runs started on a schedule get
+-- the new trigger value `schedule`; the column has no CHECK, so its shape
+-- does not change.
+UPDATE conversation_runs SET mode = 'chat' WHERE mode IS NULL;

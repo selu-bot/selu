@@ -1,0 +1,1118 @@
+//! Runs: the one way a turn starts.
+//!
+//! Whoever wants the assistant to do something — the chat in an app, a
+//! message on a messaging channel, a schedule, the Selu looking around on its
+//! own — asks here. A run is recorded in `conversation_runs` before the turn
+//! begins and is closed when it ends, so there is one durable account of
+//! everything the assistant did and why.
+//!
+//! [`start_run`] is the whole of it for a run with one turn. A caller that
+//! has to answer before the turn is over (the conversation API), or that
+//! takes several turns within one run (a proactive look), uses the same
+//! steps one by one: [`open_run`], then [`Run::drive`] or [`Run::turn`] and
+//! [`Run::set_status`].
+
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+use crate::agents::artifacts::ArtifactRef;
+use crate::agents::engine::{
+    ChannelKind, InboundAttachmentInput, TurnOutput, TurnParams, noop_sender, run_turn,
+};
+use crate::llm::tool_loop::LoopEvent;
+use crate::proactive::tools::ProactiveTurn;
+use crate::services::conversations::{ConversationMessage, ConversationRun};
+use crate::state::AppState;
+
+/// The stable code clients get when a turn fails; details stay in the log.
+const AGENT_FAILED: &str = "conversation.agent_failed";
+
+/// Why a run started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunTrigger {
+    /// Somebody wrote to the assistant, in an app or on a messaging channel.
+    UserMessage,
+    /// A schedule or reminder came due.
+    Schedule,
+    /// Something a source reported was passed on for a closer look.
+    Signal,
+    /// A moment the Selu had planned to look again arrived.
+    Wakeup,
+}
+
+impl RunTrigger {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::UserMessage => "user_message",
+            Self::Schedule => "schedule",
+            Self::Signal => "signal",
+            Self::Wakeup => "wakeup",
+        }
+    }
+}
+
+/// What kind of turn the run takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunMode {
+    /// The assistant answers a message.
+    Chat,
+    /// Nobody wrote: the Selu looks at these signals and decides on its own
+    /// whether there is something to say.
+    Proactive { signal_ids: Vec<String> },
+}
+
+impl RunMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Proactive { .. } => "proactive",
+        }
+    }
+}
+
+/// Who can see the run while it happens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunWatch {
+    /// Somebody follows the run in an app: everything the engine reports is
+    /// journaled as conversation events, approvals are asked for inline, and
+    /// the user's devices are told when it starts and ends.
+    Live,
+    /// Only the run's start and end are journaled, so an app that has the
+    /// conversation open notices. Nothing is streamed.
+    Status,
+    /// Nothing is journaled. For threads no app shows.
+    Silent,
+}
+
+/// Where a run stands. The states a run can be put in from here; a restart
+/// additionally marks unfinished runs `interrupted` (see
+/// `services::conversation_recovery`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunStatus {
+    Queued,
+    Running,
+    WaitingForApproval,
+    Completed,
+    Failed,
+}
+
+impl RunStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::WaitingForApproval => "waiting_for_approval",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// What the turn is given.
+#[derive(Default)]
+pub struct RunInput {
+    /// The message, exactly as it was written.
+    pub text: String,
+    pub attachments: Vec<InboundAttachmentInput>,
+    /// Where the user is, already put into words, when the sender knows.
+    pub location_context: Option<String>,
+    /// The id the sending app gave its message. It becomes the id of the
+    /// stored user message and makes a repeated send recognisable.
+    pub client_message_id: Option<String>,
+    /// The text is an instruction rather than something the user wrote in
+    /// this conversation, and is not stored as their message.
+    pub skip_user_persist: bool,
+}
+
+impl RunInput {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// Everything needed to start a run.
+pub struct RunRequest {
+    pub user_id: String,
+    pub thread_id: String,
+    /// The pipe the thread lives on.
+    pub pipe_id: String,
+    pub trigger: RunTrigger,
+    /// What exactly set it off (a schedule, a signal), when there is one.
+    pub trigger_ref: Option<String>,
+    pub mode: RunMode,
+    pub input: RunInput,
+    /// How a tool that has to ask first can reach the user.
+    pub channel_kind: ChannelKind,
+    pub watch: RunWatch,
+}
+
+/// A run that has been recorded and not yet finished.
+pub struct Run {
+    pub id: String,
+    pub user_id: String,
+    pub thread_id: String,
+    pub pipe_id: String,
+    /// The key the row is stored under: the sending app's message id, or one
+    /// made up for runs no app sent.
+    client_message_id: String,
+    created_at: String,
+    watch: RunWatch,
+    channel_kind: ChannelKind,
+    /// Present for a proactive run: what its turns decide is collected here.
+    proactive: Option<ProactiveTurn>,
+}
+
+/// The row key of a run no app sent a message for.
+fn run_key(trigger: RunTrigger, mode: &RunMode, run_id: &str) -> String {
+    let prefix = match mode {
+        RunMode::Proactive { .. } => "proactive",
+        RunMode::Chat => trigger.as_str(),
+    };
+    format!("{prefix}:{run_id}")
+}
+
+/// The terminal status and error code a finished turn gives its run.
+fn outcome_status<T>(result: &Result<T>) -> (RunStatus, Option<&'static str>) {
+    match result {
+        Ok(_) => (RunStatus::Completed, None),
+        Err(_) => (RunStatus::Failed, Some(AGENT_FAILED)),
+    }
+}
+
+fn now_rfc3339() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// Start a run and see it through: record it, take its turn, close it as
+/// completed or failed. Returns what the turn produced, or why it failed.
+pub async fn start_run(state: &AppState, request: RunRequest) -> Result<TurnOutput> {
+    let run = open_run(state, &request).await?;
+    run.drive(state, request.input).await
+}
+
+/// Record a run as queued, and tell whoever watches that it exists. The
+/// caller then drives it.
+pub async fn open_run(state: &AppState, request: &RunRequest) -> Result<Run> {
+    let id = Uuid::new_v4().to_string();
+    let created_at = now_rfc3339();
+    let client_message_id = request
+        .input
+        .client_message_id
+        .clone()
+        .unwrap_or_else(|| run_key(request.trigger, &request.mode, &id));
+    let trigger = request.trigger.as_str();
+    let mode = request.mode.as_str();
+
+    let mut tx = state.db.begin().await.context("begin recording a run")?;
+    // A run is what starts a conversation that was only a draft so far.
+    sqlx::query!(
+        "UPDATE threads SET started_at = COALESCE(started_at, ?) WHERE id = ? AND user_id = ?",
+        created_at,
+        request.thread_id,
+        request.user_id
+    )
+    .execute(&mut *tx)
+    .await
+    .context("mark the conversation as started")?;
+    sqlx::query!(
+        r#"INSERT INTO conversation_runs
+           (id, thread_id, user_id, client_message_id, status, created_at, "trigger", trigger_ref, mode)
+           VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?)"#,
+        id,
+        request.thread_id,
+        request.user_id,
+        client_message_id,
+        created_at,
+        trigger,
+        request.trigger_ref,
+        mode
+    )
+    .execute(&mut *tx)
+    .await
+    .context("record the run")?;
+    tx.commit().await.context("commit the recorded run")?;
+
+    let run = Run {
+        proactive: match &request.mode {
+            RunMode::Chat => None,
+            RunMode::Proactive { signal_ids } => {
+                Some(ProactiveTurn::new(id.clone(), signal_ids.clone()))
+            }
+        },
+        id,
+        user_id: request.user_id.clone(),
+        thread_id: request.thread_id.clone(),
+        pipe_id: request.pipe_id.clone(),
+        client_message_id,
+        created_at,
+        watch: request.watch,
+        channel_kind: request.channel_kind.clone(),
+    };
+    if run.watch != RunWatch::Silent {
+        run.publish(
+            state,
+            "run.created",
+            &run.id,
+            serde_json::json!({ "run": run.record() }),
+        )
+        .await?;
+    }
+
+    // A text-only message has no artifact persistence dependency and keeps
+    // the immediate event timing older clients expect. Messages with photos
+    // are announced by the engine once their stable artifact references are
+    // durable.
+    if run.watch == RunWatch::Live
+        && request.input.attachments.is_empty()
+        && !request.input.skip_user_persist
+    {
+        if let Some(message_id) = &request.input.client_message_id {
+            let message = ConversationMessage {
+                id: message_id.clone(),
+                role: "user".to_owned(),
+                content: request.input.text.clone(),
+                created_at: run.created_at.clone(),
+                tool_calls: None,
+                tool_call_id: None,
+                attachments: None,
+                compacted: false,
+            };
+            run.publish(
+                state,
+                "message.created",
+                message_id,
+                serde_json::json!({ "message": message }),
+            )
+            .await?;
+        }
+    }
+    Ok(run)
+}
+
+/// Put a run that somebody watches into a new status and journal it. For
+/// callers that only hold the run's ids (an approval decision arriving over
+/// the API); everything else uses [`Run::set_status`].
+pub async fn set_run_status(
+    state: &AppState,
+    user_id: &str,
+    thread_id: &str,
+    run_id: &str,
+    status: RunStatus,
+    error_code: Option<&str>,
+) -> Result<()> {
+    write_status(state, run_id, status, error_code).await?;
+    publish_status(state, user_id, thread_id, run_id, status, error_code).await
+}
+
+async fn write_status(
+    state: &AppState,
+    run_id: &str,
+    status: RunStatus,
+    error_code: Option<&str>,
+) -> Result<()> {
+    let now = now_rfc3339();
+    let status = status.as_str();
+    sqlx::query!(
+        "UPDATE conversation_runs
+         SET status = ?, error_code = ?,
+             started_at = CASE WHEN ? = 'running' THEN COALESCE(started_at, ?) ELSE started_at END,
+             completed_at = CASE WHEN ? IN ('completed','failed','cancelled','interrupted') THEN ? ELSE completed_at END
+         WHERE id = ?",
+        status,
+        error_code,
+        status,
+        now,
+        status,
+        now,
+        run_id
+    )
+    .execute(&state.db)
+    .await
+    .context("update the run's status")?;
+    Ok(())
+}
+
+async fn publish_status(
+    state: &AppState,
+    user_id: &str,
+    thread_id: &str,
+    run_id: &str,
+    status: RunStatus,
+    error_code: Option<&str>,
+) -> Result<()> {
+    state
+        .conversation_events
+        .publish(
+            &state.db,
+            user_id,
+            thread_id,
+            Some(run_id),
+            "run.updated",
+            Some(run_id),
+            serde_json::json!({
+                "run_id": run_id, "status": status.as_str(), "error_code": error_code,
+            }),
+        )
+        .await?;
+    Ok(())
+}
+
+impl Run {
+    /// The run as clients are shown it.
+    pub fn record(&self) -> ConversationRun {
+        ConversationRun {
+            id: self.id.clone(),
+            client_message_id: self.client_message_id.clone(),
+            status: RunStatus::Queued.as_str().to_owned(),
+            error_code: None,
+            created_at: self.created_at.clone(),
+            started_at: None,
+            completed_at: None,
+        }
+    }
+
+    /// The key the run is stored under: the sending app's message id when
+    /// an app sent one.
+    pub fn client_message_id(&self) -> &str {
+        &self.client_message_id
+    }
+
+    /// What a proactive run's turns have decided so far.
+    pub fn proactive(&self) -> Option<&ProactiveTurn> {
+        self.proactive.as_ref()
+    }
+
+    /// Journal an event of this run.
+    pub async fn publish(
+        &self,
+        state: &AppState,
+        event_type: &str,
+        entity_id: &str,
+        payload: serde_json::Value,
+    ) -> Result<()> {
+        state
+            .conversation_events
+            .publish(
+                &state.db,
+                &self.user_id,
+                &self.thread_id,
+                Some(&self.id),
+                event_type,
+                Some(entity_id),
+                payload,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Put the run into a new status; whoever watches is told.
+    pub async fn set_status(
+        &self,
+        state: &AppState,
+        status: RunStatus,
+        error_code: Option<&str>,
+    ) -> Result<()> {
+        write_status(state, &self.id, status, error_code).await?;
+        if self.watch == RunWatch::Silent {
+            return Ok(());
+        }
+        publish_status(
+            state,
+            &self.user_id,
+            &self.thread_id,
+            &self.id,
+            status,
+            error_code,
+        )
+        .await
+    }
+
+    /// See the run through with one turn: running, the turn, then completed
+    /// or failed.
+    pub async fn drive(self, state: &AppState, input: RunInput) -> Result<TurnOutput> {
+        self.set_status(state, RunStatus::Running, None)
+            .await
+            .context("start the run")?;
+        let live = self.watch == RunWatch::Live;
+        if live {
+            notify_run_started(state, &self, &input.text).await;
+        }
+        let result = self.turn(state, input).await;
+        if let (true, Err(error)) = (live, &result) {
+            // Nobody else hears about it: the app only gets a stable code.
+            tracing::error!(run_id = %self.id, "Conversation run failed: {error:#}");
+        }
+        let (status, error_code) = outcome_status(&result);
+        if let Err(error) = self.set_status(state, status, error_code).await {
+            tracing::error!(run_id = %self.id, "Could not finish conversation run: {error:#}");
+        }
+        if live {
+            notify_run_finished(state, &self).await;
+        }
+        result
+    }
+
+    /// Take one turn within the run. The run's status is the caller's to
+    /// set; [`Run::drive`] does both.
+    pub async fn turn(&self, state: &AppState, input: RunInput) -> Result<TurnOutput> {
+        let params = TurnParams {
+            pipe_id: self.pipe_id.clone(),
+            user_id: self.user_id.clone(),
+            message: input.text,
+            thread_id: self.thread_id.clone(),
+            channel_kind: self.channel_kind.clone(),
+            skip_user_persist: input.skip_user_persist,
+            client_message_id: input.client_message_id,
+            // Streaming keeps tool calls quick; a proactive look has nobody
+            // to stream to and nothing to hurry for.
+            enable_streaming: self.proactive.is_none(),
+            inbound_attachments: input.attachments,
+            location_context: input.location_context,
+            proactive: self.proactive.clone(),
+            run_id: Some(self.id.clone()),
+        };
+        if self.watch != RunWatch::Live {
+            return run_turn(state, params, noop_sender()).await;
+        }
+
+        let (sender, mut receiver) = mpsc::channel::<LoopEvent>(128);
+        let turn = run_turn(state, params, sender);
+        tokio::pin!(turn);
+        let mut result: Option<Result<TurnOutput>> = None;
+        loop {
+            tokio::select! {
+                finished = &mut turn, if result.is_none() => result = Some(finished),
+                event = receiver.recv() => match event {
+                    Some(event) => self.journal_engine_event(state, event).await,
+                    // Every sender (the turn and its stream forwarder) has been
+                    // dropped, so the trailing `Done`/artifact events buffered
+                    // before the turn returned have all been published.
+                    None => break,
+                },
+                _ = tokio::time::sleep(Duration::from_secs(10)), if result.is_some() => {
+                    tracing::warn!(run_id = %self.id, "Engine stream stayed open after the turn finished; closing run");
+                    break;
+                }
+            }
+        }
+        match result {
+            Some(result) => result,
+            // The stream can only close once the turn has dropped its sender.
+            None => turn.await,
+        }
+    }
+
+    /// Journal what the engine reports while somebody watches.
+    async fn journal_engine_event(&self, state: &AppState, event: LoopEvent) {
+        let run_id = self.id.as_str();
+        let (event_type, entity_id, payload) = match event {
+            LoopEvent::UserMessagePersisted {
+                id,
+                content,
+                created_at,
+                attachments,
+            } => {
+                let entity_id = id.clone();
+                let message = persisted_user_message(id, content, created_at, attachments);
+                (
+                    "message.created",
+                    entity_id,
+                    serde_json::json!({ "message": message }),
+                )
+            }
+            LoopEvent::Token(text) => (
+                "message.text_delta",
+                run_id.to_owned(),
+                serde_json::json!({ "text": text }),
+            ),
+            LoopEvent::AssistantPartFinished => (
+                "message.part_finished",
+                run_id.to_owned(),
+                serde_json::json!({}),
+            ),
+            LoopEvent::CapabilityStatus(label) => (
+                "run.progress",
+                run_id.to_owned(),
+                serde_json::json!({ "label": label }),
+            ),
+            LoopEvent::Artifacts(artifacts) => (
+                "message.artifacts",
+                run_id.to_owned(),
+                serde_json::json!({ "artifacts": artifacts }),
+            ),
+            LoopEvent::Done => (
+                "run.output_finished",
+                run_id.to_owned(),
+                serde_json::json!({}),
+            ),
+            // Clients only get a stable code; the engine's message is for the log.
+            LoopEvent::Error(message) => {
+                tracing::warn!(run_id, "Agent reported an error during the run: {message}");
+                (
+                    "run.error",
+                    run_id.to_owned(),
+                    serde_json::json!({ "code": AGENT_FAILED }),
+                )
+            }
+            LoopEvent::ConfirmationRequired(request) => {
+                let approval_id = Uuid::new_v4().to_string();
+                state
+                    .pending_confirmations
+                    .lock()
+                    .await
+                    .insert(approval_id.clone(), request.reply);
+                state.conversation_confirmation_owners.lock().await.insert(
+                    approval_id.clone(),
+                    (
+                        self.user_id.clone(),
+                        self.thread_id.clone(),
+                        run_id.to_owned(),
+                    ),
+                );
+                let _ = self
+                    .set_status(state, RunStatus::WaitingForApproval, None)
+                    .await;
+                (
+                    "approval.requested",
+                    run_id.to_owned(),
+                    serde_json::json!({
+                        "approval_id": approval_id,
+                        "tool_name": request.tool_display_name,
+                        "message": request.approval_message,
+                        "arguments": request.arguments,
+                    }),
+                )
+            }
+            LoopEvent::ApprovalQueued {
+                tool_display_name,
+                approval_message,
+                approval_id,
+            } => (
+                "approval.queued",
+                run_id.to_owned(),
+                serde_json::json!({
+                    "approval_id": approval_id,
+                    "tool_name": tool_display_name,
+                    "message": approval_message,
+                }),
+            ),
+            LoopEvent::ToolMessage(_) => (
+                "conversation.changed",
+                run_id.to_owned(),
+                serde_json::json!({}),
+            ),
+        };
+        if let Err(error) = self.publish(state, event_type, &entity_id, payload).await {
+            tracing::warn!(run_id, "Could not publish conversation event: {error:#}");
+        }
+    }
+}
+
+fn persisted_user_message(
+    id: String,
+    content: String,
+    created_at: String,
+    attachments: Vec<ArtifactRef>,
+) -> ConversationMessage {
+    ConversationMessage {
+        id,
+        role: "user".to_owned(),
+        content,
+        created_at,
+        tool_calls: None,
+        tool_call_id: None,
+        attachments: (!attachments.is_empty()).then(|| serde_json::json!(attachments)),
+        compacted: false,
+    }
+}
+
+/// A Live Activity is a delivery hint. The run snapshot and event journal stay
+/// authoritative when APNs is delayed, unavailable, or a device is offline.
+async fn notify_run_started(state: &AppState, run: &Run, text: &str) {
+    if !crate::services::system_updates::push_notifications_enabled(state).await {
+        return;
+    }
+    let Ok(instance_id) = crate::persistence::db::get_instance_id(&state.db).await else {
+        return;
+    };
+    let Ok(tokens) = crate::devices::registry::push_tokens(&state.db, &run.user_id).await else {
+        return;
+    };
+    let title: String = text.chars().take(80).collect();
+    let client = reqwest::Client::new();
+    for device_token in tokens {
+        let payload = serde_json::json!({
+            "instance_id": instance_id,
+            "pipe_id": run.pipe_id,
+            "thread_id": run.thread_id,
+            "run_id": run.id,
+            "thread_title": title,
+            "device_token": device_token,
+        });
+        if let Err(error) = client
+            .post("https://selu.bot/api/relay/start-activity")
+            .header("X-Instance-Id", &instance_id)
+            .json(&payload)
+            .send()
+            .await
+        {
+            tracing::warn!(run_id = %run.id, error = %error, "Could not start Live Activity for conversation run");
+        }
+    }
+}
+
+async fn notify_run_finished(state: &AppState, run: &Run) {
+    if !crate::services::system_updates::push_notifications_enabled(state).await {
+        return;
+    }
+    let Ok(instance_id) = crate::persistence::db::get_instance_id(&state.db).await else {
+        return;
+    };
+    let language = crate::i18n::user_language(&state.db, &run.user_id).await;
+    let body = if language.starts_with("de") {
+        "Agent ist fertig"
+    } else {
+        "Agent completed"
+    };
+    let payload = serde_json::json!({
+        "instance_id": instance_id,
+        "pipe_id": run.pipe_id,
+        "thread_id": run.thread_id,
+        "run_id": run.id,
+        "event": "end",
+        "title": "selu",
+        "body": body,
+    });
+    if let Err(error) = reqwest::Client::new()
+        .post("https://selu.bot/api/relay/push")
+        .header("X-Instance-Id", &instance_id)
+        .json(&payload)
+        .send()
+        .await
+    {
+        tracing::warn!(run_id = %run.id, error = %error, "Could not finish Live Activity for conversation run");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llm::provider::LlmResponse;
+    use crate::proactive::test_support::{TestApp, test_app};
+
+    #[test]
+    fn a_run_no_app_sent_is_keyed_by_what_started_it() {
+        assert_eq!(
+            run_key(RunTrigger::UserMessage, &RunMode::Chat, "r1"),
+            "user_message:r1"
+        );
+        assert_eq!(
+            run_key(RunTrigger::Schedule, &RunMode::Chat, "r1"),
+            "schedule:r1"
+        );
+        let proactive = RunMode::Proactive {
+            signal_ids: vec!["s1".into()],
+        };
+        assert_eq!(
+            run_key(RunTrigger::Signal, &proactive, "r1"),
+            "proactive:r1"
+        );
+        assert_eq!(
+            run_key(RunTrigger::Wakeup, &proactive, "r1"),
+            "proactive:r1"
+        );
+    }
+
+    #[test]
+    fn a_turn_that_fails_fails_its_run_with_a_stable_code() {
+        assert_eq!(outcome_status(&Ok(())), (RunStatus::Completed, None));
+        assert_eq!(
+            outcome_status::<()>(&Err(anyhow::anyhow!("the model said something private"))),
+            (RunStatus::Failed, Some("conversation.agent_failed"))
+        );
+    }
+
+    #[test]
+    fn the_stored_words_are_the_ones_the_schema_and_clients_know() {
+        assert_eq!(RunTrigger::UserMessage.as_str(), "user_message");
+        assert_eq!(RunTrigger::Schedule.as_str(), "schedule");
+        assert_eq!(RunTrigger::Signal.as_str(), "signal");
+        assert_eq!(RunTrigger::Wakeup.as_str(), "wakeup");
+        assert_eq!(RunMode::Chat.as_str(), "chat");
+        assert_eq!(
+            RunMode::Proactive { signal_ids: vec![] }.as_str(),
+            "proactive"
+        );
+        let statuses = [
+            RunStatus::Queued,
+            RunStatus::Running,
+            RunStatus::WaitingForApproval,
+            RunStatus::Completed,
+            RunStatus::Failed,
+        ];
+        assert_eq!(
+            statuses.map(RunStatus::as_str),
+            [
+                "queued",
+                "running",
+                "waiting_for_approval",
+                "completed",
+                "failed"
+            ]
+        );
+    }
+
+    #[test]
+    fn persisted_photo_event_message_includes_artifact_references() {
+        let message = persisted_user_message(
+            "message-1".into(),
+            "".into(),
+            "2026-09-08T12:00:00.000".into(),
+            vec![ArtifactRef {
+                artifact_id: "artifact-1".into(),
+                filename: "garden.jpg".into(),
+                mime_type: "image/jpeg".into(),
+                size_bytes: 4,
+            }],
+        );
+        let payload = serde_json::json!({ "message": message });
+
+        assert_eq!(payload["message"]["id"], "message-1");
+        assert_eq!(payload["message"]["content"], "");
+        assert_eq!(
+            payload["message"]["attachments"][0]["artifact_id"],
+            "artifact-1"
+        );
+        assert_eq!(
+            payload["message"]["attachments"][0]["filename"],
+            "garden.jpg"
+        );
+        assert!(!payload["message"]["attachments"].is_null());
+    }
+
+    type RunRow = (
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+
+    async fn run_rows(app: &TestApp) -> Vec<RunRow> {
+        sqlx::query_as(
+            r#"SELECT id, "trigger", mode, trigger_ref, status, error_code, started_at, completed_at
+               FROM conversation_runs ORDER BY created_at"#,
+        )
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap()
+    }
+
+    /// The journal of a run: each event's type, with the status a
+    /// `run.updated` reports.
+    async fn journal(app: &TestApp, run_id: &str) -> Vec<String> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT event_type, payload_json FROM conversation_events WHERE run_id = ? ORDER BY id",
+        )
+        .bind(run_id)
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap();
+        rows.into_iter()
+            .map(|(event_type, payload)| {
+                let payload: serde_json::Value = serde_json::from_str(&payload).unwrap();
+                match payload.get("status").and_then(|status| status.as_str()) {
+                    Some(status) if event_type == "run.updated" => {
+                        format!("run.updated:{status}")
+                    }
+                    _ => event_type,
+                }
+            })
+            .collect()
+    }
+
+    async fn thread_on_home_pipe(app: &TestApp) -> (String, String) {
+        let pipe_id = crate::proactive::deliberate::home_pipe(&app.state.db, &app.user_id)
+            .await
+            .unwrap();
+        let thread =
+            crate::agents::thread::create_thread(&app.state.db, &pipe_id, &app.user_id, None)
+                .await
+                .unwrap();
+        (pipe_id, thread.id.to_string())
+    }
+
+    /// A run as a messaging channel's adapter starts it.
+    fn channel_request(app: &TestApp, pipe_id: &str, thread_id: &str, text: &str) -> RunRequest {
+        RunRequest {
+            user_id: app.user_id.clone(),
+            thread_id: thread_id.to_string(),
+            pipe_id: pipe_id.to_string(),
+            trigger: RunTrigger::UserMessage,
+            trigger_ref: None,
+            mode: RunMode::Chat,
+            input: RunInput::text(text),
+            channel_kind: ChannelKind::ThreadedNonInteractive {
+                pipe_id: pipe_id.to_string(),
+                thread_id: thread_id.to_string(),
+            },
+            watch: RunWatch::Status,
+        }
+    }
+
+    async fn messages(app: &TestApp, thread_id: &str) -> Vec<(String, String)> {
+        sqlx::query_as(
+            "SELECT role, content FROM messages WHERE thread_id = ? ORDER BY created_at, rowid",
+        )
+        .bind(thread_id)
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_message_on_a_channel_leaves_one_finished_run() {
+        let app = test_app().await;
+        let (pipe_id, thread_id) = thread_on_home_pipe(&app).await;
+        app.model
+            .push(LlmResponse::Text("Tomatoes need sun.".into()))
+            .await;
+
+        let output = start_run(
+            &app.state,
+            channel_request(&app, &pipe_id, &thread_id, "What do tomatoes need?"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(output.reply_text, "Tomatoes need sun.");
+
+        let runs = run_rows(&app).await;
+        assert_eq!(runs.len(), 1, "exactly one run for one message");
+        let (run_id, trigger, mode, trigger_ref, status, error_code, started_at, completed_at) =
+            runs[0].clone();
+        assert_eq!(
+            (trigger.as_str(), mode.as_str(), status.as_str()),
+            ("user_message", "chat", "completed")
+        );
+        assert_eq!((trigger_ref, error_code), (None, None));
+        assert!(started_at.is_some() && completed_at.is_some());
+
+        // Only the run's start and end are journaled: nothing is streamed
+        // for a conversation nobody follows live.
+        assert_eq!(
+            journal(&app, &run_id).await,
+            [
+                "run.created",
+                "run.updated:running",
+                "run.updated:completed"
+            ]
+        );
+        assert_eq!(
+            messages(&app, &thread_id).await,
+            [
+                ("user".to_string(), "What do tomatoes need?".to_string()),
+                ("assistant".to_string(), "Tomatoes need sun.".to_string())
+            ]
+        );
+        // The model call is recorded under the run.
+        let usage_runs: Vec<Option<String>> = sqlx::query_scalar("SELECT run_id FROM llm_usage")
+            .fetch_all(&app.state.db)
+            .await
+            .unwrap();
+        assert_eq!(usage_runs, [Some(run_id)]);
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_fails_marks_its_run_failed() {
+        let app = test_app().await;
+        let (pipe_id, thread_id) = thread_on_home_pipe(&app).await;
+        app.model.fail_next(10).await;
+
+        let result = start_run(
+            &app.state,
+            channel_request(&app, &pipe_id, &thread_id, "Are you there?"),
+        )
+        .await;
+        assert!(result.is_err(), "the caller learns that the turn failed");
+
+        let runs = run_rows(&app).await;
+        assert_eq!(runs.len(), 1);
+        let (run_id, _, _, _, status, error_code, _, completed_at) = runs[0].clone();
+        assert_eq!(status, "failed");
+        assert_eq!(error_code.as_deref(), Some("conversation.agent_failed"));
+        assert!(completed_at.is_some());
+        assert_eq!(
+            journal(&app, &run_id).await,
+            ["run.created", "run.updated:running", "run.updated:failed"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_schedule_run_names_its_schedule_and_stores_no_user_message() {
+        let app = test_app().await;
+        let (pipe_id, thread_id) = thread_on_home_pipe(&app).await;
+        app.model
+            .push(LlmResponse::Text("Good morning.".into()))
+            .await;
+
+        start_run(
+            &app.state,
+            RunRequest {
+                trigger: RunTrigger::Schedule,
+                trigger_ref: Some("schedule-1".into()),
+                input: RunInput {
+                    text: "Say good morning.".into(),
+                    skip_user_persist: true,
+                    ..RunInput::default()
+                },
+                channel_kind: ChannelKind::NonInteractive,
+                ..channel_request(&app, &pipe_id, &thread_id, "")
+            },
+        )
+        .await
+        .unwrap();
+
+        let runs = run_rows(&app).await;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(
+            (
+                runs[0].1.as_str(),
+                runs[0].2.as_str(),
+                runs[0].3.as_deref(),
+                runs[0].4.as_str()
+            ),
+            ("schedule", "chat", Some("schedule-1"), "completed")
+        );
+        assert_eq!(
+            messages(&app, &thread_id).await,
+            [("assistant".to_string(), "Good morning.".to_string())]
+        );
+        // The model was still shown the prompt.
+        assert!(
+            app.model.calls().await[0]
+                .text()
+                .contains("Say good morning.")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_chat_in_an_app_journals_the_whole_run_in_order() {
+        let app = test_app().await;
+        let (pipe_id, thread_id) = thread_on_home_pipe(&app).await;
+        app.model
+            .push_tool_call("memory_search", serde_json::json!({"query": "garden"}))
+            .await;
+        app.model
+            .push(LlmResponse::Text("You like tomatoes.".into()))
+            .await;
+        let client_message_id = Uuid::new_v4().to_string();
+        let request = RunRequest {
+            input: RunInput {
+                text: "What do you know about my garden?".into(),
+                client_message_id: Some(client_message_id.clone()),
+                ..RunInput::default()
+            },
+            channel_kind: ChannelKind::Interactive,
+            watch: RunWatch::Live,
+            ..channel_request(&app, &pipe_id, &thread_id, "")
+        };
+
+        // What the API does: record the run, answer, then drive it.
+        let run = open_run(&app.state, &request).await.unwrap();
+        let record = run.record();
+        assert_eq!(record.client_message_id, client_message_id);
+        assert_eq!(record.status, "queued");
+        let run_id = run.id.clone();
+        assert_eq!(
+            journal(&app, &run_id).await,
+            ["run.created", "message.created"]
+        );
+        run.drive(&app.state, request.input).await.unwrap();
+
+        assert_eq!(
+            journal(&app, &run_id).await,
+            [
+                "run.created",
+                "message.created",
+                "run.updated:running",
+                // The model asks for a tool, the tool answers, the model replies.
+                "run.progress",
+                "message.part_finished",
+                "run.progress",
+                "message.part_finished",
+                "run.progress",
+                "message.text_delta",
+                "run.output_finished",
+                "run.updated:completed",
+            ]
+        );
+        let runs = run_rows(&app).await;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(
+            (runs[0].1.as_str(), runs[0].2.as_str(), runs[0].4.as_str()),
+            ("user_message", "chat", "completed")
+        );
+        // The user's message is stored under the id their app gave it.
+        let stored: String =
+            sqlx::query_scalar("SELECT id FROM messages WHERE thread_id = ? AND role = 'user'")
+                .bind(&thread_id)
+                .fetch_one(&app.state.db)
+                .await
+                .unwrap();
+        assert_eq!(stored, client_message_id);
+    }
+
+    #[tokio::test]
+    async fn a_proactive_run_through_start_run_is_silent_and_marked_proactive() {
+        let app = test_app().await;
+        let (pipe_id, thread_id) = thread_on_home_pipe(&app).await;
+        app.model
+            .push_tool_call(
+                crate::proactive::tools::STAY_QUIET,
+                serde_json::json!({ "reason": "Routine." }),
+            )
+            .await;
+
+        start_run(
+            &app.state,
+            RunRequest {
+                trigger: RunTrigger::Wakeup,
+                trigger_ref: Some("signal-1".into()),
+                mode: RunMode::Proactive {
+                    signal_ids: vec!["signal-1".into()],
+                },
+                channel_kind: ChannelKind::NonInteractive,
+                watch: RunWatch::Silent,
+                ..channel_request(&app, &pipe_id, &thread_id, "Look at what came in.")
+            },
+        )
+        .await
+        .unwrap();
+
+        let runs = run_rows(&app).await;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(
+            (
+                runs[0].1.as_str(),
+                runs[0].2.as_str(),
+                runs[0].3.as_deref(),
+                runs[0].4.as_str()
+            ),
+            ("wakeup", "proactive", Some("signal-1"), "completed")
+        );
+        assert!(journal(&app, &runs[0].0).await.is_empty());
+        // It was offered the proactive tools, not the chat ones.
+        let offered = &app.model.calls().await[0].tool_names;
+        assert!(offered.iter().any(|name| name == "stay_quiet"));
+        assert!(!offered.iter().any(|name| name == "set_reminder"));
+    }
+}

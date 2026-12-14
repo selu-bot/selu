@@ -3978,3 +3978,52 @@ entries:
         "<name>: <card title>", a card on a messenger ends with "— <name>".
         The name is read when the notification is sent, so a rename applies
         at once.
+
+  - id: 2026-12-14-runs-everywhere
+    date: 2026-12-14
+    pr:
+    area: api
+    type: changed
+    audience: developers
+    summary: "Every turn is a run: messages on messaging channels and schedules now leave runs and run events too"
+    affected_files:
+      - crates/selu-orchestrator/src/services/runs.rs
+      - crates/selu-orchestrator/src/agents/engine.rs
+      - crates/selu-orchestrator/src/api/conversations.rs
+      - crates/selu-orchestrator/src/pipes/inbound.rs
+      - crates/selu-orchestrator/src/telegram/adapter.rs
+      - crates/selu-orchestrator/src/bluebubbles/adapter.rs
+      - crates/selu-orchestrator/src/schedules/executor.rs
+      - crates/selu-orchestrator/src/proactive/deliberate.rs
+      - crates/selu-orchestrator/migrations/0077_run_trigger.sql
+    docs_sections:
+      - reference/api
+    details: |
+      Until now only a message sent through `POST
+      /api/v1/conversations/{id}/messages` was recorded as a run. Now every
+      turn of the assistant is: a message arriving on a messaging channel
+      (Telegram, iMessage, an inbound webhook), a schedule or reminder coming
+      due, and the Selu looking around on its own. No response shape changed;
+      what clients can newly observe:
+      - `GET /api/v1/conversations/{id}` (`runs`) lists the runs of
+        conversations that live on a messaging channel or belong to a
+        schedule. Such a run's `client_message_id` is not a message id but
+        `user_message:<run id>` or `schedule:<run id>`.
+      - `GET /api/v1/events` carries `run.created` and `run.updated`
+        (`running`, then `completed` or `failed` with
+        `conversation.agent_failed`) for those runs. Nothing else is
+        journaled for them: no text deltas, no progress, no approvals. A
+        schedule still sends `conversation.changed` when it is done.
+      - While such a run is active, sending a message into that
+        conversation, deleting it, or rating its last reply answers `409
+        conversation.run_in_progress`, as it already did during a run
+        started from an app.
+      - After a restart, unfinished runs of any origin are marked
+        `interrupted` (`conversation.run_interrupted.restart`); none is
+        started again.
+      - Runs of the Selu looking around on its own stay in its hidden
+        notebook and journal no events, as before.
+      Stored per run (not in any response yet): why it started (`trigger`:
+      `user_message`, `schedule`, `signal`, `wakeup`), what set it off
+      (`trigger_ref`), and `mode` (`chat` or `proactive`). Model usage rows
+      (`llm_usage.run_id`) now name the run for chat turns as well.
