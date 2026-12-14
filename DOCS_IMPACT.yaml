@@ -5395,3 +5395,33 @@ entries:
       `conversation.schedule_cannot_be_saved`; the only refusal to save is
       `conversation.cannot_be_saved` (409), for the Selu chat. Clients can
       drop the kind and the error code.
+
+  - id: 2026-12-14-device-share-labels
+    date: 2026-12-14
+    pr:
+    area: devices
+    type: added
+    audience: developers
+    summary: "GET /api/v1/devices names what each phone shares, in the user's language"
+    affected_files:
+      - crates/selu-orchestrator/src/devices/registry.rs
+      - crates/selu-orchestrator/src/api/devices.rs
+    docs_sections:
+      - reference/api
+    details: |
+      Every device object (`GET /api/v1/devices`, the answer of
+      `PATCH /api/v1/devices/{id}`) has a new array `shares`, one entry per
+      key of `capabilities`, ordered by id:
+      `{ "id": string, "state": <as reported>, "label": string | null }`.
+
+      `id` and `state` are what `capabilities` already holds (`state` is
+      passed on exactly as the device reported it). `label` is the name of
+      the thing in the signed-in user's language (English or German), taken
+      from the description the phone itself sent for it — so something a
+      newer app version shares gets its name with no change on the server or
+      in the web UI. `label` is `null` for a key the phone sent no
+      description for; today that is `notifications`, which says whether the
+      phone may notify, not something it shares.
+
+      `capabilities` is unchanged. Clients no longer need their own word
+      list for what a phone can share.

@@ -195,7 +195,13 @@ async fn list(State(state): State<DevicesApiState>, headers: HeaderMap) -> Respo
         Caller::Device(device) => Some(device.device_id.clone()),
         Caller::Session(_) => None,
     };
-    match registry::list(&state.db, &caller.into_user().user_id).await {
+    let user = caller.into_user();
+    let listed = async {
+        let mut devices = registry::list(&state.db, &user.user_id).await?;
+        registry::label_shares(&state.db, &user.language, &mut devices).await?;
+        anyhow::Ok(devices)
+    };
+    match listed.await {
         Ok(devices) => Json(DeviceListResponse {
             devices,
             current_device_id,
@@ -215,7 +221,16 @@ async fn update(
         return input_error(error);
     }
     match registry::update(&state.db, &principal.user_id, &device_id, input).await {
-        Ok(Some(device)) => Json(device).into_response(),
+        Ok(Some(device)) => {
+            let mut devices = [device];
+            if let Err(error) =
+                registry::label_shares(&state.db, &principal.language, &mut devices).await
+            {
+                return failed("Could not name what a device shares", error);
+            }
+            let [device] = devices;
+            Json(device).into_response()
+        }
         Ok(None) => not_found(),
         Err(error) => failed("Could not update a device", error),
     }
@@ -787,6 +802,73 @@ mod tests {
         assert_eq!(stale["home"]["cards"].as_array().unwrap().len(), 2);
     }
 
+    /// The web and the app need no word list of their own: what a phone
+    /// shares is named by what the phone sent, also for something core has
+    /// never heard of.
+    #[tokio::test]
+    async fn what_a_device_shares_is_named_by_its_own_description_in_the_users_language() {
+        use crate::providers::contract::tests::{made_up_descriptor, phone_descriptor};
+        let (app, db) = test_app().await;
+        let user = seed_user(&db).await;
+        let session = session(&db, &user).await;
+        let (device_id, token) = register_phone(&app, &session).await;
+        let (status, _) = call(
+            &app,
+            "POST",
+            &format!("/api/v1/devices/{device_id}/sync"),
+            As::Token(&token),
+            Some(json!({
+                "seq": 1, "connectors_hash": "h1",
+                "descriptors": [phone_descriptor(), made_up_descriptor()],
+                "capabilities": { "calendar": "full", "tide-table": "limited", "notifications": "denied" }
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let shares = |body: &Value| body["devices"][0]["shares"].clone();
+        let (_, body) = call(&app, "GET", "/api/v1/devices", As::Cookie(&session), None).await;
+        assert_eq!(
+            shares(&body),
+            json!([
+                { "id": "calendar", "state": "full", "label": "Calendar" },
+                { "id": "notifications", "state": "denied", "label": null },
+                { "id": "tide-table", "state": "limited", "label": "Tide table" },
+            ])
+        );
+
+        sqlx::query("UPDATE users SET language = 'de' WHERE id = ?")
+            .bind(&user)
+            .execute(&db)
+            .await
+            .unwrap();
+        // A new session reads the language again; the phone's token does too.
+        let german = super::tests::session(&db, &user).await;
+        for who in [As::Cookie(&german), As::Token(&token)] {
+            let (_, body) = call(&app, "GET", "/api/v1/devices", who, None).await;
+            assert_eq!(
+                shares(&body),
+                json!([
+                    { "id": "calendar", "state": "full", "label": "Kalender" },
+                    { "id": "notifications", "state": "denied", "label": null },
+                    { "id": "tide-table", "state": "limited", "label": "Gezeitenplan" },
+                ])
+            );
+        }
+
+        // Changing the device answers with the same shape.
+        let (status, body) = call(
+            &app,
+            "PATCH",
+            &format!("/api/v1/devices/{device_id}"),
+            As::Cookie(&german),
+            Some(json!({ "name": "Mein Handy" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["shares"][0]["label"], "Kalender");
+    }
+
     #[tokio::test]
     async fn the_list_shows_what_each_device_may_do_and_where_sound_comes_out() {
         let (app, db) = test_app().await;
@@ -818,6 +900,15 @@ mod tests {
                 json!({ "calendar": "full", "contacts": "limited", "notifications": "full" })
             );
             assert_eq!(listed["audio_route"], "car");
+            // Nothing has described these things yet: they have no name.
+            assert_eq!(
+                listed["shares"],
+                json!([
+                    { "id": "calendar", "state": "full", "label": null },
+                    { "id": "contacts", "state": "limited", "label": null },
+                    { "id": "notifications", "state": "full", "label": null },
+                ])
+            );
             // Nothing that lets someone act as the device.
             for secret in ["token_hash", "payload_key", "payload_key_enc", "push_token"] {
                 assert!(listed.get(secret).is_none(), "{secret}");

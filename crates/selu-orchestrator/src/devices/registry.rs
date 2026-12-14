@@ -51,6 +51,19 @@ pub struct DeviceUpdate {
     pub capabilities: Option<Map<String, Value>>,
 }
 
+/// One thing a device says it may read or do.
+#[derive(Debug, Clone, Serialize)]
+pub struct Share {
+    /// The key under `capabilities`.
+    pub id: String,
+    /// What the device reported for it, as it reported it.
+    pub state: Value,
+    /// What it is called, in the user's language — taken from what the
+    /// device itself sent to describe it. `None` when it sent nothing of
+    /// the kind, as for whether it may show notifications.
+    pub label: Option<String>,
+}
+
 /// A device as clients see it. Never carries the token hash, the payload key
 /// or the push token itself.
 #[derive(Debug, Clone, Serialize)]
@@ -66,6 +79,9 @@ pub struct Device {
     /// What the device says it may read and do, keyed by what it offers.
     /// Reported by the device; never set through this API by anyone else.
     pub capabilities: Value,
+    /// The same, one entry per thing, each with its name in the user's
+    /// language where the device described it.
+    pub shares: Vec<Share>,
     /// Where sound would come out, as the device last said (see
     /// [`AUDIO_ROUTES`]).
     pub audio_route: Option<String>,
@@ -268,6 +284,21 @@ struct DeviceRow {
 
 impl From<DeviceRow> for Device {
     fn from(row: DeviceRow) -> Self {
+        let capabilities: Value = serde_json::from_str(&row.capabilities_json)
+            .unwrap_or_else(|_| Value::Object(Map::new()));
+        let shares = capabilities
+            .as_object()
+            .map(|reported| {
+                reported
+                    .iter()
+                    .map(|(id, state)| Share {
+                        id: id.clone(),
+                        state: state.clone(),
+                        label: None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         Device {
             id: row.id,
             name: row.name,
@@ -277,14 +308,39 @@ impl From<DeviceRow> for Device {
             app_version: row.app_version,
             push_env: row.push_env,
             has_push_token: row.push_token.is_some_and(|token| !token.is_empty()),
-            capabilities: serde_json::from_str(&row.capabilities_json)
-                .unwrap_or_else(|_| Value::Object(Map::new())),
+            capabilities,
+            shares,
             audio_route: row.audio_route,
             last_seen_at: row.last_seen_at,
             last_context_at: row.last_context_at,
             created_at: row.created_at,
         }
     }
+}
+
+/// Name what each device shares, in `language`. The words are the ones the
+/// device sent with its descriptors: nothing here knows what a phone can
+/// share.
+pub async fn label_shares(db: &SqlitePool, language: &str, devices: &mut [Device]) -> Result<()> {
+    use crate::providers::contract::Origin;
+    use crate::providers::registry as providers;
+    let mut labels: std::collections::HashMap<String, Option<String>> =
+        std::collections::HashMap::new();
+    for device in devices {
+        for share in &mut device.shares {
+            if !labels.contains_key(&share.id) {
+                let declared = providers::get_declaration(
+                    db,
+                    &providers::provider_id(Origin::Device, &share.id),
+                )
+                .await?
+                .map(|declaration| declaration.label.for_language(language).to_string());
+                labels.insert(share.id.clone(), declared);
+            }
+            share.label = labels.get(&share.id).cloned().flatten();
+        }
+    }
+    Ok(())
 }
 
 /// A device that belongs to `user_id` and has not been revoked.
