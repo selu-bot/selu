@@ -152,7 +152,7 @@ async fn a_skill_core_has_never_heard_of_is_noticed_matched_acted_on_and_remembe
         )
         .await;
     app.model
-        .push_tool_call_if_offered(
+        .push_tool_call(
             "note_observation",
             json!({ "text": "Mira pays her share of the rent at the start of the month.", "about_people": ["Mira Okafor"] }),
         )
@@ -205,6 +205,21 @@ async fn a_skill_core_has_never_heard_of_is_noticed_matched_acted_on_and_remembe
         );
     }
 
+    // Beside them: nothing that saves something as the user's word, changes
+    // who the Selu is or sets a rule — it can keep what it noticed.
+    for forbidden in [
+        "memory_remember",
+        "memory_forget",
+        "update_persona",
+        "attention_rule_set",
+        "store_set",
+    ] {
+        assert!(
+            !offered.iter().any(|name| name == forbidden),
+            "{forbidden} offered to a look on its own"
+        );
+    }
+
     // It read the item with the skill's own tool …
     let detail_calls = skill.fake.calls_of(&detail_tool).await;
     assert_eq!(detail_calls.len(), 1);
@@ -218,18 +233,67 @@ async fn a_skill_core_has_never_heard_of_is_noticed_matched_acted_on_and_remembe
         .unwrap();
     assert_eq!(loop_status, "done");
     // … kept a note of what it noticed, stamped by core with where …
-    if offered.iter().any(|name| name == "note_observation") {
-        let (source, origin): (String, String) = sqlx::query_as(
-            "SELECT source, origin_json FROM agent_memories WHERE user_id = ? AND source = 'observed'",
-        )
-        .bind(&app.user_id)
+    // … in this very run, and it shows as noticed with where it was seen,
+    // in the words the skill declared …
+    assert!(offered.iter().any(|name| name == "note_observation"));
+    let notes = crate::agents::memory::list_memories(db, &app.user_id, 10, Utc::now())
+        .await
+        .unwrap();
+    assert_eq!(notes.len(), 1);
+    let note = &notes[0];
+    assert_eq!(note.source, "observed");
+    assert_eq!(
+        note.memory,
+        "Mira pays her share of the rent at the start of the month."
+    );
+    let origin_json: Value = serde_json::from_str(note.origin_json.as_deref().unwrap()).unwrap();
+    assert_eq!(origin_json["provider_id"], skill.provider_id.as_str());
+    assert_eq!(origin_json["kind"], kind.as_str());
+    assert_eq!(origin_json["signal_id"], signal_id.as_str());
+    let origin = crate::agents::noticed::read_origin(note.origin_json.as_deref())
+        .expect("an origin core can read");
+    for (language, declared) in [
+        ("en", "/signals/0/seen_in/en"),
+        ("de", "/signals/0/seen_in/de"),
+    ] {
+        let line =
+            crate::agents::noticed::origin_line(&origin, language, chrono_tz::UTC, Utc::now());
+        assert!(
+            line.contains(&skill.text(declared)),
+            "`{line}` does not say where in the skill's own words"
+        );
+    }
+    let read_source: bool =
+        sqlx::query_scalar("SELECT read_source_content FROM conversation_runs WHERE id = ?")
+            .bind(&run_id)
+            .fetch_one(db)
+            .await
+            .unwrap();
+    assert!(
+        read_source,
+        "the run is marked as having read source content"
+    );
+    // … it is in no system prompt, of this run or of a chat afterwards …
+    let in_a_system_prompt = |calls: &[crate::proactive::test_support::RecordedCall]| {
+        calls
+            .iter()
+            .flat_map(|call| call.messages.iter())
+            .filter(|message| message.role == "system")
+            .any(|message| message.content.as_text().contains("start of the month"))
+    };
+    assert!(!in_a_system_prompt(&app.model.calls().await));
+    // … and nothing was added to what the user is known to have said.
+    let facts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_profile")
         .fetch_one(db)
         .await
-        .expect("a noticed note");
-        let origin: Value = serde_json::from_str(&origin).unwrap();
-        assert_eq!(source, "observed");
-        assert_eq!(origin["provider_id"], skill.provider_id.as_str());
-    }
+        .unwrap();
+    assert_eq!(facts, 0);
+    let told: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM agent_memories WHERE source <> 'observed'")
+            .fetch_one(db)
+            .await
+            .unwrap();
+    assert_eq!(told, 0);
     // … and told the user, who has no phone.
     crate::notifications::outbox::drain(&app.state).await;
     let (card_title, card_run, card_status, decision, card_refs): (

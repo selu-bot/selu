@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT keep_days, expires_at FROM agent_memories\n             WHERE id = ? AND user_id = ? AND source = 'observed' AND expires_at IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "keep_days",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "agent_memories",
+            "name": "keep_days"
+          }
+        }
+      },
+      {
+        "name": "expires_at",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_memories",
+            "name": "expires_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "4e238a843ded97b4161ccaf2a63e8c29a5c19fa490eec07ca689de230471036d"
+}

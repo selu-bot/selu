@@ -22,6 +22,7 @@ use crate::agents::artifacts::ArtifactRef;
 use crate::agents::engine::{
     ChannelKind, InboundAttachmentInput, TurnOutput, TurnParams, noop_sender, run_turn,
 };
+use crate::agents::noticed::RunTrail;
 use crate::llm::tool_loop::LoopEvent;
 use crate::proactive::tools::ProactiveTurn;
 use crate::services::conversations::{ConversationMessage, ConversationRun};
@@ -169,6 +170,9 @@ pub struct Run {
     channel_kind: ChannelKind,
     /// Present for a proactive run: what its turns decide is collected here.
     proactive: Option<ProactiveTurn>,
+    /// What core knows about the run across its turns: where a note it
+    /// writes was seen, and whether it has read source content.
+    trail: RunTrail,
 }
 
 /// The row key of a run no app sent a message for.
@@ -241,7 +245,18 @@ pub async fn open_run(state: &AppState, request: &RunRequest) -> Result<Run> {
     .context("record the run")?;
     tx.commit().await.context("commit the recorded run")?;
 
+    let trail = match &request.mode {
+        RunMode::Chat => RunTrail::chat(id.clone()),
+        RunMode::Proactive { signal_ids } => RunTrail::proactive(id.clone(), signal_ids.clone()),
+    };
+    // What a provider reported is source content from the first turn on.
+    // When that cannot be looked up, the run counts as having read some.
+    if let Err(error) = trail.begin(&state.db).await {
+        tracing::error!(run_id = %id, "Could not see what the run is shown: {error:#}");
+        trail.read_source_content(&state.db).await;
+    }
     let run = Run {
+        trail,
         proactive: match &request.mode {
             RunMode::Chat => None,
             RunMode::Proactive { signal_ids } => {
@@ -480,6 +495,7 @@ impl Run {
             location_context: input.location_context,
             proactive: self.proactive.clone(),
             run_id: Some(self.id.clone()),
+            trail: self.trail.clone(),
         };
         if self.watch != RunWatch::Live {
             return run_turn(state, params, noop_sender()).await;

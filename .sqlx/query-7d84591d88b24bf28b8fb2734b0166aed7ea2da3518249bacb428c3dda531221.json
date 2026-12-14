@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT g.provider_id, g.kind, g.source_id, g.occurred_at, s.name AS \"source_name?\"\n               FROM signals g LEFT JOIN sources s ON s.id = g.source_id\n               WHERE g.id = ? AND g.user_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "provider_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "provider_id"
+          }
+        }
+      },
+      {
+        "name": "kind",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "source_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "source_id"
+          }
+        }
+      },
+      {
+        "name": "occurred_at",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "occurred_at"
+          }
+        }
+      },
+      {
+        "name": "source_name?",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "7d84591d88b24bf28b8fb2734b0166aed7ea2da3518249bacb428c3dda531221"
+}

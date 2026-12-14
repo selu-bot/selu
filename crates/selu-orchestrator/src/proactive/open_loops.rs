@@ -72,7 +72,11 @@ fn clip(text: &str, max_chars: usize) -> String {
 /// Names as `people_json`: with the person's id when `people` knows the
 /// name, as a bare name otherwise. A name match is only ever a name match —
 /// what a signal's sender is matched by is decided at triage.
-async fn people_json(db: &SqlitePool, user_id: &str, names: &[String]) -> Result<String> {
+pub(crate) async fn people_json(
+    db: &SqlitePool,
+    user_id: &str,
+    names: &[String],
+) -> Result<String> {
     let mut people = Vec::new();
     for name in names.iter().take(8) {
         let name = clip(name, 80);

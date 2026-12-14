@@ -387,6 +387,12 @@ async fn main() -> Result<()> {
                 Ok(_) => {}
                 Err(error) => tracing::error!("Retention pass failed: {error:#}"),
             }
+            // What the Selu noticed is kept for a while, not for good.
+            match agents::memory::purge_expired(&retention_db, chrono::Utc::now()).await {
+                Ok(0) => {}
+                Ok(notes) => info!(notes, "Removed noticed notes that ran out"),
+                Err(error) => tracing::error!("Noticed notes pass failed: {error:#}"),
+            }
         }
     });
 

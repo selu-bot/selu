@@ -246,6 +246,7 @@ Current facts:
 Respond with a JSON array. Each element must have:
 - "category": one of "personal", "preferences", "location", "work", "other"
 - "fact": a short, clear statement in {lang}
+- "from": the numbers of the facts above that this one was made from, e.g. [3] or [2, 5]
 
 Respond ONLY with the JSON array, nothing else."#,
         facts = facts_text,
@@ -286,12 +287,6 @@ Respond ONLY with the JSON array, nothing else."#,
         text.to_string()
     };
 
-    #[derive(Deserialize)]
-    struct OptimizedFact {
-        category: String,
-        fact: String,
-    }
-
     let optimized: Vec<OptimizedFact> = match serde_json::from_str(&json_str) {
         Ok(f) => f,
         Err(e) => {
@@ -304,19 +299,19 @@ Respond ONLY with the JSON array, nothing else."#,
         return Ok(());
     }
 
-    let valid_categories = ["personal", "preferences", "location", "work", "other"];
-
     // Only replace if the optimized set is meaningfully smaller or the same
-    // size — never let the LLM inflate the fact count.
-    if optimized.len() > facts.len() {
+    // size — never let the LLM inflate the fact count — and only when every
+    // new fact says which of the old ones it was made from, so that who
+    // added a fact is never lost.
+    let Some(replacement) = plan_replacement(&facts, &optimized) else {
         warn!(
             user_id = %user_id,
             before = facts.len(),
             after = optimized.len(),
-            "LLM returned more facts than input — skipping optimization"
+            "Profile optimization returned more facts than it was given, or facts with no origin — skipping"
         );
         return Ok(());
-    }
+    };
 
     // Replace: delete old facts and insert optimized ones.
     let mut tx = db.begin().await.context("Failed to begin transaction")?;
@@ -327,25 +322,17 @@ Respond ONLY with the JSON array, nothing else."#,
         .await
         .context("Failed to clear old profile facts")?;
 
-    for fact in &optimized {
-        let cat = if valid_categories.contains(&fact.category.as_str()) {
-            &fact.category
-        } else {
-            "other"
-        };
-
-        if fact.fact.trim().is_empty() {
-            continue;
-        }
-
+    for fact in &replacement {
         let id = Uuid::new_v4().to_string();
         sqlx::query(
-            "INSERT INTO user_profile (id, user_id, fact_text, category, source, agent_id) VALUES (?, ?, ?, ?, 'auto', 'system')",
+            "INSERT INTO user_profile (id, user_id, fact_text, category, source, agent_id) VALUES (?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(user_id)
-        .bind(fact.fact.trim())
-        .bind(cat)
+        .bind(&fact.fact)
+        .bind(&fact.category)
+        .bind(&fact.source)
+        .bind(&fact.agent_id)
         .execute(&mut *tx)
         .await
         .context("Failed to insert optimized fact")?;
@@ -358,16 +345,163 @@ Respond ONLY with the JSON array, nothing else."#,
     info!(
         user_id = %user_id,
         before = facts.len(),
-        after = optimized.len(),
+        after = replacement.len(),
         "Profile facts optimized"
     );
 
     Ok(())
 }
 
+/// One fact as the optimiser's model returned it.
+#[derive(Debug, Deserialize)]
+struct OptimizedFact {
+    category: String,
+    fact: String,
+    /// The 1-based numbers of the facts it was made from.
+    #[serde(default)]
+    from: Vec<usize>,
+}
+
+/// A fact about to replace the ones it was made from.
+#[derive(Debug, PartialEq, Eq)]
+struct ReplacementFact {
+    fact: String,
+    category: String,
+    source: String,
+    agent_id: String,
+}
+
+/// Who added a fact made from several: the user's own entry outranks what
+/// the Selu was told, which outranks what was picked up automatically.
+fn source_rank(source: &str) -> u8 {
+    match source {
+        "manual" => 2,
+        "agent" => 1,
+        _ => 0,
+    }
+}
+
+/// What the optimised facts become, each with the `source` and `agent_id` of
+/// the facts it was made from. `None` when the result cannot be trusted:
+/// more facts than before, or a fact that does not name its origin.
+fn plan_replacement(
+    facts: &[ProfileFact],
+    optimized: &[OptimizedFact],
+) -> Option<Vec<ReplacementFact>> {
+    const CATEGORIES: [&str; 5] = ["personal", "preferences", "location", "work", "other"];
+    if optimized.len() > facts.len() {
+        return None;
+    }
+    let mut replacement = Vec::new();
+    for fact in optimized {
+        let text = fact.fact.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let origin = fact
+            .from
+            .iter()
+            .filter_map(|number| facts.get(number.checked_sub(1)?))
+            .max_by_key(|origin| source_rank(&origin.source))
+            // A fact returned word for word needs no number.
+            .or_else(|| facts.iter().find(|origin| origin.fact.trim() == text))?;
+        replacement.push(ReplacementFact {
+            fact: text.to_string(),
+            category: if CATEGORIES.contains(&fact.category.as_str()) {
+                fact.category.clone()
+            } else {
+                "other".to_string()
+            },
+            source: origin.source.clone(),
+            agent_id: origin.agent_id.clone(),
+        });
+    }
+    (!replacement.is_empty()).then_some(replacement)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fact(text: &str, source: &str) -> ProfileFact {
+        ProfileFact {
+            id: text.to_string(),
+            user_id: "user-1".to_string(),
+            fact: text.to_string(),
+            category: "other".to_string(),
+            source: source.to_string(),
+            agent_id: if source == "manual" {
+                "system"
+            } else {
+                "default"
+            }
+            .to_string(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    fn optimized(text: &str, from: &[usize]) -> OptimizedFact {
+        OptimizedFact {
+            category: "personal".to_string(),
+            fact: text.to_string(),
+            from: from.to_vec(),
+        }
+    }
+
+    #[test]
+    fn optimised_facts_keep_who_added_them() {
+        let facts = [
+            fact("Lives in Berlin", "manual"),
+            fact("Likes tea", "auto"),
+            fact("Lives in Berlin, Germany", "auto"),
+            fact("Works at a school", "agent"),
+        ];
+        let replacement = plan_replacement(
+            &facts,
+            &[
+                // Merged from the user's own entry and an automatic one.
+                optimized("Lives in Berlin, Germany", &[1, 3]),
+                optimized("Likes tea", &[2]),
+                // No number, but word for word one of the old facts.
+                optimized("Works at a school", &[]),
+            ],
+        )
+        .unwrap();
+        let sources: Vec<(&str, &str)> = replacement
+            .iter()
+            .map(|fact| (fact.source.as_str(), fact.agent_id.as_str()))
+            .collect();
+        assert_eq!(
+            sources,
+            vec![
+                ("manual", "system"),
+                ("auto", "default"),
+                ("agent", "default")
+            ]
+        );
+    }
+
+    #[test]
+    fn an_optimisation_that_loses_where_a_fact_came_from_is_not_applied() {
+        let facts = [fact("Lives in Berlin", "manual"), fact("Likes tea", "auto")];
+        // A new sentence with no origin, or a number that points nowhere.
+        assert!(plan_replacement(&facts, &[optimized("Loves coffee", &[])]).is_none());
+        assert!(plan_replacement(&facts, &[optimized("Loves coffee", &[7])]).is_none());
+        assert!(plan_replacement(&facts, &[optimized("Loves coffee", &[0])]).is_none());
+        // More facts than before.
+        assert!(
+            plan_replacement(
+                &facts,
+                &[
+                    optimized("Lives in Berlin", &[1]),
+                    optimized("Likes tea", &[2]),
+                    optimized("Likes tea a lot", &[2]),
+                ],
+            )
+            .is_none()
+        );
+    }
 
     async fn test_db() -> SqlitePool {
         let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();

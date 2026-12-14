@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE conversation_runs SET read_source_content = 1 WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "83cee42a21e1d50bc33b915d224cde4d648351d1b4fa54d9bfcf06b92d1004a7"
+}

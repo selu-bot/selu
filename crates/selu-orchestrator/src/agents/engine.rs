@@ -98,6 +98,10 @@ pub struct TurnParams {
     /// The `conversation_runs` row this turn belongs to, so its model calls
     /// are recorded under it. Set by `services::runs`.
     pub run_id: Option<String>,
+    /// What core knows about the run this turn belongs to: where a note it
+    /// writes was seen, and whether it has read source content. One trail
+    /// spans all turns of a run.
+    pub trail: crate::agents::noticed::RunTrail,
 }
 
 /// What may happen after a turn's reply is stored.
@@ -127,6 +131,14 @@ pub(crate) fn post_turn_steps(reply_is_empty: bool, proactive: bool) -> PostTurn
     }
 }
 
+/// The part of a reply the fact extractor may learn from. A reply written
+/// after reading a source can repeat what the source said, so in such a run
+/// facts about the user come from the user's own words only: nothing a
+/// source wrote reaches the profile that is part of every prompt.
+pub(crate) fn reply_for_fact_extraction(reply: &str, read_source_content: bool) -> &str {
+    if read_source_content { "" } else { reply }
+}
+
 pub struct TurnOutput {
     pub reply_text: String,
     pub attachments: Vec<crate::agents::artifacts::ArtifactRef>,
@@ -149,6 +161,7 @@ struct Turn {
     channel_kind: ChannelKind,
     enable_streaming: bool,
     proactive: Option<crate::proactive::tools::ProactiveTurn>,
+    trail: crate::agents::noticed::RunTrail,
     /// The message as it was written, before attachment notes were added.
     user_text: String,
     user_language: String,
@@ -234,6 +247,7 @@ async fn prepare(
         location_context,
         proactive,
         run_id,
+        trail,
     } = params;
     let explicit_turn_confirmation = is_explicit_confirmation_message(&message);
     info!(
@@ -274,6 +288,7 @@ async fn prepare(
         channel_kind,
         enable_streaming,
         proactive,
+        trail,
         user_text: message,
         user_language,
         explicit_confirmation: explicit_turn_confirmation,
@@ -568,6 +583,9 @@ async fn offered_tool_specs(state: &AppState, turn: &Turn) -> Vec<ToolSpec> {
         tool_specs.push(memory::search_tool_spec());
         tool_specs.push(memory::list_tool_spec());
         tool_specs.extend(crate::proactive::tools::tool_specs());
+        // No `memory_remember`, no `update_persona`, nothing that sets a rule:
+        // what a look on its own reads came from a source, so it can keep a
+        // noticed note and nothing that passes for the user's word.
     } else {
         tool_specs.push(storage::store_get_tool_spec());
         tool_specs.push(storage::store_set_tool_spec());
@@ -590,10 +608,12 @@ async fn offered_tool_specs(state: &AppState, turn: &Turn) -> Vec<ToolSpec> {
             tool_specs.push(crate::agents::image_tools::edit_tool_spec());
         }
     }
-    // Every run, chat or proactive, can plan a look and keep what is pending.
+    // Every run, chat or proactive, can plan a look and keep what is pending,
+    // and can keep a note about what it saw in a source.
     tool_specs.extend(crate::proactive::loop_tools::tool_specs(is_proactive));
     // Reading what is known about a shared concept, whoever supplied it.
     tool_specs.extend(crate::proactive::concept_tools::tool_specs());
+    tool_specs.push(crate::agents::noticed::tool_spec(is_proactive));
     let tool_names: Vec<String> = tool_specs.iter().map(|t| t.name.clone()).collect();
     info!(
         tool_count = tool_names.len(),
@@ -637,6 +657,7 @@ async fn run_loop(
         approval_ids: loop_approval_ids.clone(),
         user_confirmed: turn.explicit_confirmation,
         proactive: turn.proactive.clone(),
+        trail: turn.trail.clone(),
         offered: Arc::new(tool_specs.iter().map(|t| t.name.clone()).collect()),
     };
     let status_toolbox = turn.toolbox.clone();
@@ -747,6 +768,7 @@ struct ToolDispatch {
     approval_ids: Arc<Mutex<Vec<String>>>,
     user_confirmed: bool,
     proactive: Option<crate::proactive::tools::ProactiveTurn>,
+    trail: crate::agents::noticed::RunTrail,
     /// The names of the tools the model was offered this turn.
     offered: Arc<HashSet<String>>,
 }
@@ -770,6 +792,7 @@ async fn dispatch_tool(
         approval_ids,
         user_confirmed: user_confirmed_this_turn,
         proactive: proactive_turn,
+        trail,
         offered,
     } = turn;
     let engine = state.capabilities.clone();
@@ -787,7 +810,8 @@ async fn dispatch_tool(
             ));
         }
         if let Some(result) =
-            crate::proactive::tools::dispatch(&state, &user, turn, &name, &invoke_args).await
+            crate::proactive::tools::dispatch(&state, &user, turn, &trail, &name, &invoke_args)
+                .await
         {
             return result;
         }
@@ -816,6 +840,21 @@ async fn dispatch_tool(
         {
             return result;
         }
+    }
+
+    // ── What the Selu noticed in a source ─────────────────────
+    // Like the notebook tools above it is not behind a tool policy: it adds
+    // one line to the Selu's own notes, which the user can see and remove.
+    if offered && name == crate::agents::noticed::NOTE_OBSERVATION {
+        let result = crate::agents::noticed::dispatch_note_observation(
+            &state.db,
+            &user,
+            &trail,
+            &invoke_args,
+            state.proactive.now(),
+        )
+        .await?;
+        return Ok(ToolDispatchResult::Done(result));
     }
 
     // ── Built-in tools: persistent keyed storage ─────────────
@@ -897,14 +936,31 @@ async fn dispatch_tool(
                 let user = user.clone();
                 let args = invoke_args.clone();
                 let tool = name.clone();
+                let trail = trail.clone();
+                let now = state.proactive.now();
                 Box::pin(async move {
                     match tool.as_str() {
+                        // In a run in which a skill's tool has answered,
+                        // what is saved may come from that answer — and
+                        // source content is never stored as something the
+                        // user told. It is kept as noticed, with its origin.
+                        "memory_remember" if trail.has_provider() => {
+                            let note = serde_json::json!({ "text": args.get("memory") });
+                            crate::agents::noticed::dispatch_note_observation(
+                                &db, &user, &trail, &note, now,
+                            )
+                            .await
+                        }
                         "memory_remember" => {
                             memory::dispatch_remember(&db, SELU_ID, &user, &args).await
                         }
                         "memory_forget" => memory::dispatch_forget(&db, &user, &args).await,
-                        "memory_search" => memory::dispatch_search(&db, &user, &args).await,
-                        "memory_list" => memory::dispatch_list(&db, &user, &args).await,
+                        "memory_search" => {
+                            memory::dispatch_search(&db, &user, &args, &trail, now).await
+                        }
+                        "memory_list" => {
+                            memory::dispatch_list(&db, &user, &args, &trail, now).await
+                        }
                         _ => unreachable!(),
                     }
                 })
@@ -1217,6 +1273,21 @@ async fn dispatch_tool(
     )
     .await;
 
+    // What a skill's tool answered is source content, and it is where a
+    // note written next in this run was seen.
+    if matches!(
+        result,
+        Ok(ToolDispatchResult::Done(_) | ToolDispatchResult::DoneAndReturn(_))
+    ) {
+        let provider_id = crate::providers::registry::provider_id(
+            crate::providers::contract::Origin::Skill,
+            &cap_id,
+        );
+        trail
+            .tool_result_from(&state.db, &provider_id, &owner.name)
+            .await;
+    }
+
     result
 }
 
@@ -1379,7 +1450,8 @@ async fn start_post_turn_steps(
         let creds = state.credentials.clone();
         let uid = turn.user_id.clone();
         let conv_msg = turn.user_text.clone();
-        let conv_reply = reply.to_string();
+        let conv_reply =
+            reply_for_fact_extraction(reply, turn.trail.has_read_source_content()).to_string();
         let lang = turn.user_language.clone();
         tokio::spawn(async move {
             if let Err(e) = crate::agents::personality::extract_from_conversation(
@@ -2344,6 +2416,7 @@ mod tests {
                 location_context: None,
                 proactive: None,
                 run_id: None,
+                trail: Default::default(),
             },
             noop_sender(),
         )
@@ -2468,6 +2541,7 @@ mod tests {
                 location_context: None,
                 proactive: None,
                 run_id: None,
+                trail: Default::default(),
             },
             noop_sender(),
         )

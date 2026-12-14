@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE agent_memories\n         SET source = 'agent', confirmed_at = ?, expires_at = NULL, keep_days = NULL,\n             updated_at = datetime('now')\n         WHERE id = ? AND user_id = ? AND source = 'observed'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "0b94298ca4cd28ff14dbdb22254f153f388d8fde04c8695b996a98def6c3a587"
+}

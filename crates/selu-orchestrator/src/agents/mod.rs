@@ -10,6 +10,7 @@ pub mod main_thread;
 pub mod marketplace;
 pub mod memory;
 pub mod model;
+pub mod noticed;
 pub mod personality;
 pub mod profile;
 pub mod storage;

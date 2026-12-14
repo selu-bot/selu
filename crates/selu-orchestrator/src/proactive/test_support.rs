@@ -46,8 +46,6 @@ pub struct ScriptedModel {
     calls: Mutex<Vec<RecordedCall>>,
     failures: Mutex<u32>,
     options: Mutex<Vec<CallOptions>>,
-    /// Ids of scripted calls that are skipped when their tool is not offered.
-    only_if_offered: Mutex<Vec<String>>,
 }
 
 impl ScriptedModel {
@@ -57,19 +55,6 @@ impl ScriptedModel {
 
     pub async fn push_tool_call(&self, name: &str, arguments: Value) {
         let id = format!("call-{}", uuid::Uuid::new_v4());
-        self.push(LlmResponse::ToolCalls(vec![ToolCall {
-            id,
-            name: name.to_string(),
-            arguments,
-        }]))
-        .await;
-    }
-
-    /// A tool call the model only makes when the tool is on offer — for a
-    /// tool that part of the code base may not have yet.
-    pub async fn push_tool_call_if_offered(&self, name: &str, arguments: Value) {
-        let id = format!("call-{}", uuid::Uuid::new_v4());
-        self.only_if_offered.lock().await.push(id.clone());
         self.push(LlmResponse::ToolCalls(vec![ToolCall {
             id,
             name: name.to_string(),
@@ -116,18 +101,8 @@ impl LlmProvider for ScriptedModel {
                 anyhow::bail!("the scripted model is unreachable");
             }
         }
-        let optional = self.only_if_offered.lock().await.clone();
-        let mut script = self.script.lock().await;
-        loop {
-            let Some(next) = script.pop_front() else {
-                return Ok(LlmResponse::Text("Nothing more to add.".to_string()));
-            };
-            let skipped = matches!(&next, LlmResponse::ToolCalls(calls) if calls.iter().any(|call|
-                optional.contains(&call.id) && !tools.iter().any(|tool| tool.name == call.name)));
-            if !skipped {
-                return Ok(next);
-            }
-        }
+        let next = self.script.lock().await.pop_front();
+        Ok(next.unwrap_or_else(|| LlmResponse::Text("Nothing more to add.".to_string())))
     }
 
     async fn chat_with_options(

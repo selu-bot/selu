@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE agent_memories\n         SET memory_text = ?, tags = ?, updated_at = datetime('now'),\n             confirmed_at = CASE WHEN source = 'observed' THEN ? ELSE confirmed_at END,\n             source = CASE WHEN source = 'observed' THEN 'manual' ELSE source END,\n             expires_at = NULL, keep_days = NULL\n         WHERE id = ? AND user_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "95915648ebb017a57f640ca2364eebbdbf888486a24d8467a7f0c9df02a53e42"
+}

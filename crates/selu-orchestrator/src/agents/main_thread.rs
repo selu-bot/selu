@@ -479,6 +479,7 @@ mod tests {
             &app.state,
             TurnParams {
                 run_id: None,
+                trail: Default::default(),
                 pipe_id: pipe_id.to_string(),
                 user_id: app.user_id.clone(),
                 message: message.to_string(),

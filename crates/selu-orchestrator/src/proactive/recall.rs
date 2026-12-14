@@ -195,9 +195,12 @@ fn clip(text: &str, max_chars: usize) -> String {
 }
 
 /// Bring the search index in line with what exists: open loops, the cards
-/// of the last two weeks, what the next two weeks hold and the notes. Rows
-/// of things that closed, expired or were deleted go. Run before a look-up,
-/// so nothing that writes one of these things needs to know the index.
+/// of the last two weeks and what the next two weeks hold. Rows of things
+/// that closed, expired or were deleted go. Run before a look-up, so nothing
+/// that writes one of these things needs to know the index. Notes are the
+/// one exception: the database keeps their rows itself (triggers), and a
+/// note past its date is skipped by the look-up until the expiry loop
+/// removes it.
 pub async fn sync_index(db: &SqlitePool, user_id: &str, now: DateTime<Utc>) -> Result<()> {
     let now_text = to_rfc3339_utc(now);
     let near = to_rfc3339_utc(now + Duration::days(NEAR_DAYS));
@@ -276,30 +279,18 @@ pub async fn sync_index(db: &SqlitePool, user_id: &str, now: DateTime<Utc>) -> R
         );
     }
 
-    for row in sqlx::query!(
-        r#"SELECT id as "id!", memory_text, tags, expires_at FROM agent_memories
-           WHERE user_id = ? AND (expires_at IS NULL OR expires_at > ?)"#,
-        user_id,
-        now_text
-    )
-    .fetch_all(db)
-    .await?
-    {
-        wanted.insert(
-            (NOTE, row.id),
-            (format!("{} {}", row.memory_text, row.tags), row.expires_at),
-        );
-    }
-
+    // Notes are not swept: triggers on `agent_memories` keep their rows in
+    // step with every write (migration 0090), so their rows are left alone.
     let indexed: Vec<(i64, String, String, String, Option<String>)> = sqlx::query_as(
-        "SELECT rowid, item_type, item_id, text, until FROM recall_index WHERE user_id = ?",
+        "SELECT rowid, item_type, item_id, text, until FROM recall_index
+         WHERE user_id = ? AND item_type <> 'note'",
     )
     .bind(user_id)
     .fetch_all(db)
     .await?;
     let mut seen: HashSet<(&'static str, String)> = HashSet::new();
     for (rowid, item_type, item_id, text, until) in indexed {
-        let key = [OPEN_LOOP, CARD, CONTEXT_ITEM, NOTE]
+        let key = [OPEN_LOOP, CARD, CONTEXT_ITEM]
             .into_iter()
             .find(|known| *known == item_type)
             .map(|known| (known, item_id));
@@ -569,7 +560,8 @@ async fn note_hit(db: &SqlitePool, user_id: &str, id: &str, tz: Tz) -> Result<Op
         .and_then(|raw| serde_json::from_str(raw).ok())
         .unwrap_or(Value::Null);
     let seen = origin
-        .get("label_en")
+        .get("seen_in_en")
+        .or_else(|| origin.get("label_en"))
         .and_then(Value::as_str)
         .map(|label| {
             let on = origin
