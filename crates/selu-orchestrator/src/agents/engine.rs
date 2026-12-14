@@ -557,10 +557,10 @@ async fn build_model_input(
 async fn offered_tool_specs(state: &AppState, turn: &Turn) -> Vec<ToolSpec> {
     let is_proactive = turn.proactive.is_some();
     let mut tool_specs = if is_proactive {
-        // A proactive turn reads and decides. It gets no skill tools yet:
-        // until tools carry a risk class there is no way to tell reading from
-        // acting, and nothing may act on source content without the user.
-        Vec::new()
+        // A proactive turn reads and decides: of a skill's tools it gets
+        // the ones declared read-only, so it can read in full what it was
+        // told about. Nothing may act on source content without the user.
+        crate::capabilities::build_read_only_tool_specs(&turn.toolbox.manifests)
     } else {
         build_tool_specs(&turn.toolbox.manifests)
     };

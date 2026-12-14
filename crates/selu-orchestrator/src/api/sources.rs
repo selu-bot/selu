@@ -285,7 +285,7 @@ mod tests {
         use tower::ServiceExt;
 
         let app = test_app().await;
-        let fixture = install_fixture(&app, "tallybook").await;
+        let fixture = install_fixture(&app, "ledger").await;
         fixture.set_up(&app).await;
         crate::providers::watch::reconcile(&app.state)
             .await

@@ -211,7 +211,7 @@ async fn the_selu_can_look_at_something_more_often_but_not_restart_what_was_stop
     let nothing = call(&app, WATCH_SET, json!({})).await;
     assert_eq!(nothing["you_can_watch"], "");
 
-    let fixture = install_fixture(&app, "tallybook").await;
+    let fixture = install_fixture(&app, "ledger").await;
     fixture.set_up(&app).await;
     crate::providers::watch::reconcile(&app.state)
         .await

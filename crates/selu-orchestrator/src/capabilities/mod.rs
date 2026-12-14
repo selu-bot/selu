@@ -119,7 +119,7 @@ impl CapabilityEngine {
     /// Invoke a tool by name. Starts the capability container if not already running.
     ///
     /// `manifests`    — capability manifests available to the current agent  
-    /// `tool_name`    — e.g. `"weather__get_forecast"`  
+    /// `tool_name`    — e.g. `"<capability id>__<tool>"`  
     /// `args`         — JSON args from the LLM  
     /// `thread_id`    — the conversation: the scope of exclusive containers and  
     ///                  workspace volumes, and what the container receives as  
@@ -923,6 +923,27 @@ pub fn build_tool_specs(
             });
         }
     }
+    specs
+}
+
+/// The tools of these capabilities that are declared `risk: read` — all a
+/// run may call that nobody is watching.
+pub fn build_read_only_tool_specs(
+    manifests: &HashMap<String, CapabilityManifest>,
+) -> Vec<crate::llm::provider::ToolSpec> {
+    let mut specs = Vec::new();
+    for (cap_id, manifest) in manifests {
+        for tool in &manifest.tools {
+            if tool.risk.as_deref() == Some(crate::providers::declared::RISK_READ) {
+                specs.push(crate::llm::provider::ToolSpec {
+                    name: format!("{}__{}", cap_id, tool.name),
+                    description: tool.description.clone(),
+                    parameters: tool.input_schema.clone(),
+                });
+            }
+        }
+    }
+    specs.sort_by(|a, b| a.name.cmp(&b.name));
     specs
 }
 

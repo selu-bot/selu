@@ -364,7 +364,7 @@ fn the_recorded_model_reads_the_prompt_it_is_given() {
     assert_eq!(loop_line("- (none)"), None);
     assert_eq!(
         signal_line(
-            "s12 · skill:pim.message · Tom: table for 8 · or 10? · hints: normal, today · people: Tom (brother, 3)"
+            "s12 · skill:letters.message · Tom: table for 8 · or 10? · hints: normal, today · people: Tom (brother, 3)"
         ),
         Some((12, "Tom: table for 8 · or 10?".to_string()))
     );
@@ -386,8 +386,8 @@ fn the_recorded_model_reads_the_prompt_it_is_given() {
     assert_eq!(day("a while ago"), None);
 
     assert_eq!(
-        kind_owner("skill:pim.message"),
-        Some(("skill:pim", "message"))
+        kind_owner("skill:letters.message"),
+        Some(("skill:letters", "message"))
     );
     assert_eq!(kind_owner("event.added"), None);
     assert_eq!(

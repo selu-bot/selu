@@ -58,7 +58,7 @@ fn booking(id: &str, text: &str) -> Value {
 }
 
 async fn ledger(app: &TestApp) -> (Fixture, String, String) {
-    let fixture = install_fixture(app, "tallybook").await;
+    let fixture = install_fixture(app, "ledger").await;
     let tool = fixture.text("/watchers/0/tool");
     let watcher = fixture.text("/watchers/0/id");
     (fixture, tool, watcher)
@@ -218,7 +218,10 @@ async fn an_open_loop_makes_it_fast_and_closing_it_lets_it_fall_back() {
         .await
         .unwrap();
     assert_eq!(watchable.len(), 1);
-    assert!(watching::watchable_lines(&watchable).starts_with("- W1 · Tallybook"));
+    assert!(
+        watching::watchable_lines(&watchable)
+            .starts_with(&format!("- W1 · {}", fixture.text("/label/en")))
+    );
     let (loop_id, _) = open_loops::add(
         &app.state.db,
         &app.user_id,
@@ -530,7 +533,7 @@ async fn a_source_that_floods_is_held_for_the_briefing() {
 #[tokio::test]
 async fn a_contract_from_the_future_installs_and_its_tools_keep_working() {
     let app = test_app().await;
-    let fixture = install_fixture(&app, "farsight").await;
+    let fixture = install_fixture(&app, "from-the-future").await;
     let now = Utc::now();
     assert!(tick(&app, now).await.is_empty());
 
@@ -578,7 +581,7 @@ async fn a_contract_from_the_future_installs_and_its_tools_keep_working() {
 #[tokio::test]
 async fn one_malformed_watcher_is_dropped_while_the_other_keeps_running() {
     let app = test_app().await;
-    let fixture = install_fixture(&app, "halfright").await;
+    let fixture = install_fixture(&app, "half-right").await;
     fixture.set_up(&app).await;
     let good = fixture.text("/watchers/0/id");
     let tool = fixture.text("/watchers/0/tool");

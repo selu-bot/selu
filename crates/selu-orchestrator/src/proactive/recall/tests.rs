@@ -20,7 +20,7 @@ struct Ledger {
 }
 
 async fn ledger(app: &TestApp) -> Ledger {
-    let fixture = install_fixture(app, "tallybook").await;
+    let fixture = install_fixture(app, "ledger").await;
     fixture.set_up(app).await;
     watch::reconcile(&app.state).await.unwrap();
     let source_id = fixture

@@ -46,6 +46,8 @@ pub struct ScriptedModel {
     calls: Mutex<Vec<RecordedCall>>,
     failures: Mutex<u32>,
     options: Mutex<Vec<CallOptions>>,
+    /// Ids of scripted calls that are skipped when their tool is not offered.
+    only_if_offered: Mutex<Vec<String>>,
 }
 
 impl ScriptedModel {
@@ -55,6 +57,19 @@ impl ScriptedModel {
 
     pub async fn push_tool_call(&self, name: &str, arguments: Value) {
         let id = format!("call-{}", uuid::Uuid::new_v4());
+        self.push(LlmResponse::ToolCalls(vec![ToolCall {
+            id,
+            name: name.to_string(),
+            arguments,
+        }]))
+        .await;
+    }
+
+    /// A tool call the model only makes when the tool is on offer — for a
+    /// tool that part of the code base may not have yet.
+    pub async fn push_tool_call_if_offered(&self, name: &str, arguments: Value) {
+        let id = format!("call-{}", uuid::Uuid::new_v4());
+        self.only_if_offered.lock().await.push(id.clone());
         self.push(LlmResponse::ToolCalls(vec![ToolCall {
             id,
             name: name.to_string(),
@@ -101,12 +116,18 @@ impl LlmProvider for ScriptedModel {
                 anyhow::bail!("the scripted model is unreachable");
             }
         }
-        Ok(self
-            .script
-            .lock()
-            .await
-            .pop_front()
-            .unwrap_or_else(|| LlmResponse::Text("Nothing more to add.".to_string())))
+        let optional = self.only_if_offered.lock().await.clone();
+        let mut script = self.script.lock().await;
+        loop {
+            let Some(next) = script.pop_front() else {
+                return Ok(LlmResponse::Text("Nothing more to add.".to_string()));
+            };
+            let skipped = matches!(&next, LlmResponse::ToolCalls(calls) if calls.iter().any(|call|
+                optional.contains(&call.id) && !tools.iter().any(|tool| tool.name == call.name)));
+            if !skipped {
+                return Ok(next);
+            }
+        }
     }
 
     async fn chat_with_options(
@@ -330,7 +351,10 @@ pub struct Fixture {
     /// The `proactivity` block as the package wrote it.
     pub declared: Value,
     pub fake: crate::capabilities::fake::FakeCapability,
+    /// Every tool of the skill with its declared risk class.
+    pub declared_tools: Vec<(String, Option<String>)>,
     credentials: Vec<String>,
+    policies: Vec<(String, String, crate::permissions::tool_policy::ToolPolicy)>,
 }
 
 impl Fixture {
@@ -352,8 +376,12 @@ impl Fixture {
         )
     }
 
-    /// Give the skill what it needs from the user, as finishing its set-up does.
+    /// Give the skill what it needs from the user and allow its tools as
+    /// its package recommends, as finishing its set-up does.
     pub async fn set_up(&self, app: &TestApp) {
+        crate::permissions::tool_policy::set_policies(&app.state.db, &app.user_id, &self.policies)
+            .await
+            .unwrap();
         for name in &self.credentials {
             app.state
                 .credentials
@@ -410,10 +438,26 @@ pub async fn install_fixture(app: &TestApp, name: &str) -> Fixture {
             .and_then(|block| serde_json::to_value(block).ok())
             .unwrap_or(Value::Null),
         fake,
+        declared_tools: manifest
+            .tools
+            .iter()
+            .map(|tool| (tool.name.clone(), tool.risk.clone()))
+            .collect(),
         credentials: manifest
             .credentials
             .iter()
             .map(|credential| credential.name.clone())
+            .collect(),
+        policies: manifest
+            .tools
+            .iter()
+            .filter_map(|tool| {
+                let policy = crate::permissions::tool_policy::ToolPolicy::from_str(
+                    tool.recommended_policy.as_deref()?,
+                )
+                .ok()?;
+                Some((manifest.id.clone(), tool.name.clone(), policy))
+            })
             .collect(),
     };
     install_skill(app, skill);

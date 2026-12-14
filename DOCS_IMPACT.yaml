@@ -5123,3 +5123,27 @@ entries:
       network or a `.local` name). Otherwise they get the rules only: what
       the rules do not drop is kept unread, and the next briefing says how
       many came in and from where — never what they say.
+
+  - id: 2026-12-14-proactive-runs-read-with-skill-tools
+    date: 2026-12-14
+    pr:
+    area: agents
+    type: changed
+    audience: both
+    summary: "When the Selu looks around on its own it can use a skill's read-only tools"
+    affected_files:
+      - crates/selu-orchestrator/src/agents/engine.rs
+      - crates/selu-orchestrator/src/capabilities/mod.rs
+    docs_sections:
+      - developer-guide/capabilities/manifests
+      - user-guide/security/tool-policies
+    details: |
+      A run the Selu starts by itself (after something came in, or for a
+      briefing) used to get none of the skills' tools. It now gets every
+      tool a skill declares with `risk: read` in its manifest.yaml, so it
+      can read in full what it was told about — typically with the tool a
+      kind names under `detail`. Tools with any other risk class, or with
+      none declared, are still not offered in such a run. The user's tool
+      policies apply as in chat: a read tool set to "Block" is refused.
+      Skill authors: declare `risk: read` on tools that only read, or the
+      Selu cannot use them on its own.

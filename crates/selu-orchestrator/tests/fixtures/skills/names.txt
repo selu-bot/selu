@@ -1,0 +1,27 @@
+# Names of published skills. None of them may appear in core's code
+# (`src/`): a new skill must work with no change to core.
+#
+# One name per line: the skill's id, its capability ids and the prefix of
+# its repository. Refresh from the marketplace index when a skill is
+# published. The fixtures' own names are not listed here — the test reads
+# them from the fixture files.
+#
+# A name that is also an everyday word is marked with `~`: it is only
+# looked for where it would mean the skill — as a provider
+# (`skill:<name>`), in front of a tool (`<name>__`), or as a package
+# (`agents/<name>`).
+
+selu-agent-
+bring-shopping
+coding-github
+iserv
+pim-icloud
+polymarket
+polymarket-trading
+schulessen
+weather-api
+web-browser
+~pdf
+~pim
+~weather
+~web

@@ -424,7 +424,7 @@ struct LoadedUser {
 }
 
 /// Split a kind into the provider that owns it and the name it declared:
-/// `skill:pim.message` → (`skill:pim`, `message`). Kinds core raises itself
+/// `skill:letters.message` → (`skill:letters`, `message`). Kinds core raises itself
 /// (`event.added`) have no provider of their own.
 fn kind_owner(kind: &str) -> Option<(&str, &str)> {
     if crate::providers::concepts::is_core_kind(kind) {

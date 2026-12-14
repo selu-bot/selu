@@ -6,12 +6,18 @@ stand-in, so nothing in `src/` may name them: their ids, tools and kinds are
 read from these files, and a test fails if one of them appears under `src/`
 (see `names.txt`).
 
-- `tallybook` — a ledger with one watcher, one kind, a detail tool, people,
+- `ledger/` — a ledger with one watcher, one kind, a detail tool, people,
   topic, reference and time fields and a per-item hint.
-- `farsight` — declares a contract newer than this core understands.
-- `halfright` — one good watcher, one malformed one, one that names a tool
-  which is not read-only.
+- `from-the-future/` — declares a contract newer than this core understands.
+- `half-right/` — one good watcher, one malformed one, two that name a tool
+  which is not read-only and one that names a kind nobody declared.
 
-`names.txt` lists every name that must stay out of `src/`: the fixtures' and
-those of the published skills (refresh the second part from the marketplace
-index when a skill is published).
+The folders are named after what they are for, not after the skills in
+them: tests ask for a fixture by its folder and read everything else from
+its files.
+
+`names.txt` lists the names of the published skills, which must stay out of
+`src/` just like the fixtures' own (those are read from the fixtures).
+Refresh it from the marketplace index when a skill is published.
+`not-kinds.txt` lists the dotted texts in core's code that are not the kind
+of anything a provider reports.

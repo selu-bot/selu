@@ -1,0 +1,9 @@
+# Dotted texts in `src/proactive/` and `src/providers/` that are not the
+# kind of anything a provider reports. Everything else that looks like a
+# kind must be one of core's own (see `CORE_KIND_PREFIXES`). A trailing `*`
+# allows a prefix.
+
+# The file a replay writes to.
+replay.db
+# Error codes of the inbound door.
+signal.*

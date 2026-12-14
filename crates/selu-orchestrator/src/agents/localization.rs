@@ -435,7 +435,7 @@ mod tests {
         let mut locales = HashMap::new();
         let mut approval_tools = HashMap::new();
         approval_tools.insert(
-            "weather-api__get_forecast".to_string(),
+            "forecast-box__get_forecast".to_string(),
             ApprovalToolLocaleText {
                 label: Some("Wetter abrufen".to_string()),
                 message: None,
@@ -454,7 +454,7 @@ mod tests {
         );
 
         let agent = SkillDefinition {
-            id: "weather".to_string(),
+            id: "almanac".to_string(),
             name: "Weather Assistant".to_string(),
             i18n: AgentI18nConfig {
                 default_locale: "en".to_string(),
@@ -469,7 +469,7 @@ mod tests {
         };
 
         let label =
-            localized_approval_label(&agent, "weather-api", "get_forecast", "Get forecast", "de");
+            localized_approval_label(&agent, "forecast-box", "get_forecast", "Get forecast", "de");
         assert_eq!(label, "Wetter abrufen");
     }
 }
