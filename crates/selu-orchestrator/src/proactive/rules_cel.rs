@@ -1,7 +1,7 @@
-/// CEL (Common Expression Language) filter evaluation for event subscriptions.
+/// CEL (Common Expression Language) filter evaluation for the rule tier.
 ///
-/// Each subscription may have an optional `filter_expression` — a CEL
-/// expression that must evaluate to `true` for the subscription to fire.
+/// A rule may carry an optional filter — a CEL expression that must
+/// evaluate to `true` for the rule to fire.
 ///
 /// Variables available in every filter:
 ///   `event_type`  — string, e.g. `"calendar.reminder"`

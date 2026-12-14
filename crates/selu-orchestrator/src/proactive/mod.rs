@@ -10,6 +10,9 @@ pub mod context_store;
 pub mod deliberate;
 pub mod delivery;
 pub mod planner;
+// Used by the rule tier from M3.
+#[allow(dead_code)]
+pub mod rules_cel;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod tools;

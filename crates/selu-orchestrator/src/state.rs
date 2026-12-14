@@ -9,7 +9,6 @@ use crate::agents::loader::AgentDefinition;
 use crate::capabilities::CapabilityEngine;
 use crate::channels::ChannelRegistry;
 use crate::config::AppConfig;
-use crate::events::EventBus;
 use crate::llm::registry::ProviderCache;
 use crate::permissions::CredentialStore;
 use crate::services::conversations::ConversationEventBus;
@@ -73,9 +72,6 @@ pub struct AppState {
     pub channel_registry: ChannelRegistry,
     /// Encrypted credential store
     pub credentials: CredentialStore,
-    /// Event bus: persists + broadcasts agent events for fanout
-    #[allow(dead_code)]
-    pub events: EventBus,
     /// Durable UI conversation events are replayed from SQLite and fanned out
     /// in-process to every connected web or mobile client.
     pub conversation_events: ConversationEventBus,
@@ -102,7 +98,6 @@ impl AppState {
         capabilities: CapabilityEngine,
         channel_registry: ChannelRegistry,
         credentials: CredentialStore,
-        events: EventBus,
     ) -> Self {
         let base_path = config.base_path().to_string();
         let push_relay: Arc<dyn crate::notifications::relay::PushRelay> = Arc::new(
@@ -124,7 +119,6 @@ impl AppState {
             capabilities,
             channel_registry,
             credentials,
-            events,
             conversation_events: ConversationEventBus::new(),
             provider_cache: ProviderCache::new(),
             artifacts: crate::agents::artifacts::new_store(),

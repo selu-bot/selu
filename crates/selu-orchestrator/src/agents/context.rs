@@ -210,7 +210,7 @@ pub async fn build(
              user's timezone. \
              Prefer these tools over asking users to type slash commands, unless the user explicitly \
              asks for command syntax. \
-             Do NOT try to implement scheduling yourself using store_set, memory_remember, or emit_event — \
+             Do NOT try to implement scheduling yourself using store_set or memory_remember — \
              the system has built-in scheduling and reminders.\n\n\
              Users can also manage schedules from the Schedules page in the web interface.",
         );

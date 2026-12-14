@@ -433,13 +433,6 @@ pub async fn delete_user(
     .await
     .map_err(internal)?;
     sqlx::query!(
-        "DELETE FROM agent_events WHERE source_session_id IN (SELECT id FROM sessions WHERE user_id = ?)",
-        target_user_id
-    )
-    .execute(&mut *tx)
-    .await
-    .map_err(internal)?;
-    sqlx::query!(
         "DELETE FROM workspaces WHERE session_id IN (SELECT id FROM sessions WHERE user_id = ?)",
         target_user_id
     )
@@ -492,13 +485,6 @@ pub async fn delete_user(
         .map_err(internal)?;
     sqlx::query!(
         "DELETE FROM user_credentials WHERE user_id = ?",
-        target_user_id
-    )
-    .execute(&mut *tx)
-    .await
-    .map_err(internal)?;
-    sqlx::query!(
-        "DELETE FROM event_subscriptions WHERE user_id = ?",
         target_user_id
     )
     .execute(&mut *tx)

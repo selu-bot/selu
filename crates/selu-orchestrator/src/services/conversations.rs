@@ -1,7 +1,6 @@
 //! Durable, client-neutral conversation state used by `/api/v1`.
 //!
-//! The event log is deliberately separate from `agent_events`:
-//! UI updates must never invoke an agent subscription.
+//! The event log only carries UI updates; it never invokes an agent.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};

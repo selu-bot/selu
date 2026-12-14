@@ -15,9 +15,6 @@ pub struct AppConfig {
     /// The port is injected into containers as HTTP_PROXY with the per-network gateway IP.
     /// Default: "0.0.0.0:8888"
     pub egress_proxy_addr: String,
-    /// Maximum event chain depth for loop prevention (default: 3)
-    #[serde(default = "default_max_chain_depth")]
-    pub max_chain_depth: i32,
     /// Maximum LLM tool-loop iterations per turn (default: 16).
     /// This bounds recursive tool use while allowing complex multi-step flows.
     #[serde(default = "default_max_tool_loop_iterations")]
@@ -68,10 +65,6 @@ fn default_push_relay_url() -> String {
     "https://selu.bot/api/relay".to_string()
 }
 
-fn default_max_chain_depth() -> i32 {
-    3
-}
-
 fn default_max_tool_loop_iterations() -> u32 {
     32
 }
@@ -110,7 +103,6 @@ impl AppConfig {
             .set_default("marketplace_url", "https://selu.bot/api/marketplace/agents")?
             .set_default("installed_agents_dir", "./installed_agents")?
             .set_default("egress_proxy_addr", "0.0.0.0:8888")?
-            .set_default("max_chain_depth", 3)?
             .set_default("max_tool_loop_iterations", 32)?
             .set_default("release_metadata_url", "https://selu.bot/api/releases/selu")?
             .set_default("updater_url", "http://selu-updater:8090")?

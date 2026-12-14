@@ -11,7 +11,6 @@ mod channels;
 mod commands;
 mod config;
 mod devices;
-mod events;
 mod i18n;
 mod llm;
 mod notifications;
@@ -30,7 +29,6 @@ mod web;
 
 use capabilities::{CapabilityEngine, egress_proxy, runner::CapabilityRunner};
 use channels::ChannelRegistry;
-use events::{EventBus, fanout};
 use permissions::{CredentialStore, store::parse_key};
 use state::AppState;
 
@@ -146,9 +144,6 @@ async fn main() -> Result<()> {
     }
     let cap_engine = CapabilityEngine::new(runner);
 
-    // ── Event bus + fanout ────────────────────────────────────────────────────
-    let (event_bus, fanout_rx) = EventBus::new(db.clone());
-
     // ── Build shared state ────────────────────────────────────────────────────
     let channel_registry = ChannelRegistry::new();
     let state = AppState::new(
@@ -159,7 +154,6 @@ async fn main() -> Result<()> {
         cap_engine,
         channel_registry,
         cred_store,
-        event_bus,
     );
 
     api::connectors::domain::backfill_connector_secrets(&state.db, &state.credentials).await?;
@@ -183,9 +177,6 @@ async fn main() -> Result<()> {
             .await;
         });
     }
-
-    // Start fanout after state is built (needs AppState)
-    fanout::start(state.clone(), fanout_rx, cfg.max_chain_depth);
 
     // ── Web pipe backfill ───────────────────────────────────────────────────
     // Ensure every user has a web pipe (handles existing users from before

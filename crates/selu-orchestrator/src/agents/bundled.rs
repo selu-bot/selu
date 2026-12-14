@@ -5,10 +5,9 @@
 /// directory.
 use crate::agents::loader::AgentDefinition;
 use crate::permissions::tool_policy::{
-    self, BUILTIN_CAPABILITY_ID, BUILTIN_DELEGATE, BUILTIN_EMIT_EVENT, BUILTIN_MEMORY_FORGET,
-    BUILTIN_MEMORY_LIST, BUILTIN_MEMORY_REMEMBER, BUILTIN_MEMORY_SEARCH, BUILTIN_SET_REMINDER,
-    BUILTIN_SET_SCHEDULE, BUILTIN_STORE_DELETE, BUILTIN_STORE_GET, BUILTIN_STORE_LIST,
-    BUILTIN_STORE_SET, ToolPolicy,
+    self, BUILTIN_CAPABILITY_ID, BUILTIN_DELEGATE, BUILTIN_MEMORY_FORGET, BUILTIN_MEMORY_LIST,
+    BUILTIN_MEMORY_REMEMBER, BUILTIN_MEMORY_SEARCH, BUILTIN_SET_REMINDER, BUILTIN_SET_SCHEDULE,
+    BUILTIN_STORE_DELETE, BUILTIN_STORE_GET, BUILTIN_STORE_LIST, BUILTIN_STORE_SET, ToolPolicy,
 };
 
 const DEFAULT_AGENT_YAML: &str = include_str!("../../../../agents/default/agent.yaml");
@@ -61,11 +60,6 @@ pub async fn ensure_global_policies(db: &sqlx::SqlitePool) -> anyhow::Result<()>
         (
             BUILTIN_CAPABILITY_ID.to_string(),
             BUILTIN_DELEGATE.to_string(),
-            ToolPolicy::Allow,
-        ),
-        (
-            BUILTIN_CAPABILITY_ID.to_string(),
-            BUILTIN_EMIT_EVENT.to_string(),
             ToolPolicy::Allow,
         ),
         (
@@ -160,7 +154,6 @@ pub async fn backfill_builtin_policies(db: &sqlx::SqlitePool) -> anyhow::Result<
 
     let required_builtins: Vec<(&str, &str)> = vec![
         (BUILTIN_CAPABILITY_ID, BUILTIN_DELEGATE),
-        (BUILTIN_CAPABILITY_ID, BUILTIN_EMIT_EVENT),
         (BUILTIN_CAPABILITY_ID, BUILTIN_STORE_GET),
         (BUILTIN_CAPABILITY_ID, BUILTIN_STORE_SET),
         (BUILTIN_CAPABILITY_ID, BUILTIN_STORE_DELETE),

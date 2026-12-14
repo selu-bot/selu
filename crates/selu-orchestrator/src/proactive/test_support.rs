@@ -12,7 +12,6 @@ use tokio::sync::Mutex;
 use crate::capabilities::{CapabilityEngine, egress_proxy, runner::CapabilityRunner};
 use crate::channels::ChannelRegistry;
 use crate::config::{AppConfig, DatabaseConfig, ServerConfig};
-use crate::events::EventBus;
 use crate::llm::provider::{
     ChatMessage, ChunkStream, LlmProvider, LlmResponse, ToolCall, ToolSpec,
 };
@@ -133,7 +132,6 @@ pub async fn test_app() -> TestApp {
         installed_agents_dir: root.display().to_string(),
         encryption_key: String::new(),
         egress_proxy_addr: "127.0.0.1:0".into(),
-        max_chain_depth: 3,
         max_tool_loop_iterations: 8,
         external_url: None,
         base_path: None,
@@ -150,7 +148,6 @@ pub async fn test_app() -> TestApp {
         docker_storage.clone(),
     )
     .expect("capability runner");
-    let (event_bus, _fanout) = EventBus::new(db.clone());
     let mut agents = std::collections::HashMap::new();
     agents.insert(
         "default".to_string(),
@@ -164,7 +161,6 @@ pub async fn test_app() -> TestApp {
         CapabilityEngine::new(runner),
         ChannelRegistry::new(),
         CredentialStore::new(db.clone(), [7u8; 32]),
-        event_bus,
     );
 
     let model = Arc::new(ScriptedModel::default());

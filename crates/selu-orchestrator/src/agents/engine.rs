@@ -1,7 +1,7 @@
 /// Shared agent invocation engine.
 ///
 /// Centralises the session -> context -> LLM -> persist flow so that
-/// inbound webhooks, web-chat, and event-fanout reactions all behave
+/// inbound webhooks, web-chat, and proactive runs all behave
 /// identically without duplicating code.
 use anyhow::Result;
 use base64::Engine;
@@ -54,7 +54,7 @@ pub enum ChannelKind {
     /// iMessage, webhook, etc. — there is a thread and a registered
     /// `ChannelSender`, but the user is not watching a live stream.
     ThreadedNonInteractive { pipe_id: String, thread_id: String },
-    /// Event fanout, delegation, or other machine-to-machine paths.
+    /// Delegation or other machine-to-machine paths.
     /// No user interaction possible; "ask" is treated as "block".
     NonInteractive,
 }
@@ -72,7 +72,7 @@ pub struct TurnParams {
     /// Thread ID for this conversation thread. If `None`, messages are unthreaded
     /// (backward compatible with web chat and delegation).
     pub thread_id: Option<String>,
-    /// Chain depth for loop prevention (0 for direct messages, +1 per fanout hop).
+    /// Chain depth for loop prevention (0 for direct messages, +1 per delegation hop).
     pub chain_depth: i32,
     /// Channel type — determines how "ask" policies are handled.
     pub channel_kind: ChannelKind,
@@ -152,7 +152,7 @@ pub struct InboundAttachmentInput {
 ///   7. Extract personality facts (background)
 ///
 /// Streaming tokens are sent to `tx`. Pass a throwaway channel for
-/// non-streaming callers (inbound, fanout).
+/// non-streaming callers (inbound, schedules).
 ///
 /// Returns the assistant reply text.
 pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> Result<TurnOutput> {
@@ -289,8 +289,8 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
         .map(|r| r.artifact_id.clone())
         .collect();
     // Persist inbound attachments to disk so they survive beyond the in-memory
-    // TTL.  This applies regardless of whether a thread_id is present — event
-    // fanout and other non-threaded turns must not lose attachments on restart.
+    // TTL.  This applies regardless of whether a thread_id is present —
+    // non-threaded turns must not lose attachments on restart.
     if !inbound_attachment_refs.is_empty() {
         crate::agents::artifacts::persist_refs_for_thread(
             &state.db,
@@ -1319,7 +1319,7 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
     //    incrementally. If delegation was used, clean up non-delegation
     //    messages from the incremental batch.
     // 3. chain_depth == 0 without thread_id: no interceptor ran, batch
-    //    persist as before (rare — thread-less turns like event fanout).
+    //    persist as before (rare — thread-less turns).
     let persist_start = Instant::now();
     let skip_message_persist = chain_depth > 0;
     let incremental_persisted = chain_depth == 0 && thread_id.is_some();

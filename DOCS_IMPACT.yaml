@@ -3406,3 +3406,35 @@ entries:
       instead. For a connector, `unavailable` now counts like `off`, `denied`
       and `restricted`: the server asks nothing of it. A sync with an already
       seen `seq` still updates the capabilities.
+- id: 2026-12-14-event-bus-removed
+  date: 2026-12-14
+  pr:
+  area: events
+  type: removed
+  audience: developers
+  summary: "The emit_event built-in tool and event subscriptions are gone"
+  affected_files:
+    - crates/selu-orchestrator/src/events/mod.rs
+    - crates/selu-orchestrator/src/events/fanout.rs
+    - crates/selu-orchestrator/src/events/nl_to_cel.rs
+    - crates/selu-orchestrator/src/api/subscriptions.rs
+    - crates/selu-orchestrator/src/permissions/tool_policy.rs
+    - crates/selu-orchestrator/src/agents/bundled.rs
+    - crates/selu-orchestrator/src/config/mod.rs
+    - crates/selu-orchestrator/migrations/0069_drop_event_bus.sql
+    - .env.example
+  docs_sections:
+    - developer-guide/built-in-tools/*
+    - user-guide/agents/*
+    - reference/*
+  details: |
+    The event system was never reachable (nothing emitted events and the model was never offered
+    the tool), so it is removed. Agents can no longer call the built-in `emit_event` tool, and
+    there are no event subscriptions (no subscription API, no fanout of events to other agents,
+    no natural-language-to-CEL filter translation). The `agent_events` and `event_subscriptions`
+    tables are dropped by a migration. `emit_event` no longer appears in the list of built-in
+    tools that get a tool policy. The `SELU__MAX_CHAIN_DEPTH` environment variable is removed —
+    it only limited event chains. Remove the emit_event page from the built-in tools docs, the
+    subscriptions page from the agents user guide, and SELU__MAX_CHAIN_DEPTH from the env var
+    reference. Reacting to things that happen is now the job of signals and the proactivity
+    engine (documented separately).
