@@ -1,7 +1,7 @@
 /// Persistent key-value storage for agents, scoped per agent + user.
 ///
-/// Allows agents to store state that survives container restarts, session
-/// resets, and orchestrator reboots.  Common use cases include last-sync
+/// Allows agents to store state that survives container restarts, new
+/// conversations, and orchestrator reboots.  Common use cases include last-sync
 /// timestamps, checkpoint data for polling workflows, and user preferences
 /// that are agent-specific.
 ///
@@ -146,7 +146,7 @@ pub fn store_set_tool_spec() -> ToolSpec {
     ToolSpec {
         name: "store_set".to_string(),
         description: "Store a key-value pair persistently. The value survives across \
-             sessions, container restarts, and reboots. Use this to save sync \
+             conversations, container restarts, and reboots. Use this to save sync \
              checkpoints, preferences, or any state you need to recall later."
             .to_string(),
         parameters: serde_json::json!({
