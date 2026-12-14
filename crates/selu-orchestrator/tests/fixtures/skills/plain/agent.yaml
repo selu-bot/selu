@@ -1,0 +1,4 @@
+id: quillpad
+name: Quillpad
+capabilities:
+  - id: quillpad-notes

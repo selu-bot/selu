@@ -340,6 +340,175 @@ async fn a_skill_core_has_never_heard_of_is_noticed_matched_acted_on_and_remembe
     assert_eq!(needs, 0);
 }
 
+/// Acceptance: a skill with no `proactivity` block behaves exactly as
+/// before. It is a pack of tools for the chat; nothing of it is declared,
+/// watched, polled or offered to a look the Selu takes on its own.
+#[tokio::test]
+async fn a_skill_with_no_proactivity_block_behaves_exactly_as_before() {
+    use crate::agents::engine::{ChannelKind, TurnParams, noop_sender, run_turn};
+    use crate::llm::provider::LlmResponse;
+    use crate::proactive::tools::STAY_QUIET;
+    use crate::proactive::{planner, wakeups};
+
+    let app = test_app().await;
+    let db = &app.state.db;
+    set_local_hour(&app, 12).await;
+    let skill = install_fixture(&app, "plain").await;
+    assert_eq!(skill.declared, Value::Null, "the fixture declares nothing");
+    assert!(skill.declared_tools.len() >= 2);
+    assert!(
+        skill.declared_tools.iter().all(|(_, risk)| risk.is_none()),
+        "the fixture is written the way skills were before risk classes"
+    );
+    skill.set_up(&app).await;
+    let tool_names: Vec<String> = skill
+        .declared_tools
+        .iter()
+        .map(|(tool, _)| format!("{}__{tool}", skill.capability_id))
+        .collect();
+    for (tool, _) in &skill.declared_tools {
+        skill.fake.respond(tool, json!({ "lines": ["milk"] })).await;
+    }
+
+    // ── The engine passes over it and finds nothing to do ────────────────
+    let count = |sql: &'static str| async move {
+        sqlx::query_scalar::<_, i64>(sql)
+            .fetch_one(db)
+            .await
+            .unwrap()
+    };
+    let before_jobs = count("SELECT COUNT(*) FROM jobs").await;
+    let now = Utc::now();
+    watch::reconcile(&app.state).await.unwrap();
+    watching::refresh(db, &app.user_id, chrono_tz::UTC, now)
+        .await
+        .unwrap();
+    triage::run_tier0(db, now).await.unwrap();
+    for (what, sql) in [
+        (
+            "provider",
+            "SELECT COUNT(*) FROM providers WHERE origin = 'skill'",
+        ),
+        ("source", "SELECT COUNT(*) FROM sources"),
+        ("need", "SELECT COUNT(*) FROM watch_needs"),
+        ("signal", "SELECT COUNT(*) FROM signals"),
+    ] {
+        assert_eq!(count(sql).await, 0, "a {what} exists");
+    }
+    assert_eq!(count("SELECT COUNT(*) FROM jobs").await, before_jobs);
+    let watched = watching::list(db, &app.user_id, now)
+        .await
+        .unwrap()
+        .to_string();
+    assert!(
+        !watched.contains(&skill.capability_id) && !watched.contains(&skill.skill_id),
+        "it shows under what is watched: {watched}"
+    );
+    assert!(
+        deliberate::run_for_user(&app.state, &app.user_id)
+            .await
+            .unwrap()
+            .is_none(),
+        "there is nothing to look at"
+    );
+    assert!(
+        skill.fake.calls().await.is_empty(),
+        "core called it on its own"
+    );
+
+    // ── In a chat it is what it always was: its tools, used when asked ───
+    app.model.push_tool_call(&tool_names[0], json!({})).await;
+    app.model
+        .push(LlmResponse::Text("Milk is on your pad.".into()))
+        .await;
+    let pipe_id = deliberate::home_pipe(db, &app.user_id).await.unwrap();
+    let thread = crate::agents::thread::create_thread(db, &pipe_id, &app.user_id, None)
+        .await
+        .unwrap();
+    let output = run_turn(
+        &app.state,
+        TurnParams {
+            pipe_id,
+            user_id: app.user_id.clone(),
+            message: "What is on my pad?".to_string(),
+            thread_id: thread.id.to_string(),
+            channel_kind: ChannelKind::Interactive,
+            skip_user_persist: false,
+            client_message_id: None,
+            enable_streaming: false,
+            inbound_attachments: Vec::new(),
+            location_context: None,
+            proactive: None,
+            run_id: None,
+            trail: Default::default(),
+        },
+        noop_sender(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(output.reply_text, "Milk is on your pad.");
+    let calls = app.model.calls().await;
+    for name in &tool_names {
+        assert!(
+            calls[0].tool_names.contains(name),
+            "{name} is offered in a chat: {:?}",
+            calls[0].tool_names
+        );
+    }
+    let system = calls[0].messages[0].content.as_text().to_string();
+    let instructions =
+        std::fs::read_to_string(fixture_skills_dir().join("plain/agent.md")).unwrap();
+    assert!(
+        system.contains(instructions.trim()),
+        "its instructions are part of the prompt"
+    );
+    let used = skill.fake.calls().await;
+    assert_eq!(used.len(), 1, "the one call the chat asked for");
+    assert_eq!(
+        count("SELECT COUNT(*) FROM providers WHERE origin = 'skill'").await,
+        0
+    );
+
+    // ── A look the Selu takes on its own is offered none of its tools ────
+    open_loops::add(
+        db,
+        &app.user_id,
+        &NewLoop {
+            kind: "waiting_on".into(),
+            title: "The plumber's quote".into(),
+            created_by: "user".into(),
+            ..NewLoop::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        wakeups::plan_look_around(db, &app.user_id, chrono_tz::UTC, Utc::now())
+            .await
+            .unwrap()
+    );
+    planner::fire_due(db, Utc::now()).await.unwrap();
+    triage::run_tier0(db, Utc::now()).await.unwrap();
+    age_signals(&app).await;
+    app.model
+        .push_tool_call(STAY_QUIET, json!({ "reason": "nothing is due" }))
+        .await;
+    deliberate::run_for_user(&app.state, &app.user_id)
+        .await
+        .unwrap()
+        .expect("a look around");
+    let calls = app.model.calls().await;
+    let look = calls.last().unwrap();
+    assert!(
+        look.tool_names
+            .iter()
+            .all(|name| !name.starts_with(&format!("{}__", skill.capability_id))),
+        "a look on its own was offered the skill's tools: {:?}",
+        look.tool_names
+    );
+    assert_eq!(skill.fake.calls().await.len(), 1);
+}
+
 // ── Core names no skill ──────────────────────────────────────────────────────
 
 fn rust_files(dir: &Path, found: &mut Vec<PathBuf>) {

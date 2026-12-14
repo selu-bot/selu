@@ -1,0 +1,25 @@
+# A skill as skills were written before they could take part in
+# proactivity: tools with a recommended policy, no risk class, and no
+# `proactivity` block.
+id: quillpad-notes
+class: tool
+image: fixture/quillpad-notes:1
+credentials:
+  - name: pad_key
+    scope: user
+    description: The key of your scratch pad
+tools:
+  - name: read_pad
+    description: Read what is on the scratch pad.
+    recommended_policy: allow
+    input_schema:
+      type: object
+      properties: {}
+  - name: add_line
+    description: Add a line to the scratch pad.
+    recommended_policy: allow
+    input_schema:
+      type: object
+      properties:
+        text: { type: string }
+      required: [text]

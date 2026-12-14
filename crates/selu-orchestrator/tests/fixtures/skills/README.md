@@ -11,6 +11,8 @@ read from these files, and a test fails if one of them appears under `src/`
 - `from-the-future/` — declares a contract newer than this core understands.
 - `half-right/` — one good watcher, one malformed one, two that name a tool
   which is not read-only and one that names a kind nobody declared.
+- `plain/` — a skill from before all this: tools with a recommended policy,
+  no risk class and no `proactivity` block.
 
 The folders are named after what they are for, not after the skills in
 them: tests ask for a fixture by its folder and read everything else from
