@@ -132,9 +132,11 @@ fn skills_prompt(selu: &SkillDefinition, toolbox: &Toolbox, user_language: &str)
 /// Builds the LLM context window for a turn, ordered so that a provider can
 /// reuse (cache) as much of it as possible — stable text first, text that
 /// changes every turn last:
-///   [the assistant's own prompt + its capability prompts
+///   [the persona block (who the Selu is for this user)
+///    + the assistant's own prompt + its capability prompts
 ///    + every installed skill: its instructions and its capability prompts
-///    + response language + the rules of the turn]                — stable
+///    + response language + the rules of the turn
+///    + the user's own wishes about the Selu's manner]            — stable
 ///   [user profile (always available)]                            — changes slowly
 ///   [behavioral lessons]                                         — changes slowly
 ///   [current date and time + user location]                      — volatile, marked as such
@@ -158,7 +160,11 @@ pub async fn build(
 ) -> Result<Vec<ChatMessage>> {
     let mut messages = Vec::new();
     // ── System prompt ─────────────────────────────────────────────────────────
-    let mut system = selu.localized_system_prompt(user_language).to_string();
+    // The persona comes first: who the Selu is for this user. The user's own
+    // wishes about its manner go behind every rule (see below).
+    let (mut system, persona_wishes) =
+        crate::persona::prompt_parts(db, user_id, user_language).await;
+    system.push_str(selu.localized_system_prompt(user_language));
 
     // A proactive turn has no skill tools, so their instructions stay out.
     if !proactive {
@@ -282,6 +288,7 @@ pub async fn build(
         );
     }
 
+    system.push_str(&persona_wishes);
     messages.push(ChatMessage::system(system));
 
     // ── User profile (always-on, unconditional) ────────────────────────────────

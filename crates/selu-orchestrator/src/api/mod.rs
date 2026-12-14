@@ -18,6 +18,7 @@ pub mod instance;
 pub mod jobs;
 pub mod memories;
 pub mod provider_admin;
+pub mod selu;
 pub mod sources;
 pub mod system_updates;
 pub mod usage;
@@ -35,6 +36,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(devices::router())
         .merge(instance::router())
         .merge(memories::router())
+        .merge(selu::router())
         .merge(sources::router())
         .merge(agents::router())
         .merge(connectors::router())

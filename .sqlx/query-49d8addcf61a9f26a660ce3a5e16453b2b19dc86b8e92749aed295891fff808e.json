@@ -1,0 +1,218 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT name, user_nickname, look_json, voice_json, warmth, humour, brevity, formality,\n                  custom_instructions, proactivity, independence, reach_pipe_id,\n                  quiet_start_local, quiet_end_local, day_start_local, briefing_mode, private_mode\n           FROM selu_persona WHERE user_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "name",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "selu_persona",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "user_nickname",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "selu_persona",
+            "name": "user_nickname"
+          }
+        }
+      },
+      {
+        "name": "look_json",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "selu_persona",
+            "name": "look_json"
+          }
+        }
+      },
+      {
+        "name": "voice_json",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "selu_persona",
+            "name": "voice_json"
+          }
+        }
+      },
+      {
+        "name": "warmth",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "selu_persona",
+            "name": "warmth"
+          }
+        }
+      },
+      {
+        "name": "humour",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "selu_persona",
+            "name": "humour"
+          }
+        }
+      },
+      {
+        "name": "brevity",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "selu_persona",
+            "name": "brevity"
+          }
+        }
+      },
+      {
+        "name": "formality",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "selu_persona",
+            "name": "formality"
+          }
+        }
+      },
+      {
+        "name": "custom_instructions",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "selu_persona",
+            "name": "custom_instructions"
+          }
+        }
+      },
+      {
+        "name": "proactivity",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "selu_persona",
+            "name": "proactivity"
+          }
+        }
+      },
+      {
+        "name": "independence",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "selu_persona",
+            "name": "independence"
+          }
+        }
+      },
+      {
+        "name": "reach_pipe_id",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "selu_persona",
+            "name": "reach_pipe_id"
+          }
+        }
+      },
+      {
+        "name": "quiet_start_local",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "selu_persona",
+            "name": "quiet_start_local"
+          }
+        }
+      },
+      {
+        "name": "quiet_end_local",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "selu_persona",
+            "name": "quiet_end_local"
+          }
+        }
+      },
+      {
+        "name": "day_start_local",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "selu_persona",
+            "name": "day_start_local"
+          }
+        }
+      },
+      {
+        "name": "briefing_mode",
+        "ordinal": 15,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "selu_persona",
+            "name": "briefing_mode"
+          }
+        }
+      },
+      {
+        "name": "private_mode",
+        "ordinal": 16,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "selu_persona",
+            "name": "private_mode"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "49d8addcf61a9f26a660ce3a5e16453b2b19dc86b8e92749aed295891fff808e"
+}

@@ -3886,3 +3886,95 @@ entries:
         still carry it load unchanged; new packages should leave it out.
 
       Nothing changes in the HTTP API: no response contained a session id.
+  - id: 2026-12-14-selu-persona
+    date: 2026-12-14
+    pr:
+    area: persona
+    type: added
+    audience: both
+    summary: "Each user's Selu has a persona: a name, a tone, quiet hours and how readily it speaks up — changed under GET/PATCH /api/v1/selu or by asking in chat"
+    affected_files:
+      - crates/selu-orchestrator/migrations/0075_selu_persona.sql
+      - crates/selu-orchestrator/src/persona/mod.rs
+      - crates/selu-orchestrator/src/persona/prompt.rs
+      - crates/selu-orchestrator/src/persona/tool.rs
+      - crates/selu-orchestrator/src/api/selu.rs
+      - crates/selu-orchestrator/src/agents/context.rs
+      - crates/selu-orchestrator/src/agents/engine.rs
+      - crates/selu-orchestrator/src/proactive/delivery.rs
+      - crates/selu-orchestrator/src/proactive/planner.rs
+      - crates/selu-orchestrator/src/notifications/outbox.rs
+      - agents/default/agent.md
+      - agents/default/agent.de.md
+    docs_sections:
+      - user-guide/personality
+      - reference/*
+      - developer-guide/built-in-tools/*
+    details: |
+      Every user has their own Selu, stored in the new table `selu_persona`
+      (one row per user, written on the first change; until then the defaults
+      apply).
+
+      API (signed-in user or paired device):
+      - `GET /api/v1/selu` always answers with the whole object:
+        `name` (default "Selu"), `user_nickname` (string or null), `look` and
+        `voice` (JSON objects, stored as sent, up to 8 KB each), `warmth`,
+        `humour`, `brevity` (0 to 3), `formality` (`du` or `sie`; `casual` and
+        `polite` are accepted and stored as `du` and `sie`),
+        `custom_instructions` (string or null, up to 2000 characters),
+        `proactivity` (`quiet`, `balanced`, `eager`), `independence`
+        (`careful`, `balanced`, `trusted`), `reach_pipe_id` (string or null),
+        `quiet_start_local`, `quiet_end_local` (`HH:MM`), `day_start_local`
+        (`HH:MM` or null), `briefing_mode` (`always`, `when_useful`, `never`),
+        `private_mode` (boolean), and the read-only `reach_options`
+        (`[{pipe_id, name, transport}]`: the user's own active messengers).
+      - `PATCH /api/v1/selu` takes any subset of those fields. A field that
+        is absent stays as it is; `null` clears `user_nickname`,
+        `custom_instructions`, `reach_pipe_id`, `day_start_local`, and resets
+        `look` / `voice` to `{}`. It answers with the whole object. A bad
+        value answers 422 with the usual error envelope and one of the codes
+        `persona.not_an_object`, `persona.field_unknown`,
+        `persona.cannot_be_empty`, `persona.name_invalid`,
+        `persona.nickname_invalid`, `persona.level_invalid`,
+        `persona.formality_invalid`, `persona.custom_instructions_invalid`,
+        `persona.proactivity_invalid`, `persona.independence_invalid`,
+        `persona.reach_channel_invalid`, `persona.time_invalid`,
+        `persona.briefing_mode_invalid`, `persona.private_mode_invalid`,
+        `persona.look_invalid`, `persona.voice_invalid`; nothing of a refused
+        change is saved. `reach_pipe_id` must be one of the caller's own
+        active messengers (not the browser chat, the app or a webhook).
+
+      What the persona does:
+      - The system prompt of every turn now starts with a short block in the
+        user's language (English or German): the Selu's name, what it calls
+        the user, Du or Sie, and its tone in words. The user's own
+        `custom_instructions` are added behind all rules, marked as wishes
+        about manner that cannot change any rule.
+      - The bundled base prompt (`agents/default/agent.md`, new German
+        variant `agent.de.md`) was rewritten for one Selu with skills.
+      - New built-in tool `update_persona` (allowed by default, policy can be
+        changed like other built-in tools): in chat, "call yourself Mira",
+        "call me J", "be a bit less chatty" or "don't wake me before eight"
+        change `name`, `user_nickname`, `warmth`, `humour`, `brevity`,
+        `formality`, `custom_instructions`, `proactivity`,
+        `quiet_start_local`, `quiet_end_local`, `briefing_mode`.
+        `independence`, `private_mode`, `reach_pipe_id`, `look`, `voice` and
+        `day_start_local` can only be changed through the API (answer:
+        `persona.settings_only`). The tool is never offered when the Selu
+        looks around on its own.
+      - Quiet hours are the user's own (`quiet_start_local` to
+        `quiet_end_local`, to the minute, across midnight; the same start and
+        end means no quiet hours) instead of a fixed 22:00–07:00. The day
+        starts at `day_start_local`, or when quiet hours end.
+      - `proactivity` picks how readily a card interrupts: quiet (importance
+        from 80, critical from 95, 3 notifications a day), balanced (65, 90,
+        6 — as before), eager (50, 85, 12).
+      - "Also reach me on …": when `reach_pipe_id` is set, a card that
+        interrupts also goes to that messenger when a phone was notified,
+        and to it alone when no phone can be notified. Without a choice the
+        rule is unchanged: the one connected messenger, only when no phone
+        can be notified.
+      - Notifications carry the Selu's name: a push is titled
+        "<name>: <card title>", a card on a messenger ends with "— <name>".
+        The name is read when the notification is sent, so a rename applies
+        at once.

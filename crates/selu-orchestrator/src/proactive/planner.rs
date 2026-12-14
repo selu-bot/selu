@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
-use crate::proactive::{QUIET_HOURS_END, context_store};
+use crate::proactive::context_store;
 use crate::providers::ingest::{SignalEnvelope, write_core_signal};
 use crate::services::timestamps::to_rfc3339_utc;
 
@@ -34,10 +34,11 @@ fn wakeup_key(reference: &Value) -> Option<(String, String)> {
     ))
 }
 
-/// The next start of the user's day: the end of quiet hours, local time.
-pub fn next_day_start(now: DateTime<Utc>, tz: Tz) -> DateTime<Utc> {
+/// The next start of the user's day: `day_start` in their local time — their
+/// own day start when the persona has one, otherwise the end of quiet hours.
+pub fn next_day_start(now: DateTime<Utc>, tz: Tz, day_start: NaiveTime) -> DateTime<Utc> {
     let local_now = now.with_timezone(&tz);
-    let start_time = NaiveTime::from_hms_opt(QUIET_HOURS_END, 0, 0).unwrap_or(NaiveTime::MIN);
+    let start_time = day_start;
     let mut day = local_now.date_naive();
     for _ in 0..3 {
         if let Some(candidate) = tz.from_local_datetime(&day.and_time(start_time)).earliest() {
@@ -149,26 +150,44 @@ pub async fn refresh(db: &SqlitePool, user_id: &str, tz: Tz, now: DateTime<Utc>)
     }
 
     // ── The start of the day ─────────────────────────────────────────────
-    let has_day_start: bool = sqlx::query_scalar!(
-        r#"SELECT COUNT(*) > 0 as "planned: bool" FROM wakeups WHERE user_id = ? AND kind = ? AND status = 'pending'"#,
+    let day_start = crate::persona::load_or_default(db, user_id)
+        .await
+        .day_start();
+    let due_at = to_rfc3339_utc(next_day_start(now, tz, day_start));
+    let planned = sqlx::query!(
+        r#"SELECT id as "id!", due_at FROM wakeups
+           WHERE user_id = ? AND kind = ? AND status = 'pending' ORDER BY due_at LIMIT 1"#,
         user_id,
         KIND_DAY_START
     )
-    .fetch_one(db)
+    .fetch_optional(db)
     .await?;
-    if !has_day_start {
-        let id = Uuid::new_v4().to_string();
-        let due_at = to_rfc3339_utc(next_day_start(now, tz));
-        sqlx::query!(
-            "INSERT INTO wakeups (id, user_id, due_at, reason, kind, created_by)
-             VALUES (?, ?, ?, 'Start of the day', ?, 'planner')",
-            id,
-            user_id,
-            due_at,
-            KIND_DAY_START
-        )
-        .execute(db)
-        .await?;
+    match planned {
+        None => {
+            let id = Uuid::new_v4().to_string();
+            sqlx::query!(
+                "INSERT INTO wakeups (id, user_id, due_at, reason, kind, created_by)
+                 VALUES (?, ?, ?, 'Start of the day', ?, 'planner')",
+                id,
+                user_id,
+                due_at,
+                KIND_DAY_START
+            )
+            .execute(db)
+            .await?;
+        }
+        // The user moved the start of their day: the look that is still
+        // ahead moves with it. One that is already due is left to fire.
+        Some(planned) if planned.due_at > now_text && planned.due_at != due_at => {
+            sqlx::query!(
+                "UPDATE wakeups SET due_at = ? WHERE id = ?",
+                due_at,
+                planned.id
+            )
+            .execute(db)
+            .await?;
+        }
+        Some(_) => {}
     }
     Ok(())
 }
@@ -290,15 +309,77 @@ mod tests {
     #[test]
     fn the_day_starts_when_quiet_hours_end_in_the_users_zone() {
         let berlin: Tz = "Europe/Berlin".parse().unwrap();
+        let seven = crate::persona::Persona::default().day_start();
         // 06:00 UTC on 6 May is 08:00 in Berlin: today's start has passed.
         assert_eq!(
-            next_day_start(now(), berlin).to_rfc3339(),
+            next_day_start(now(), berlin, seven).to_rfc3339(),
             "2030-05-07T05:00:00+00:00"
         );
         let early = Utc.with_ymd_and_hms(2030, 5, 6, 3, 0, 0).unwrap();
         assert_eq!(
-            next_day_start(early, berlin).to_rfc3339(),
+            next_day_start(early, berlin, seven).to_rfc3339(),
             "2030-05-06T05:00:00+00:00"
+        );
+        // A user whose quiet hours end at 08:30 starts the day then …
+        let late_riser = crate::persona::Persona {
+            quiet_end_local: "08:30".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            next_day_start(now(), berlin, late_riser.day_start()).to_rfc3339(),
+            "2030-05-06T06:30:00+00:00"
+        );
+        // … unless their day has a start of its own.
+        let early_bird = crate::persona::Persona {
+            day_start_local: Some("06:15".into()),
+            ..late_riser
+        };
+        assert_eq!(
+            next_day_start(early, berlin, early_bird.day_start()).to_rfc3339(),
+            "2030-05-06T04:15:00+00:00"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_day_start_look_follows_the_persona() {
+        let db = fixtures::test_db().await;
+        let source = seeded_source(&db, &phone_descriptor()).await;
+        let user = &source.user_id;
+        let early = Utc.with_ymd_and_hms(2030, 5, 6, 3, 0, 0).unwrap();
+        let due = |rows: Vec<(String, String, String)>| -> Vec<String> {
+            rows.into_iter().map(|(_, due_at, _)| due_at).collect()
+        };
+
+        // Nothing set: quiet hours end at 07:00.
+        refresh(&db, user, chrono_tz::UTC, early).await.unwrap();
+        assert_eq!(
+            due(wakeups(&db, "day_start").await),
+            vec!["2030-05-06T07:00:00.000Z"]
+        );
+
+        // "Don't wake me before eight": the look that is ahead moves.
+        crate::persona::update(
+            &db,
+            user,
+            &json!({ "quiet_end_local": "08:00" }),
+            crate::persona::Scope::Chat,
+        )
+        .await
+        .unwrap();
+        refresh(&db, user, chrono_tz::UTC, early).await.unwrap();
+        assert_eq!(
+            due(wakeups(&db, "day_start").await),
+            vec!["2030-05-06T08:00:00.000Z"]
+        );
+
+        // Once it is due it is left alone, so it still fires.
+        let after_eight = Utc.with_ymd_and_hms(2030, 5, 6, 8, 0, 20).unwrap();
+        refresh(&db, user, chrono_tz::UTC, after_eight)
+            .await
+            .unwrap();
+        assert_eq!(
+            due(wakeups(&db, "day_start").await),
+            vec!["2030-05-06T08:00:00.000Z"]
         );
     }
 

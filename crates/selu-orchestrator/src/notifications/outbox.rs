@@ -19,7 +19,7 @@ use crate::devices::registry as devices;
 use crate::notifications::relay::{DevicePush, RelayOutcome};
 use crate::proactive::cards::{self, Card};
 use crate::proactive::deliberate::home_pipe;
-use crate::proactive::delivery::{Decision, POLICY};
+use crate::proactive::delivery::{Decision, Policy};
 use crate::state::AppState;
 
 /// A notification is tried this often before it is given up.
@@ -148,10 +148,8 @@ async fn post_to_main_thread(state: &AppState, user_id: &str, card: &Card) -> Re
     Ok(())
 }
 
-/// The messaging channel a card goes to when no phone can be notified: the
-/// user's one connected messenger. With none, or with several, there is no
-/// safe choice yet — the choice arrives with the persona.
-async fn reach_pipe(state: &AppState, user_id: &str) -> Result<Option<String>> {
+/// The user's messaging channels that can be sent to right now, oldest first.
+async fn connected_messengers(state: &AppState, user_id: &str) -> Result<Vec<String>> {
     let pipes: Vec<String> = sqlx::query_scalar!(
         r#"SELECT id as "id!" FROM pipes
            WHERE user_id = ? AND active = 1 AND transport NOT IN ('web', 'webhook', 'mobile')
@@ -166,6 +164,32 @@ async fn reach_pipe(state: &AppState, user_id: &str) -> Result<Option<String>> {
             connected.push(pipe_id);
         }
     }
+    Ok(connected)
+}
+
+/// The messaging channel a card goes to, if any.
+///
+/// The channel the user chose ("also reach me on …") gets every card that
+/// interrupts — beside the phone when one was notified, alone when none can
+/// be — as long as it is still theirs, active and connected. Without a
+/// choice (or when the chosen one is gone) a messenger is only used when no
+/// phone can be notified, and only when there is exactly one: with several
+/// there is no safe guess.
+async fn reach_pipe(
+    state: &AppState,
+    user_id: &str,
+    chosen: Option<&str>,
+    phone_notified: bool,
+) -> Result<Option<String>> {
+    let mut connected = connected_messengers(state, user_id).await?;
+    if let Some(chosen) = chosen {
+        if connected.iter().any(|pipe_id| pipe_id == chosen) {
+            return Ok(Some(chosen.to_string()));
+        }
+    }
+    if phone_notified {
+        return Ok(None);
+    }
     Ok(match connected.len() {
         1 => connected.pop(),
         _ => None,
@@ -173,20 +197,23 @@ async fn reach_pipe(state: &AppState, user_id: &str) -> Result<Option<String>> {
 }
 
 /// Write one outbox row per way out: every paired phone that allows
-/// notifications, or — with no such phone — the user's messenger. Returns
-/// how many were written; none means the card waits to be seen.
+/// notifications, and the user's messenger — the chosen one always, the only
+/// one when there is no such phone. Returns how many were written; none
+/// means the card waits to be seen.
 async fn enqueue(state: &AppState, user_id: &str, card: &Card) -> Result<usize> {
     let db = &state.db;
+    let persona = crate::persona::load_or_default(db, user_id).await;
     let phones = if crate::services::system_updates::push_notifications_enabled(state).await {
         devices::push_targets(db, user_id).await?
     } else {
         Vec::new()
     };
-    let interruption = if card.importance >= POLICY.critical_from {
+    let interruption = if card.importance >= Policy::for_persona(&persona).critical_from {
         "time-sensitive"
     } else {
         "active"
     };
+    let mut written = 0;
     if !phones.is_empty() {
         let pipe_id = home_pipe(db, user_id).await?;
         let payload = Payload {
@@ -206,28 +233,48 @@ async fn enqueue(state: &AppState, user_id: &str, card: &Card) -> Result<usize> 
             )
             .await?;
         }
-        return Ok(phones.len());
+        written += phones.len();
     }
-    let Some(pipe_id) = reach_pipe(state, user_id).await? else {
-        return Ok(0);
-    };
-    // A messenger has room for the whole card.
-    let payload = Payload {
-        title: card.title.clone(),
-        body: card.body_md.clone(),
-    };
-    insert_row(
+    let messenger = reach_pipe(
         state,
         user_id,
-        None,
-        CHANNEL_MESSAGING,
-        &pipe_id,
-        card,
-        interruption,
-        &payload,
+        persona.reach_pipe_id.as_deref(),
+        !phones.is_empty(),
     )
     .await?;
-    Ok(1)
+    if let Some(pipe_id) = messenger {
+        // A messenger has room for the whole card.
+        let payload = Payload {
+            title: card.title.clone(),
+            body: card.body_md.clone(),
+        };
+        insert_row(
+            state,
+            user_id,
+            None,
+            CHANNEL_MESSAGING,
+            &pipe_id,
+            card,
+            interruption,
+            &payload,
+        )
+        .await?;
+        written += 1;
+    }
+    Ok(written)
+}
+
+/// How a notification on a phone is headed: the Selu's name, then the
+/// card's own title. The name is read when the notification is sent, so a
+/// renamed Selu signs with its new name at once.
+fn signed_title(selu_name: &str, title: &str) -> String {
+    format!("{selu_name}: {title}")
+}
+
+/// A card as a message on a messenger: its title, its text, and the Selu's
+/// name underneath.
+fn signed_message(selu_name: &str, title: &str, body: &str) -> String {
+    format!("{title}\n\n{body}\n\n— {selu_name}")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -418,12 +465,15 @@ async fn send_push(state: &AppState, queued: &Queued, payload: Payload) -> Attem
         Ok(id) => id,
         Err(_) => return Attempt::Retry("outbox.storage"),
     };
+    let selu_name = crate::persona::load_or_default(&state.db, &queued.user_id)
+        .await
+        .name;
     let push = DevicePush {
         instance_id,
         device_token: target.push_token,
         pipe_id: queued.pipe_id.clone().unwrap_or_default(),
         card_id: card_id.clone(),
-        title: payload.title,
+        title: signed_title(&selu_name, &payload.title),
         body: payload.body,
     };
     match state.push_relay.push_device(&push).await {
@@ -445,8 +495,11 @@ async fn send_message(state: &AppState, queued: &Queued, payload: Payload) -> At
         Ok((_, thread_id)) => thread_id,
         Err(_) => return Attempt::Retry("outbox.storage"),
     };
+    let selu_name = crate::persona::load_or_default(&state.db, &queued.user_id)
+        .await
+        .name;
     let message = ChannelMessage {
-        text: format!("{}\n\n{}", payload.title, payload.body),
+        text: signed_message(&selu_name, &payload.title, &payload.body),
         attachments: Vec::new(),
     };
     match state
@@ -528,6 +581,14 @@ pub(crate) mod tests {
 
     /// Connect a messenger of the given kind for the test user.
     pub(crate) async fn connect_messenger(app: &TestApp, transport: &str) -> Arc<FakeMessenger> {
+        connect_messenger_pipe(app, transport).await.1
+    }
+
+    /// The same, with the id of the channel that was made.
+    pub(crate) async fn connect_messenger_pipe(
+        app: &TestApp,
+        transport: &str,
+    ) -> (String, Arc<FakeMessenger>) {
         let pipe_id = Uuid::new_v4().to_string();
         sqlx::query(
             "INSERT INTO pipes (id, user_id, name, transport, inbound_token, outbound_url)
@@ -544,7 +605,19 @@ pub(crate) mod tests {
             .channel_registry
             .register(&pipe_id, messenger.clone())
             .await;
-        messenger
+        (pipe_id, messenger)
+    }
+
+    /// What the user picked under "also reach me on …".
+    async fn choose_reach(app: &TestApp, pipe_id: &str) {
+        crate::persona::update(
+            &app.state.db,
+            &app.user_id,
+            &json!({ "reach_pipe_id": pipe_id }),
+            crate::persona::Scope::Settings,
+        )
+        .await
+        .unwrap();
     }
 
     pub(crate) async fn card_events(app: &TestApp) -> Vec<(String, String)> {
@@ -583,7 +656,10 @@ pub(crate) mod tests {
         // … and the messenger gets the whole text.
         assert_eq!(
             messenger.said.lock().await.clone(),
-            vec!["Two things at 10:30\n\nStand-up and the dentist are both at 10:30.".to_string()]
+            vec![
+                "Two things at 10:30\n\nStand-up and the dentist are both at 10:30.\n\n— Selu"
+                    .to_string()
+            ]
         );
         let (channel, device, status): (String, Option<String>, String) =
             sqlx::query_as("SELECT channel, device_id, status FROM notification_outbox")
@@ -647,6 +723,153 @@ pub(crate) mod tests {
         assert!(second.said.lock().await.is_empty());
     }
 
+    #[tokio::test]
+    async fn the_chosen_messenger_is_reached_as_well_as_the_phone() {
+        let mut app = test_app().await;
+        let relay = RecordingRelay::failing(0);
+        app.state.push_relay = relay.clone();
+        pair_phone(&app, "push-token-1").await;
+        let (pipe_id, messenger) = connect_messenger_pipe(&app, "telegram").await;
+        choose_reach(&app, &pipe_id).await;
+
+        let card = new_card(&app, "Both ways").await;
+        announce(&app.state, &app.user_id, &card, Decision::Notify).await;
+        drain(&app.state).await;
+
+        assert_eq!(relay.sent.lock().await.len(), 1);
+        assert_eq!(
+            messenger.said.lock().await.clone(),
+            vec!["Both ways\n\nStand-up and the dentist are both at 10:30.\n\n— Selu".to_string()]
+        );
+        let mut channels: Vec<(String, String)> =
+            sqlx::query_as("SELECT channel, status FROM notification_outbox")
+                .fetch_all(&app.state.db)
+                .await
+                .unwrap();
+        channels.sort();
+        assert_eq!(
+            channels,
+            vec![
+                ("apns_alert".to_string(), "sent".to_string()),
+                ("messaging".to_string(), "sent".to_string())
+            ]
+        );
+
+        // A held card still notifies nobody, chosen messenger or not.
+        let held = new_card(&app, "Can wait").await;
+        announce(&app.state, &app.user_id, &held, Decision::Digest).await;
+        drain(&app.state).await;
+        assert_eq!(relay.sent.lock().await.len(), 1);
+        assert_eq!(messenger.said.lock().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn with_no_phone_and_two_messengers_the_chosen_one_is_used() {
+        let app = test_app().await;
+        let (_, first) = connect_messenger_pipe(&app, "telegram").await;
+        let (second_pipe, second) = connect_messenger_pipe(&app, "imessage").await;
+        choose_reach(&app, &second_pipe).await;
+
+        let card = new_card(&app, "The chosen one").await;
+        announce(&app.state, &app.user_id, &card, Decision::Notify).await;
+        drain(&app.state).await;
+        assert!(first.said.lock().await.is_empty());
+        assert_eq!(second.said.lock().await.len(), 1);
+
+        // The chosen channel was switched off: with two left there is no
+        // safe guess again; with one left, that one is used as before.
+        sqlx::query("UPDATE pipes SET active = 0 WHERE id = ?")
+            .bind(&second_pipe)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        let (third_pipe, third) = connect_messenger_pipe(&app, "whatsapp").await;
+        let card = new_card(&app, "No guess").await;
+        announce(&app.state, &app.user_id, &card, Decision::Notify).await;
+        drain(&app.state).await;
+        assert!(first.said.lock().await.is_empty());
+        assert!(third.said.lock().await.is_empty());
+        assert_eq!(second.said.lock().await.len(), 1);
+
+        sqlx::query("UPDATE pipes SET active = 0 WHERE id = ?")
+            .bind(&third_pipe)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        let card = new_card(&app, "The only one").await;
+        announce(&app.state, &app.user_id, &card, Decision::Notify).await;
+        drain(&app.state).await;
+        assert_eq!(first.said.lock().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn notifications_are_signed_with_the_selus_name_as_it_is_when_they_are_sent() {
+        let mut app = test_app().await;
+        let relay = RecordingRelay::failing(0);
+        app.state.push_relay = relay.clone();
+        pair_phone(&app, "push-token-1").await;
+        let (pipe_id, messenger) = connect_messenger_pipe(&app, "telegram").await;
+        choose_reach(&app, &pipe_id).await;
+
+        // Queued while it was still called Selu, sent after the rename.
+        let card = new_card(&app, "Renamed in between").await;
+        enqueue(&app.state, &app.user_id, &card).await.unwrap();
+        crate::persona::update(
+            &app.state.db,
+            &app.user_id,
+            &json!({ "name": "Mira" }),
+            crate::persona::Scope::Chat,
+        )
+        .await
+        .unwrap();
+        drain(&app.state).await;
+
+        assert_eq!(relay.sent.lock().await[0].title, "Mira: Renamed in between");
+        assert!(messenger.said.lock().await[0].ends_with("\n\n— Mira"));
+    }
+
+    #[tokio::test]
+    async fn how_urgent_a_push_is_marked_follows_the_proactivity_level() {
+        let mut app = test_app().await;
+        app.state.push_relay = RecordingRelay::failing(0);
+        pair_phone(&app, "push-token-1").await;
+        let interruptions = |app: &TestApp| {
+            let db = app.state.db.clone();
+            async move {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT interruption FROM notification_outbox ORDER BY created_at, rowid",
+                )
+                .fetch_all(&db)
+                .await
+                .unwrap()
+            }
+        };
+        // Importance 87 is under the balanced critical threshold (90) …
+        let card = cards::insert(
+            &app.state.db,
+            &app.user_id,
+            &proposal("Fairly important", 87),
+            "notify",
+            None,
+            "run",
+            &[],
+        )
+        .await
+        .unwrap();
+        enqueue(&app.state, &app.user_id, &card).await.unwrap();
+        // … and over the eager one (85).
+        crate::persona::update(
+            &app.state.db,
+            &app.user_id,
+            &json!({ "proactivity": "eager" }),
+            crate::persona::Scope::Chat,
+        )
+        .await
+        .unwrap();
+        enqueue(&app.state, &app.user_id, &card).await.unwrap();
+        assert_eq!(interruptions(&app).await, vec!["active", "time-sensitive"]);
+    }
+
     async fn new_card(app: &TestApp, title: &str) -> Card {
         cards::insert(
             &app.state.db,
@@ -691,7 +914,8 @@ pub(crate) mod tests {
 
         let sent = relay.sent.lock().await.clone();
         assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].title, "Two things at 10:30");
+        // The Selu's name, then the card's real title.
+        assert_eq!(sent[0].title, "Selu: Two things at 10:30");
         assert_eq!(sent[0].body, "Stand-up and the dentist are both at 10:30.");
         assert_eq!(sent[0].card_id, card.id);
         assert_eq!(sent[0].device_token, "push-token-1");

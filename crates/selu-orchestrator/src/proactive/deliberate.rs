@@ -501,9 +501,10 @@ async fn accept_proposal_at(
 ) -> Result<Accepted> {
     let db = &state.db;
     let tz = user_time_zone(db, user_id).await;
-    let moment =
-        delivery::load_state(db, user_id, &proposal.topic_key, tz, now, &delivery::POLICY).await?;
-    match delivery::route(proposal, &moment, &delivery::POLICY) {
+    // The user's own quiet hours and how readily their Selu speaks up.
+    let policy = delivery::Policy::for_user(db, user_id).await;
+    let moment = delivery::load_state(db, user_id, &proposal.topic_key, tz, now, &policy).await?;
+    match delivery::route(proposal, &moment, &policy) {
         Route::Drop { note } => Ok(Accepted {
             card_id: None,
             decision: "drop".to_string(),
@@ -799,7 +800,7 @@ mod tests {
         // … the messenger gets it as a message …
         assert_eq!(
             messenger.said.lock().await.clone(),
-            vec!["The washing is done\n\nThe washing machine has finished.".to_string()]
+            vec!["The washing is done\n\nThe washing machine has finished.\n\n— Selu".to_string()]
         );
         // … and no device was involved anywhere.
         let devices: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM devices")
@@ -846,7 +847,7 @@ mod tests {
         assert_eq!(relay.sent.lock().await.len(), 1);
         assert_eq!(
             relay.sent.lock().await[0].title,
-            "Two things at once tomorrow"
+            "Selu: Two things at once tomorrow"
         );
 
         // The review moves a little and still clashes: a new signal, a new

@@ -16,6 +16,7 @@ mod llm;
 mod notifications;
 mod permissions;
 mod persistence;
+mod persona;
 mod pipes;
 mod proactive;
 mod providers;

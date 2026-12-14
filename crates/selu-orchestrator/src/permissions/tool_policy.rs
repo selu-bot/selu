@@ -336,6 +336,10 @@ pub const BUILTIN_SUBMIT_FEEDBACK: &str = "submit_feedback";
 
 pub const BUILTIN_SUPPRESS_REPLY: &str = "suppress_reply";
 
+/// Built-in tool: the Selu changes its own name, tone and quiet hours when
+/// the user asks for it in chat.
+pub const BUILTIN_UPDATE_PERSONA: &str = "update_persona";
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1593,6 +1593,11 @@ fn builtin_tools(agent_id: &str) -> Vec<(&'static str, &'static str, &'static st
             "Create reminders",
             "Create one-time reminders.",
         ),
+        (
+            BUILTIN_UPDATE_PERSONA,
+            "Change how your Selu is",
+            "Change its name, tone and quiet hours when you ask for it in chat.",
+        ),
     ]
 }
 

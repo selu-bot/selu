@@ -28,10 +28,6 @@ use tokio::sync::Mutex;
 
 use crate::state::AppState;
 
-/// The end of quiet hours in the user's local time — where their day starts —
-/// until the persona carries it.
-pub const QUIET_HOURS_END: u32 = 7;
-
 /// How long new signals collect before one run looks at all of them.
 pub const DEBOUNCE_SECONDS: i64 = 60;
 /// A run looks at this many signals at most; the rest wait for the next.

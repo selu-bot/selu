@@ -27,7 +27,7 @@ use crate::permissions::tool_policy::{
     self, BUILTIN_CAPABILITY_ID, BUILTIN_IMAGE_EDIT, BUILTIN_IMAGE_GENERATE, BUILTIN_MEMORY_FORGET,
     BUILTIN_MEMORY_LIST, BUILTIN_MEMORY_REMEMBER, BUILTIN_MEMORY_SEARCH, BUILTIN_SET_REMINDER,
     BUILTIN_SET_SCHEDULE, BUILTIN_STORE_DELETE, BUILTIN_STORE_GET, BUILTIN_STORE_LIST,
-    BUILTIN_STORE_SET, BUILTIN_SUBMIT_FEEDBACK, ToolPolicy,
+    BUILTIN_STORE_SET, BUILTIN_SUBMIT_FEEDBACK, BUILTIN_UPDATE_PERSONA, ToolPolicy,
 };
 use crate::state::AppState;
 
@@ -407,6 +407,9 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
         tool_specs.push(crate::schedules::set_reminder_tool_spec());
         tool_specs.push(crate::services::feedback::submit_feedback_tool_spec());
         tool_specs.push(suppress_reply_tool_spec());
+        // Never offered to a proactive turn: what the Selu reads in a source
+        // must not be able to change who it is.
+        tool_specs.push(crate::persona::tool::update_persona_tool_spec());
 
         // Image tools: only exposed when an image model is configured.
         let image_model_for_tools = crate::agents::model::resolve_image_model(&state.db).await;
@@ -709,6 +712,37 @@ pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> R
                                     &db, &user, &pipe, SELU_ID, &args,
                                 )
                                 .await
+                            })
+                        },
+                    )
+                    .await;
+                    return result;
+                }
+
+                // ── Built-in tool: update_persona ───────────────────
+                if name == crate::persona::tool::TOOL_NAME {
+                    let result = check_policy_and_dispatch(
+                        &state,
+                        &user,
+                        &selu,
+                        &preferred_language,
+                        BUILTIN_CAPABILITY_ID,
+                        BUILTIN_UPDATE_PERSONA,
+                        &name,
+                        &args,
+                        &channel,
+                        SELU_ID,
+                        approved,
+                        user_confirmed_this_turn,
+                        false,
+                        loop_approval_tracker.clone(),
+                        || {
+                            let db = state.db.clone();
+                            let user = user.clone();
+                            let args = invoke_args.clone();
+                            Box::pin(async move {
+                                crate::persona::tool::dispatch_update_persona(&db, &user, &args)
+                                    .await
                             })
                         },
                     )
@@ -2107,13 +2141,14 @@ mod tests {
             system.find("fixture-atlas").unwrap() < system.find("fixture-ledger").unwrap(),
             "skills are written in id order"
         );
+        let own_prompt = crate::agents::bundled::default_agent().system_prompt;
         assert!(
-            system.starts_with(
-                crate::agents::bundled::default_agent()
-                    .system_prompt
-                    .as_str()
-            ),
-            "the assistant's own prompt comes first"
+            system.starts_with("# Who you are\n"),
+            "the persona block comes first"
+        );
+        assert!(
+            system.find(own_prompt.as_str()).unwrap() < system.find("# Your skills").unwrap(),
+            "then the assistant's own prompt, before any skill"
         );
     }
 

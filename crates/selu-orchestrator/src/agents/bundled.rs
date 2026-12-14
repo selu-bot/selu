@@ -8,11 +8,13 @@ use crate::agents::loader::SkillDefinition;
 use crate::permissions::tool_policy::{
     self, BUILTIN_CAPABILITY_ID, BUILTIN_MEMORY_FORGET, BUILTIN_MEMORY_LIST,
     BUILTIN_MEMORY_REMEMBER, BUILTIN_MEMORY_SEARCH, BUILTIN_SET_REMINDER, BUILTIN_SET_SCHEDULE,
-    BUILTIN_STORE_DELETE, BUILTIN_STORE_GET, BUILTIN_STORE_LIST, BUILTIN_STORE_SET, ToolPolicy,
+    BUILTIN_STORE_DELETE, BUILTIN_STORE_GET, BUILTIN_STORE_LIST, BUILTIN_STORE_SET,
+    BUILTIN_UPDATE_PERSONA, ToolPolicy,
 };
 
 const DEFAULT_AGENT_YAML: &str = include_str!("../../../../agents/default/agent.yaml");
 const DEFAULT_AGENT_MD: &str = include_str!("../../../../agents/default/agent.md");
+const DEFAULT_AGENT_DE_MD: &str = include_str!("../../../../agents/default/agent.de.md");
 
 /// The id of the one assistant.
 ///
@@ -30,6 +32,9 @@ pub fn default_agent() -> SkillDefinition {
     let mut agent: SkillDefinition = serde_yaml::from_str(DEFAULT_AGENT_YAML)
         .expect("bundled default agent.yaml is invalid — this is a build error");
     agent.system_prompt = DEFAULT_AGENT_MD.to_string();
+    agent
+        .localized_system_prompts
+        .insert("de".to_string(), DEFAULT_AGENT_DE_MD.to_string());
     agent
 }
 
@@ -49,7 +54,7 @@ pub async fn ensure_db_row(db: &sqlx::SqlitePool) -> anyhow::Result<()> {
 }
 
 /// The built-in tools that get a global policy of Allow when none exists.
-const BUILTINS_ALLOWED_BY_DEFAULT: [&str; 10] = [
+const BUILTINS_ALLOWED_BY_DEFAULT: [&str; 11] = [
     BUILTIN_STORE_GET,
     BUILTIN_STORE_SET,
     BUILTIN_STORE_DELETE,
@@ -60,6 +65,7 @@ const BUILTINS_ALLOWED_BY_DEFAULT: [&str; 10] = [
     BUILTIN_MEMORY_FORGET,
     BUILTIN_MEMORY_SEARCH,
     BUILTIN_MEMORY_LIST,
+    BUILTIN_UPDATE_PERSONA,
 ];
 
 /// Ensure every built-in tool has a global policy.
