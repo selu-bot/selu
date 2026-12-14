@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE sources SET listen_state = NULL WHERE id = ? AND listen_state IN ('open', 'retrying')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "7a2496fc6257a65d0dc94e530dabe3f36dac435bda4678956acbd911517b3636"
+}

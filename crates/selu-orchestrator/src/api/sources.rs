@@ -306,7 +306,28 @@ async fn change(
     )
     .await
     {
-        Ok(Some(item)) => Json(json!({ "item": item })).into_response(),
+        Ok(Some(item)) => {
+            // What is held open for this user follows at once, not with the
+            // next tick: something that was stopped is let go now.
+            let now = chrono::Utc::now();
+            let tz = crate::proactive::user_time_zone(&state.db, &principal.user_id).await;
+            let followed =
+                match crate::proactive::watching::refresh(&state.db, &principal.user_id, tz, now)
+                    .await
+                {
+                    Ok(()) => crate::providers::listen::supervise(&state).await,
+                    Err(error) => Err(error),
+                };
+            if let Err(error) = followed {
+                tracing::error!("Could not follow a change to what is watched: {error:#}");
+            }
+            let item = crate::proactive::watching::item(&state.db, &id, &principal.language, now)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or(item);
+            Json(json!({ "item": item })).into_response()
+        }
         Ok(None) => json_error_in(
             &principal.language,
             StatusCode::NOT_FOUND,
@@ -521,6 +542,7 @@ mod tests {
                 "how_often",
                 "id",
                 "last_checked_at",
+                "live",
                 "name",
                 "only_on_my_machine",
                 "pace",

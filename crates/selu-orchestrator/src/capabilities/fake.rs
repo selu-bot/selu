@@ -25,12 +25,21 @@ pub struct FakeCall {
     pub config: Value,
 }
 
+type ChunkSender = tokio::sync::mpsc::Sender<Result<InvokeChunk, Status>>;
+
 #[derive(Default)]
 struct Script {
     /// Answers used once, in order, before the standing answer.
     once: HashMap<String, VecDeque<Result<Value, String>>>,
     standing: HashMap<String, Value>,
     calls: Vec<FakeCall>,
+    /// Streams that are open right now, by tool.
+    streams: HashMap<String, Vec<ChunkSender>>,
+    /// Chunks the next stream of a tool gets the moment it opens — what a
+    /// skill would replay from the position it is given.
+    on_open: HashMap<String, VecDeque<Vec<Value>>>,
+    /// How many of the next attempts to open a stream are refused.
+    refuse_streams: HashMap<String, usize>,
 }
 
 #[derive(Clone, Default)]
@@ -86,6 +95,76 @@ impl FakeCapability {
         }
     }
 
+    // ── Streams: a tool that stays open ──────────────────────────────────
+
+    /// Send one chunk on every open stream of a tool. Returns how many
+    /// streams it went to.
+    pub async fn send(&self, tool: &str, chunk: Value) -> usize {
+        let senders: Vec<ChunkSender> = {
+            let mut script = self.script.lock().await;
+            let open = script.streams.entry(tool.to_string()).or_default();
+            open.retain(|sender| !sender.is_closed());
+            open.clone()
+        };
+        let mut delivered = 0;
+        for sender in senders {
+            let message = InvokeChunk {
+                data: chunk.to_string().into_bytes().into(),
+                error: String::new(),
+                done: false,
+            };
+            if sender.send(Ok(message)).await.is_ok() {
+                delivered += 1;
+            }
+        }
+        delivered
+    }
+
+    /// Break every open stream of a tool, as a container that dies does.
+    pub async fn kill_streams(&self, tool: &str) {
+        let senders = self
+            .script
+            .lock()
+            .await
+            .streams
+            .remove(tool)
+            .unwrap_or_default();
+        for sender in senders {
+            let _ = sender
+                .send(Err(Status::unavailable("the fake's stream was killed")))
+                .await;
+        }
+    }
+
+    /// How many streams of a tool are open: opened by the engine and not
+    /// yet let go by it.
+    pub async fn open_streams(&self, tool: &str) -> usize {
+        let mut script = self.script.lock().await;
+        let open = script.streams.entry(tool.to_string()).or_default();
+        open.retain(|sender| !sender.is_closed());
+        open.len()
+    }
+
+    /// What the next stream of a tool sends the moment it is opened.
+    pub async fn on_next_open(&self, tool: &str, chunks: Vec<Value>) {
+        self.script
+            .lock()
+            .await
+            .on_open
+            .entry(tool.to_string())
+            .or_default()
+            .push_back(chunks);
+    }
+
+    /// Refuse the next `times` attempts to open a stream of a tool.
+    pub async fn refuse_streams(&self, tool: &str, times: usize) {
+        self.script
+            .lock()
+            .await
+            .refuse_streams
+            .insert(tool.to_string(), times);
+    }
+
     pub async fn calls(&self) -> Vec<FakeCall> {
         self.script.lock().await.calls.clone()
     }
@@ -136,13 +215,52 @@ impl Capability for FakeCapability {
         Ok(Response::new(response))
     }
 
-    type StreamInvokeStream = NoStream<InvokeChunk>;
+    type StreamInvokeStream = tokio_stream::wrappers::ReceiverStream<Result<InvokeChunk, Status>>;
 
     async fn stream_invoke(
         &self,
-        _request: Request<InvokeRequest>,
+        request: Request<InvokeRequest>,
     ) -> Result<Response<Self::StreamInvokeStream>, Status> {
-        Err(Status::unimplemented("the fake does not stream"))
+        let request = request.into_inner();
+        let mut script = self.script.lock().await;
+        script.calls.push(FakeCall {
+            tool: request.tool_name.clone(),
+            args: serde_json::from_slice(&request.args_json).unwrap_or(Value::Null),
+            config: serde_json::from_slice(&request.config_json).unwrap_or(Value::Null),
+        });
+        if let Some(left) = script.refuse_streams.get_mut(&request.tool_name) {
+            if *left > 0 {
+                *left -= 1;
+                return Err(Status::unavailable("the fake was told to refuse"));
+            }
+        }
+        let (sender, receiver) = tokio::sync::mpsc::channel(64);
+        // A listener says hello at once, then whatever it has to catch up on.
+        let mut first = vec![serde_json::json!({ "items": [] })];
+        first.extend(
+            script
+                .on_open
+                .get_mut(&request.tool_name)
+                .and_then(VecDeque::pop_front)
+                .unwrap_or_default(),
+        );
+        for chunk in first {
+            let _ = sender
+                .send(Ok(InvokeChunk {
+                    data: chunk.to_string().into_bytes().into(),
+                    error: String::new(),
+                    done: false,
+                }))
+                .await;
+        }
+        script
+            .streams
+            .entry(request.tool_name)
+            .or_default()
+            .push(sender);
+        Ok(Response::new(tokio_stream::wrappers::ReceiverStream::new(
+            receiver,
+        )))
     }
 
     async fn healthcheck(

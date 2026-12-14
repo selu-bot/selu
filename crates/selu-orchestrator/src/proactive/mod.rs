@@ -58,6 +58,8 @@ pub struct ProactiveRuntime {
     /// Set only by the replay harness: the moment a recorded day is played
     /// back at, instead of the wall clock.
     fixed_now: Arc<std::sync::RwLock<Option<DateTime<Utc>>>>,
+    /// The streams core holds open on skills that speak up by themselves.
+    pub listeners: crate::providers::listen::Listeners,
 }
 
 /// The first pause after the cheap model could not be reached; every further
@@ -177,6 +179,11 @@ pub async fn tick(state: &AppState) {
         if let Err(error) = wakeups::plan_look_around(&state.db, user_id, tz, now).await {
             tracing::error!(user_id, "Planning a look around failed: {error:#}");
         }
+    }
+    // Listen where a skill can speak up by itself and something asks for it;
+    // stop listening where nothing does.
+    if let Err(error) = crate::providers::listen::supervise(state).await {
+        tracing::error!("Could not bring the listeners in line with what is wanted: {error:#}");
     }
     // Cards that were put away come back at the time the user chose.
     if let Err(error) = crate::services::cards::wake_snoozed(state, now).await {

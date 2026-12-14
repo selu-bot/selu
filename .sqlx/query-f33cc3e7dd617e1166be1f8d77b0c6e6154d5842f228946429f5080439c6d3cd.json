@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE sources SET cursor_json = ?, last_ok_at = ?, last_error = NULL WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "f33cc3e7dd617e1166be1f8d77b0c6e6154d5842f228946429f5080439c6d3cd"
+}

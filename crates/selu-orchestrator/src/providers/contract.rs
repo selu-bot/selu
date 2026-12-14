@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::providers::concepts::{self, Concept, FieldKind};
-use crate::providers::declared::{self, SignalKind, Tools, Watcher};
+use crate::providers::declared::{self, Listener, SignalKind, Tools, Watcher};
 use crate::providers::paths::{Path, ValueSpec};
 
 /// Contract versions this core understands.
@@ -87,6 +87,7 @@ pub mod codes {
     pub const KIND_RESERVED: &str = "kind_reserved";
     pub const ITEM_MISSING: &str = "item_missing";
     pub const BAD_VALUE: &str = "bad_value";
+    pub const UNKNOWN_WATCHER: &str = "unknown_watcher";
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +161,10 @@ pub struct Declaration {
     /// Tools core polls for items of those kinds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub watchers: Vec<Watcher>,
+    /// Tools core holds open, through which the provider reports the moment
+    /// something happens.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub listeners: Vec<Listener>,
     /// Parts of the contract this core does not act on yet (`serves`, `tools`,
     /// …). Kept as sent so a later version can read them after re-validation.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
@@ -219,8 +224,16 @@ fn read_label(value: Option<&Value>) -> Option<Label> {
 }
 
 /// Keys of the contract that exist but are handled by later milestones.
-const LATER_KEYS: &[&str] = &["listeners", "serves", "tools"];
-const KNOWN_KEYS: &[&str] = &["contract", "id", "label", "context", "signals", "watchers"];
+const LATER_KEYS: &[&str] = &["serves", "tools"];
+const KNOWN_KEYS: &[&str] = &[
+    "contract",
+    "id",
+    "label",
+    "context",
+    "signals",
+    "watchers",
+    "listeners",
+];
 const FEED_KEYS: &[&str] = &[
     "id",
     "label",
@@ -359,6 +372,33 @@ pub fn validate_with_tools(origin: Origin, raw: &Value, tools: Tools<'_>) -> Val
         }
     }
 
+    let mut listeners: Vec<Listener> = Vec::new();
+    // A device's items come with its sync call: it has nothing to hold open.
+    let declared_listeners = if origin == Origin::Device {
+        Vec::new()
+    } else {
+        entries_of("listeners")
+    };
+    for (index, entry) in declared_listeners.iter().enumerate() {
+        let at = format!("listeners[{index}]");
+        match declared::validate_listener(entry, tools, &signals, &watchers, &at, &mut problems) {
+            // Every watched thing of a provider has its own id.
+            Ok(listener)
+                if listeners.iter().any(|known| known.id == listener.id)
+                    || watchers.iter().any(|watcher| watcher.id == listener.id)
+                    || context.iter().any(|feed| feed.id == listener.id) =>
+            {
+                problems.push(problem(codes::DUPLICATE_ID, &format!("{at}.id")));
+                dropped = true;
+            }
+            Ok(listener) => listeners.push(listener),
+            Err(found) => {
+                problems.push(found);
+                dropped = true;
+            }
+        }
+    }
+
     Validated {
         declaration: Some(Declaration {
             contract,
@@ -367,6 +407,7 @@ pub fn validate_with_tools(origin: Origin, raw: &Value, tools: Tools<'_>) -> Val
             context,
             signals,
             watchers,
+            listeners,
             later,
         }),
         contract,

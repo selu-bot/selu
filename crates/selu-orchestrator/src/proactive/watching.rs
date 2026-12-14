@@ -150,7 +150,9 @@ pub async fn add_need(db: &SqlitePool, user_id: &str, need: &NewNeed<'_>) -> Res
     }
     let watchable = sqlx::query_scalar!(
         r#"SELECT COUNT(*) FROM sources
-           WHERE id = ? AND user_id = ? AND mode = 'watch' AND stopped_by_user = 0"#,
+           WHERE id = ? AND user_id = ? AND stopped_by_user = 0
+             AND (mode = 'watch'
+                  OR (mode = 'listen' AND json_extract(config_json, '$.instead_of') IS NULL))"#,
         need.source_id,
         user_id
     )
@@ -205,7 +207,11 @@ pub async fn watchable(db: &SqlitePool, user_id: &str, language: &str) -> Result
     let rows = sqlx::query!(
         r#"SELECT s.id as "id!", s.provider_id, s.decl_id, s.name
            FROM sources s
-           WHERE s.user_id = ? AND s.mode = 'watch' AND s.stopped_by_user = 0
+           WHERE s.user_id = ? AND s.stopped_by_user = 0
+             -- A stream that stands in for a watcher is the same thing
+             -- arriving sooner: only the watcher is offered.
+             AND (s.mode = 'watch'
+                  OR (s.mode = 'listen' AND json_extract(s.config_json, '$.instead_of') IS NULL))
            ORDER BY s.created_at, s.id LIMIT 40"#,
         user_id
     )
@@ -216,16 +222,20 @@ pub async fn watchable(db: &SqlitePool, user_id: &str, language: &str) -> Result
         let Some(declaration) = registry::get_declaration(db, &row.provider_id).await? else {
             continue;
         };
-        let description = declaration
+        let emits = declaration
             .watchers
             .iter()
             .find(|watcher| watcher.id == row.decl_id)
-            .and_then(|watcher| {
+            .map(|watcher| &watcher.emits)
+            .or_else(|| {
                 declaration
-                    .signals
+                    .listeners
                     .iter()
-                    .find(|kind| kind.kind == watcher.emits)
-            })
+                    .find(|listener| listener.id == row.decl_id)
+                    .map(|listener| &listener.emits)
+            });
+        let description = emits
+            .and_then(|emits| declaration.signals.iter().find(|kind| &kind.kind == emits))
             .map(|kind| kind.description.clone())
             .unwrap_or_default();
         found.push(Watchable {
@@ -296,9 +306,6 @@ pub async fn refresh(db: &SqlitePool, user_id: &str, tz: Tz, now: DateTime<Utc>)
     )
     .fetch_all(db)
     .await?;
-    if sources.is_empty() {
-        return Ok(());
-    }
     let persona = crate::persona::load_or_default(db, user_id).await;
     let language = crate::i18n::user_language(db, user_id).await;
     let floor = floor_for(&persona.proactivity);
@@ -310,39 +317,15 @@ pub async fn refresh(db: &SqlitePool, user_id: &str, tz: Tz, now: DateTime<Utc>)
         let Some((min, max)) = declared_bounds(&declaration, &source.decl_id) else {
             continue;
         };
-        let mut pace = floor;
-        let mut reason = plain_reason(floor, false, &language).to_string();
-
-        // Something the user asked to be told about: a rule whose topic is a
-        // kind of this provider.
-        let kind_prefix = format!("{}.%", source.provider_id);
-        let asked_about = sqlx::query_scalar!(
-            "SELECT COUNT(*) FROM attention_rules
-             WHERE user_id = ? AND active = 1 AND effect IN ('always_tell', 'boost')
-               AND topic_key LIKE ?",
+        let (pace, reason) = wanted_pace(
+            db,
             user_id,
-            kind_prefix
+            &source.id,
+            &source.provider_id,
+            floor,
+            &language,
         )
-        .fetch_one(db)
         .await?;
-        if asked_about > 0 && pace < Pace::Normal {
-            pace = Pace::Normal;
-            reason = plain_reason(pace, true, &language).to_string();
-        }
-        // Something the user wants solved: the fastest need wins.
-        let needs = sqlx::query!(
-            "SELECT pace, reason FROM watch_needs WHERE user_id = ? AND source_id = ? ORDER BY created_at",
-            user_id,
-            source.id
-        )
-        .fetch_all(db)
-        .await?;
-        for need in needs {
-            if let Some(wanted) = Pace::parse(&need.pace).filter(|wanted| *wanted > pace) {
-                pace = wanted;
-                reason = need.reason;
-            }
-        }
 
         let range = interval_range(pace, min, max);
         let pace_text = pace.as_str();
@@ -396,6 +379,123 @@ pub async fn refresh(db: &SqlitePool, user_id: &str, tz: Tz, now: DateTime<Utc>)
                 every,
                 next,
                 source.id
+            )
+            .execute(db)
+            .await?;
+        }
+    }
+    refresh_listeners(db, user_id, floor, &language).await
+}
+
+/// How eagerly one thing should be watched, and why: how eager the Selu
+/// is, raised by what the user asked to be told about and by the needs that
+/// exist for it.
+async fn wanted_pace(
+    db: &SqlitePool,
+    user_id: &str,
+    source_id: &str,
+    provider_id: &str,
+    floor: Pace,
+    language: &str,
+) -> Result<(Pace, String)> {
+    let mut pace = floor;
+    let mut reason = plain_reason(floor, false, language).to_string();
+
+    // Something the user asked to be told about: a rule whose topic is a
+    // kind of this provider.
+    let kind_prefix = format!("{provider_id}.%");
+    let asked_about = sqlx::query_scalar!(
+        "SELECT COUNT(*) FROM attention_rules
+         WHERE user_id = ? AND active = 1 AND effect IN ('always_tell', 'boost')
+           AND topic_key LIKE ?",
+        user_id,
+        kind_prefix
+    )
+    .fetch_one(db)
+    .await?;
+    if asked_about > 0 && pace < Pace::Normal {
+        pace = Pace::Normal;
+        reason = plain_reason(pace, true, language).to_string();
+    }
+    // Something the user wants solved: the fastest need wins.
+    let needs = sqlx::query!(
+        "SELECT pace, reason FROM watch_needs WHERE user_id = ? AND source_id = ? ORDER BY created_at",
+        user_id,
+        source_id
+    )
+    .fetch_all(db)
+    .await?;
+    for need in needs {
+        if let Some(wanted) = Pace::parse(&need.pace).filter(|wanted| *wanted > pace) {
+            pace = wanted;
+            reason = need.reason;
+        }
+    }
+    Ok((pace, reason))
+}
+
+/// Decide which of the user's listeners core wants open; `providers::listen`
+/// opens and closes them accordingly.
+///
+/// A listener that stands in for a watcher is the same thing arriving
+/// sooner. It is wanted exactly while that watcher is asked to be fast, and
+/// rests otherwise: the watcher's timer is enough for everything slower. A
+/// listener that stands alone is the only way its things arrive, so it is
+/// paced like a watcher and listened to whenever it is not resting.
+async fn refresh_listeners(
+    db: &SqlitePool,
+    user_id: &str,
+    floor: Pace,
+    language: &str,
+) -> Result<()> {
+    let listeners = sqlx::query!(
+        r#"SELECT id as "id!", provider_id, pace, pace_reason,
+                  json_extract(config_json, '$.instead_of') as "instead_of: String"
+           FROM sources WHERE user_id = ? AND mode = 'listen'"#,
+        user_id
+    )
+    .fetch_all(db)
+    .await?;
+    for listener in listeners {
+        let (pace, reason) = match &listener.instead_of {
+            Some(watcher_id) => {
+                let watcher = sqlx::query!(
+                    r#"SELECT pace, pace_reason FROM sources
+                       WHERE user_id = ? AND provider_id = ? AND decl_id = ? AND mode = 'watch'
+                         AND enabled = 1 AND stopped_by_user = 0"#,
+                    user_id,
+                    listener.provider_id,
+                    watcher_id
+                )
+                .fetch_optional(db)
+                .await?;
+                match watcher {
+                    Some(watcher) if watcher.pace == Pace::Fast.as_str() => {
+                        (Pace::Fast, watcher.pace_reason)
+                    }
+                    _ => (Pace::Rest, None),
+                }
+            }
+            None => {
+                let (pace, reason) = wanted_pace(
+                    db,
+                    user_id,
+                    &listener.id,
+                    &listener.provider_id,
+                    floor,
+                    language,
+                )
+                .await?;
+                (pace, Some(reason))
+            }
+        };
+        if listener.pace != pace.as_str() || listener.pace_reason != reason {
+            let pace = pace.as_str();
+            sqlx::query!(
+                "UPDATE sources SET pace = ?, pace_reason = ? WHERE id = ?",
+                pace,
+                reason,
+                listener.id
             )
             .execute(db)
             .await?;
@@ -458,6 +558,12 @@ fn how_often(mode: &str, pace: Pace, every_s: Option<i64>, language: &str) -> St
     match (mode, pace, every_s) {
         ("sync", _, _) if de => "immer wenn sich dein Gerät meldet".to_string(),
         ("sync", _, _) => "whenever your device checks in".to_string(),
+        ("live", _, _) if de => "sofort, wenn etwas passiert".to_string(),
+        ("live", _, _) => "the moment something happens".to_string(),
+        ("listen", Pace::Rest, _) if de => "gerade nicht".to_string(),
+        ("listen", Pace::Rest, _) => "not at the moment".to_string(),
+        ("listen", _, _) if de => "sofort, wenn etwas passiert".to_string(),
+        ("listen", _, _) => "the moment something happens".to_string(),
         ("inbound", _, _) if de => "sobald etwas ankommt".to_string(),
         ("inbound", _, _) => "as soon as something arrives".to_string(),
         (_, Pace::Rest, _) | (_, _, None) if de => {
@@ -528,7 +634,7 @@ async fn list_item(
         r#"SELECT s.id as "id!", s.name, s.mode, s.pace, s.pace_reason, s.poll_every_s, s.last_ok_at,
                   s.last_error, s.paused_until, s.sensitivity, s.created_by, s.provider_id, s.target,
                   s.enabled as "enabled: bool", s.stopped_by_user as "stopped: bool",
-                  p.origin as "origin?"
+                  s.user_id, s.decl_id, s.listen_state, p.origin as "origin?"
            FROM sources s LEFT JOIN providers p ON p.id = s.provider_id WHERE s.id = ?"#,
         source_id
     )
@@ -539,7 +645,35 @@ async fn list_item(
     };
     let now_text = to_rfc3339_utc(now);
     let polled = row.mode == "watch";
+    let listened = row.mode == "listen";
+    let paced = polled || listened;
     let pace = Pace::parse(&row.pace).unwrap_or(Pace::Slow);
+    // Whether this arrives the moment it happens right now: its own stream,
+    // or the stream that stands in for this watcher.
+    let stream_state = if listened {
+        row.listen_state.clone()
+    } else if polled && !row.stopped {
+        sqlx::query_scalar!(
+            r#"SELECT listen_state FROM sources
+               WHERE user_id = ? AND provider_id = ? AND mode = 'listen' AND stopped_by_user = 0
+                 AND json_extract(config_json, '$.instead_of') = ?"#,
+            row.user_id,
+            row.provider_id,
+            row.decl_id
+        )
+        .fetch_optional(db)
+        .await?
+        .flatten()
+    } else {
+        None
+    };
+    let live = match stream_state.as_deref() {
+        Some("open") => Some("listening"),
+        Some("retrying") => Some("reconnecting"),
+        Some("waiting") => Some("waiting"),
+        _ => None,
+    };
+    let live_now = live == Some("listening");
     let paused = row
         .paused_until
         .as_deref()
@@ -555,7 +689,7 @@ async fn list_item(
         "stopped"
     } else if paused {
         "paused"
-    } else if polled && pace == Pace::Rest {
+    } else if paced && pace == Pace::Rest {
         "resting"
     } else if very_busy {
         "busy"
@@ -566,14 +700,18 @@ async fn list_item(
         "id": row.id,
         "name": row.name,
         // How things arrive: looked at on a timer, sent by a device, or posted from outside.
-        "arrives": match row.mode.as_str() { "watch" => "polled", "sync" => "device", other => other },
+        "arrives": match row.mode.as_str() { "watch" => "polled", "sync" => "device", "listen" => "live", other => other },
         "state": state,
-        "pace": polled.then_some(pace.as_str()),
-        "every_seconds": if polled { row.poll_every_s } else { None },
-        "how_often": how_often(&row.mode, pace, row.poll_every_s, language),
-        "reason": if polled { row.pace_reason } else { None },
+        "pace": paced.then_some(pace.as_str()),
+        "every_seconds": if polled && !live_now { row.poll_every_s } else { None },
+        "how_often": how_often(if live_now { "live" } else { &row.mode }, pace, row.poll_every_s, language),
+        "reason": if paced { row.pace_reason } else { None },
+        // Whether it arrives the moment it happens right now: "listening",
+        // "reconnecting" (trying again; the timer covers meanwhile) or
+        // "waiting" (as many as this Selu holds open are open).
+        "live": if state == "watching" || state == "busy" { live } else { None },
         "last_checked_at": row.last_ok_at,
-        "problem": row.last_error.as_deref().filter(|_| polled).map(|code| json!({
+        "problem": row.last_error.as_deref().filter(|_| polled || (listened && live != Some("listening"))).map(|code| json!({
             "code": code,
             "message": problem_message(code, language),
         })),
@@ -624,7 +762,11 @@ pub async fn list(db: &SqlitePool, user_id: &str, now: DateTime<Utc>) -> Result<
             })
         });
         let source_ids = sqlx::query_scalar!(
-            r#"SELECT id as "id!" FROM sources WHERE provider_id = ? AND user_id = ? ORDER BY created_at, id"#,
+            r#"SELECT id as "id!" FROM sources WHERE provider_id = ? AND user_id = ?
+                 -- A stream that stands in for a watcher is not a second
+                 -- thing to watch: it shows on the watcher's row.
+                 AND NOT (mode = 'listen' AND json_extract(config_json, '$.instead_of') IS NOT NULL)
+               ORDER BY created_at, id"#,
             provider.id,
             user_id
         )

@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT s.id as \"id!\", s.provider_id, s.decl_id, s.name\n           FROM sources s\n           WHERE s.user_id = ? AND s.stopped_by_user = 0\n             -- A stream that stands in for a watcher is the same thing\n             -- arriving sooner: only the watcher is offered.\n             AND (s.mode = 'watch'\n                  OR (s.mode = 'listen' AND json_extract(s.config_json, '$.instead_of') IS NULL))\n           ORDER BY s.created_at, s.id LIMIT 40",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "provider_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "provider_id"
+          }
+        }
+      },
+      {
+        "name": "decl_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "decl_id"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "7b0120fa227039a45ea69e4619ddce3570d7e162a72b0efe6524d29289543684"
+}

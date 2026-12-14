@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE sources SET config_json = ? WHERE id = ? AND config_json <> ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "3bd0678176733423355f2331f81ff5e51dea0c2bdfbb1cf31420de56501171fa"
+}

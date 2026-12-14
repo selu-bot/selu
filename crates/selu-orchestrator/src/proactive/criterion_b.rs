@@ -482,8 +482,10 @@ async fn a_skill_with_no_proactivity_block_behaves_exactly_as_before() {
     )
     .await
     .unwrap();
+    // In the user's own zone, where it is midday whenever this runs.
+    let tz = crate::proactive::user_time_zone(db, &app.user_id).await;
     assert!(
-        wakeups::plan_look_around(db, &app.user_id, chrono_tz::UTC, Utc::now())
+        wakeups::plan_look_around(db, &app.user_id, tz, Utc::now())
             .await
             .unwrap()
     );

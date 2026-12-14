@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT s.id as \"id!\", s.name, s.mode, s.pace, s.pace_reason, s.poll_every_s, s.last_ok_at,\n                  s.last_error, s.paused_until, s.sensitivity, s.created_by, s.provider_id, s.target,\n                  s.enabled as \"enabled: bool\", s.stopped_by_user as \"stopped: bool\",\n                  p.origin as \"origin?\"\n           FROM sources s LEFT JOIN providers p ON p.id = s.provider_id WHERE s.id = ?",
+  "query": "SELECT s.id as \"id!\", s.name, s.mode, s.pace, s.pace_reason, s.poll_every_s, s.last_ok_at,\n                  s.last_error, s.paused_until, s.sensitivity, s.created_by, s.provider_id, s.target,\n                  s.enabled as \"enabled: bool\", s.stopped_by_user as \"stopped: bool\",\n                  s.user_id, s.decl_id, s.listen_state, p.origin as \"origin?\"\n           FROM sources s LEFT JOIN providers p ON p.id = s.provider_id WHERE s.id = ?",
   "describe": {
     "columns": [
       {
@@ -169,8 +169,41 @@
         }
       },
       {
-        "name": "origin?",
+        "name": "user_id",
         "ordinal": 15,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "name": "decl_id",
+        "ordinal": 16,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "decl_id"
+          }
+        }
+      },
+      {
+        "name": "listen_state",
+        "ordinal": 17,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "listen_state"
+          }
+        }
+      },
+      {
+        "name": "origin?",
+        "ordinal": 18,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -199,8 +232,11 @@
       false,
       false,
       false,
+      false,
+      false,
+      true,
       true
     ]
   },
-  "hash": "ab17c92728faa5f9fc56ee2753e8e9d7a70ec6e16ce25f1e87b4b80214cf6125"
+  "hash": "7e363f666868efa491d7348c6db480c9319efac4c3cae2a3c2e125f09eabd7b1"
 }

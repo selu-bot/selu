@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT listen_state FROM sources\n               WHERE user_id = ? AND provider_id = ? AND mode = 'listen' AND stopped_by_user = 0\n                 AND json_extract(config_json, '$.instead_of') = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "listen_state",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "listen_state"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "0606122cb512c49f76cbc568d54d1c1c7e3e65ffb16aec87a2223c9c0e1f8032"
+}

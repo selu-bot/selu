@@ -112,6 +112,14 @@ pub async fn reconcile(state: &AppState) -> Result<()> {
                 )
                 .await?;
             }
+            crate::providers::listen::ensure_sources(
+                db,
+                &user.id,
+                &user.language,
+                &provider.id,
+                &declaration.listeners,
+            )
+            .await?;
         }
         declared_ids.extend(
             declaration
@@ -120,8 +128,14 @@ pub async fn reconcile(state: &AppState) -> Result<()> {
                 .map(|watcher| watcher.id.as_str()),
         );
         declared_ids.extend(declaration.context.iter().map(|feed| feed.id.as_str()));
+        declared_ids.extend(
+            declaration
+                .listeners
+                .iter()
+                .map(|listener| listener.id.as_str()),
+        );
         let stored = sqlx::query!(
-            r#"SELECT id as "id!", decl_id FROM sources WHERE provider_id = ? AND mode = 'watch'"#,
+            r#"SELECT id as "id!", decl_id FROM sources WHERE provider_id = ? AND mode IN ('watch', 'listen')"#,
             provider.id
         )
         .fetch_all(db)
@@ -145,6 +159,13 @@ pub async fn poll_due(state: &AppState, now: DateTime<Utc>) -> Result<usize> {
         r#"SELECT id as "id!", poll_every_s FROM sources
            WHERE mode = 'watch' AND enabled = 1 AND stopped_by_user = 0
              AND next_poll_at IS NOT NULL AND next_poll_at <= ?
+             -- While a stream that brings the same things is open, the
+             -- watcher rests. The moment it is not, the watcher is due.
+             AND NOT EXISTS (
+               SELECT 1 FROM sources l
+               WHERE l.mode = 'listen' AND l.listen_state = 'open'
+                 AND l.user_id = sources.user_id AND l.provider_id = sources.provider_id
+                 AND json_extract(l.config_json, '$.instead_of') = sources.decl_id)
            ORDER BY next_poll_at LIMIT 50"#,
         now_text
     )

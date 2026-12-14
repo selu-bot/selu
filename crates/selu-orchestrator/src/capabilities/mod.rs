@@ -33,6 +33,24 @@ struct ActiveCapability {
     client: CapabilityGrpcClient,
 }
 
+/// Streams core holds open on one container.
+#[derive(Clone, Copy)]
+struct ListenerHold {
+    streams: usize,
+    /// For a shared container: how many calls it takes at once, to tell
+    /// whether someone else is using it when the last stream closes.
+    shared_max: Option<usize>,
+}
+
+/// A stream core holds open on a skill's tool. Dropping `chunks` ends the
+/// call; [`CapabilityEngine::close_listener`] with `container` then lets the
+/// container go.
+pub struct OpenListener {
+    /// The container the stream runs in, as the engine keys it.
+    pub container: String,
+    pub chunks: futures::stream::BoxStream<'static, Result<String>>,
+}
+
 #[derive(Clone)]
 struct CachedEgressPolicy {
     policy: crate::capabilities::egress_proxy::ContainerEgressPolicy,
@@ -72,6 +90,9 @@ pub struct CapabilityEngine {
     shared_semaphores: Arc<RwLock<HashMap<String, Arc<Semaphore>>>>,
     /// container key → when it was last used (for idle reaping).
     last_invoked: Arc<RwLock<HashMap<String, Instant>>>,
+    /// container key → how many streams core holds open on it. A container
+    /// that is listened to is not idle, however long it stays quiet.
+    listened: Arc<RwLock<HashMap<String, ListenerHold>>>,
     /// Tests only: capabilities answered by an in-process stand-in instead of
     /// a container, by capability id.
     #[cfg(test)]
@@ -88,6 +109,7 @@ impl CapabilityEngine {
             network_policy_cache: Arc::new(RwLock::new(HashMap::new())),
             shared_semaphores: Arc::new(RwLock::new(HashMap::new())),
             last_invoked: Arc::new(RwLock::new(HashMap::new())),
+            listened: Arc::new(RwLock::new(HashMap::new())),
             #[cfg(test)]
             stand_ins: Arc::new(RwLock::new(HashMap::new())),
         }
@@ -104,6 +126,13 @@ impl CapabilityEngine {
             .write()
             .await
             .insert(capability_id.to_string(), client);
+    }
+
+    /// Tests only: stop answering a capability from its stand-in, so the
+    /// next call starts its real container.
+    #[cfg(test)]
+    pub async fn detach_stand_in(&self, capability_id: &str) {
+        self.stand_ins.write().await.remove(capability_id);
     }
 
     /// Return whether a capability image is present in Docker's local image store.
@@ -302,12 +331,153 @@ impl CapabilityEngine {
                 }
                 None => false,
             };
-            if !in_use {
+            // A stream opened on it meanwhile keeps it.
+            let listened = self.listened.read().await.contains_key(&key);
+            if !in_use && !listened {
                 self.remove_active(&key).await;
                 self.last_invoked.write().await.remove(&key);
             }
         }
         result
+    }
+
+    /// Open a stream on a tool for core itself and keep it open: the skill
+    /// sends a chunk whenever it has something. Like
+    /// [`invoke_unattended`](Self::invoke_unattended) this runs with nobody
+    /// in a conversation, as the user, with their credentials and egress
+    /// rules, in the same container their polls use.
+    ///
+    /// The container is started if needed and is kept out of the idle
+    /// reapers until [`close_listener`](Self::close_listener) is called for
+    /// the returned stream. There is no time limit on the stream.
+    pub async fn open_listener(
+        &self,
+        manifests: &HashMap<String, CapabilityManifest>,
+        capability_id: &str,
+        tool_name: &str,
+        args: Value,
+        user_id: &str,
+        agent_id: &str,
+        cred_store: &CredentialStore,
+        db: &sqlx::SqlitePool,
+    ) -> Result<OpenListener> {
+        let manifest = manifests
+            .get(capability_id)
+            .ok_or_else(|| anyhow!("Unknown capability '{}'", capability_id))?;
+        let credentials = resolve_credentials(cred_store, manifest, user_id)
+            .await
+            .map_err(|e: PermissionError| anyhow!("{}", e))?;
+        let scope = unattended_scope(user_id);
+        let key = container_key(manifest, &scope);
+        let shared = manifest.is_shared();
+        let egress_policy = if shared {
+            crate::capabilities::egress_proxy::ContainerEgressPolicy {
+                capability_id: capability_id.to_string(),
+                mode: manifest.network.mode.clone(),
+                allowed_hosts: manifest.network.hosts.clone(),
+                denied_hosts: Vec::new(),
+            }
+        } else {
+            self.resolve_egress_policy(manifest, capability_id, &scope, user_id, agent_id, db)
+                .await?
+        };
+
+        // Held before the container is looked for, so no reaper can take it
+        // between its start and the stream.
+        {
+            let mut listened = self.listened.write().await;
+            let hold = listened.entry(key.clone()).or_insert(ListenerHold {
+                streams: 0,
+                shared_max: None,
+            });
+            hold.streams += 1;
+            hold.shared_max = manifest
+                .sharing_policy()
+                .map(|policy| policy.max_concurrent.max(1) as usize);
+        }
+        self.mark_used(&key).await;
+
+        let opened = async {
+            let client = self
+                .get_or_start(
+                    agent_id,
+                    manifests,
+                    capability_id,
+                    &key,
+                    (!shared).then_some(scope.as_str()),
+                    (!shared).then_some(user_id),
+                    &egress_policy,
+                    false,
+                )
+                .await?;
+            let listening = client.for_listening().await?;
+            listening
+                .stream_invoke(tool_name, args, credentials, &scope, &scope)
+                .await
+        }
+        .await;
+        match opened {
+            Ok(chunks) => Ok(OpenListener {
+                container: key,
+                chunks,
+            }),
+            Err(error) => {
+                // A container that no longer answers is put away, so the
+                // next attempt starts a fresh one.
+                let message = error.to_string();
+                let dead = message.contains("transport error") || message.contains("connect");
+                self.release_hold(&key, dead).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Core no longer listens on a stream: when it was the last one on its
+    /// container, the container is stopped — unless someone else is using a
+    /// shared one right now, which is then left to the idle reaper.
+    pub async fn close_listener(&self, container: &str) {
+        self.release_hold(container, false).await;
+    }
+
+    async fn release_hold(&self, key: &str, discard: bool) {
+        let last = {
+            let mut listened = self.listened.write().await;
+            match listened.get_mut(key) {
+                Some(hold) if hold.streams > 1 => {
+                    hold.streams -= 1;
+                    None
+                }
+                Some(_) => listened.remove(key),
+                None => None,
+            }
+        };
+        let Some(hold) = last else {
+            if discard {
+                self.remove_active(key).await;
+            }
+            return;
+        };
+        let in_use = match (key.strip_prefix(SHARED_KEY_PREFIX), hold.shared_max) {
+            (Some(capability_id), Some(max)) => self
+                .shared_semaphores
+                .read()
+                .await
+                .get(capability_id)
+                .is_some_and(|semaphore| semaphore.available_permits() < max),
+            _ => false,
+        };
+        if in_use && !discard {
+            // From now on it is idle like any other container.
+            self.mark_used(key).await;
+        } else {
+            self.remove_active(key).await;
+            self.last_invoked.write().await.remove(key);
+        }
+    }
+
+    /// The containers core is listening on right now.
+    pub async fn listened_containers(&self) -> Vec<String> {
+        self.listened.read().await.keys().cloned().collect()
     }
 
     /// Invoke a specific tool on a specific capability with explicit
@@ -570,6 +740,10 @@ impl CapabilityEngine {
         };
 
         for (key, elapsed) in idle {
+            // Core is listening on it: quiet is not idle.
+            if self.listened.read().await.contains_key(&key) {
+                continue;
+            }
             let shared_capability = key.strip_prefix(SHARED_KEY_PREFIX);
             if let Some(cap_id) = shared_capability {
                 // Check the semaphore: skip if there are in-flight invocations.
@@ -621,6 +795,7 @@ impl CapabilityEngine {
         }
         self.network_policy_cache.write().await.clear();
         self.last_invoked.write().await.clear();
+        self.listened.write().await.clear();
     }
 
     pub async fn invalidate_network_policy_cache(

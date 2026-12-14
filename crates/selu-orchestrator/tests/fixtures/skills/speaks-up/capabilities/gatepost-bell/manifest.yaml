@@ -1,0 +1,109 @@
+id: gatepost-bell
+class: tool
+image: fixture/gatepost-bell:1
+credentials:
+  - name: gate_key
+    scope: user
+    description: The key of your gate
+tools:
+  - name: list_visits
+    description: List who came to the gate, newest first.
+    risk: read
+    recommended_policy: allow
+    input_schema:
+      type: object
+      properties:
+        after: { type: string }
+  - name: stream_visits
+    description: Stay open and report every visit the moment it happens.
+    risk: read
+    recommended_policy: allow
+    input_schema:
+      type: object
+      properties:
+        after: { type: string }
+  - name: stream_movement
+    description: Stay open and report movement at the gate.
+    risk: read
+    recommended_policy: allow
+    input_schema:
+      type: object
+  - name: stream_rings
+    description: Stay open and report when someone rings.
+    risk: read
+    recommended_policy: allow
+    input_schema:
+      type: object
+  - name: open_gate
+    description: Open the gate.
+    risk: write
+    recommended_policy: ask
+    input_schema:
+      type: object
+proactivity:
+  contract: 1
+  label: { en: Gatepost, de: Torpfosten }
+  signals:
+    - kind: visit
+      label: { en: Visit, de: Besuch }
+      seen_in: { en: your gate, de: deinem Tor }
+      description: Someone came to the gate and left again.
+      importance: normal
+      urgency: whenever
+      sensitivity: normal
+      item:
+        id: $.visit_id
+        title: "{{who}} was at the gate"
+        occurred_at: $.at
+    - kind: movement
+      label: { en: Movement, de: Bewegung }
+      seen_in: { en: your gate, de: deinem Tor }
+      description: Something moves at the gate. Reported again and again while it lasts.
+      importance: low
+      urgency: whenever
+      sensitivity: normal
+      coalesce_s: 60
+      item:
+        id: $.zone
+        title: "Movement at the {{zone}}"
+    - kind: ring
+      label: { en: Someone rings, de: Jemand klingelt }
+      seen_in: { en: your gate, de: deinem Tor }
+      description: Someone is at the gate right now and rings.
+      importance: high
+      urgency: now
+      sensitivity: normal
+      may_interrupt: true
+      item:
+        id: $.ring_id
+        title: "{{who}} rings at the gate"
+  watchers:
+    - id: visits
+      label: { en: Visits, de: Besuche }
+      tool: list_visits
+      args: { after: "{{cursor.after}}" }
+      items: $.visits
+      emits: visit
+      cursor: { after: $.newest }
+      min_interval_s: 120
+      max_interval_s: 3600
+  listeners:
+    # The same visits, the moment they happen: stands in for the watcher
+    # while core listens, and the watcher covers when it does not.
+    - id: live_visits
+      label: { en: Visits as they happen, de: Besuche sofort }
+      tool: stream_visits
+      args: { after: "{{cursor.after}}" }
+      items: $.visits
+      emits: visit
+      cursor: { after: $.newest }
+      instead_of: visits
+    # Two that stand alone: nothing else brings these.
+    - id: movement
+      label: { en: Movement, de: Bewegung }
+      tool: stream_movement
+      emits: movement
+    - id: rings
+      label: { en: The bell, de: Die Klingel }
+      tool: stream_rings
+      emits: ring

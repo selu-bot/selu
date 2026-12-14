@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id as \"id!\", poll_every_s FROM sources\n           WHERE mode = 'watch' AND enabled = 1 AND stopped_by_user = 0\n             AND next_poll_at IS NOT NULL AND next_poll_at <= ?\n           ORDER BY next_poll_at LIMIT 50",
+  "query": "SELECT id as \"id!\", decl_id FROM sources WHERE provider_id = ? AND mode IN ('watch', 'listen')",
   "describe": {
     "columns": [
       {
@@ -15,13 +15,13 @@
         }
       },
       {
-        "name": "poll_every_s",
+        "name": "decl_id",
         "ordinal": 1,
-        "type_info": "Integer",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "sources",
-            "name": "poll_every_s"
+            "name": "decl_id"
           }
         }
       }
@@ -31,8 +31,8 @@
     },
     "nullable": [
       true,
-      true
+      false
     ]
   },
-  "hash": "b92043cbfbfa1fe3d4d00a9c763528bcbe7c90da6918d18105672af916115562"
+  "hash": "aef0a78c2b23b4e122d38bf6ee2dcb0cf5445aa5256315f0ba43b2d97a8470ba"
 }

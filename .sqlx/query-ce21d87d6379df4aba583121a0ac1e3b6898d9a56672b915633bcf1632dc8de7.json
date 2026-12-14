@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT COUNT(*) FROM attention_rules\n             WHERE user_id = ? AND active = 1 AND effect IN ('always_tell', 'boost')\n               AND topic_key LIKE ?",
+  "query": "SELECT COUNT(*) FROM attention_rules\n         WHERE user_id = ? AND active = 1 AND effect IN ('always_tell', 'boost')\n           AND topic_key LIKE ?",
   "describe": {
     "columns": [
       {
@@ -17,5 +17,5 @@
       false
     ]
   },
-  "hash": "34a3a2fd03e542a89639a8bd409b470fb4a59c52254840e1578c1c8935b0330d"
+  "hash": "ce21d87d6379df4aba583121a0ac1e3b6898d9a56672b915633bcf1632dc8de7"
 }

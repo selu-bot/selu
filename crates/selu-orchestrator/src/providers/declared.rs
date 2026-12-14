@@ -127,6 +127,31 @@ pub struct Watcher {
     pub max_interval_s: i64,
 }
 
+/// A tool that stays open: core holds the call and the provider sends items
+/// the moment it has them. Each chunk it sends is read like a watcher's
+/// result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listener {
+    pub id: String,
+    pub label: Label,
+    pub tool: String,
+    #[serde(default)]
+    pub args: Value,
+    /// Where the items are in one chunk; `$.items` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<String>,
+    pub emits: String,
+    /// What to remember from each chunk, so a stream that is opened again
+    /// can go on where the last one stopped: name → path in the chunk.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cursor: BTreeMap<String, String>,
+    /// The watcher that brings the same things more slowly. While the
+    /// stream is healthy that watcher rests; whenever it is not, the watcher
+    /// is what core falls back to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instead_of: Option<String>,
+}
+
 fn problem(code: &str, at: &str) -> Problem {
     Problem {
         code: code.to_string(),
@@ -376,6 +401,17 @@ const WATCHER_KEYS: &[&str] = &[
     "max_interval_s",
 ];
 
+const LISTENER_KEYS: &[&str] = &[
+    "id",
+    "label",
+    "tool",
+    "args",
+    "items",
+    "emits",
+    "cursor",
+    "instead_of",
+];
+
 fn note_unknown_keys(
     object: &Map<String, Value>,
     known: &[&str],
@@ -497,21 +533,7 @@ pub fn validate_watcher(
     if !kinds.iter().any(|kind| kind.kind == emits) {
         return Err(problem(codes::UNKNOWN_KIND, &format!("{at}.emits")));
     }
-    let mut cursor = BTreeMap::new();
-    if let Some(declared) = object.get("cursor") {
-        let cursor_at = format!("{at}.cursor");
-        let declared = declared
-            .as_object()
-            .ok_or_else(|| problem(codes::BAD_PATH, &cursor_at))?;
-        for (name, path) in declared {
-            let raw = path
-                .as_str()
-                .ok_or_else(|| problem(codes::BAD_PATH, &format!("{cursor_at}.{name}")))?;
-            Path::parse(raw)
-                .map_err(|_| problem(codes::BAD_PATH, &format!("{cursor_at}.{name}")))?;
-            cursor.insert(name.clone(), raw.trim().to_string());
-        }
-    }
+    let cursor = read_cursor(object, at)?;
     let (min_interval_s, max_interval_s) = intervals(object);
     note_unknown_keys(object, WATCHER_KEYS, at, notes);
     Ok(Watcher {
@@ -527,10 +549,189 @@ pub fn validate_watcher(
     })
 }
 
+fn read_cursor(object: &Map<String, Value>, at: &str) -> Result<BTreeMap<String, String>, Problem> {
+    let mut cursor = BTreeMap::new();
+    if let Some(declared) = object.get("cursor") {
+        let cursor_at = format!("{at}.cursor");
+        let declared = declared
+            .as_object()
+            .ok_or_else(|| problem(codes::BAD_PATH, &cursor_at))?;
+        for (name, path) in declared {
+            let raw = path
+                .as_str()
+                .ok_or_else(|| problem(codes::BAD_PATH, &format!("{cursor_at}.{name}")))?;
+            Path::parse(raw)
+                .map_err(|_| problem(codes::BAD_PATH, &format!("{cursor_at}.{name}")))?;
+            cursor.insert(name.clone(), raw.trim().to_string());
+        }
+    }
+    Ok(cursor)
+}
+
+/// Validate one declared listener against the kinds and watchers that passed.
+pub fn validate_listener(
+    entry: &Value,
+    tools: Tools<'_>,
+    kinds: &[SignalKind],
+    watchers: &[Watcher],
+    at: &str,
+    notes: &mut Vec<Problem>,
+) -> Result<Listener, Problem> {
+    let object = entry
+        .as_object()
+        .ok_or_else(|| problem(codes::NOT_AN_OBJECT, at))?;
+    let id = text(object, "id").unwrap_or_default();
+    if !is_valid_id(id) {
+        return Err(problem(codes::BAD_ID, &format!("{at}.id")));
+    }
+    let label = read_label(object.get("label"))
+        .ok_or_else(|| problem(codes::LABEL_MISSING_LANGUAGE, &format!("{at}.label")))?;
+    let tool = text(object, "tool")
+        .ok_or_else(|| problem(codes::TOOL_NOT_FOUND, &format!("{at}.tool")))?;
+    check_read_tool(tools, tool, &format!("{at}.tool"))?;
+    let args = object.get("args").cloned().unwrap_or(Value::Null);
+    check_args(&args, &format!("{at}.args"))?;
+    let items = optional_path(object, "items", at)?;
+    let emits = text(object, "emits").unwrap_or_default();
+    if !kinds.iter().any(|kind| kind.kind == emits) {
+        return Err(problem(codes::UNKNOWN_KIND, &format!("{at}.emits")));
+    }
+    let cursor = read_cursor(object, at)?;
+    let instead_of = match object.get("instead_of") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            // It must name a watcher of this declaration that brings the
+            // same kind: that is what core falls back to.
+            let named = value.as_str().map(str::trim).unwrap_or_default();
+            if !watchers
+                .iter()
+                .any(|watcher| watcher.id == named && watcher.emits == emits)
+            {
+                return Err(problem(codes::UNKNOWN_WATCHER, &format!("{at}.instead_of")));
+            }
+            Some(named.to_string())
+        }
+    };
+    note_unknown_keys(object, LISTENER_KEYS, at, notes);
+    Ok(Listener {
+        id: id.to_string(),
+        label,
+        tool: tool.to_string(),
+        args,
+        items,
+        emits: emits.to_string(),
+        cursor,
+        instead_of,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_listener_names_a_read_tool_a_declared_kind_and_a_watcher_of_that_kind() {
+        let tools = [
+            ToolInfo {
+                name: "follow".into(),
+                risk: Some(RISK_READ.into()),
+            },
+            ToolInfo {
+                name: "list".into(),
+                risk: Some(RISK_READ.into()),
+            },
+            ToolInfo {
+                name: "send".into(),
+                risk: Some("external".into()),
+            },
+        ];
+        let label = json!({ "en": "A", "de": "A" });
+        let mut notes = Vec::new();
+        let kind = |name: &str| {
+            validate_kind(
+                &json!({ "kind": name, "label": label, "item": { "id": "$.id", "title": "$.t" } }),
+                Some(&tools),
+                "signals[0]",
+                &mut Vec::new(),
+            )
+            .unwrap()
+        };
+        let kinds = [kind("ping"), kind("pong")];
+        let watchers = [validate_watcher(
+            &json!({ "id": "slow", "label": label, "tool": "list", "emits": "ping" }),
+            Some(&tools),
+            &kinds,
+            "watchers[0]",
+            &mut notes,
+        )
+        .unwrap()];
+        let check = |entry: Value| {
+            validate_listener(
+                &entry,
+                Some(&tools),
+                &kinds,
+                &watchers,
+                "listeners[0]",
+                &mut Vec::new(),
+            )
+        };
+        let good = check(json!({
+            "id": "live", "label": label, "tool": "follow", "emits": "ping", "instead_of": "slow",
+            "args": { "after": "{{cursor.after}}" }, "items": "$.events", "cursor": { "after": "$.last" }
+        }))
+        .unwrap();
+        assert_eq!(good.instead_of.as_deref(), Some("slow"));
+        assert_eq!(good.cursor["after"], "$.last");
+        // On its own, with nothing declared beside the tool and the kind.
+        let alone =
+            check(json!({ "id": "live", "label": label, "tool": "follow", "emits": "pong" }))
+                .unwrap();
+        assert!(alone.instead_of.is_none() && alone.items.is_none());
+
+        let cases = [
+            (
+                json!({ "id": "live", "label": label, "tool": "send", "emits": "ping" }),
+                codes::TOOL_NOT_READ_ONLY,
+                "listeners[0].tool",
+            ),
+            (
+                json!({ "id": "live", "label": label, "tool": "gone", "emits": "ping" }),
+                codes::TOOL_NOT_FOUND,
+                "listeners[0].tool",
+            ),
+            (
+                json!({ "id": "live", "label": label, "tool": "follow", "emits": "peng" }),
+                codes::UNKNOWN_KIND,
+                "listeners[0].emits",
+            ),
+            (
+                json!({ "id": "live", "label": label, "tool": "follow", "emits": "ping", "instead_of": "nope" }),
+                codes::UNKNOWN_WATCHER,
+                "listeners[0].instead_of",
+            ),
+            // The watcher it would stand in for brings another kind.
+            (
+                json!({ "id": "live", "label": label, "tool": "follow", "emits": "pong", "instead_of": "slow" }),
+                codes::UNKNOWN_WATCHER,
+                "listeners[0].instead_of",
+            ),
+            (
+                json!({ "id": "live", "label": { "en": "A" }, "tool": "follow", "emits": "ping" }),
+                codes::LABEL_MISSING_LANGUAGE,
+                "listeners[0].label",
+            ),
+            (
+                json!({ "id": "live", "label": label, "tool": "follow", "emits": "ping", "cursor": { "a": "last" } }),
+                codes::BAD_PATH,
+                "listeners[0].cursor.a",
+            ),
+        ];
+        for (entry, code, at) in cases {
+            let found = check(entry).unwrap_err();
+            assert_eq!((found.code.as_str(), found.at.as_str()), (code, at));
+        }
+    }
 
     #[test]
     fn arguments_are_filled_and_empty_ones_left_out() {
