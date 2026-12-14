@@ -496,7 +496,10 @@ async fn accept_proposal_at(
         Route::Merge { card_id } => {
             // Said already: the card is brought up to date and nobody is
             // told a second time.
-            cards::merge(db, user_id, &card_id, proposal).await?;
+            if let Some(card) = cards::merge(db, user_id, &card_id, proposal).await? {
+                crate::notifications::outbox::publish_card(state, user_id, "card.updated", &card)
+                    .await;
+            }
             Ok(Accepted {
                 card_id: Some(card_id),
                 decision: "merge".to_string(),
@@ -556,7 +559,7 @@ mod tests {
     }
 
     use crate::llm::provider::LlmResponse;
-    use crate::notifications::outbox::tests::pair_phone;
+    use crate::notifications::outbox::tests::{card_events, connect_messenger, pair_phone};
     use crate::notifications::relay::tests::RecordingRelay;
     use crate::proactive::context_store::tests::ingest;
     use crate::proactive::test_support::{TestApp, age_signals, set_local_hour, test_app};
@@ -663,6 +666,42 @@ mod tests {
         // The model was told what became of its proposal.
         let calls = app.model.calls().await;
         assert!(calls.last().unwrap().text().contains("held: quiet hours"));
+    }
+
+    /// Acceptance 6, the delivery half: the whole way from reported context
+    /// to a told user with no `devices` row anywhere.
+    #[tokio::test]
+    async fn a_user_with_no_phone_is_told_on_the_stream_and_their_messenger() {
+        let app = test_app().await;
+        let devices: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM devices")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+        assert_eq!(devices, 0);
+        let messenger = connect_messenger(&app, "telegram").await;
+        set_local_hour(&app, 12).await;
+        two_overlapping_events(&app).await;
+        age_signals(&app).await;
+        app.model
+            .push_tool_call(PROPOSE_CARD, clash_card("now"))
+            .await;
+
+        run_for_user(&app.state, &app.user_id)
+            .await
+            .unwrap()
+            .unwrap();
+        crate::notifications::outbox::drain(&app.state).await;
+
+        let events = card_events(&app).await;
+        assert_eq!(events[0], ("card.created".to_string(), "main".to_string()));
+        let said = messenger.said.lock().await.clone();
+        assert_eq!(said.len(), 1);
+        assert!(said[0].starts_with("Two things at once tomorrow"));
+        let cards = card_rows(&app).await;
+        assert_eq!(
+            (cards[0].0.as_str(), cards[0].1.as_str()),
+            ("notify", "delivered")
+        );
     }
 
     /// Acceptance 5: the same clash is not announced twice.

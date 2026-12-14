@@ -3229,3 +3229,33 @@ entries:
       only moves forward; 404 card.not_found for someone else's card.
     Card: { id, kind, title, body_md, why, importance, urgency, decision, status, actions,
     created_at, delivered_at, seen_at }.
+
+- id: 2026-12-14-delivery-without-phone
+  date: 2026-12-14
+  pr:
+  area: proactive
+  type: added
+  audience: both
+  summary: "Cards reach people with no phone: live on the events stream and through their connected messenger (proactive Selu M1-S5)"
+  affected_files:
+    - crates/selu-orchestrator/src/notifications/outbox.rs
+    - crates/selu-orchestrator/src/proactive/deliberate.rs
+    - crates/selu-orchestrator/src/api/cards.rs
+  docs_sections:
+    - user-guide/channels/telegram
+    - user-guide/channels/imessage
+    - user-guide/channels/web-chat
+    - reference/api
+  details: |
+    Nothing in the proactive path needs a phone. Every new card is published on the existing
+    events stream (GET /api/v1/events) as type "card.created" with payload { card: Card } on the
+    user's "main" thread, entity_id = card id; "card.updated" (same payload) follows when a card is
+    delivered, brought up to date by a later look at the same topic, or marked seen / opened /
+    dismissed. An open browser therefore shows a card at once.
+
+    A card that is to interrupt goes to every paired phone that allows notifications. When there is
+    no such phone, its full text (title, blank line, text) is sent through the user's connected
+    messenger — Telegram or iMessage — if exactly one is connected. With several messengers none is
+    used until the user can choose one (a later setting); with none the card waits in the web UI.
+    Cards on a messenger are tell-only for now: they cannot be answered there. Web chat, webhook
+    and app pipes are never used for this.

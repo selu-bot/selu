@@ -14,6 +14,7 @@ use tracing::{debug, warn};
 use uuid::Uuid;
 
 use crate::agents::thread as thread_mgr;
+use crate::channels::ChannelMessage;
 use crate::devices::registry as devices;
 use crate::notifications::relay::{DevicePush, RelayOutcome};
 use crate::proactive::cards::{self, Card};
@@ -31,6 +32,7 @@ const MAX_AGE_MINUTES: i64 = 60;
 const MAX_BODY_CHARS: usize = 240;
 
 const CHANNEL_APNS_ALERT: &str = "apns_alert";
+const CHANNEL_MESSAGING: &str = "messaging";
 
 /// What a notification says. Stored encrypted.
 #[derive(Debug, Serialize, Deserialize)]
@@ -58,6 +60,7 @@ pub async fn announce(state: &AppState, user_id: &str, card: &Card, decision: De
     if let Err(e) = post_to_main_thread(state, user_id, card).await {
         warn!(card_id = %card.id, "Could not add the card to the chat: {e:#}");
     }
+    publish_card(state, user_id, "card.created", card).await;
     if !decision.interrupts() {
         return;
     }
@@ -71,13 +74,43 @@ pub async fn announce(state: &AppState, user_id: &str, card: &Card, decision: De
     }
 }
 
-/// The card as an assistant message in the user's one `main` thread.
-async fn post_to_main_thread(state: &AppState, user_id: &str, card: &Card) -> Result<()> {
-    let db = &state.db;
+/// The user's one `main` thread — the Selu chat — made on first use.
+pub async fn main_thread(db: &SqlitePool, user_id: &str) -> Result<(String, String)> {
     let pipe_id = home_pipe(db, user_id).await?;
     let thread_id =
         thread_mgr::find_or_create_singleton_thread(db, &pipe_id, user_id, PROACTIVE_AGENT, "main")
             .await?;
+    Ok((pipe_id, thread_id))
+}
+
+/// Tell every open client about a card: `card.created` or `card.updated` on
+/// the events stream, on the `main` thread. This is how a browser shows a
+/// card at once, with or without a phone.
+pub async fn publish_card(state: &AppState, user_id: &str, event_type: &str, card: &Card) {
+    let published = async {
+        let (_, thread_id) = main_thread(&state.db, user_id).await?;
+        state
+            .conversation_events
+            .publish(
+                &state.db,
+                user_id,
+                &thread_id,
+                None,
+                event_type,
+                Some(&card.id),
+                json!({ "card": card }),
+            )
+            .await
+    };
+    if let Err(e) = published.await {
+        warn!(card_id = %card.id, "Could not publish {event_type}: {e:#}");
+    }
+}
+
+/// The card as an assistant message in the user's one `main` thread.
+async fn post_to_main_thread(state: &AppState, user_id: &str, card: &Card) -> Result<()> {
+    let db = &state.db;
+    let (pipe_id, thread_id) = main_thread(db, user_id).await?;
     let session_id: String = sqlx::query_scalar("SELECT session_id FROM threads WHERE id = ?")
         .bind(&thread_id)
         .fetch_one(db)
@@ -120,46 +153,121 @@ async fn post_to_main_thread(state: &AppState, user_id: &str, card: &Card) -> Re
     Ok(())
 }
 
-/// Write one outbox row per way out. Returns how many were written.
+/// The messaging channel a card goes to when no phone can be notified: the
+/// user's one connected messenger. With none, or with several, there is no
+/// safe choice yet — the choice arrives with the persona.
+async fn reach_pipe(state: &AppState, user_id: &str) -> Result<Option<String>> {
+    let pipes: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM pipes
+         WHERE user_id = ? AND active = 1 AND transport NOT IN ('web', 'webhook', 'mobile')
+         ORDER BY created_at",
+    )
+    .bind(user_id)
+    .fetch_all(&state.db)
+    .await?;
+    let mut connected = Vec::new();
+    for pipe_id in pipes {
+        if state.channel_registry.has_sender(&pipe_id).await {
+            connected.push(pipe_id);
+        }
+    }
+    Ok(match connected.len() {
+        1 => connected.pop(),
+        _ => None,
+    })
+}
+
+/// Write one outbox row per way out: every paired phone that allows
+/// notifications, or — with no such phone — the user's messenger. Returns
+/// how many were written; none means the card waits to be seen.
 async fn enqueue(state: &AppState, user_id: &str, card: &Card) -> Result<usize> {
     let db = &state.db;
-    if !crate::services::system_updates::push_notifications_enabled(state).await {
-        return Ok(0);
-    }
-    let targets = devices::push_targets(db, user_id).await?;
-    if targets.is_empty() {
-        return Ok(0);
-    }
-    let pipe_id = home_pipe(db, user_id).await?;
-    let payload = serde_json::to_vec(&Payload {
-        title: shorten(&card.title, 120),
-        body: shorten(&card.body_md, MAX_BODY_CHARS),
-    })?;
+    let phones = if crate::services::system_updates::push_notifications_enabled(state).await {
+        devices::push_targets(db, user_id).await?
+    } else {
+        Vec::new()
+    };
     let interruption = if card.importance >= POLICY.critical_from {
         "time-sensitive"
     } else {
         "active"
     };
-    for target in &targets {
-        sqlx::query(
-            "INSERT INTO notification_outbox
-                 (id, user_id, device_id, channel, pipe_id, card_id, category, interruption,
-                  collapse_id, thread_key, payload_enc)
-             VALUES (?, ?, ?, ?, ?, ?, 'SELU_CARD', ?, ?, 'cards', ?)",
-        )
-        .bind(Uuid::new_v4().to_string())
-        .bind(user_id)
-        .bind(&target.device_id)
-        .bind(CHANNEL_APNS_ALERT)
-        .bind(&pipe_id)
-        .bind(&card.id)
-        .bind(interruption)
-        .bind(&card.id)
-        .bind(state.credentials.encrypt_raw(&payload)?)
-        .execute(db)
-        .await?;
+    if !phones.is_empty() {
+        let pipe_id = home_pipe(db, user_id).await?;
+        let payload = Payload {
+            title: shorten(&card.title, 120),
+            body: shorten(&card.body_md, MAX_BODY_CHARS),
+        };
+        for phone in &phones {
+            insert_row(
+                state,
+                user_id,
+                Some(&phone.device_id),
+                CHANNEL_APNS_ALERT,
+                &pipe_id,
+                card,
+                interruption,
+                &payload,
+            )
+            .await?;
+        }
+        return Ok(phones.len());
     }
-    Ok(targets.len())
+    let Some(pipe_id) = reach_pipe(state, user_id).await? else {
+        return Ok(0);
+    };
+    // A messenger has room for the whole card.
+    let payload = Payload {
+        title: card.title.clone(),
+        body: card.body_md.clone(),
+    };
+    insert_row(
+        state,
+        user_id,
+        None,
+        CHANNEL_MESSAGING,
+        &pipe_id,
+        card,
+        interruption,
+        &payload,
+    )
+    .await?;
+    Ok(1)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert_row(
+    state: &AppState,
+    user_id: &str,
+    device_id: Option<&str>,
+    channel: &str,
+    pipe_id: &str,
+    card: &Card,
+    interruption: &str,
+    payload: &Payload,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO notification_outbox
+             (id, user_id, device_id, channel, pipe_id, card_id, category, interruption,
+              collapse_id, thread_key, payload_enc)
+         VALUES (?, ?, ?, ?, ?, ?, 'SELU_CARD', ?, ?, 'cards', ?)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(user_id)
+    .bind(device_id)
+    .bind(channel)
+    .bind(pipe_id)
+    .bind(&card.id)
+    .bind(interruption)
+    .bind(&card.id)
+    .bind(
+        state
+            .credentials
+            .encrypt_raw(&serde_json::to_vec(payload)?)?,
+    )
+    .execute(&state.db)
+    .await?;
+    Ok(())
 }
 
 /// When a queued row may be tried again.
@@ -238,6 +346,9 @@ async fn drain_at(state: &AppState, now: DateTime<Utc>) -> Result<()> {
                 finish(db, &queued.id, "sent", None).await?;
                 if let Some(card_id) = &queued.card_id {
                     cards::mark_delivered(db, card_id).await?;
+                    if let Some(card) = cards::get(db, &queued.user_id, card_id).await? {
+                        publish_card(state, &queued.user_id, "card.updated", &card).await;
+                    }
                 }
             }
             Attempt::GiveUp(code) => finish(db, &queued.id, "dropped", Some(code)).await?,
@@ -299,6 +410,7 @@ async fn send(state: &AppState, queued: &Queued) -> Attempt {
     };
     match queued.channel.as_str() {
         CHANNEL_APNS_ALERT => send_push(state, queued, payload).await,
+        CHANNEL_MESSAGING => send_message(state, queued, payload).await,
         _ => Attempt::GiveUp("outbox.unknown_channel"),
     }
 }
@@ -335,13 +447,43 @@ async fn send_push(state: &AppState, queued: &Queued, payload: Payload) -> Attem
     }
 }
 
+/// The card's text through the user's messenger. Tell-only: answering a card
+/// from a messenger arrives later.
+async fn send_message(state: &AppState, queued: &Queued, payload: Payload) -> Attempt {
+    let Some(pipe_id) = &queued.pipe_id else {
+        return Attempt::GiveUp("outbox.incomplete");
+    };
+    if !state.channel_registry.has_sender(pipe_id).await {
+        return Attempt::Retry("channel.not_connected");
+    }
+    let thread_id = match main_thread(&state.db, &queued.user_id).await {
+        Ok((_, thread_id)) => thread_id,
+        Err(_) => return Attempt::Retry("outbox.storage"),
+    };
+    let message = ChannelMessage {
+        text: format!("{}\n\n{}", payload.title, payload.body),
+        attachments: Vec::new(),
+    };
+    match state
+        .channel_registry
+        .send(pipe_id, &thread_id, &message, None)
+        .await
+    {
+        Ok(_) => Attempt::Sent,
+        Err(_) => Attempt::Retry("channel.send_failed"),
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::channels::ChannelSender;
     use crate::notifications::relay::tests::RecordingRelay;
     use crate::proactive::cards::Proposal;
     use crate::proactive::test_support::{TestApp, test_app};
+    use async_trait::async_trait;
     use std::sync::Arc;
+    use tokio::sync::Mutex;
 
     pub(crate) fn proposal(title: &str, importance: i64) -> Proposal {
         Proposal {
@@ -377,6 +519,146 @@ pub(crate) mod tests {
         .await
         .unwrap();
         device_id
+    }
+
+    /// A messenger that records what it was asked to say.
+    #[derive(Default)]
+    pub(crate) struct FakeMessenger {
+        pub said: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl ChannelSender for FakeMessenger {
+        async fn send_message(
+            &self,
+            _thread_id: &str,
+            message: &ChannelMessage,
+            _reply_to_guid: Option<&str>,
+        ) -> Result<Option<String>> {
+            self.said.lock().await.push(message.text.clone());
+            Ok(None)
+        }
+    }
+
+    /// Connect a messenger of the given kind for the test user.
+    pub(crate) async fn connect_messenger(app: &TestApp, transport: &str) -> Arc<FakeMessenger> {
+        let pipe_id = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO pipes (id, user_id, name, transport, inbound_token, outbound_url)
+             VALUES (?, ?, 'Messenger', ?, '', 'internal://test')",
+        )
+        .bind(&pipe_id)
+        .bind(&app.user_id)
+        .bind(transport)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+        let messenger = Arc::new(FakeMessenger::default());
+        app.state
+            .channel_registry
+            .register(&pipe_id, messenger.clone())
+            .await;
+        messenger
+    }
+
+    pub(crate) async fn card_events(app: &TestApp) -> Vec<(String, String)> {
+        sqlx::query_as(
+            "SELECT e.event_type, t.thread_kind FROM conversation_events e
+             JOIN threads t ON t.id = e.thread_id
+             WHERE e.user_id = ? AND e.event_type LIKE 'card.%' ORDER BY e.id",
+        )
+        .bind(&app.user_id)
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn with_no_phone_the_card_goes_to_the_stream_and_the_one_messenger() {
+        let app = test_app().await;
+        let messenger = connect_messenger(&app, "telegram").await;
+        let mut stream = app.state.conversation_events.subscribe();
+        let card = new_card(&app, "Two things at 10:30").await;
+
+        announce(&app.state, &app.user_id, &card, Decision::Notify).await;
+        drain(&app.state).await;
+
+        // An open browser hears about it at once …
+        let mut heard = Vec::new();
+        while let Ok(event) = stream.try_recv() {
+            heard.push((event.event_type.clone(), event.payload.clone()));
+        }
+        let created = heard
+            .iter()
+            .find(|(kind, _)| kind == "card.created")
+            .expect("card.created on the stream");
+        assert_eq!(created.1["card"]["title"], "Two things at 10:30");
+        assert_eq!(created.1["card"]["id"], card.id.as_str());
+        // … and the messenger gets the whole text.
+        assert_eq!(
+            messenger.said.lock().await.clone(),
+            vec!["Two things at 10:30\n\nStand-up and the dentist are both at 10:30.".to_string()]
+        );
+        let (channel, device, status): (String, Option<String>, String) =
+            sqlx::query_as("SELECT channel, device_id, status FROM notification_outbox")
+                .fetch_one(&app.state.db)
+                .await
+                .unwrap();
+        assert_eq!(
+            (channel.as_str(), device, status.as_str()),
+            ("messaging", None, "sent")
+        );
+        assert_eq!(
+            card_events(&app).await,
+            vec![
+                ("card.created".to_string(), "main".to_string()),
+                ("card.updated".to_string(), "main".to_string())
+            ]
+        );
+        let card = cards::get(&app.state.db, &app.user_id, &card.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(card.status, "delivered");
+    }
+
+    #[tokio::test]
+    async fn a_phone_that_can_be_notified_comes_before_the_messenger() {
+        let mut app = test_app().await;
+        let relay = RecordingRelay::failing(0);
+        app.state.push_relay = relay.clone();
+        pair_phone(&app, "push-token-1").await;
+        let messenger = connect_messenger(&app, "telegram").await;
+        let card = new_card(&app, "Phone first").await;
+        announce(&app.state, &app.user_id, &card, Decision::Notify).await;
+        drain(&app.state).await;
+        assert_eq!(relay.sent.lock().await.len(), 1);
+        assert!(messenger.said.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn with_no_way_out_or_no_clear_one_the_card_waits_in_the_web_ui() {
+        // Neither a phone nor a messenger.
+        let app = test_app().await;
+        let card = new_card(&app, "Only in the browser").await;
+        announce(&app.state, &app.user_id, &card, Decision::Notify).await;
+        drain(&app.state).await;
+        assert!(outbox_rows(&app.state.db).await.is_empty());
+        assert_eq!(card_events(&app).await.len(), 1);
+        let open = cards::list(&app.state.db, &app.user_id, cards::OPEN_STATES, 10)
+            .await
+            .unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].status, "pending");
+
+        // Two messengers: no safe choice until the user makes one.
+        let first = connect_messenger(&app, "telegram").await;
+        let second = connect_messenger(&app, "imessage").await;
+        let card = new_card(&app, "Which one?").await;
+        announce(&app.state, &app.user_id, &card, Decision::Notify).await;
+        drain(&app.state).await;
+        assert!(first.said.lock().await.is_empty());
+        assert!(second.said.lock().await.is_empty());
     }
 
     async fn new_card(app: &TestApp, title: &str) -> Card {

@@ -81,7 +81,19 @@ async fn set_state(
         );
     };
     match cards::set_state(&state.db, &principal.user_id, &card_id, new_state).await {
-        Ok(Some((card, _changed))) => Json(card).into_response(),
+        Ok(Some((card, changed))) => {
+            if changed {
+                // Every other open client drops or updates the card too.
+                crate::notifications::outbox::publish_card(
+                    &state,
+                    &principal.user_id,
+                    "card.updated",
+                    &card,
+                )
+                .await;
+            }
+            Json(card).into_response()
+        }
         Ok(None) => not_found(),
         Err(e) => failed("Could not update the card", e),
     }
