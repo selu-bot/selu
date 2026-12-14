@@ -13,6 +13,7 @@ pub mod cache_admin;
 pub mod connectors;
 pub mod conversations;
 pub mod credentials;
+pub mod devices;
 pub mod jobs;
 pub mod mobile;
 pub mod pipes;
@@ -30,6 +31,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/api/v1/auth/logout", post(auth::logout))
         .merge(conversations::router())
         .merge(jobs::router())
+        .merge(devices::router())
         .merge(agents::router())
         .merge(connectors::router())
         .merge(system_updates::router())

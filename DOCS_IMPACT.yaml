@@ -3069,3 +3069,38 @@ entries:
       an inline Now marker and future automation runs below it on one responsive rail.
       Past days and the automation calendar remain directly accessible, and scheduled
       results never offer topic saving.
+  - id: 2026-12-14-proactive-devices
+    date: "2026-12-14"
+    pr:
+    area: api
+    type: added
+    audience: developers
+    summary: "Adds device registration, device updates and the device sync call (proactive Selu M1-S1)"
+    affected_files:
+      - crates/selu-orchestrator/migrations/0068_proactive_foundation.sql
+      - crates/selu-orchestrator/src/api/devices.rs
+      - crates/selu-orchestrator/src/devices/registry.rs
+      - crates/selu-orchestrator/src/devices/sync.rs
+    docs_sections:
+      - reference/api
+    details: |
+      New authenticated endpoints (session cookie in this milestone):
+
+      POST /api/v1/devices with { name, platform ("ios"), model?, os_version?, app_version? }
+      returns 201 { device_id, device_token, payload_key, instance_id }. The token and the
+      notification key are shown once; the server keeps a SHA-256 hash of the token and the key
+      encrypted at rest. The token is not yet accepted as a credential.
+
+      PATCH /api/v1/devices/{id} accepts any of { name, model, os_version, app_version,
+      push_token, push_env ("sandbox" | "production"), capabilities (object keyed by connector id) }
+      and returns the device. GET /api/v1/devices lists the caller's devices and
+      DELETE /api/v1/devices/{id} revokes one.
+
+      POST /api/v1/devices/{id}/sync takes { seq, wake?, taken_at?, capabilities?, connectors_hash?,
+      descriptors?, device?, context (object keyed by connector id), results? } and answers
+      { ack_seq, want (object keyed by connector id), commands (always empty for now),
+      want_descriptors? }. An upload whose seq is not newer than the last accepted one is
+      acknowledged with the stored seq and otherwise ignored.
+
+      Migration 0068 creates the tables for devices, providers, sources, context items, signals,
+      wake-ups, cards and the notification outbox, and adds the thread kinds "main" and "notebook".

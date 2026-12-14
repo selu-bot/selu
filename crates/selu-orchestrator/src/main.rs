@@ -10,6 +10,7 @@ mod capabilities;
 mod channels;
 mod commands;
 mod config;
+mod devices;
 mod events;
 mod i18n;
 mod llm;

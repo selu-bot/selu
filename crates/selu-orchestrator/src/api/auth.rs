@@ -138,7 +138,8 @@ pub fn internal_error() -> Response {
     )
 }
 
-fn json_error(status: StatusCode, code: &'static str, message: &'static str) -> Response {
+/// The shared plain-language error envelope for `/api/v1` handlers.
+pub fn json_error(status: StatusCode, code: &'static str, message: &'static str) -> Response {
     (
         status,
         Json(ErrorEnvelope {
