@@ -1,0 +1,2 @@
+/* A link that looks like a button keeps the button's look, without the underline of a text link. */
+a.system-link-button { text-decoration: none; }

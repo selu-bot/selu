@@ -4,3 +4,28 @@
 .provider-models span { display: grid; min-width: 0; gap: 3px; }
 .provider-models strong { font-size: 12px; }
 .provider-models small { overflow: hidden; color: var(--muted); font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; text-overflow: ellipsis; white-space: nowrap; }
+.ai-services-page .management-grid { margin-top: 0; }
+.ai-services-page .management-section { margin-top: 0; }
+.ai-services-retry { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.ai-services-model-id { overflow-wrap: anywhere; font: 10.5px ui-monospace, SFMono-Regular, Menlo, monospace; }
+.ai-services-flush { margin: 0; }
+.ai-services-footnote { max-width: 760px; margin: 4px 0 0; }
+.usage-panel { display: grid; min-width: 0; gap: 16px; }
+.usage-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 0; }
+.usage-tiles dt { color: var(--ink-soft); font-size: 11.5px; font-weight: 720; }
+.usage-tiles dd { margin: 6px 0 0; }
+.usage-tiles strong { font-variant-numeric: tabular-nums; }
+.usage-breakdowns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; }
+.usage-breakdowns section { min-width: 0; }
+.usage-breakdowns h3 { margin: 0 0 4px; color: var(--ink); font-size: 13px; font-weight: 760; letter-spacing: -.01em; }
+.usage-rows { display: grid; margin: 0; padding: 0; list-style: none; }
+.usage-rows li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 14px; padding: 11px 0; border-bottom: 1px solid var(--line); }
+.usage-rows li:last-child { border-bottom: 0; }
+.usage-rows span { display: grid; min-width: 0; gap: 3px; }
+.usage-rows strong { overflow-wrap: anywhere; color: var(--ink); font-size: 12.5px; }
+.usage-rows small { overflow-wrap: anywhere; color: var(--muted); font-size: 10.5px; line-height: 1.5; }
+.usage-rows em { color: var(--ink-soft); font-size: 12px; font-style: normal; font-variant-numeric: tabular-nums; font-weight: 720; }
+@media (max-width: 760px) {
+  .usage-tiles, .usage-breakdowns { grid-template-columns: 1fr; }
+}
+.ai-services-page { margin-top: 28px; }

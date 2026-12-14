@@ -53,8 +53,7 @@ const automationsRoute = createRoute({ getParentRoute: () => appRoute, path: 'au
 const yourSeluRoute = createRoute({ getParentRoute: () => appRoute, path: 'your-selu', component: lazyRouteComponent(() => import('../features/selu/YourSeluPage'), 'YourSeluPage') })
 const feedbackRoute = createRoute({ getParentRoute: () => appRoute, path: 'feedback', component: lazyRouteComponent(() => import('../features/feedback/FeedbackPage'), 'FeedbackPage') })
 const systemRoute = createRoute({ getParentRoute: () => appRoute, path: 'system', component: lazyRouteComponent(() => import('../features/system/SystemPage'), 'SystemPage') })
-const skillsRoute = createRoute({ getParentRoute: () => appRoute, path: 'system/skills', component: lazyRouteComponent(() => import('../features/agents/AgentsPage'), 'AgentsPage') })
-const skillDetailRoute = createRoute({ getParentRoute: () => appRoute, path: 'system/skills/$agentId', component: lazyRouteComponent(() => import('../features/agents/AgentsPage'), 'AgentDetailPage') })
+const skillsRoute = createRoute({ getParentRoute: () => appRoute, path: 'system/skills', component: lazyRouteComponent(() => import('../features/skills/SkillsPage'), 'SkillsPage') })
 const aiServicesRoute = createRoute({ getParentRoute: () => appRoute, path: 'system/ai-services', component: lazyRouteComponent(() => import('../features/connections/ConnectionsPage'), 'ConnectionsPage') })
 const peopleRoute = createRoute({ getParentRoute: () => appRoute, path: 'system/people', component: lazyRouteComponent(() => import('../features/people/PeoplePage'), 'PeoplePage') })
 const messagingRoute = createRoute({ getParentRoute: () => appRoute, path: 'system/messaging', component: lazyRouteComponent(() => import('../features/connectors/ConnectorsPage'), 'ConnectorsPage') })
@@ -80,7 +79,7 @@ function SeluChatRoute() {
 export const routeTree = rootRoute.addChildren([
   appRoute.addChildren([
     startRoute, loginRoute, setupRoute, seluRoute, todayRoute, conversationsRoute, conversationRoute, automationsRoute,
-    yourSeluRoute, feedbackRoute, systemRoute, skillsRoute, skillDetailRoute, aiServicesRoute, peopleRoute, messagingRoute,
+    yourSeluRoute, feedbackRoute, systemRoute, skillsRoute, aiServicesRoute, peopleRoute, messagingRoute,
     updatesRoute, settingsRoute, characterPreviewRoute,
   ]),
 ])
