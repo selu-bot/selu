@@ -60,6 +60,82 @@ pub struct SignalView {
     pub passed_on_because: Option<String>,
     /// What it relates to: one line per thing recall or the cheap model found.
     pub relates_to: Vec<String>,
+    /// What this kind of thing is, in its provider's words.
+    pub kind_means: Option<String>,
+    /// Who it names, as far as they are known.
+    pub people: Vec<String>,
+    /// How to read the whole item: the provider's declared tool and arguments.
+    pub read_in_full: Option<String>,
+}
+
+/// What a signal's provider declared about its kind: the description, and
+/// the tool call that reads the whole item. Nothing here knows a provider.
+async fn declared_about(
+    db: &SqlitePool,
+    provider_id: &str,
+    kind: &str,
+    payload: &Value,
+) -> Result<(Option<String>, Option<String>)> {
+    let Some(declared) = kind
+        .strip_prefix(provider_id)
+        .and_then(|rest| rest.strip_prefix('.'))
+    else {
+        return Ok((None, None));
+    };
+    let Some(declaration) = crate::providers::registry::get_declaration(db, provider_id).await?
+    else {
+        return Ok((None, None));
+    };
+    let Some(entry) = declaration
+        .signals
+        .iter()
+        .find(|entry| entry.kind == declared)
+    else {
+        return Ok((None, None));
+    };
+    let description = entry
+        .description
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let detail = entry.detail.as_ref().and_then(|detail| {
+        // A provider on the server is a capability: its tools are called
+        // as `<capability id>__<tool>`.
+        let capability_id = provider_id.split_once(':')?.1;
+        let scope = payload.get("item").cloned().unwrap_or(Value::Null);
+        let args = match crate::providers::declared::render_args(&detail.args, &scope) {
+            Value::Null => serde_json::json!({}),
+            args => args,
+        };
+        Some(format!("call {capability_id}__{} with {args}", detail.tool))
+    });
+    Ok(((!description.is_empty()).then_some(description), detail))
+}
+
+/// The people a signal names, one line each.
+async fn people_lines(db: &SqlitePool, user_id: &str, people_json: &str) -> Result<Vec<String>> {
+    Ok(
+        crate::proactive::triage::named_people(db, user_id, people_json)
+            .await?
+            .into_iter()
+            .map(|person| {
+                let mut line = person.name;
+                match (person.relation, person.importance) {
+                    (Some(relation), Some(importance)) => {
+                        line.push_str(&format!(" ({relation}, importance {importance} of 3)"))
+                    }
+                    (None, Some(importance)) => {
+                        line.push_str(&format!(" (known, importance {importance} of 3)"))
+                    }
+                    _ => line.push_str(" (not known)"),
+                }
+                if person.importance.is_some() && !person.by_identifier {
+                    line.push_str(" — looks like them, by name only");
+                }
+                line
+            })
+            .collect(),
+    )
 }
 
 const FENCE_OPEN: &str = "<provider_data>";
@@ -125,6 +201,12 @@ pub fn build_prompt(signals: &[SignalView], briefing: Option<&Briefing>, tz: Tz)
             signal.reported_by,
             signal.title
         ));
+        if let Some(means) = &signal.kind_means {
+            data.push_str(&format!("    what this kind is: {means}\n"));
+        }
+        for person in &signal.people {
+            data.push_str(&format!("    names: {person}\n"));
+        }
         if let Some(item) = signal.payload.get("item") {
             if let Some(when) = span(item, tz) {
                 data.push_str(&format!("    when (the user's local time): {when}\n"));
@@ -144,6 +226,9 @@ pub fn build_prompt(signals: &[SignalView], briefing: Option<&Briefing>, tz: Tz)
         }
         for line in &signal.relates_to {
             data.push_str(&format!("    relates to: {line}\n"));
+        }
+        if let Some(how) = &signal.read_in_full {
+            data.push_str(&format!("    to read the whole item: {how}\n"));
         }
         if let Some(reason) = &signal.passed_on_because {
             data.push_str(&format!("    passed on because: {reason}\n"));
@@ -237,7 +322,7 @@ async fn load_signals(
 
     let rows = sqlx::query!(
         r#"SELECT g.id as "id!", g.kind, g.title, g.provider_id, g.payload_json, g.reason, g.recall_json,
-                  s.name AS "source_name?"
+                  g.people_json, s.name AS "source_name?"
            FROM signals g LEFT JOIN sources s ON s.id = g.source_id
            WHERE g.user_id = ? AND g.status = 'escalated' AND g.run_id IS NULL
            ORDER BY g.received_at LIMIT ?"#,
@@ -263,6 +348,9 @@ async fn load_signals(
             continue;
         }
         let payload: Value = serde_json::from_str(&row.payload_json).unwrap_or(Value::Null);
+        let (kind_means, read_in_full) =
+            declared_about(db, &row.provider_id, &row.kind, &payload).await?;
+        let people = people_lines(db, user_id, &row.people_json).await?;
         let mut view = SignalView {
             id: row.id,
             kind: row.kind,
@@ -272,6 +360,9 @@ async fn load_signals(
             at_the_same_time: Vec::new(),
             passed_on_because: row.reason,
             relates_to: crate::proactive::triage::recall_lines(row.recall_json.as_deref()),
+            kind_means,
+            people,
+            read_in_full,
         };
         // Signals that carry an item of a shared concept with a time span get
         // the other things at that time — by concept, whoever reported them.
@@ -685,6 +776,9 @@ mod tests {
             at_the_same_time: vec!["\"Stand-up\" (Tue 15 Dec 2026 10:30 – Tue 15 Dec 2026 10:45, reported by Calendar)".into()],
             passed_on_because: None,
             relates_to: Vec::new(),
+            kind_means: None,
+            people: Vec::new(),
+            read_in_full: None,
         }
     }
 
@@ -1085,6 +1179,7 @@ mod tests {
                 "open_loop_list",
                 "person_find",
                 "propose_card",
+                "recall",
                 "schedule_wakeup",
                 "stay_quiet",
                 "watch_set"

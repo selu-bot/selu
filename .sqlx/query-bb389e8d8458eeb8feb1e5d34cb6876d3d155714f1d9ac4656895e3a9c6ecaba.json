@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT base_url FROM llm_providers WHERE id = ? AND active = 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "base_url",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "llm_providers",
+            "name": "base_url"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "bb389e8d8458eeb8feb1e5d34cb6876d3d155714f1d9ac4656895e3a9c6ecaba"
+}

@@ -802,7 +802,9 @@ async fn load_signals(
             .filter_map(Value::as_str)
             .map(|line| recall_entry(line, user, fixture_user))
             .collect();
-        let recall_json = (!recall.is_empty()).then(|| Value::Array(recall).to_string());
+        // A recording says what recall found then — also when that was
+        // nothing: a replay never looks things up afresh.
+        let recall_json = Some(Value::Array(recall).to_string());
         let refs_json = signal
             .get("refs")
             .filter(|refs| refs.is_array())

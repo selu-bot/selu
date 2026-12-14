@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT l.external_id FROM people_links l\n                       JOIN people p ON p.id = l.person_id\n                       JOIN sources s ON s.id = l.source_id\n                       WHERE l.user_id = ? AND s.provider_id = ? AND s.decl_id = ?\n                         AND p.importance >= 2\n                       ORDER BY l.external_id LIMIT 500",
+  "describe": {
+    "columns": [
+      {
+        "name": "external_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "people_links",
+            "name": "external_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "13b8255828cd8e779bc432d1c9b3271b0fc58510f79cbba57227893c0cc1b7ff"
+}

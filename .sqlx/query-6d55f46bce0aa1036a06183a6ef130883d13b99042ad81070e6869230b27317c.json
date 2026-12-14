@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT g.id as \"id!\", g.kind, g.title, g.provider_id, g.reason, s.name AS \"source_name?\"\n           FROM signals g LEFT JOIN sources s ON s.id = g.source_id\n           WHERE g.user_id = ? AND g.status = 'held' AND g.run_id IS NULL\n           ORDER BY COALESCE(g.score, 0) DESC, g.received_at DESC LIMIT ?",
+  "query": "SELECT g.id as \"id!\", g.kind, g.title, g.provider_id, g.payload_json, g.reason, g.recall_json,\n                  g.people_json, s.name AS \"source_name?\"\n           FROM signals g LEFT JOIN sources s ON s.id = g.source_id\n           WHERE g.user_id = ? AND g.status = 'escalated' AND g.run_id IS NULL\n           ORDER BY g.received_at LIMIT ?",
   "describe": {
     "columns": [
       {
@@ -48,8 +48,19 @@
         }
       },
       {
-        "name": "reason",
+        "name": "payload_json",
         "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "payload_json"
+          }
+        }
+      },
+      {
+        "name": "reason",
+        "ordinal": 5,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -59,8 +70,30 @@
         }
       },
       {
+        "name": "recall_json",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "recall_json"
+          }
+        }
+      },
+      {
+        "name": "people_json",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "people_json"
+          }
+        }
+      },
+      {
         "name": "source_name?",
-        "ordinal": 5,
+        "ordinal": 8,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -78,9 +111,12 @@
       false,
       false,
       false,
+      false,
       true,
+      true,
+      false,
       true
     ]
   },
-  "hash": "d8cc060afdc0cef59f8a0111f4eebeffbc700c3e0b5528606cecf9ac278ee0aa"
+  "hash": "6d55f46bce0aa1036a06183a6ef130883d13b99042ad81070e6869230b27317c"
 }

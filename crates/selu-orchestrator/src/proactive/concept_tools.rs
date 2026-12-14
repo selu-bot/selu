@@ -40,11 +40,13 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             }),
         });
     }
+    // What something relates to, over everything the Selu holds.
+    specs.push(crate::proactive::recall::tool_spec());
     specs
 }
 
 pub fn is_concept_tool(name: &str) -> bool {
-    name == PERSON_FIND
+    name == PERSON_FIND || name == crate::proactive::recall::RECALL
 }
 
 /// Dispatch one of these tools. `None` means the tool is not one of them.
@@ -56,6 +58,11 @@ pub async fn dispatch(
 ) -> Option<Result<ToolDispatchResult>> {
     match name {
         PERSON_FIND => Some(person_find(state, user_id, args).await),
+        crate::proactive::recall::RECALL => Some(
+            crate::proactive::recall::tool(&state.db, user_id, args)
+                .await
+                .map(|found| ToolDispatchResult::Done(found.to_string())),
+        ),
         _ => None,
     }
 }
@@ -92,7 +99,7 @@ mod tests {
     #[tokio::test]
     async fn person_find_is_offered_to_every_run_and_answers_from_what_is_known() {
         let names: Vec<String> = tool_specs().into_iter().map(|spec| spec.name).collect();
-        assert_eq!(names, vec![PERSON_FIND]);
+        assert_eq!(names, vec![PERSON_FIND, crate::proactive::recall::RECALL]);
         assert!(is_concept_tool(PERSON_FIND));
         assert!(!is_concept_tool("person_contact_details"));
 

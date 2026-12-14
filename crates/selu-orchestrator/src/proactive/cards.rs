@@ -296,6 +296,61 @@ async fn signal_expiries(
         .collect())
 }
 
+/// What a card is about, taken from the signals it came from: every
+/// reference they carry, a reference to every item of a shared concept one
+/// of them is about (`ctx:<concept>:<match key>`), and the people they name.
+/// Recall finds a later signal's way back to the card through these.
+async fn about(db: &SqlitePool, user_id: &str, signal_ids: &[String]) -> Result<(String, String)> {
+    let ids = serde_json::to_string(signal_ids)?;
+    let rows = sqlx::query!(
+        r#"SELECT refs_json, people_json, payload_json FROM signals
+           WHERE user_id = ? AND id IN (SELECT value FROM json_each(?))"#,
+        user_id,
+        ids
+    )
+    .fetch_all(db)
+    .await?;
+    let mut refs: Vec<Value> = Vec::new();
+    let mut people: Vec<Value> = Vec::new();
+    let mut add_ref = |reference: Value| {
+        if !refs.contains(&reference) && refs.len() < 24 {
+            refs.push(reference);
+        }
+    };
+    for row in rows {
+        if let Ok(Value::Array(found)) = serde_json::from_str::<Value>(&row.refs_json) {
+            found
+                .into_iter()
+                .filter(Value::is_string)
+                .for_each(&mut add_ref);
+        }
+        let payload: Value = serde_json::from_str(&row.payload_json).unwrap_or(Value::Null);
+        for about in [Some(&payload), payload.get("ref")].into_iter().flatten() {
+            if let (Some(concept), Some(match_key)) = (
+                about.get("concept").and_then(Value::as_str),
+                about.get("match_key").and_then(Value::as_str),
+            ) {
+                add_ref(json!(format!("ctx:{concept}:{match_key}")));
+            }
+        }
+        if let Ok(Value::Array(named)) = serde_json::from_str::<Value>(&row.people_json) {
+            for person in named {
+                let Some(person_id) = person.get("person_id").and_then(Value::as_str) else {
+                    continue;
+                };
+                if people.len() < 12 && !people.iter().any(|known| known["person_id"] == person_id)
+                {
+                    people.push(json!({ "person_id": person_id, "name": person.get("name") }));
+                }
+            }
+        }
+    }
+    Ok((
+        Value::Array(refs).to_string(),
+        Value::Array(people).to_string(),
+    ))
+}
+
 /// Store a proposal as a card with the decision the delivery policy made.
 pub async fn insert(
     db: &SqlitePool,
@@ -315,11 +370,13 @@ pub async fn insert(
         Utc::now(),
     )
     .map(crate::services::timestamps::to_rfc3339_utc);
+    let (refs_json, people_json) = about(db, user_id, signal_ids).await?;
     let signal_ids = serde_json::to_string(signal_ids)?;
     sqlx::query!(
         "INSERT INTO cards (id, user_id, kind, title, body_md, why, topic_key, importance, urgency,
-                            decision, decision_note, signal_ids, run_id, actions_json, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            decision, decision_note, signal_ids, run_id, actions_json, expires_at,
+                            refs_json, people_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id,
         user_id,
         proposal.kind,
@@ -334,7 +391,9 @@ pub async fn insert(
         signal_ids,
         run_id,
         actions,
-        expires_at
+        expires_at,
+        refs_json,
+        people_json
     )
     .execute(db)
     .await?;

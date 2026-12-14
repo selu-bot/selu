@@ -6,6 +6,8 @@
 //! Nothing here knows a provider; it only compares the provider id it is
 //! handed with the one a person was created by.
 
+pub mod named;
+
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result};

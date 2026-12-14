@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT g.id as \"id!\", g.kind, g.title, g.provider_id, g.payload_json, g.reason, g.recall_json,\n                  s.name AS \"source_name?\"\n           FROM signals g LEFT JOIN sources s ON s.id = g.source_id\n           WHERE g.user_id = ? AND g.status = 'escalated' AND g.run_id IS NULL\n           ORDER BY g.received_at LIMIT ?",
+  "query": "SELECT g.id as \"id!\", g.kind, g.title, g.provider_id, g.reason, g.sensitivity,\n                  s.name AS \"source_name?\"\n           FROM signals g LEFT JOIN sources s ON s.id = g.source_id\n           WHERE g.user_id = ? AND g.status = 'held' AND g.run_id IS NULL\n           ORDER BY COALESCE(g.score, 0) DESC, g.received_at DESC LIMIT ?",
   "describe": {
     "columns": [
       {
@@ -48,19 +48,8 @@
         }
       },
       {
-        "name": "payload_json",
-        "ordinal": 4,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "signals",
-            "name": "payload_json"
-          }
-        }
-      },
-      {
         "name": "reason",
-        "ordinal": 5,
+        "ordinal": 4,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -70,19 +59,19 @@
         }
       },
       {
-        "name": "recall_json",
-        "ordinal": 6,
+        "name": "sensitivity",
+        "ordinal": 5,
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "signals",
-            "name": "recall_json"
+            "name": "sensitivity"
           }
         }
       },
       {
         "name": "source_name?",
-        "ordinal": 7,
+        "ordinal": 6,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -100,11 +89,10 @@
       false,
       false,
       false,
+      true,
       false,
-      true,
-      true,
       true
     ]
   },
-  "hash": "a9b7cbdb49537aac351a3ac8f2d71c945ccf186caee6b8bfc37201c6f8bc1f53"
+  "hash": "1509a0fadfbfd90dd3a30ea0ead7aebcccf1337466440606e7c5335e2fb87525"
 }

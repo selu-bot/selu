@@ -225,3 +225,77 @@ async fn load_provider_from_db(
 
     Ok(provider)
 }
+
+/// Whether a model provider runs on the user's own machine or network:
+/// its address is this computer, a private network or a `.local` name. A
+/// provider with no address is local only if that is where it is looked for
+/// by default. Used to keep what is marked private away from anyone else's
+/// servers.
+pub async fn runs_on_own_machine(db: &sqlx::SqlitePool, provider_id: &str) -> bool {
+    let Ok(Some(row)) = sqlx::query!(
+        "SELECT base_url FROM llm_providers WHERE id = ? AND active = 1",
+        provider_id
+    )
+    .fetch_optional(db)
+    .await
+    else {
+        return false;
+    };
+    match row.base_url.as_deref().map(str::trim) {
+        Some(address) if !address.is_empty() => is_own_address(address),
+        // The one provider that is looked for on this machine by default.
+        _ => provider_id == "pico",
+    }
+}
+
+fn is_own_address(address: &str) -> bool {
+    let Some((_, rest)) = address.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = authority.rsplit('@').next().unwrap_or_default();
+    let host = if let Some(bracketed) = authority.strip_prefix('[') {
+        bracketed.split(']').next().unwrap_or_default()
+    } else {
+        authority.split(':').next().unwrap_or_default()
+    }
+    .to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00,
+        Err(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod own_machine_tests {
+    use super::is_own_address;
+
+    #[test]
+    fn only_this_machine_and_private_networks_count_as_own() {
+        for own in [
+            "http://localhost:8090",
+            "http://127.0.0.1:11434/v1",
+            "http://[::1]:8080",
+            "http://192.168.1.20:1234",
+            "http://10.0.0.5",
+            "https://mini.local:8443/v1",
+            "http://user@localhost:1",
+        ] {
+            assert!(is_own_address(own), "{own}");
+        }
+        for other in [
+            "https://api.example.com",
+            "https://localhost.example.com",
+            "https://8.8.8.8",
+            "us-east-1",
+            "",
+            "http://172.32.0.1",
+        ] {
+            assert!(!is_own_address(other), "{other}");
+        }
+    }
+}

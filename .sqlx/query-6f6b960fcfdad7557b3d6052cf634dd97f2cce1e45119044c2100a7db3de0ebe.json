@@ -1,0 +1,122 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT source_id, concept, external_id, title, match_key, people_json, data_json,\n                  starts_at, ends_at\n           FROM context_items\n           WHERE user_id = ? AND deleted = 0 AND starts_at IS NOT NULL AND starts_at <= ?\n             AND COALESCE(ends_at, starts_at) >= ?\n           ORDER BY starts_at LIMIT 500",
+  "describe": {
+    "columns": [
+      {
+        "name": "source_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "source_id"
+          }
+        }
+      },
+      {
+        "name": "concept",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "concept"
+          }
+        }
+      },
+      {
+        "name": "external_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "external_id"
+          }
+        }
+      },
+      {
+        "name": "title",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "match_key",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "match_key"
+          }
+        }
+      },
+      {
+        "name": "people_json",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "people_json"
+          }
+        }
+      },
+      {
+        "name": "data_json",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "data_json"
+          }
+        }
+      },
+      {
+        "name": "starts_at",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "starts_at"
+          }
+        }
+      },
+      {
+        "name": "ends_at",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "ends_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "6f6b960fcfdad7557b3d6052cf634dd97f2cce1e45119044c2100a7db3de0ebe"
+}

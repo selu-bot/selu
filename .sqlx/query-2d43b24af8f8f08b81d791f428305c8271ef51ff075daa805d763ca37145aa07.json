@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT source_id, concept, external_id, title, data_json, starts_at, ends_at\n           FROM context_items\n           WHERE user_id = ? AND deleted = 0 AND starts_at IS NOT NULL AND starts_at <= ?\n             AND COALESCE(ends_at, starts_at) >= ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "source_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "source_id"
+          }
+        }
+      },
+      {
+        "name": "concept",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "concept"
+          }
+        }
+      },
+      {
+        "name": "external_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "external_id"
+          }
+        }
+      },
+      {
+        "name": "title",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "data_json",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "data_json"
+          }
+        }
+      },
+      {
+        "name": "starts_at",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "starts_at"
+          }
+        }
+      },
+      {
+        "name": "ends_at",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "ends_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "2d43b24af8f8f08b81d791f428305c8271ef51ff075daa805d763ca37145aa07"
+}

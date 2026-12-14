@@ -1,0 +1,165 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT g.id as \"id!\", g.user_id, g.provider_id, g.kind, g.title, g.people_json, g.refs_json,\n                  g.hint_importance, g.recall_json, g.expires_at, g.payload_json, g.sensitivity,\n                  (g.source_id IS NOT NULL AND (s.id IS NULL OR s.enabled = 0 OR s.stopped_by_user = 1)) AS \"unwatched!: bool\"\n           FROM signals g LEFT JOIN sources s ON s.id = g.source_id\n           WHERE g.status = 'new' AND g.tier IS NULL ORDER BY g.received_at LIMIT 500",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "user_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "name": "provider_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "provider_id"
+          }
+        }
+      },
+      {
+        "name": "kind",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "title",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "people_json",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "people_json"
+          }
+        }
+      },
+      {
+        "name": "refs_json",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "refs_json"
+          }
+        }
+      },
+      {
+        "name": "hint_importance",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "hint_importance"
+          }
+        }
+      },
+      {
+        "name": "recall_json",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "recall_json"
+          }
+        }
+      },
+      {
+        "name": "expires_at",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "expires_at"
+          }
+        }
+      },
+      {
+        "name": "payload_json",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "payload_json"
+          }
+        }
+      },
+      {
+        "name": "sensitivity",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "sensitivity"
+          }
+        }
+      },
+      {
+        "name": "unwatched!: bool",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "2cef936c71e1bb15f8a6cd1d748aa758294c17d2557b6fa7513a3d759f11a076"
+}

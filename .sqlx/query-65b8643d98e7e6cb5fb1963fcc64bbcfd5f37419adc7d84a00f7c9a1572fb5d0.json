@@ -1,0 +1,45 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT p.id as \"id!\", p.name,\n                  COALESCE(json_extract(j.value, '$.confirmed'), 0) as \"confirmed!: bool\"\n           FROM people p, json_each(p.identifiers_json) j\n           WHERE p.user_id = ? AND json_extract(j.value, '$.type') = ?\n             AND json_extract(j.value, '$.value') = ?\n           ORDER BY 3 DESC, p.importance DESC, p.id LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "people",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "people",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "confirmed!: bool",
+        "ordinal": 2,
+        "type_info": "Null",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "65b8643d98e7e6cb5fb1963fcc64bbcfd5f37419adc7d84a00f7c9a1572fb5d0"
+}

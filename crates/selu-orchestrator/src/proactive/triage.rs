@@ -249,8 +249,12 @@ fn read_recall(recall_json: Option<&str>) -> Vec<RecallHit> {
 pub fn recall_lines(recall_json: Option<&str>) -> Vec<String> {
     read_recall(recall_json)
         .into_iter()
-        .map(|hit| hit.line)
-        .filter(|line| !line.is_empty())
+        .filter(|hit| !hit.line.is_empty())
+        // What is pending can be closed by its id.
+        .map(|hit| match hit.item_type.as_str() {
+            "open_loop" if !hit.item_id.is_empty() => format!("{} · id {}", hit.line, hit.item_id),
+            _ => hit.line,
+        })
         .take(5)
         .collect()
 }
@@ -423,7 +427,7 @@ async fn load_rules(db: &SqlitePool, user_id: &str) -> Result<Vec<Rule>> {
 }
 
 /// Resolve the people a signal names against `people`.
-async fn named_people(
+pub(crate) async fn named_people(
     db: &SqlitePool,
     user_id: &str,
     people_json: &str,
@@ -468,11 +472,32 @@ async fn named_people(
     Ok(people)
 }
 
+/// Why something marked private is kept without anyone reading it.
+pub const KEPT_PRIVATE: &str = "only a model on your own machine may read this, and there is none";
+
+/// Whether what is marked private may be read at all: every model that
+/// would read it — the cheap one and the main one — runs on the user's own
+/// machine. With anything else, private things get the rule tier and
+/// nothing more.
+pub async fn private_readable(db: &SqlitePool) -> bool {
+    for role in [ModelRole::Utility, ModelRole::Main] {
+        let Ok(model) = resolve_model_for_role(db, role).await else {
+            return false;
+        };
+        if !crate::llm::registry::runs_on_own_machine(db, &model.provider_id).await {
+            return false;
+        }
+    }
+    true
+}
+
 /// Run tier 0 over every signal that has not been judged yet.
 pub async fn run_tier0(db: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
+    // What each new signal relates to is looked up first: the rules read it.
+    crate::proactive::recall::run(db, now).await?;
     let rows = sqlx::query!(
         r#"SELECT g.id as "id!", g.user_id, g.provider_id, g.kind, g.title, g.people_json, g.refs_json,
-                  g.hint_importance, g.recall_json, g.expires_at, g.payload_json,
+                  g.hint_importance, g.recall_json, g.expires_at, g.payload_json, g.sensitivity,
                   (g.source_id IS NOT NULL AND (s.id IS NULL OR s.enabled = 0 OR s.stopped_by_user = 1)) AS "unwatched!: bool"
            FROM signals g LEFT JOIN sources s ON s.id = g.source_id
            WHERE g.status = 'new' AND g.tier IS NULL ORDER BY g.received_at LIMIT 500"#
@@ -482,6 +507,7 @@ pub async fn run_tier0(db: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
     let mut rules_by_user: HashMap<String, Vec<Rule>> = HashMap::new();
     let mut kinds: HashMap<String, KindInfo> = HashMap::new();
     let mut judged = 0;
+    let mut private_ok: Option<bool> = None;
     for row in rows {
         let payload: Value = serde_json::from_str(&row.payload_json).unwrap_or(Value::Null);
         if !rules_by_user.contains_key(&row.user_id) {
@@ -521,6 +547,21 @@ pub async fn run_tier0(db: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
             Verdict::Escalated(reason) => ("escalated", Some(reason)),
             Verdict::Tier1 => ("new", None),
         };
+        // Private things are not shown to a model on someone else's
+        // servers: what the rules did not settle waits, unread, and is
+        // counted in the next briefing.
+        let (status, reason) =
+            if row.sensitivity == "private" && matches!(status, "new" | "escalated") {
+                if private_ok.is_none() {
+                    private_ok = Some(private_readable(db).await);
+                }
+                match private_ok {
+                    Some(true) => (status, reason),
+                    _ => ("held", Some(KEPT_PRIVATE)),
+                }
+            } else {
+                (status, reason)
+            };
         sqlx::query!(
             "UPDATE signals SET status = ?, tier = 0, reason = ? WHERE id = ? AND status = 'new' AND tier IS NULL",
             status,

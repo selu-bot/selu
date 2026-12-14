@@ -17,6 +17,7 @@ pub mod digest;
 pub mod loop_tools;
 pub mod open_loops;
 pub mod planner;
+pub mod recall;
 pub mod replay;
 pub mod rules_cel;
 #[cfg(test)]

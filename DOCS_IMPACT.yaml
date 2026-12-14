@@ -5042,3 +5042,84 @@ entries:
       is held to that container's rules (an unknown token is refused), and
       one without is only let through to a host that some running
       container's rules allow.
+
+  - id: 2026-12-14-who-and-what-it-relates-to
+    date: 2026-12-14
+    pr:
+    area: proactive
+    type: added
+    audience: both
+    summary: "The Selu works out who a new item names and what it relates to; a `recall` tool; `want.<key>.details_for` in the device sync; private things are only read by a model on the user's own machine"
+    affected_files:
+      - crates/selu-orchestrator/src/proactive/recall.rs
+      - crates/selu-orchestrator/src/providers/people/named.rs
+      - crates/selu-orchestrator/src/providers/ingest.rs
+      - crates/selu-orchestrator/src/proactive/triage.rs
+      - crates/selu-orchestrator/src/proactive/deliberate.rs
+      - crates/selu-orchestrator/src/proactive/digest.rs
+      - crates/selu-orchestrator/src/proactive/cards.rs
+      - crates/selu-orchestrator/src/devices/sync.rs
+      - crates/selu-orchestrator/src/llm/registry.rs
+    docs_sections:
+      - developer-guide/capabilities/manifests
+      - developer-guide/built-in-tools/overview
+      - user-guide/personality
+      - user-guide/security/credentials
+      - reference/api
+    details: |
+      **Who an item names (for skill authors).** The `people` entries of a
+      kind's `item` block (`{path, type, name?, role?}`) are matched against
+      the people the user knows. `type` is `email`, `phone`, any other
+      identifier type (`handle`, `account`, …), `name`, or `org`
+      (an organisation, the value being its name). An address or number the
+      user's own data confirmed for a person is a firm match. A display name
+      alone only "looks like" someone: it can make the Selu take a closer
+      look, never act as if it were sure. Someone unknown is remembered as
+      reported, with no importance, and what a skill reports about them is
+      never treated as confirmed.
+
+      **What it relates to.** Before anything else looks at a new item, four
+      look-ups run without a model: the same reference (`refs`) on something
+      pending or on a card of the last 30 days; the same person on something
+      pending, on what lies ahead in the next 14 days, or on a card of the
+      last 14 days; at least two words in common (title and `topic`) with
+      something pending, a recent card, something ahead or a note; and
+      something taking place at a declared time (`times`). Up to five are
+      kept with the item. An item that carries the reference of, or comes
+      from the confirmed address of the person in, something the user is
+      waiting for is looked at right away without asking the cheap model.
+      Things related by meaning only (another language, other words) are
+      tied together by the cheap model, which always sees what is pending.
+
+      **What a closer look is handed.** For each item: the kind's declared
+      description, who it names, what it relates to (with the id of anything
+      pending, so it can be closed), and — when the kind declares `detail` —
+      the exact call that reads the whole item
+      (`<capability id>__<tool>` with the arguments filled from the item).
+
+      **Built-in tool `recall {text?, person?}`** in chat and proactive runs:
+      the same look-up on demand. Answers
+      `{"found":[{"type":"open_loop|card|context_item|note","id","line","why"}],"note"}`.
+
+      **Cards** now keep what they are about (`refs_json`: the references of
+      the items they came from and `ctx:<concept>:<match key>` for calendar
+      entries, tasks and the like; `people_json`), so a later item finds its
+      way back to them. Not part of the card API.
+
+      **Device sync.** For a connector that fills people (contacts),
+      `want.<key>` in the answer of `POST /api/v1/devices/{id}/sync` now
+      always carries `details_for`: the list of that connector's own item
+      ids for the people the user marked as mattering a lot (importance 2
+      or 3), possibly empty — e.g.
+      `"contacts": {"full": false, "details_for": ["c1"]}`. The device adds
+      `identifiers` (`[{type, value}]`) for exactly those items to its next
+      block; they are stored as confirmed. Nobody else's addresses or
+      numbers are asked for.
+
+      **"Only on my machine".** Items from something marked that way (or of
+      a kind a skill declares `sensitivity: private`) are only shown to a
+      model when both the utility model and the main model run on the user's
+      own machine or home network (an address on this computer, a private
+      network or a `.local` name). Otherwise they get the rules only: what
+      the rules do not drop is kept unread, and the next briefing says how
+      many came in and from where — never what they say.

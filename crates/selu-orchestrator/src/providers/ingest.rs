@@ -333,6 +333,24 @@ pub async fn ingest_item(
         let window = now.timestamp() / kind.declared.coalesce_s;
         envelope.dedup_key = format!("{}:{window}", envelope.dedup_key);
     }
+    // Known already: nothing to resolve, nothing to write.
+    let known = sqlx::query_scalar!(
+        "SELECT COUNT(*) FROM signals WHERE user_id = ? AND dedup_key = ?",
+        source.user_id,
+        envelope.dedup_key
+    )
+    .fetch_one(db)
+    .await?;
+    if known > 0 {
+        return Ok(ItemOutcome::Known);
+    }
+    envelope.people = crate::providers::people::named::resolve(
+        db,
+        &source.user_id,
+        &source.provider_id,
+        &envelope.people,
+    )
+    .await?;
     let very_busy = crate::providers::watch::is_very_busy(db, &source.id, now).await?;
     let held_back = very_busy && !kind.declared.may_interrupt;
     let written = write_declared_signal(

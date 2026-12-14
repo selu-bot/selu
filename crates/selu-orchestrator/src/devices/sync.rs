@@ -444,6 +444,25 @@ pub async fn handle(
                 want.insert("window_days".into(), serde_json::json!([from, until]));
             }
             want.insert("full".into(), Value::Bool(gap || !synced_before));
+            // For the few people who matter most, core asks for the ways to
+            // reach them, so that what names them elsewhere can be matched
+            // by more than a name. Everyone else stays names and dates.
+            if concept.store == concepts::Store::People {
+                let details_for = sqlx::query_scalar!(
+                    r#"SELECT l.external_id FROM people_links l
+                       JOIN people p ON p.id = l.person_id
+                       JOIN sources s ON s.id = l.source_id
+                       WHERE l.user_id = ? AND s.provider_id = ? AND s.decl_id = ?
+                         AND p.importance >= 2
+                       ORDER BY l.external_id LIMIT 500"#,
+                    user_id,
+                    provider.id,
+                    declaration.id
+                )
+                .fetch_all(db)
+                .await?;
+                want.insert("details_for".into(), serde_json::json!(details_for));
+            }
             response.want.insert(key.clone(), Value::Object(want));
         }
     }
@@ -1004,7 +1023,7 @@ mod tests {
         // Neither is bound to a window: only whether everything is wanted.
         assert_eq!(
             Value::Object(described.want.clone()),
-            json!({ "contacts": { "full": true }, "reminders": { "full": true } })
+            json!({ "contacts": { "full": true, "details_for": [] }, "reminders": { "full": true } })
         );
 
         let first = handle(
@@ -1033,7 +1052,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             Value::Object(first.want.clone()),
-            json!({ "contacts": { "full": false }, "reminders": { "full": false } })
+            json!({ "contacts": { "full": false, "details_for": [] }, "reminders": { "full": false } })
         );
         assert!(!first.want_descriptors);
         // Open reminders are new things to do; the one already done and the
@@ -1076,9 +1095,16 @@ mod tests {
                 .unwrap();
         assert_eq!(stored, 0);
 
+        // Anna matters a lot to the user: from now on the server asks for
+        // the ways to reach her — her, and nobody else.
+        sqlx::query("UPDATE people SET importance = 2")
+            .execute(&db)
+            .await
+            .unwrap();
+
         // A reminder is ticked off, another edited; a contact the server
         // asked about arrives with its identifiers.
-        handle(
+        let asked = handle(
             &db,
             &user,
             &device,
@@ -1100,6 +1126,10 @@ mod tests {
         )
         .await
         .unwrap();
+        assert_eq!(
+            asked.want["contacts"],
+            json!({ "full": false, "details_for": ["c1"] })
+        );
         // Done is told; the edit and the reminder that is gone are not.
         assert_eq!(
             kinds(&db).await,

@@ -265,6 +265,9 @@ pub struct HeldSignal {
     pub title: String,
     pub reported_by: String,
     pub reason: Option<String>,
+    /// Marked private with no model on the user's own machine: counted,
+    /// never shown.
+    pub unread: bool,
 }
 
 impl Material {
@@ -277,9 +280,31 @@ impl Material {
                 out.push_str(&format!("- {title}: {body}\n"));
             }
         }
-        if !self.held_signals.is_empty() {
+        let (unread, readable): (Vec<&HeldSignal>, Vec<&HeldSignal>) =
+            self.held_signals.iter().partition(|signal| signal.unread);
+        if !unread.is_empty() {
+            let mut places: Vec<(&str, usize)> = Vec::new();
+            for signal in &unread {
+                match places
+                    .iter_mut()
+                    .find(|(place, _)| *place == signal.reported_by)
+                {
+                    Some((_, count)) => *count += 1,
+                    None => places.push((&signal.reported_by, 1)),
+                }
+            }
+            out.push_str(
+                "\nNot read by anyone — the user wants these read only by a model on their own \
+                 machine, and there is none. You do not know what they say; tell the user how many \
+                 came in and from where:\n",
+            );
+            for (place, count) in places {
+                out.push_str(&format!("- {count} from {place}\n"));
+            }
+        }
+        if !readable.is_empty() {
             out.push_str("\nKept for this briefing without a closer look:\n");
-            for signal in &self.held_signals {
+            for signal in readable {
                 out.push_str(&format!(
                     "- {} · reported by {} · kind {}{}\n",
                     signal.title,
@@ -331,7 +356,8 @@ pub async fn material(
     .collect();
 
     let held_signals = sqlx::query!(
-        r#"SELECT g.id as "id!", g.kind, g.title, g.provider_id, g.reason, s.name AS "source_name?"
+        r#"SELECT g.id as "id!", g.kind, g.title, g.provider_id, g.reason, g.sensitivity,
+                  s.name AS "source_name?"
            FROM signals g LEFT JOIN sources s ON s.id = g.source_id
            WHERE g.user_id = ? AND g.status = 'held' AND g.run_id IS NULL
            ORDER BY COALESCE(g.score, 0) DESC, g.received_at DESC LIMIT ?"#,
@@ -341,14 +367,24 @@ pub async fn material(
     .fetch_all(db)
     .await?
     .into_iter()
-    .map(|row| HeldSignal {
-        id: row.id,
-        kind: row.kind,
-        title: row.title,
-        reported_by: row.source_name.unwrap_or(row.provider_id),
-        reason: row.reason,
-    })
-    .collect();
+    .collect::<Vec<_>>();
+    let may_read_private = held_signals.iter().all(|row| row.sensitivity != "private")
+        || crate::proactive::triage::private_readable(db).await;
+    let held_signals = held_signals
+        .into_iter()
+        .map(|row| {
+            let unread = row.sensitivity == "private" && !may_read_private;
+            HeldSignal {
+                id: row.id,
+                kind: row.kind,
+                // What nobody may read is not carried around either.
+                title: if unread { String::new() } else { row.title },
+                reported_by: row.source_name.unwrap_or(row.provider_id),
+                reason: row.reason,
+                unread,
+            }
+        })
+        .collect();
 
     let around = surroundings(db, user_id, tz, now).await?;
     Ok(Material {

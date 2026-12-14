@@ -137,9 +137,10 @@ async fn a_set_up_skill_is_watched_with_no_user_action() {
     assert_eq!(kind, fixture.kind(0));
     assert_eq!(title, "Mira Okafor: Rent December");
     let people: Value = serde_json::from_str(&people).unwrap();
-    assert_eq!(people[0]["type"], "email");
-    assert_eq!(people[0]["value"], "mira@example.org");
+    // Nobody the user knows: remembered as reported, not taken for firm.
+    assert_eq!(people[0]["match"], "unconfirmed");
     assert_eq!(people[0]["name"], "Mira Okafor");
+    assert_eq!(people[0]["role"], "from");
     assert_eq!(
         serde_json::from_str::<Value>(&refs).unwrap(),
         json!([format!("{}:INV-b-1", fixture.provider_id)])
