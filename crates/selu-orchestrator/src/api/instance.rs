@@ -33,8 +33,9 @@ struct InstanceResponse {
     /// The caller's time zone (IANA name).
     timezone: String,
     /// The channel the caller's app conversations live on: the one
-    /// `POST /api/v1/conversations` picks when no `pipe_id` is sent.
-    chat_pipe_id: Option<String>,
+    /// `POST /api/v1/conversations` picks when no `pipe_id` is sent and the
+    /// Selu chat (`GET /api/v1/conversations/main`) is on. Made on first use.
+    chat_pipe_id: String,
 }
 
 async fn instance(principal: ApiPrincipal, State(db): State<SqlitePool>) -> Response {
@@ -45,19 +46,13 @@ async fn instance(principal: ApiPrincipal, State(db): State<SqlitePool>) -> Resp
             return internal_error();
         }
     };
-    let chat_pipe_id = match sqlx::query_scalar!(
-        r#"SELECT id as "id!" FROM pipes
-           WHERE user_id = ? AND active = 1
-           ORDER BY CASE WHEN transport = 'web' THEN 0 ELSE 1 END, created_at ASC
-           LIMIT 1"#,
-        principal.user_id
-    )
-    .fetch_optional(&db)
-    .await
+    // The same channel the Selu chat lives on, made on first use — so a
+    // person who has never opened a chat gets one here too.
+    let chat_pipe_id = match crate::proactive::deliberate::home_pipe(&db, &principal.user_id).await
     {
         Ok(id) => id,
         Err(error) => {
-            tracing::error!("Could not load the chat channel: {error}");
+            tracing::error!("Could not load the chat channel: {error:#}");
             return internal_error();
         }
     };
@@ -148,6 +143,53 @@ mod tests {
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["push_enabled"], false);
+
+        // Someone who has no channel yet gets one, and it is the one their
+        // Selu chat is then on.
+        let newcomer = seed_user(&db).await;
+        let phone = NewDevice {
+            name: "Second phone".into(),
+            platform: "ios".into(),
+            model: None,
+            os_version: None,
+            app_version: None,
+        };
+        let newcomer_token = registry::register(&db, &test_credentials(&db), &newcomer, phone)
+            .await
+            .unwrap()
+            .device_token;
+        let pipes = || async {
+            sqlx::query_scalar::<_, String>("SELECT id FROM pipes WHERE user_id = ?")
+                .bind(&newcomer)
+                .fetch_all(&db)
+                .await
+                .unwrap()
+        };
+        assert!(pipes().await.is_empty());
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            let response = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri("/api/v1/instance")
+                        .header("authorization", format!("Bearer {newcomer_token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            seen.push(body["chat_pipe_id"].as_str().unwrap().to_string());
+        }
+        assert_eq!(seen[0], seen[1], "made once");
+        assert_eq!(pipes().await, vec![seen[0].clone()]);
+        let (main_pipe, _) = crate::agents::main_thread::get_or_create(&db, &newcomer)
+            .await
+            .unwrap();
+        assert_eq!(main_pipe, seen[0]);
 
         let anonymous = app
             .oneshot(
