@@ -4629,3 +4629,19 @@ entries:
       optional `expected`, `recorded` and `closer_look`) is described at the
       top of `src/proactive/replay.rs`; the first fixture is the 172
       hand-labelled signals of the triage spike.
+
+- id: 2026-12-14-memories-category-removed
+  date: 2026-12-14
+  pr:
+  area: api
+  type: removed
+  audience: developers
+  summary: "GET /api/v1/memories no longer returns the always-empty `category` field"
+  affected_files:
+    - crates/selu-orchestrator/src/api/memories.rs
+  docs_sections:
+    - reference/api
+  details: |
+    Each note in the `GET /api/v1/memories` response used to carry
+    `category`, which was always an empty string and read by no client. The
+    field is gone; nothing replaces it. Requests are unchanged.

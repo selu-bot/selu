@@ -53,8 +53,6 @@ struct MemoryResponse {
     tags: String,
     /// `manual` when the person wrote it, `agent` when Selu did.
     source: String,
-    /// Always empty; kept so existing clients keep decoding.
-    category: String,
     updated_at: String,
 }
 
@@ -95,7 +93,6 @@ fn response(
         memory,
         tags,
         source,
-        category: String::new(),
         updated_at: timestamps::canonical_utc(updated_at)?,
     })
 }
@@ -289,7 +286,7 @@ mod tests {
         assert_eq!(listed[0]["memory"], "The garage code is 4711");
         assert_eq!(listed[0]["tags"], "home");
         assert_eq!(listed[0]["source"], "manual");
-        assert_eq!(listed[0]["category"], "");
+        assert!(listed[0].get("category").is_none());
         assert!(listed[0]["updated_at"].as_str().unwrap().ends_with('Z'));
         // Which skill saved a note is not part of the shape.
         assert!(listed[0].get("agent_id").is_none());
