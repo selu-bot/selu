@@ -1,7 +1,7 @@
 use axum::{
     Json,
     extract::{FromRef, FromRequestParts, State},
-    http::{StatusCode, request::Parts},
+    http::{HeaderMap, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use crate::{
+    devices::registry,
     services::auth::{self, SESSION_COOKIE, SESSION_TTL_DAYS, SessionUser, SetupOutcome},
     state::AppState,
     web::ExternalOrigin,
@@ -20,6 +21,8 @@ impl FromRef<AppState> for SqlitePool {
     }
 }
 
+/// The signed-in caller of an `/api/v1` handler: a web session (cookie) or a
+/// connected device (bearer token).
 #[derive(Debug, Clone)]
 pub struct ApiPrincipal(pub SessionUser);
 
@@ -31,6 +34,72 @@ impl std::ops::Deref for ApiPrincipal {
     }
 }
 
+/// A caller that proved itself with a device bearer token
+/// (`Authorization: Bearer <device_token>`).
+#[derive(Debug, Clone)]
+pub struct ApiDevice {
+    pub user: SessionUser,
+    pub device_id: String,
+}
+
+/// How a request proved who it is.
+#[derive(Debug, Clone)]
+pub(crate) enum Caller {
+    Session(SessionUser),
+    Device(ApiDevice),
+}
+
+impl Caller {
+    pub(crate) fn into_user(self) -> SessionUser {
+        match self {
+            Caller::Session(user) => user,
+            Caller::Device(device) => device.user,
+        }
+    }
+}
+
+/// The token of an `Authorization: Bearer …` header, if the request has one.
+fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, token) = value.split_once(' ')?;
+    scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
+}
+
+async fn resolve_device(db: &SqlitePool, token: &str) -> Result<ApiDevice, Response> {
+    match registry::authenticate(db, token).await {
+        Ok(Some(identity)) => Ok(ApiDevice {
+            user: identity.user,
+            device_id: identity.device_id,
+        }),
+        Ok(None) => Err(unauthorized()),
+        Err(error) => {
+            // The token itself is never part of the error or the log line.
+            tracing::error!("Failed to resolve a device token: {error:#}");
+            Err(internal_error())
+        }
+    }
+}
+
+/// Identify the caller. A bearer token, when present, is the only credential
+/// considered: a wrong or revoked one is refused even if a cookie came along.
+pub(crate) async fn authenticate(headers: &HeaderMap, db: &SqlitePool) -> Result<Caller, Response> {
+    if let Some(token) = bearer_token(headers) {
+        return resolve_device(db, token).await.map(Caller::Device);
+    }
+    let jar = CookieJar::from_headers(headers);
+    let Some(session_id) = jar.get(SESSION_COOKIE).map(Cookie::value) else {
+        return Err(unauthorized());
+    };
+    match auth::resolve_session(db, session_id).await {
+        Ok(Some(user)) => Ok(Caller::Session(user)),
+        Ok(None) => Err(unauthorized()),
+        Err(error) => {
+            tracing::error!("Failed to resolve API session: {error:#}");
+            Err(internal_error())
+        }
+    }
+}
+
 impl<S> FromRequestParts<S> for ApiPrincipal
 where
     S: Send + Sync,
@@ -39,22 +108,33 @@ where
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let jar = CookieJar::from_headers(&parts.headers);
-        let Some(session_id) = jar.get(SESSION_COOKIE).map(Cookie::value) else {
-            return Err(unauthorized());
-        };
         let db = SqlitePool::from_ref(state);
-        match auth::resolve_session(&db, session_id).await {
-            Ok(Some(user)) => Ok(Self(user)),
-            Ok(None) => Err(unauthorized()),
-            Err(error) => {
-                tracing::error!("Failed to resolve API session: {error:#}");
-                Err(internal_error())
-            }
-        }
+        authenticate(&parts.headers, &db)
+            .await
+            .map(|caller| Self(caller.into_user()))
     }
 }
 
+impl<S> FromRequestParts<S> for ApiDevice
+where
+    S: Send + Sync,
+    SqlitePool: FromRef<S>,
+{
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let Some(token) = bearer_token(&parts.headers) else {
+            return Err(unauthorized());
+        };
+        let db = SqlitePool::from_ref(state);
+        resolve_device(&db, token).await
+    }
+}
+
+/// An administrator signed in on the web. Device tokens never carry
+/// administrator rights, even when the device belongs to an administrator:
+/// they do not expire, so managing people, providers and updates stays behind
+/// a password sign-in.
 #[derive(Debug, Clone)]
 pub struct ApiAdmin(pub ApiPrincipal);
 
@@ -74,11 +154,10 @@ where
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let principal = ApiPrincipal::from_request_parts(parts, state).await?;
-        if principal.is_admin {
-            Ok(Self(principal))
-        } else {
-            Err(forbidden())
+        let db = SqlitePool::from_ref(state);
+        match authenticate(&parts.headers, &db).await? {
+            Caller::Session(user) if user.is_admin => Ok(Self(ApiPrincipal(user))),
+            Caller::Session(_) | Caller::Device(_) => Err(forbidden()),
         }
     }
 }
@@ -162,7 +241,7 @@ struct AuthenticatedResponse {
     user: SessionUser,
 }
 
-pub async fn state(State(state): State<AppState>, jar: CookieJar) -> Response {
+pub async fn state(State(state): State<AppState>, headers: HeaderMap) -> Response {
     match auth::users_exist(&state.db).await {
         Ok(false) => Json(AuthStateResponse {
             status: "setup_required",
@@ -170,15 +249,10 @@ pub async fn state(State(state): State<AppState>, jar: CookieJar) -> Response {
         })
         .into_response(),
         Ok(true) => {
-            let user = match jar.get(SESSION_COOKIE) {
-                Some(cookie) => match auth::resolve_session(&state.db, cookie.value()).await {
-                    Ok(user) => user,
-                    Err(error) => {
-                        tracing::error!("Failed to read auth state: {error:#}");
-                        return internal_error();
-                    }
-                },
-                None => None,
+            let user = match authenticate(&headers, &state.db).await {
+                Ok(caller) => Some(caller.into_user()),
+                Err(response) if response.status() == StatusCode::UNAUTHORIZED => None,
+                Err(response) => return response,
             };
             Json(AuthStateResponse {
                 status: if user.is_some() {
@@ -441,6 +515,142 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(admin_response.status(), StatusCode::NO_CONTENT);
+    }
+
+    async fn device_handler(device: ApiDevice) -> Json<serde_json::Value> {
+        Json(serde_json::json!({
+            "device_id": device.device_id,
+            "user_id": device.user.user_id,
+        }))
+    }
+
+    fn get_with(uri: &str, headers: &[(&str, String)]) -> axum::http::Request<Body> {
+        let mut builder = axum::http::Request::builder().uri(uri);
+        for (name, value) in headers {
+            builder = builder.header(*name, value);
+        }
+        builder.body(Body::empty()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_device_token_signs_in_without_a_cookie_until_the_device_is_revoked() {
+        use crate::devices::registry::{self, NewDevice, tests::test_credentials};
+
+        let db = test_db().await;
+        let SetupOutcome::Created(admin) =
+            auth::setup_first_admin(&db, "admin", "Admin", "secret", "en")
+                .await
+                .unwrap()
+        else {
+            panic!("admin setup failed")
+        };
+        let user_id = admin.user.user_id.clone();
+        let phone = registry::register(
+            &db,
+            &test_credentials(&db),
+            &user_id,
+            NewDevice {
+                name: "Phone".into(),
+                platform: "ios".into(),
+                model: None,
+                os_version: None,
+                app_version: None,
+            },
+        )
+        .await
+        .unwrap();
+        let app = Router::new()
+            .route("/principal", get(principal_handler))
+            .route("/device", get(device_handler))
+            .route("/admin", get(admin_handler))
+            .with_state(db.clone());
+        let bearer = ("authorization", format!("Bearer {}", phone.device_token));
+        let cookie = ("cookie", format!("{SESSION_COOKIE}={}", admin.session_id));
+
+        let response = app
+            .clone()
+            .oneshot(get_with("/principal", &[bearer.clone()]))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response_json(response).await["user_id"], user_id);
+
+        // The scheme is matched without regard to case.
+        let response = app
+            .clone()
+            .oneshot(get_with(
+                "/device",
+                &[("authorization", format!("bearer {}", phone.device_token))],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(body["device_id"], phone.device_id);
+        assert_eq!(body["user_id"], user_id);
+
+        // A cookie is not a device, and a device is not an administrator.
+        let response = app
+            .clone()
+            .oneshot(get_with("/device", &[cookie.clone()]))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let response = app
+            .clone()
+            .oneshot(get_with("/admin", &[bearer.clone()]))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let response = app
+            .clone()
+            .oneshot(get_with("/admin", &[cookie.clone()]))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+        // A wrong token is refused, also when a good cookie comes with it.
+        let wrong = ("authorization", "Bearer not-a-token".to_string());
+        for headers in [vec![wrong.clone()], vec![wrong.clone(), cookie.clone()]] {
+            for uri in ["/principal", "/device", "/admin"] {
+                let response = app.clone().oneshot(get_with(uri, &headers)).await.unwrap();
+                assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+                assert_eq!(
+                    response_json(response).await["error"]["code"],
+                    "unauthorized"
+                );
+            }
+        }
+
+        // Revoking the device ends its token at once.
+        assert!(
+            registry::revoke(&db, &user_id, &phone.device_id)
+                .await
+                .unwrap()
+        );
+        for uri in ["/principal", "/device"] {
+            let response = app
+                .clone()
+                .oneshot(get_with(uri, &[bearer.clone()]))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+        }
+        let response = app
+            .oneshot(get_with("/principal", &[cookie]))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn only_a_bearer_authorization_header_is_a_device_token() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(bearer_token(&headers), None);
+        headers.insert(header::AUTHORIZATION, "Basic dXNlcjpwYXNz".parse().unwrap());
+        assert_eq!(bearer_token(&headers), None);
+        headers.insert(header::AUTHORIZATION, "Bearer  abc ".parse().unwrap());
+        assert_eq!(bearer_token(&headers), Some("abc"));
     }
 
     #[test]

@@ -8,6 +8,7 @@ use sqlx::SqlitePool;
 use uuid::Uuid;
 
 use crate::permissions::CredentialStore;
+use crate::services::auth::SessionUser;
 use crate::services::digest;
 
 /// What a device reports about itself when it registers.
@@ -153,6 +154,84 @@ pub async fn register(
         device_token,
         payload_key,
     })
+}
+
+/// Who a device bearer token speaks for.
+#[derive(Debug, Clone)]
+pub struct DeviceIdentity {
+    pub device_id: String,
+    pub user: SessionUser,
+}
+
+/// Longest bearer token worth hashing; issued tokens are far shorter.
+const MAX_TOKEN_LEN: usize = 512;
+
+/// Resolve a device bearer token to its device and user.
+///
+/// Only the SHA-256 of the presented token is compared, through the unique
+/// index on `token_hash`; a revoked device no longer matches. `last_seen_at`
+/// is refreshed at most once a minute so ordinary requests stay read-only.
+pub async fn authenticate(db: &SqlitePool, token: &str) -> Result<Option<DeviceIdentity>> {
+    if token.is_empty() || token.len() > MAX_TOKEN_LEN {
+        return Ok(None);
+    }
+    let token_hash = digest::sha256_hex(token.as_bytes());
+    let row = sqlx::query!(
+        r#"SELECT d.id as "device_id!", d.user_id, u.username, u.display_name, u.is_admin,
+                  u.language, u.timezone,
+                  (d.last_seen_at IS NULL OR d.last_seen_at < datetime('now', '-1 minute')) as "stale!: bool"
+           FROM devices d JOIN users u ON u.id = d.user_id
+           WHERE d.token_hash = ? AND d.revoked_at IS NULL"#,
+        token_hash
+    )
+    .fetch_optional(db)
+    .await
+    .context("resolve device token")?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    if row.stale {
+        sqlx::query!(
+            "UPDATE devices SET last_seen_at = datetime('now') WHERE id = ?",
+            row.device_id
+        )
+        .execute(db)
+        .await
+        .context("touch device")?;
+    }
+    Ok(Some(DeviceIdentity {
+        device_id: row.device_id,
+        user: SessionUser {
+            user_id: row.user_id,
+            username: row.username,
+            display_name: row.display_name,
+            is_admin: row.is_admin != 0,
+            language: row.language,
+            timezone: row.timezone,
+        },
+    }))
+}
+
+/// Use up a pairing code (`mobile_setup_tokens`, shown as a QR code on the
+/// web) and say whose it was.
+///
+/// One statement claims the code, so it can be redeemed once even when two
+/// phones scan it together. An unknown, used or expired code all take the
+/// same single lookup and give the same `None`.
+pub async fn redeem_pairing_token(db: &SqlitePool, token: &str) -> Result<Option<String>> {
+    if token.len() > MAX_TOKEN_LEN {
+        return Ok(None);
+    }
+    let user_id = sqlx::query_scalar!(
+        "UPDATE mobile_setup_tokens SET used = 1
+         WHERE token = ? AND used = 0 AND expires_at > datetime('now')
+         RETURNING user_id",
+        token
+    )
+    .fetch_optional(db)
+    .await
+    .context("redeem pairing token")?;
+    Ok(user_id)
 }
 
 /// The columns a `Device` is built from.
@@ -355,6 +434,16 @@ pub async fn push_targets(db: &SqlitePool, user_id: &str) -> Result<Vec<PushTarg
     Ok(targets)
 }
 
+/// The push tokens of the user's phones that can be notified: what the run
+/// and schedule notifications are sent to.
+pub async fn push_tokens(db: &SqlitePool, user_id: &str) -> Result<Vec<String>> {
+    Ok(push_targets(db, user_id)
+        .await?
+        .into_iter()
+        .map(|target| target.push_token)
+        .collect())
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -515,6 +604,143 @@ pub(crate) mod tests {
         assert!(revoke(&db, &user, &device.device_id).await.unwrap());
         assert!(push_targets(&db, &user).await.unwrap().is_empty());
         assert!(get(&db, &user, &device.device_id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_token_resolves_to_its_device_until_it_is_revoked() {
+        let db = test_db().await;
+        let user = seed_user(&db).await;
+        let credentials = test_credentials(&db);
+        let device = register(&db, &credentials, &user, phone()).await.unwrap();
+        sqlx::query("UPDATE devices SET last_seen_at = NULL WHERE id = ?")
+            .bind(&device.device_id)
+            .execute(&db)
+            .await
+            .unwrap();
+
+        let identity = authenticate(&db, &device.device_token)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(identity.device_id, device.device_id);
+        assert_eq!(identity.user.user_id, user);
+        let seen: Option<String> =
+            sqlx::query_scalar("SELECT last_seen_at FROM devices WHERE id = ?")
+                .bind(&device.device_id)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert!(seen.is_some());
+
+        // Neither the stored hash nor a near miss is a credential.
+        let hash = digest::sha256_hex(device.device_token.as_bytes());
+        assert!(authenticate(&db, &hash).await.unwrap().is_none());
+        assert!(authenticate(&db, "").await.unwrap().is_none());
+        let near_miss = format!("{}x", device.device_token);
+        assert!(authenticate(&db, &near_miss).await.unwrap().is_none());
+
+        assert!(revoke(&db, &user, &device.device_id).await.unwrap());
+        assert!(
+            authenticate(&db, &device.device_token)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn run_and_schedule_pushes_go_to_the_users_notifiable_phones() {
+        let db = test_db().await;
+        let user = seed_user(&db).await;
+        let other = seed_user(&db).await;
+        let credentials = test_credentials(&db);
+        let with_token = register(&db, &credentials, &user, phone()).await.unwrap();
+        let muted = register(&db, &credentials, &user, phone()).await.unwrap();
+        let _without_token = register(&db, &credentials, &user, phone()).await.unwrap();
+        let theirs = register(&db, &credentials, &other, phone()).await.unwrap();
+        let push = |token: &str, notifications: &str| DeviceUpdate {
+            push_token: Some(token.into()),
+            capabilities: Some(
+                serde_json::json!({ "notifications": notifications })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+            ..Default::default()
+        };
+        update_device(
+            &db,
+            &user,
+            &with_token.device_id,
+            push("apns-a", "authorized"),
+        )
+        .await;
+        update_device(&db, &user, &muted.device_id, push("apns-b", "denied")).await;
+        update_device(&db, &other, &theirs.device_id, push("apns-c", "authorized")).await;
+
+        assert_eq!(push_tokens(&db, &user).await.unwrap(), vec!["apns-a"]);
+        assert_eq!(push_tokens(&db, &other).await.unwrap(), vec!["apns-c"]);
+
+        assert!(revoke(&db, &user, &with_token.device_id).await.unwrap());
+        assert!(push_tokens(&db, &user).await.unwrap().is_empty());
+
+        // The table these pushes used to read is gone.
+        let old_table: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'mobile_device_tokens'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(old_table, 0);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_user_takes_their_devices_and_tokens_along() {
+        let db = test_db().await;
+        let user = seed_user(&db).await;
+        let credentials = test_credentials(&db);
+        let device = register(&db, &credentials, &user, phone()).await.unwrap();
+        let update = DeviceUpdate {
+            push_token: Some("apns-token".into()),
+            ..Default::default()
+        };
+        update_device(&db, &user, &device.device_id, update).await;
+
+        sqlx::query("DELETE FROM users WHERE id = ?")
+            .bind(&user)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(
+            authenticate(&db, &device.device_token)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(push_tokens(&db, &user).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_pairing_code_is_redeemed_once_and_only_before_it_expires() {
+        let db = test_db().await;
+        let user = seed_user(&db).await;
+        sqlx::query(
+            "INSERT INTO mobile_setup_tokens (token, user_id, expires_at) VALUES
+             ('fresh', ?1, datetime('now', '+10 minutes')),
+             ('expired', ?1, datetime('now', '-1 second'))",
+        )
+        .bind(&user)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        assert_eq!(
+            redeem_pairing_token(&db, "fresh").await.unwrap(),
+            Some(user)
+        );
+        assert_eq!(redeem_pairing_token(&db, "fresh").await.unwrap(), None);
+        assert_eq!(redeem_pairing_token(&db, "expired").await.unwrap(), None);
+        assert_eq!(redeem_pairing_token(&db, "unknown").await.unwrap(), None);
     }
 
     #[test]

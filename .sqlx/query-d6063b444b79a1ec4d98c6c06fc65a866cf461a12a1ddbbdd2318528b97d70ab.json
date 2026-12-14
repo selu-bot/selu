@@ -1,22 +1,33 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, username, display_name, password_hash, is_admin, timezone FROM users WHERE username = ?",
+  "query": "SELECT d.id as \"device_id!\", d.user_id, u.username, u.display_name, u.is_admin,\n                  u.language, u.timezone,\n                  (d.last_seen_at IS NULL OR d.last_seen_at < datetime('now', '-1 minute')) as \"stale!: bool\"\n           FROM devices d JOIN users u ON u.id = d.user_id\n           WHERE d.token_hash = ? AND d.revoked_at IS NULL",
   "describe": {
     "columns": [
       {
-        "name": "id",
+        "name": "device_id!",
         "ordinal": 0,
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "users",
+            "table": "devices",
             "name": "id"
           }
         }
       },
       {
-        "name": "username",
+        "name": "user_id",
         "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "devices",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "name": "username",
+        "ordinal": 2,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -27,23 +38,12 @@
       },
       {
         "name": "display_name",
-        "ordinal": 2,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "users",
-            "name": "display_name"
-          }
-        }
-      },
-      {
-        "name": "password_hash",
         "ordinal": 3,
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "users",
-            "name": "password_hash"
+            "name": "display_name"
           }
         }
       },
@@ -59,8 +59,19 @@
         }
       },
       {
-        "name": "timezone",
+        "name": "language",
         "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "language"
+          }
+        }
+      },
+      {
+        "name": "timezone",
+        "ordinal": 6,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -68,6 +79,12 @@
             "name": "timezone"
           }
         }
+      },
+      {
+        "name": "stale!: bool",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -79,8 +96,10 @@
       false,
       false,
       false,
+      false,
+      false,
       false
     ]
   },
-  "hash": "03303060adfcd24888cf27d776fd1d133f91b069112b82156f0f1919e2d808c9"
+  "hash": "d6063b444b79a1ec4d98c6c06fc65a866cf461a12a1ddbbdd2318528b97d70ab"
 }

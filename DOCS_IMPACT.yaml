@@ -3726,3 +3726,99 @@ entries:
 
       Web app: the skill page no longer has "Change model" and
       "Independence"; the People page no longer has the helper selection.
+  - id: 2026-12-14-device-tokens-mobile-api-removed
+    date: "2026-12-14"
+    pr:
+    area: api
+    type: changed
+    audience: developers
+    summary: "Apps sign in with a device token on /api/v1; pairing is redeemed on POST /api/v1/devices; /api/mobile is removed"
+    affected_files:
+      - crates/selu-orchestrator/src/api/auth.rs
+      - crates/selu-orchestrator/src/api/devices.rs
+      - crates/selu-orchestrator/src/api/instance.rs
+      - crates/selu-orchestrator/src/api/memories.rs
+      - crates/selu-orchestrator/src/devices/registry.rs
+      - crates/selu-orchestrator/migrations/0074_drop_mobile_device_tokens.sql
+    docs_sections:
+      - reference/api
+      - user-guide/channels/mobile-app
+    details: |
+      Device bearer tokens. Every `/api/v1` endpoint that needs a signed-in
+      caller now accepts either the web session cookie (`selu_session`) or
+      `Authorization: Bearer <device_token>`, where the token is the
+      `device_token` returned once by `POST /api/v1/devices`. Only a SHA-256
+      of the token is stored. Removing the device
+      (`DELETE /api/v1/devices/{id}`, or "Your Selu → Devices") ends its token
+      immediately; the answer is then 401 `unauthorized`. When a bearer token
+      is sent it is the only credential considered: a wrong one is refused
+      even if a valid cookie is sent too. Device tokens never grant
+      administrator rights: administrator-only endpoints answer 403
+      `forbidden` to a device token even when the device belongs to an
+      administrator. `GET /api/v1/auth/state` reports `authenticated` for a
+      valid device token.
+
+      Pairing. `POST /api/v1/devices` accepts an optional `setup_token`
+      (alias `pairing_token`): the one-time code from
+      `POST /api/v1/users/me/mobile-pairing-tokens` (the QR code in Settings).
+      With it no cookie or token is needed; the device is registered for the
+      person who showed the code. The code works once and only until it
+      expires; an unknown, used or expired code answers 401
+      `device.pairing_failed`. Without `setup_token` the endpoint needs a
+      cookie or device token as before. Request fields (`name`, `platform`,
+      `model`, `os_version`, `app_version`) and the 201 response
+      (`device_id`, `device_token`, `payload_key`, `instance_id`) are
+      unchanged. `GET /api/v1/devices` additionally returns
+      `current_device_id` (string or null): the device that asked, when it
+      used its device token.
+
+      New endpoints (cookie or device token):
+      - `GET /api/v1/instance` → `{ instance_id: string, push_enabled: bool,
+        timezone: string, chat_pipe_id: string|null }`. `chat_pipe_id` is the
+        channel `POST /api/v1/conversations` uses when no `pipe_id` is sent.
+      - `GET /api/v1/memories?search=&limit=` → array of
+        `{ id, memory, tags, source, category, updated_at }` (`source` is
+        `manual` or `agent`; `category` is always empty; `updated_at` is
+        RFC 3339 UTC; `limit` defaults to 200, at most 500). `search` is a
+        free-text search; without it the newest notes are listed.
+      - `POST /api/v1/memories` `{ memory: string, tags?: string }` → 201
+        `{ id }`. 422 `memory.text_missing` / `memory.too_long` (4000
+        characters, tags 400).
+      - `PUT /api/v1/memories/{id}` `{ memory, tags? }` → 204, or 404
+        `memory.not_found`.
+      - `DELETE /api/v1/memories/{id}` → 204, or 404 `memory.not_found`.
+      Notes are per user. Which skill saved a note (`agent_id`,
+      `agent_name`) is no longer part of the shape.
+
+      Removed: every `/api/mobile/*` path. Replacements:
+      - `POST /api/mobile/login` → `POST /api/v1/auth/login` (sets the
+        cookie, 7 days instead of 30) followed by `POST /api/v1/devices`;
+        user details from `GET /api/v1/users/me`, `instance_id` from the
+        register response or `GET /api/v1/instance`.
+      - `POST /api/mobile/redeem` → `POST /api/v1/devices` with
+        `setup_token`.
+      - `GET /api/mobile/info` → `GET /api/v1/instance` (same three fields
+        plus `chat_pipe_id`).
+      - `GET /api/mobile/pipes` → `chat_pipe_id` in `GET /api/v1/instance`,
+        or omit `pipe_id` in `POST /api/v1/conversations`; to check a
+        sign-in use `GET /api/v1/users/me`.
+      - `POST /api/mobile/device-token` → `PATCH /api/v1/devices/{id}` with
+        `push_token` (and `push_env`).
+      - `GET/POST /api/mobile/profile`, `PUT/DELETE /api/mobile/profile/{id}`
+        → `GET/POST /api/v1/users/me/profile-facts`,
+        `PUT/DELETE /api/v1/users/me/profile-facts/{id}` (POST answers 201).
+      - `GET/POST /api/mobile/memories`, `PUT/DELETE
+        /api/mobile/memories/{id}` → the `/api/v1/memories` endpoints above.
+      - `GET /api/mobile/schedules` → `GET /api/v1/automations`
+        (`{ automations: [...] }`; timing is nested under `timing`).
+      - `POST /api/mobile/schedules/{id}/toggle` →
+        `PATCH /api/v1/automations/{id}/state` with `{ active: bool }`.
+      - `DELETE /api/mobile/schedules/{id}` →
+        `DELETE /api/v1/automations/{id}`.
+
+      Push notifications for finished schedules and the Live Activity for a
+      running conversation now go to the phones registered under
+      `/api/v1/devices` that have a push token and can show notifications.
+      The table `mobile_device_tokens` is dropped without copying: an app
+      that only ever called `/api/mobile/device-token` must register as a
+      device and send its `push_token` to be notified again.

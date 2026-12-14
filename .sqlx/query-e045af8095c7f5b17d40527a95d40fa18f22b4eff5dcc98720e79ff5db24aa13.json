@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE mobile_setup_tokens SET used = 1\n         WHERE token = ? AND used = 0 AND expires_at > datetime('now')\n         RETURNING user_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "user_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mobile_setup_tokens",
+            "name": "user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e045af8095c7f5b17d40527a95d40fa18f22b4eff5dcc98720e79ff5db24aa13"
+}

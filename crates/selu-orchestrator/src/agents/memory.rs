@@ -27,7 +27,6 @@ pub struct AgentMemory {
 #[derive(Debug, Clone)]
 pub struct AgentMemoryHit {
     pub id: String,
-    pub agent_id: String,
     pub memory: String,
     pub tags: String,
     pub source: String,
@@ -68,6 +67,30 @@ pub async fn delete_memory(db: &SqlitePool, user_id: &str, memory_id: &str) -> R
         .execute(db)
         .await
         .context("Failed to delete agent memory")?;
+
+    Ok(result.rows_affected() > 0)
+}
+
+/// Change the text and tags of one of the user's notes. `false` when the
+/// note is not theirs.
+pub async fn update_memory(
+    db: &SqlitePool,
+    user_id: &str,
+    memory_id: &str,
+    memory: &str,
+    tags: &str,
+) -> Result<bool> {
+    let result = sqlx::query!(
+        "UPDATE agent_memories SET memory_text = ?, tags = ?, updated_at = datetime('now')
+         WHERE id = ? AND user_id = ?",
+        memory,
+        tags,
+        memory_id,
+        user_id
+    )
+    .execute(db)
+    .await
+    .context("Failed to update agent memory")?;
 
     Ok(result.rows_affected() > 0)
 }
@@ -150,8 +173,8 @@ pub async fn search_memories(
         return Ok(Vec::new());
     };
 
-    let rows = sqlx::query_as::<_, (String, String, String, String, String, Option<f64>, String)>(
-        r#"SELECT m.id, m.agent_id, m.memory_text, m.tags, m.source,
+    let rows = sqlx::query_as::<_, (String, String, String, String, Option<f64>, String)>(
+        r#"SELECT m.id, m.memory_text, m.tags, m.source,
                   bm25(agent_memories_fts, 1.0, 0.35) AS score, m.updated_at
            FROM agent_memories_fts
            JOIN agent_memories m ON m.rowid = agent_memories_fts.rowid
@@ -170,9 +193,8 @@ pub async fn search_memories(
     Ok(rows
         .into_iter()
         .map(
-            |(id, agent_id, memory, tags, source, score, updated_at)| AgentMemoryHit {
+            |(id, memory, tags, source, score, updated_at)| AgentMemoryHit {
                 id,
-                agent_id,
                 memory,
                 tags,
                 source,

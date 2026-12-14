@@ -666,4 +666,77 @@ mod tests {
                 .contains(body["token"].as_str().unwrap())
         );
     }
+
+    #[tokio::test]
+    async fn a_device_token_works_on_account_routes_but_never_as_an_administrator() {
+        let state = test_state().await;
+        let (admin_id, admin_cookie) = setup_admin(&state).await;
+        let credentials = crate::permissions::CredentialStore::new(state.db.clone(), [7u8; 32]);
+        let phone = crate::devices::registry::register(
+            &state.db,
+            &credentials,
+            &admin_id,
+            crate::devices::registry::NewDevice {
+                name: "Admin's phone".to_string(),
+                platform: "ios".to_string(),
+                model: None,
+                os_version: None,
+                app_version: None,
+            },
+        )
+        .await
+        .unwrap();
+        let app = Router::new()
+            .nest("/api/v1", routes::<AccountsApiState>())
+            .with_state(state);
+        let bearer = |method: &str, uri: &str, body: Option<Value>| {
+            let mut request = request(method, uri, None, body);
+            request.headers_mut().insert(
+                header::AUTHORIZATION,
+                format!("Bearer {}", phone.device_token).parse().unwrap(),
+            );
+            request
+        };
+
+        // No cookie anywhere: the token alone signs the phone in.
+        let me = app
+            .clone()
+            .oneshot(bearer("GET", "/api/v1/users/me", None))
+            .await
+            .unwrap();
+        assert_eq!(me.status(), StatusCode::OK);
+        let me = response_json(me).await;
+        assert_eq!(me["id"], admin_id);
+        assert_eq!(me["username"], "admin");
+
+        let created = app
+            .clone()
+            .oneshot(bearer(
+                "POST",
+                "/api/v1/users/me/profile-facts",
+                Some(json!({"fact": "Has a phone", "category": "other"})),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let facts = app
+            .clone()
+            .oneshot(bearer("GET", "/api/v1/users/me/profile-facts", None))
+            .await
+            .unwrap();
+        assert_eq!(response_json(facts).await[0]["fact"], "Has a phone");
+
+        // The same person is an administrator on the web, not on the phone.
+        let as_device = app
+            .clone()
+            .oneshot(bearer("GET", "/api/v1/users", None))
+            .await
+            .unwrap();
+        assert_eq!(as_device.status(), StatusCode::FORBIDDEN);
+        let as_session = app
+            .oneshot(request("GET", "/api/v1/users", Some(&admin_cookie), None))
+            .await
+            .unwrap();
+        assert_eq!(as_session.status(), StatusCode::OK);
+    }
 }

@@ -1,29 +1,80 @@
 //! Device endpoints: register, update, list, revoke and the one sync call.
 //!
-//! In M1 a device is authenticated by the signed-in session that registers
-//! it; device tokens are issued now and accepted as credentials from M2.
+//! A phone becomes a device either by redeeming the pairing code shown on
+//! the web (`setup_token`, no other credential) or while signed in. From
+//! then on it signs in with its device token (`Authorization: Bearer …`);
+//! the web session cookie keeps working on every endpoint here.
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{FromRef, Path, State},
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{patch, post},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sqlx::SqlitePool;
 
-use crate::api::auth::{ApiPrincipal, internal_error, json_error};
+use crate::api::auth::{self, ApiPrincipal, Caller, internal_error, json_error};
 use crate::devices::{
     registry::{self, Device, DeviceInputError, DeviceUpdate, NewDevice},
     sync::{self, SyncRequest},
 };
+use crate::permissions::CredentialStore;
 use crate::state::AppState;
 
+#[derive(Clone)]
+struct DevicesApiState {
+    db: SqlitePool,
+    credentials: CredentialStore,
+}
+
+impl FromRef<AppState> for DevicesApiState {
+    fn from_ref(state: &AppState) -> Self {
+        Self {
+            db: state.db.clone(),
+            credentials: state.credentials.clone(),
+        }
+    }
+}
+
+impl FromRef<DevicesApiState> for SqlitePool {
+    fn from_ref(state: &DevicesApiState) -> Self {
+        state.db.clone()
+    }
+}
+
 pub fn router() -> Router<AppState> {
+    routes::<AppState>()
+}
+
+fn routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    DevicesApiState: FromRef<S>,
+    SqlitePool: FromRef<S>,
+{
     Router::new()
         .route("/api/v1/devices", post(register).get(list))
         .route("/api/v1/devices/{id}", patch(update).delete(revoke))
         .route("/api/v1/devices/{id}/sync", post(sync_device))
+}
+
+/// Body of `POST /api/v1/devices`.
+#[derive(Deserialize)]
+struct RegisterRequest {
+    name: String,
+    platform: String,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    os_version: Option<String>,
+    #[serde(default)]
+    app_version: Option<String>,
+    /// The one-time pairing code from the web. With it no other credential
+    /// is needed (or looked at).
+    #[serde(default, alias = "pairing_token")]
+    setup_token: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -37,6 +88,8 @@ struct RegisterResponse {
 #[derive(Serialize)]
 struct DeviceListResponse {
     devices: Vec<Device>,
+    /// The device that asked, when it signed in with its device token.
+    current_device_id: Option<String>,
 }
 
 fn input_error(error: DeviceInputError) -> Response {
@@ -72,19 +125,51 @@ fn failed(context: &'static str, error: anyhow::Error) -> Response {
     internal_error()
 }
 
+fn pairing_failed() -> Response {
+    json_error(
+        StatusCode::UNAUTHORIZED,
+        "device.pairing_failed",
+        "This code can no longer be used. Show a new one in Selu and scan it again.",
+    )
+}
+
 async fn register(
-    principal: ApiPrincipal,
-    State(state): State<AppState>,
-    Json(input): Json<NewDevice>,
+    State(state): State<DevicesApiState>,
+    headers: HeaderMap,
+    Json(request): Json<RegisterRequest>,
 ) -> Response {
+    let input = NewDevice {
+        name: request.name,
+        platform: request.platform,
+        model: request.model,
+        os_version: request.os_version,
+        app_version: request.app_version,
+    };
+    // Checked first, so a mistyped request does not use up a pairing code.
     if let Err(error) = registry::validate_new(&input) {
         return input_error(error);
     }
+    let setup_token = request
+        .setup_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|token| !token.is_empty());
+    let user_id = match setup_token {
+        Some(token) => match registry::redeem_pairing_token(&state.db, token).await {
+            Ok(Some(user_id)) => user_id,
+            Ok(None) => return pairing_failed(),
+            Err(error) => return failed("Could not redeem a pairing code", error),
+        },
+        None => match auth::authenticate(&headers, &state.db).await {
+            Ok(caller) => caller.into_user().user_id,
+            Err(response) => return response,
+        },
+    };
     let instance_id = match crate::persistence::db::get_instance_id(&state.db).await {
         Ok(id) => id,
         Err(error) => return failed("Could not load the instance id", error),
     };
-    match registry::register(&state.db, &state.credentials, &principal.user_id, input).await {
+    match registry::register(&state.db, &state.credentials, &user_id, input).await {
         Ok(device) => (
             StatusCode::CREATED,
             [(axum::http::header::CACHE_CONTROL, "no-store")],
@@ -100,16 +185,28 @@ async fn register(
     }
 }
 
-async fn list(principal: ApiPrincipal, State(state): State<AppState>) -> Response {
-    match registry::list(&state.db, &principal.user_id).await {
-        Ok(devices) => Json(DeviceListResponse { devices }).into_response(),
+async fn list(State(state): State<DevicesApiState>, headers: HeaderMap) -> Response {
+    let caller = match auth::authenticate(&headers, &state.db).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    let current_device_id = match &caller {
+        Caller::Device(device) => Some(device.device_id.clone()),
+        Caller::Session(_) => None,
+    };
+    match registry::list(&state.db, &caller.into_user().user_id).await {
+        Ok(devices) => Json(DeviceListResponse {
+            devices,
+            current_device_id,
+        })
+        .into_response(),
         Err(error) => failed("Could not list devices", error),
     }
 }
 
 async fn update(
     principal: ApiPrincipal,
-    State(state): State<AppState>,
+    State(state): State<DevicesApiState>,
     Path(device_id): Path<String>,
     Json(input): Json<DeviceUpdate>,
 ) -> Response {
@@ -125,7 +222,7 @@ async fn update(
 
 async fn revoke(
     principal: ApiPrincipal,
-    State(state): State<AppState>,
+    State(state): State<DevicesApiState>,
     Path(device_id): Path<String>,
 ) -> Response {
     match registry::revoke(&state.db, &principal.user_id, &device_id).await {
@@ -137,7 +234,7 @@ async fn revoke(
 
 async fn sync_device(
     principal: ApiPrincipal,
-    State(state): State<AppState>,
+    State(state): State<DevicesApiState>,
     Path(device_id): Path<String>,
     Json(request): Json<SyncRequest>,
 ) -> Response {
@@ -149,5 +246,377 @@ async fn sync_device(
     match sync::handle(&state.db, &principal.user_id, &device_id, request).await {
         Ok(response) => Json(response).into_response(),
         Err(error) => failed("Device sync failed", error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::devices::registry::tests::{seed_user, test_credentials, test_db};
+    use crate::services::auth::SESSION_COOKIE;
+    use axum::body::Body;
+    use http_body_util::BodyExt;
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    /// How a test request proves who it is.
+    enum As<'a> {
+        Nobody,
+        Cookie(&'a str),
+        Token(&'a str),
+    }
+
+    async fn test_app() -> (Router, SqlitePool) {
+        let db = test_db().await;
+        let state = DevicesApiState {
+            db: db.clone(),
+            credentials: test_credentials(&db),
+        };
+        (routes::<DevicesApiState>().with_state(state), db)
+    }
+
+    async fn call(
+        app: &Router,
+        method: &str,
+        uri: &str,
+        who: As<'_>,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut builder = axum::http::Request::builder().method(method).uri(uri);
+        builder = match who {
+            As::Nobody => builder,
+            As::Cookie(session) => builder.header("cookie", format!("{SESSION_COOKIE}={session}")),
+            As::Token(token) => builder.header("authorization", format!("Bearer {token}")),
+        };
+        let body = match body {
+            Some(value) => {
+                builder = builder.header("content-type", "application/json");
+                Body::from(serde_json::to_vec(&value).unwrap())
+            }
+            None => Body::empty(),
+        };
+        let response = app
+            .clone()
+            .oneshot(builder.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    fn phone() -> Value {
+        json!({"name": "Test phone", "platform": "ios", "model": "iPhone", "os_version": "26.0", "app_version": "1.0"})
+    }
+
+    async fn session(db: &SqlitePool, user: &str) -> String {
+        crate::services::auth::create_session(db, user)
+            .await
+            .unwrap()
+    }
+
+    /// Register a phone with a web session; returns `(device_id, device_token)`.
+    async fn register_phone(app: &Router, session: &str) -> (String, String) {
+        let (status, body) = call(
+            app,
+            "POST",
+            "/api/v1/devices",
+            As::Cookie(session),
+            Some(phone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        (
+            body["device_id"].as_str().unwrap().to_string(),
+            body["device_token"].as_str().unwrap().to_string(),
+        )
+    }
+
+    async fn pairing_code(db: &SqlitePool, user: &str) -> String {
+        crate::services::accounts::create_pairing_token(db, user)
+            .await
+            .unwrap()
+            .token
+    }
+
+    #[tokio::test]
+    async fn the_web_session_cookie_still_works_on_every_device_endpoint() {
+        let (app, db) = test_app().await;
+        let user = seed_user(&db).await;
+        let cookie = session(&db, &user).await;
+
+        let (status, registered) = call(
+            &app,
+            "POST",
+            "/api/v1/devices",
+            As::Cookie(&cookie),
+            Some(phone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let id = registered["device_id"].as_str().unwrap().to_string();
+        assert!(registered["device_token"].as_str().unwrap().len() >= 40);
+        assert!(!registered["payload_key"].as_str().unwrap().is_empty());
+        assert!(!registered["instance_id"].as_str().unwrap().is_empty());
+        let uri = format!("/api/v1/devices/{id}");
+
+        let (status, listed) =
+            call(&app, "GET", "/api/v1/devices", As::Cookie(&cookie), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(listed["devices"][0]["id"], id);
+        assert_eq!(listed["current_device_id"], Value::Null);
+
+        let (status, updated) = call(
+            &app,
+            "PATCH",
+            &uri,
+            As::Cookie(&cookie),
+            Some(json!({"push_token": "apns-token", "push_env": "sandbox"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(updated["has_push_token"], true);
+
+        let (status, _) = call(
+            &app,
+            "POST",
+            &format!("{uri}/sync"),
+            As::Cookie(&cookie),
+            Some(json!({"seq": 1})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, _) = call(&app, "DELETE", &uri, As::Cookie(&cookie), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+
+        let (status, body) = call(&app, "GET", "/api/v1/devices", As::Nobody, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["error"]["code"], "unauthorized");
+        let (status, _) = call(&app, "POST", "/api/v1/devices", As::Nobody, Some(phone())).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn a_device_token_reaches_the_users_own_devices_and_nobody_elses() {
+        let (app, db) = test_app().await;
+        let owner = seed_user(&db).await;
+        let stranger = seed_user(&db).await;
+        let owner_cookie = session(&db, &owner).await;
+        let stranger_cookie = session(&db, &stranger).await;
+        let (phone_id, phone_token) = register_phone(&app, &owner_cookie).await;
+        let (tablet_id, _) = register_phone(&app, &owner_cookie).await;
+        let (their_id, their_token) = register_phone(&app, &stranger_cookie).await;
+
+        let (status, listed) = call(
+            &app,
+            "GET",
+            "/api/v1/devices",
+            As::Token(&phone_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(listed["current_device_id"], phone_id);
+        let ids: Vec<&str> = listed["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|device| device["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains(&phone_id.as_str()) && ids.contains(&tablet_id.as_str()));
+
+        // Itself and the same person's other device: allowed.
+        for id in [&phone_id, &tablet_id] {
+            let (status, _) = call(
+                &app,
+                "PATCH",
+                &format!("/api/v1/devices/{id}"),
+                As::Token(&phone_token),
+                Some(json!({"name": "Renamed"})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let (status, _) = call(
+                &app,
+                "POST",
+                &format!("/api/v1/devices/{id}/sync"),
+                As::Token(&phone_token),
+                Some(json!({"seq": 1})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+        }
+
+        // Somebody else's device does not exist for this token.
+        let their_uri = format!("/api/v1/devices/{their_id}");
+        let (status, body) = call(
+            &app,
+            "PATCH",
+            &their_uri,
+            As::Token(&phone_token),
+            Some(json!({"name": "Mine now", "push_token": "apns-stolen"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"]["code"], "device.not_found");
+        let (status, _) = call(
+            &app,
+            "POST",
+            &format!("{their_uri}/sync"),
+            As::Token(&phone_token),
+            Some(json!({"seq": 1})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = call(&app, "DELETE", &their_uri, As::Token(&phone_token), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, theirs) = call(
+            &app,
+            "GET",
+            "/api/v1/devices",
+            As::Token(&their_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(theirs["devices"][0]["name"], "Test phone");
+        assert_eq!(theirs["devices"][0]["has_push_token"], false);
+
+        // Signing out revokes the device; its token stops working at once.
+        let (status, _) = call(
+            &app,
+            "DELETE",
+            &format!("/api/v1/devices/{phone_id}"),
+            As::Token(&phone_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, body) = call(
+            &app,
+            "GET",
+            "/api/v1/devices",
+            As::Token(&phone_token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["error"]["code"], "unauthorized");
+        let (status, _) = call(
+            &app,
+            "POST",
+            "/api/v1/devices",
+            As::Token(&phone_token),
+            Some(phone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn a_pairing_code_connects_a_phone_without_any_other_credential() {
+        let (app, db) = test_app().await;
+        let user = seed_user(&db).await;
+        let code = pairing_code(&db, &user).await;
+        let mut body = phone();
+        body["setup_token"] = json!(code);
+
+        // A request that cannot be accepted leaves the code usable.
+        let mut unsupported = body.clone();
+        unsupported["platform"] = json!("toaster");
+        let (status, _) = call(
+            &app,
+            "POST",
+            "/api/v1/devices",
+            As::Nobody,
+            Some(unsupported),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+        let (status, registered) = call(
+            &app,
+            "POST",
+            "/api/v1/devices",
+            As::Nobody,
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let token = registered["device_token"].as_str().unwrap().to_string();
+        assert!(!registered["payload_key"].as_str().unwrap().is_empty());
+        assert_eq!(
+            registered["instance_id"],
+            crate::persistence::db::get_instance_id(&db).await.unwrap()
+        );
+
+        // The new token signs the phone in as the person who showed the code.
+        let (status, listed) = call(&app, "GET", "/api/v1/devices", As::Token(&token), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(listed["current_device_id"], registered["device_id"]);
+        let owner: String = sqlx::query_scalar("SELECT user_id FROM devices WHERE id = ?")
+            .bind(registered["device_id"].as_str().unwrap())
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(owner, user);
+
+        // A code works once.
+        let (status, refused) = call(&app, "POST", "/api/v1/devices", As::Nobody, Some(body)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(refused["error"]["code"], "device.pairing_failed");
+        assert!(refused.get("device_token").is_none());
+        let devices: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM devices")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(devices, 1);
+    }
+
+    #[tokio::test]
+    async fn expired_and_unknown_pairing_codes_are_refused_alike() {
+        let (app, db) = test_app().await;
+        let user = seed_user(&db).await;
+        let expired = pairing_code(&db, &user).await;
+        sqlx::query("UPDATE mobile_setup_tokens SET expires_at = datetime('now', '-1 second')")
+            .execute(&db)
+            .await
+            .unwrap();
+        let cookie = session(&db, &user).await;
+
+        let mut answers = Vec::new();
+        for code in [expired.as_str(), "never-issued"] {
+            let mut body = phone();
+            body["setup_token"] = json!(code);
+            // A pairing code is the only credential looked at when one is sent.
+            for who in [As::Nobody, As::Cookie(&cookie)] {
+                let (status, refused) =
+                    call(&app, "POST", "/api/v1/devices", who, Some(body.clone())).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED);
+                answers.push(refused);
+            }
+        }
+        assert!(answers.iter().all(|answer| answer == &answers[0]));
+        assert_eq!(answers[0]["error"]["code"], "device.pairing_failed");
+        let devices: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM devices")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(devices, 0);
+    }
+
+    #[tokio::test]
+    async fn the_pairing_code_may_also_be_sent_as_pairing_token() {
+        let (app, db) = test_app().await;
+        let user = seed_user(&db).await;
+        let mut body = phone();
+        body["pairing_token"] = json!(pairing_code(&db, &user).await);
+        let (status, _) = call(&app, "POST", "/api/v1/devices", As::Nobody, Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED);
     }
 }

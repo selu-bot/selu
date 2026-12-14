@@ -410,51 +410,6 @@ pub async fn delete_schedule(db: &SqlitePool, schedule_id: &str, user_id: &str) 
     Ok(result.rows_affected() > 0)
 }
 
-/// Toggle a schedule's active state.
-pub async fn toggle_schedule(db: &SqlitePool, schedule_id: &str, user_id: &str) -> Result<bool> {
-    // Flip the active flag
-    let result = sqlx::query!(
-        "UPDATE schedules SET active = CASE WHEN active = 1 THEN 0 ELSE 1 END WHERE id = ? AND user_id = ?",
-        schedule_id,
-        user_id,
-    )
-    .execute(db)
-    .await
-    .context("Failed to toggle schedule")?;
-
-    if result.rows_affected() == 0 {
-        return Ok(false);
-    }
-
-    // If re-activated, recompute next_run_at
-    let row = sqlx::query!(
-        "SELECT active, cron_expression, one_shot, timezone FROM schedules WHERE id = ?",
-        schedule_id,
-    )
-    .fetch_optional(db)
-    .await?;
-
-    if let Some(r) = row {
-        if r.active != 0 && r.one_shot == 0 {
-            match compute_next_run(&r.cron_expression, &r.timezone, Utc::now()) {
-                Ok(next) => {
-                    let next_str = next.format("%Y-%m-%d %H:%M:%S").to_string();
-                    let _ = sqlx::query!(
-                        "UPDATE schedules SET next_run_at = ? WHERE id = ?",
-                        next_str,
-                        schedule_id,
-                    )
-                    .execute(db)
-                    .await;
-                }
-                Err(e) => error!("Failed to recompute next_run for {}: {}", schedule_id, e),
-            }
-        }
-    }
-
-    Ok(true)
-}
-
 /// Find a schedule by fuzzy name match (for /schedule delete command).
 pub async fn find_by_name(
     db: &SqlitePool,

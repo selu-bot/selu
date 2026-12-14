@@ -285,13 +285,9 @@ async fn execute_on_pipe(
             }
         };
 
-        let tokens: Vec<String> = sqlx::query_scalar::<_, String>(
-            "SELECT device_token FROM mobile_device_tokens WHERE user_id = ?",
-        )
-        .bind(user_id)
-        .fetch_all(&state.db)
-        .await
-        .unwrap_or_default();
+        let tokens = crate::devices::registry::push_tokens(&state.db, user_id)
+            .await
+            .unwrap_or_default();
 
         if tokens.is_empty() {
             debug!(user_id = %user_id, "No device tokens for schedule push");

@@ -64,11 +64,6 @@ pub async fn resolve_session(db: &SqlitePool, session_id: &str) -> Result<Option
     .context("failed to decode session user")
 }
 
-/// Backwards-compatible validation used by legacy page extractors.
-pub async fn validate_session(db: &SqlitePool, session_id: &str) -> Option<SessionUser> {
-    resolve_session(db, session_id).await.ok().flatten()
-}
-
 pub async fn users_exist(db: &SqlitePool) -> Result<bool> {
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
         .fetch_one(db)

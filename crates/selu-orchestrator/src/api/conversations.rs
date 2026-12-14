@@ -992,13 +992,7 @@ async fn notify_run_started(
     let Ok(instance_id) = crate::persistence::db::get_instance_id(&state.db).await else {
         return;
     };
-    let Ok(tokens) = sqlx::query_scalar::<_, String>(
-        "SELECT device_token FROM mobile_device_tokens WHERE user_id = ?",
-    )
-    .bind(user_id)
-    .fetch_all(&state.db)
-    .await
-    else {
+    let Ok(tokens) = crate::devices::registry::push_tokens(&state.db, user_id).await else {
         return;
     };
     let title: String = text.chars().take(80).collect();

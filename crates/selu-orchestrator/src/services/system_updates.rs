@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
-use sqlx::Row;
+use sqlx::{Row, SqlitePool};
 use thiserror::Error;
 use tracing::{error, info, warn};
 use uuid::Uuid;
@@ -1078,10 +1078,14 @@ async fn load_settings(state: &AppState) -> Result<UpdateSettings> {
 
 /// Returns whether push notifications are enabled in system settings.
 pub async fn push_notifications_enabled(state: &AppState) -> bool {
+    push_notifications_enabled_in(&state.db).await
+}
+
+pub async fn push_notifications_enabled_in(db: &SqlitePool) -> bool {
     sqlx::query_scalar::<_, i64>(
         "SELECT COALESCE(push_notifications_enabled, 0) FROM system_update_settings WHERE id = 'global'",
     )
-    .fetch_optional(&state.db)
+    .fetch_optional(db)
     .await
     .ok()
     .flatten()
