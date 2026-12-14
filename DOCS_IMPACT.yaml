@@ -2816,43 +2816,403 @@ entries:
       repeats its remembered-details section, and single-line notifications
       are vertically centered.
 
-- id: 2026-09-08-ios-chat-and-photo-sharing
-  date: 2026-09-08
-  area: ios-chat
-  type: changed
-  audience: both
-  summary: "Polished native chat, resilient retries, and restored photo sharing through the conversation API"
-  affected_files:
-    - crates/selu-orchestrator/src/api/conversations.rs
-    - crates/selu-orchestrator/src/api/artifacts.rs
-    - crates/selu-orchestrator/src/agents/engine.rs
-    - ../selu-ios/Selu/Views/Chat/ConversationStore.swift
-    - ../selu-ios/Selu/Views/Chat/ConversationRootView.swift
-    - ../selu-ios/SeluShare/ShareViewController.swift
-    - ../selu-ios/docs/CHAT_READINESS.md
-  docs_sections:
-    - user-guide/channels/web-chat
-    - reference/api
-  details: |
-    Native chat now keeps per-conversation drafts in memory, allows drafting while
-    a run is active, preserves reading position, offers jump-to-latest, and shows
-    reconnect and recoverable send states. Retries reuse the client message UUID
-    and reconcile accepted runs. Large text, Reduce Motion, English and German
-    are supported. The phone retains schedule overview, pause and confirmed
-    deletion; schedule changes are requested in chat. Unsupported raw cron editing
-    and the ineffective location-attachment setting have been removed.
-    The v1 session response adds supports_photo_uploads. Message POST accepts an
-    optional attachments array of filename, mime_type and data_base64. Text-only
-    clients remain compatible; photo-only messages are accepted. Limits are 10
-    photos, 2 MiB per photo, 12 MiB decoded total and 18 MiB JSON body. JPEG, PNG,
-    GIF and WebP signatures are checked. Photos with slash commands are rejected.
-    New error codes are conversation.invalid_photo, conversation.photo_too_large,
-    conversation.too_many_photos and conversation.photo_command. Native clients
-    check capability support before sending so older servers cannot silently
-    drop photos. Deploy these backend changes before enabling native photo sends.
-    GET /api/v1/artifacts/{artifact_id} is session-authenticated and owner-scoped
-    for both memory and disk artifacts. User message attachment metadata persists
-    across reloads. The iOS Photos picker and Share extension both use the shared
-    SeluAPIClient and stable v1 message IDs. Advanced backend administration
-    remains outside the app. Full implementation and validation notes are in
-    ../selu-ios/docs/CHAT_READINESS.md.
+  - id: 2026-09-08-ios-chat-and-photo-sharing
+    date: 2026-09-08
+    area: ios-chat
+    type: changed
+    audience: both
+    summary: "Polished native chat, resilient retries, and restored photo sharing through the conversation API"
+    affected_files:
+      - crates/selu-orchestrator/src/api/conversations.rs
+      - crates/selu-orchestrator/src/api/artifacts.rs
+      - crates/selu-orchestrator/src/agents/engine.rs
+      - ../selu-ios/Selu/Views/Chat/ConversationStore.swift
+      - ../selu-ios/Selu/Views/Chat/ConversationRootView.swift
+      - ../selu-ios/SeluShare/ShareViewController.swift
+      - ../selu-ios/docs/CHAT_READINESS.md
+    docs_sections:
+      - user-guide/channels/web-chat
+      - reference/api
+    details: |
+      Native chat now keeps per-conversation drafts in memory, allows drafting while
+      a run is active, preserves reading position, offers jump-to-latest, and shows
+      reconnect and recoverable send states. Retries reuse the client message UUID
+      and reconcile accepted runs. Large text, Reduce Motion, English and German
+      are supported. The phone retains schedule overview, pause and confirmed
+      deletion; schedule changes are requested in chat. Unsupported raw cron editing
+      and the ineffective location-attachment setting have been removed.
+      The v1 session response adds supports_photo_uploads. Message POST accepts an
+      optional attachments array of filename, mime_type and data_base64. Text-only
+      clients remain compatible; photo-only messages are accepted. Limits are 10
+      photos, 2 MiB per photo, 12 MiB decoded total and 18 MiB JSON body. JPEG, PNG,
+      GIF and WebP signatures are checked. Photos with slash commands are rejected.
+      New error codes are conversation.invalid_photo, conversation.photo_too_large,
+      conversation.too_many_photos and conversation.photo_command. Native clients
+      check capability support before sending so older servers cannot silently
+      drop photos. Deploy these backend changes before enabling native photo sends.
+      GET /api/v1/artifacts/{artifact_id} is session-authenticated and owner-scoped
+      for both memory and disk artifacts. User message attachment metadata persists
+      across reloads. The iOS Photos picker and Share extension both use the shared
+      SeluAPIClient and stable v1 message IDs. Advanced backend administration
+      remains outside the app. Full implementation and validation notes are in
+      ../selu-ios/docs/CHAT_READINESS.md.
+
+  - id: 2026-09-11-ios-timeline-polish
+    date: "2026-09-11"
+    pr:
+    area: ui
+    type: changed
+    audience: users
+    summary: "Polishes the native Today and Saved timelines and makes history loading explicit"
+    affected_files:
+      - ../selu-ios/Selu/Views/Chat/ConversationRootView.swift
+      - ../selu-ios/Selu/Views/Chat/ConversationStore.swift
+      - ../selu-ios/Selu/Views/MainTabView.swift
+    docs_sections:
+      - user-guide/channels/web-chat
+    details: |
+      Today retains its newest-first timeline, inline Now marker, calendar,
+      search, and quick composer. Search now sits behind a magnifying-glass
+      button at the trailing edge of the toolbar on both tabs and expands
+      when tapped, so the heading comes first and the field no longer
+      occupies the top of the list. The calendar and new-conversation
+      buttons moved next to the Selu mark on the leading side. Today and Saved use clearer headings, larger
+      previews, quieter status text, and layouts that adapt to accessibility
+      text sizes. Native tab, navigation, and composer controls retain the
+      platform's Liquid Glass appearance.
+      Older pages now load with the "Load older conversations" button instead
+      of automatically fetching successive pages when a filtered list is short.
+      Search and calendar filters operate on loaded conversations; an empty
+      partial result explains that older conversations can still be loaded.
+      Today and Saved share loaded conversations, so saving or removing a topic
+      updates both tabs. Switching tabs returns to the list without reloading
+      it. Pull to refresh and returning from the background still refresh data.
+      The REST API contract is unchanged.
+
+  - id: 2026-10-26-ios-voice-and-carplay
+    date: "2026-10-26"
+    pr:
+    area: channels
+    type: added
+    audience: both
+    summary: "Adds iPhone voice conversations and prepares CarPlay support for Apple's entitlement approval"
+    affected_files:
+      - ../selu-ios/Selu/App/SeluRuntime.swift
+      - ../selu-ios/Selu/CarPlay/CarPlaySceneDelegate.swift
+      - ../selu-ios/Selu/Services/VoiceSession.swift
+      - ../selu-ios/Selu/Services/AppleVoiceAudio.swift
+      - ../selu-ios/Selu/Views/Chat/VoiceConversationView.swift
+      - ../selu-ios/project.yml
+      - ../selu-ios/docs/CARPLAY.md
+    docs_sections:
+      - user-guide/channels/web-chat
+      - user-guide/security/tool-policies
+      - reference/api
+    details: |
+      The native iOS app adds a voice button to today's conversations, an
+      individual conversation, and Settings. First use on the phone requests
+      microphone permission and prepares the supported on-device speech
+      language. English and German interface text is provided. People can
+      speak a request, send it explicitly or after a pause, listen to the
+      completed answer, stop playback, and end voice. After a reply, the
+      microphone listens for a follow-up and returns to idle after silence.
+      Phone voice ends when the phone scene enters the background.
+
+      Recognition uses Apple's on-device SpeechAnalyzer modules, with a
+      supported DictationTranscriber fallback. Raw audio is transient and is
+      not uploaded or saved. Finalized text is sent to the user's Selu
+      instance, where the existing agent and configured model provider
+      process it. Do not describe the whole assistant as running locally.
+      Full answers remain in the conversation; spoken answers omit code
+      blocks, tables and raw URLs and shorten long responses.
+
+      Voice reuses the existing authenticated /api/v1/conversations/*
+      operations and /api/v1/events through SeluAPIClient. There is no new
+      backend audio endpoint, API contract or database migration. Retries
+      within a voice session keep the same client_message_id and reconcile
+      snapshots before resending. Completed replies are bounded to the
+      matching user turn and are not replayed from conversation history.
+      Existing Allow/Ask/Block policies still apply. Voice never approves a
+      tool call. Pending approvals remain available through the existing
+      phone/web conversation; CarPlay asks people to review when parked.
+      Ending voice releases capture/playback but does not cancel an action
+      already accepted by the server.
+
+      CarPlay code is integrated into the existing app with its own scene,
+      a shared startup operation that also works without a phone window,
+      and a Voice Control template showing only state and controls. Reply
+      text and transcripts never appear on the car display. Setup prompts
+      and language downloads are restricted to explicit phone setup.
+      Audio sessions are active only during recording or spoken playback.
+      Disconnection, audio interruptions and sign-out stop local voice.
+
+      Apple's CarPlay request was submitted on 2026-10-26; approval and
+      device provisioning remain unconfirmed. Do not announce CarPlay as
+      released until approval, a signed device build and vehicle testing.
+      The existing selu scheme remains usable before approval. The separate
+      selu-carplay scheme uses CarPlayDebug/CarPlayRelease with entitlement
+      com.apple.developer.carplay-voice-based-conversation. Enable the
+      approved capability for bot.selu.ios on team 6VYUYX4QC9, refresh
+      profiles, and verify the signed entitlement after approval.
+      The phone target remains iOS 26.0; CarPlay requires iOS 26.4 or later.
+      Locked-phone cold launch, real speech/audio routing, calls/Siri,
+      wired/wireless reconnects and long-running turns still require
+      entitled iPhone and CarPlay hardware verification. See the iOS
+      docs/CARPLAY.md for setup, signing and verification steps.
+
+  - id: 2026-10-27-ios-voice-simulator-guidance
+    date: "2026-10-27"
+    pr:
+    area: channels
+    type: changed
+    audience: both
+    summary: "Clarifies simulator limits and real-device testing for iPhone voice conversations"
+    affected_files:
+      - ../selu-ios/Selu/Services/VoiceAudio.swift
+      - ../selu-ios/Selu/Previews/VoicePreviewHost.swift
+      - ../selu-ios/Selu/Resources/Localizable.xcstrings
+      - ../selu-ios/docs/CARPLAY.md
+    docs_sections:
+      - user-guide/channels/web-chat
+    details: |
+      When native speech is unavailable in a simulator, the English/German
+      error explains that recognition cannot start there and directs testing
+      to a physical iPhone. Device builds retain the existing language/device
+      availability message; this does not add a blanket simulator block.
+      The iOS 27 Simulator checked on 2026-10-27 resolves German dictation
+      and reports installed assets, but provides no usable speech audio
+      format. Do not present the reported failure as German being unsupported.
+
+      Use the normal selu scheme on a physical iPhone for live microphone
+      recognition and spoken replies. For simulator UI checks, add the Debug
+      launch argument --preview-voice. This is an offline fixture with sample
+      transcript/reply data, no microphone recording, no spoken audio, and
+      no requests to the Selu instance. SELU_PREVIEW_SCENARIO can select
+      approval, failure (microphone denial), or speech (unavailable speech);
+      omit it for a completed reply. Disable the preview argument for real
+      device testing. The iOS docs/CARPLAY.md describes the Xcode steps.
+      No backend API or data model changes are required.
+
+  - id: 2026-10-27-ios-carplay-enabled
+    date: "2026-10-27"
+    pr:
+    area: channels
+    type: changed
+    audience: both
+    summary: "Enables approved CarPlay support in normal iOS app builds and archives"
+    affected_files:
+      - ../selu-ios/Selu/Selu.entitlements
+      - ../selu-ios/project.yml
+      - ../selu-ios/docs/CARPLAY.md
+    docs_sections:
+      - user-guide/channels/web-chat
+      - user-guide/security/tool-policies
+    details: |
+      Apple approval was reported on 2026-10-27. The CarPlay voice-based
+      conversational entitlement is now enabled in the shared main-app
+      entitlements for bot.selu.ios on team 6VYUYX4QC9. The normal selu scheme
+      includes CarPlay when running Debug or archiving Release. The existing
+      selu-carplay scheme uses the same shared entitlement file; the separate
+      SeluCarPlay.entitlements file is no longer needed. Share and widget
+      extensions do not receive the CarPlay entitlement.
+
+      Xcode automatic signing successfully refreshed the development profile.
+      Both the signed device app and embedded profile were verified to contain
+      com.apple.developer.carplay-voice-based-conversation = true with the
+      expected app ID, team, and app group. This supersedes the pending-approval
+      status in the 2026-10-26-ios-voice-and-carplay entry. The unit suite passed
+      again with 115 test cases. A local Release archive also builds cleanly.
+
+      Install the normal app, complete sign-in and microphone/language setup
+      on the phone before driving, then open selu from CarPlay. CarPlay uses
+      the existing voice-only scene, status display, primary action and End
+      controls. Transcripts and complete replies stay in the phone/web
+      conversation. Tool approvals still require review when parked and are
+      never accepted automatically. The phone minimum remains iOS 26.0;
+      CarPlay requires iOS 26.4 or later.
+
+      Vehicle audio routing, calls/Siri, wired/wireless reconnection, and an
+      App Store distribution export require their own verification. Entitlement
+      approval and a development-signed app do not establish a public release.
+      There are no backend API, schema, permission-policy, or service changes.
+
+  - id: 2026-10-27-ios-carplay-saved-chats
+    date: "2026-10-27"
+    pr:
+    area: channels
+    type: changed
+    audience: both
+    summary: "Makes CarPlay microphone states explicit and adds saved chats with recoverable errors"
+    affected_files:
+      - ../selu-ios/Selu/CarPlay/CarPlayVoiceController.swift
+      - ../selu-ios/Selu/CarPlay/CarPlayVoicePresentation.swift
+      - ../selu-ios/Selu/CarPlay/CarPlayVoiceArtwork.swift
+      - ../selu-ios/Selu/CarPlay/CarPlaySavedChats.swift
+      - ../selu-ios/Selu/App/SeluRuntime.swift
+      - ../selu-ios/Selu/Services/VoiceSession.swift
+      - ../selu-ios/Selu/Resources/Localizable.xcstrings
+      - ../selu-ios/docs/CARPLAY.md
+    docs_sections:
+      - user-guide/channels/web-chat
+      - user-guide/security/tool-policies
+    details: |
+      Selu now opens its CarPlay voice screen with Microphone off. Start
+      talking explicitly turns on listening. The screen distinguishes idle,
+      listening, working/reconnecting, speaking and attention states using
+      separate labels, symbols and colors. Only listening has an animated
+      waveform, with day/night artwork and Reduce Motion support. English
+      and German text is provided throughout.
+
+      While listening, the primary control is Pause listening. It discards
+      unfinished speech without sending and keeps the selected conversation
+      ready to resume. A natural pause still submits final recognition after
+      about 1.8 seconds. Silence returns quietly to Microphone off instead of
+      announcing an error. Stop speaking does not restart recording. Opening
+      CarPlay, returning from another app and selecting a saved chat leave
+      the microphone off until the person taps Start talking. Phone voice
+      retains its existing Send now control.
+
+      Saved opens the explicitly saved, eligible conversations from the phone
+      Saved tab, showing only titles and activity dates. There are no message
+      previews, transcripts or answer text on the car display. Browsing stops
+      local voice; selecting a row continues that conversation on the next
+      explicit voice start. New chat clears the selection without recording
+      or creating a conversation until a nonempty utterance is submitted.
+      The list supports loading, empty, refresh, older/newer pages and retry
+      states. It scans bounded batches of the existing conversation listing,
+      filters saved_at/can_save metadata, and deduplicates results. Sign-out
+      clears cached titles and late responses cannot restore account data.
+
+      Connection failures offer retry with the same request identity. Deleted
+      or inaccessible chats offer a new chat, and busy chats are checked again
+      before recording. Sign-in, microphone/language setup and approvals direct
+      the person to the iPhone when parked. Voice never approves a tool call.
+      End and leaving the app stop local capture/playback while work already
+      accepted by the server continues. CarPlay callback adapters explicitly
+      enter the main actor, including navigation and saved-list controls.
+      Delayed taps from an old voice state cannot restart the microphone after
+      pausing. CarPlay reflects voice already started on the phone; an explicit
+      car voice control hands that session over without losing its conversation
+      or pending request. Phone backgrounding then cannot end the session
+      controlled from CarPlay.
+
+      The approved entitlement and both existing schemes are unchanged. There
+      is no backend API, schema or policy change: the existing authenticated
+      conversation APIs and saved metadata used by the phone are reused.
+      The clean unit run passed 132 tests in 17 suites, and a local Release
+      archive passed with its CarPlay entitlement and signature verified.
+      Native CarPlay layout and the changed controls need a live follow-up:
+      the connected iPhone became unavailable before the polish build could
+      be installed. Offline DEBUG --preview-carplay fixtures support repeatable
+      state/list/error checks without recording, playback or server requests.
+
+  - id: 2026-10-27-ios-native-voice-quality
+    date: "2026-10-27"
+    pr:
+    area: channels
+    type: changed
+    audience: both
+    summary: "Improves on-device voice output with high-quality Apple voices and a voice picker"
+    affected_files:
+      - ../selu-ios/Selu/Services/SpeechVoiceSelection.swift
+      - ../selu-ios/Selu/Services/SpeechVoiceSettingsModel.swift
+      - ../selu-ios/Selu/Services/AppleVoiceAudio.swift
+      - ../selu-ios/Selu/Services/VoiceAudioSession.swift
+      - ../selu-ios/Selu/Services/VoiceSession.swift
+      - ../selu-ios/Selu/Views/Settings/SpeechVoiceSettingsView.swift
+      - ../selu-ios/Selu/Resources/Localizable.xcstrings
+      - ../selu-ios/docs/CARPLAY.md
+    docs_sections:
+      - user-guide/channels/web-chat
+    details: |
+      Open Selu Settings, then Voice (Stimme in German). Automatic uses the
+      highest-quality installed Apple voice for the requested language and
+      regional accent: Premium, then Enhanced, then standard. People can
+      choose an installed voice and hear a short sample. A manual selection
+      wins over the automatic choice, including another accent in the same
+      language. The selection is remembered per language and applies to
+      phone and CarPlay replies.
+
+      For more natural voices, open iOS Settings, Accessibility, VoiceOver,
+      Speech; choose the language, open a voice and download its Enhanced
+      or Premium version. VoiceOver can remain off. Return to Selu to see
+      the updated list. A Siri voice downloaded for VoiceOver may not be
+      available in Selu; downloading it does not guarantee that iOS exposes
+      it to apps. Available downloads differ by language and device. Selu
+      lists only Apple system voices exposed to apps by iOS, excludes novelty,
+      Personal Voice and third-party provider voices, and does not promise
+      any particular Siri voice. Active accessibility voice/rate preferences
+      continue to take priority. A removed selected voice falls back
+      automatically with an explanation in the picker.
+
+      Samples never record or create a conversation. They use the same
+      audio owner as voice conversations, are disabled during a conversation,
+      and stop when leaving the screen, changing voices, backgrounding,
+      receiving an interruption or starting phone/CarPlay voice.
+      Phone speech uses an output-only audio session so compatible Bluetooth
+      devices can use their higher-quality playback route. CarPlay keeps
+      Apple's recommended non-mixing play-and-record conversation setup.
+
+      Text-to-speech remains on the device. No new cloud provider, backend
+      speech endpoint, key, upload or speech usage fee is introduced.
+      Only voice identifiers are saved in local preferences, never audio
+      or reply text. Recognition and existing model-provider communication
+      retain their documented behavior. All new user-facing copy is
+      available in English and German. There are no backend API, schema,
+      provider-configuration or policy changes.
+
+      Validation: 150 unit tests in 19 suites passed without compiler
+      warnings. A signed Release archive passed profile and entitlement
+      checks and the app installed and launched on the physical iPhone.
+      English/German voice-picker previews, empty/busy states and large
+      accessibility text were rendered. Audible comparison remains a
+      manual device check.
+
+      A temporary diagnostic on the physical iPhone checked the reported
+      missing Siri 3 download. The public catalog returned 11 German voices,
+      all standard quality, and Selu listed all 11. No voice named Siri 3
+      or Enhanced/Premium German voice was returned. The diagnostic code
+      was removed after verification. The English/German download guidance
+      now explains that VoiceOver's Siri choices may not be available to apps.
+
+  - id: 2026-10-27-ios-voice-emoji-and-input
+    date: "2026-10-27"
+    pr:
+    area: channels
+    type: changed
+    audience: both
+    summary: "Omits emoji from spoken replies and explains silent microphone input"
+    affected_files:
+      - ../selu-ios/Selu/Services/SpokenReply.swift
+      - ../selu-ios/Selu/Services/AppleVoiceAudio.swift
+      - ../selu-ios/Selu/Services/VoiceAudio.swift
+      - ../selu-ios/Selu/CarPlay/CarPlayVoicePresentation.swift
+      - ../selu-ios/Selu/Resources/Localizable.xcstrings
+      - ../selu-ios/docs/CARPLAY.md
+    docs_sections:
+      - user-guide/channels/web-chat
+    details: |
+      Phone and CarPlay speech omit emoji before text-to-speech, so the voice
+      does not read descriptions such as "waving hand." Emoji sequences,
+      skin tones, flags and keycaps are removed together. Adjacent words
+      stay separated. Ordinary numbers, appointment times, punctuation,
+      accented text and copyright/trademark notation remain readable.
+      The original written conversation retains its complete response.
+
+      If microphone input contains only zero-filled samples, finishing
+      recognition now shows a specific no-audio message with microphone
+      and connection recovery, rather than a generic error. This recording
+      cannot create or send a conversation request. CarPlay keeps the
+      microphone off, offers retry and asks for connection checks when
+      parked. Quiet but nonzero audio is not treated as a disconnected input.
+      New recovery copy is available in English and German.
+
+      The connected-device investigation observed only zero-filled audio
+      while Device Hub was connected. The user confirmed voice worked after
+      disconnecting Device Hub. Developers who see this condition should
+      verify recognition directly on the disconnected iPhone first; this
+      observation does not establish that all Device Hub sessions fail.
+      The temporary diagnostic code was removed after the investigation.
+
+      Speech continues to use the existing on-device Apple APIs. There are
+      no new backend endpoints, provider settings, credentials or uploads.
