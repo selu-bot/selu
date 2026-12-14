@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE users SET timezone = ?\n             WHERE id = ? AND timezone_chosen = 0 AND TRIM(timezone) IN ('', 'UTC')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "4156fa4de9e34dbd3cd662a9d73a3908ffb20296e4092a307fa2655d8bc193af"
+}

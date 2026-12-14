@@ -184,26 +184,38 @@ fn read_block(block: &Value, feed: &CompiledFeed, tz: Tz) -> Option<Block> {
     })
 }
 
-/// The time zone for times the device sent without an offset: the user's
-/// own, or the device's while the user's is still the unset default.
+/// The user's time zone, for times the device sent without an offset and
+/// for everything that depends on the hour where the user is (quiet hours).
+///
+/// While nobody has chosen a zone — it is still the UTC default — the
+/// device's zone is stored as the user's. A zone a person chose in settings
+/// is never overwritten.
 async fn user_time_zone(db: &SqlitePool, user_id: &str, request: &SyncRequest) -> Result<Tz> {
-    let stored: Option<String> =
-        sqlx::query_scalar!("SELECT timezone FROM users WHERE id = ?", user_id)
-            .fetch_optional(db)
-            .await?;
-    let stored = stored.unwrap_or_default();
     let from_device = request
         .device
         .as_ref()
         .and_then(|device| device.get("tz"))
         .and_then(Value::as_str)
         .and_then(|tz| tz.parse::<Tz>().ok());
-    Ok(match (stored.parse::<Tz>(), from_device) {
-        (Ok(tz), Some(device_tz)) if tz == chrono_tz::UTC => device_tz,
-        (Ok(tz), _) => tz,
-        (Err(_), Some(device_tz)) => device_tz,
-        (Err(_), None) => chrono_tz::UTC,
-    })
+    if let Some(device_tz) = from_device {
+        let name = device_tz.name();
+        sqlx::query!(
+            "UPDATE users SET timezone = ?
+             WHERE id = ? AND timezone_chosen = 0 AND TRIM(timezone) IN ('', 'UTC')",
+            name,
+            user_id
+        )
+        .execute(db)
+        .await?;
+    }
+    let stored: Option<String> =
+        sqlx::query_scalar!("SELECT timezone FROM users WHERE id = ?", user_id)
+            .fetch_optional(db)
+            .await?;
+    Ok(stored
+        .and_then(|tz| tz.parse::<Tz>().ok())
+        .or(from_device)
+        .unwrap_or(chrono_tz::UTC))
 }
 
 /// Whether the device says the user has not granted a connector.
@@ -823,6 +835,44 @@ mod tests {
                 .iter()
                 .any(|kind| kind.ends_with(".removed"))
         );
+    }
+
+    #[tokio::test]
+    async fn the_first_sync_sets_an_unchosen_time_zone_and_never_a_chosen_one() {
+        let (db, user, device) = seeded().await;
+        let sync = |seq: i64, tz: &str| request(json!({ "seq": seq, "device": { "tz": tz } }));
+        let zone = |db: SqlitePool, user: String| async move {
+            sqlx::query_scalar::<_, String>("SELECT timezone FROM users WHERE id = ?")
+                .bind(user)
+                .fetch_one(&db)
+                .await
+                .unwrap()
+        };
+
+        // Not a zone: nothing changes.
+        handle(&db, &user, &device, sync(1, "Mars/Olympus"))
+            .await
+            .unwrap();
+        assert_eq!(zone(db.clone(), user.clone()).await, "UTC");
+        // Still the default: the device's zone becomes the user's.
+        handle(&db, &user, &device, sync(2, "Europe/Berlin"))
+            .await
+            .unwrap();
+        assert_eq!(zone(db.clone(), user.clone()).await, "Europe/Berlin");
+        // It is set once; a phone that travels does not move quiet hours.
+        handle(&db, &user, &device, sync(3, "America/New_York"))
+            .await
+            .unwrap();
+        assert_eq!(zone(db.clone(), user.clone()).await, "Europe/Berlin");
+
+        // A zone chosen in settings — even UTC — is never overwritten.
+        crate::services::automations::set_user_timezone(&db, &user, "UTC")
+            .await
+            .unwrap();
+        handle(&db, &user, &device, sync(4, "Europe/Berlin"))
+            .await
+            .unwrap();
+        assert_eq!(zone(db.clone(), user.clone()).await, "UTC");
     }
 
     #[test]

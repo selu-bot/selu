@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO users\n           (id, username, display_name, password_hash, is_admin, language, timezone, timezone_chosen)\n           VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "073f94be7c217e1d12418afaa9e8389b614320d7d718e5485f07b1aa32d0924c"
+}

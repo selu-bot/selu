@@ -215,18 +215,21 @@ pub async fn create_user(db: &SqlitePool, input: CreateUser) -> Result<UserAccou
     let pipe_id = Uuid::new_v4().to_string();
     let pipe_name = format!("{display_name}'s Chat");
 
+    // The form sends UTC when nobody picked a zone: a device may still fill it in.
+    let timezone_chosen = i64::from(timezone != "UTC");
     let mut tx = db.begin().await.map_err(internal)?;
     let inserted = sqlx::query!(
         r#"INSERT INTO users
-           (id, username, display_name, password_hash, is_admin, language, timezone)
-           VALUES (?, ?, ?, ?, ?, ?, ?)"#,
+           (id, username, display_name, password_hash, is_admin, language, timezone, timezone_chosen)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)"#,
         user_id,
         username,
         display_name,
         password_hash,
         is_admin,
         language,
-        timezone
+        timezone,
+        timezone_chosen
     )
     .execute(&mut *tx)
     .await;
@@ -276,10 +279,11 @@ pub async fn update_own_profile(
 
     let result = sqlx::query!(
         r#"UPDATE users SET
-             display_name = COALESCE(?, display_name),
-             language = COALESCE(?, language),
-             timezone = COALESCE(?, timezone)
-           WHERE id = ?"#,
+             display_name = COALESCE(?1, display_name),
+             language = COALESCE(?2, language),
+             timezone = COALESCE(?3, timezone),
+             timezone_chosen = CASE WHEN ?3 IS NULL THEN timezone_chosen ELSE 1 END
+           WHERE id = ?4"#,
         display_name,
         language,
         timezone,
@@ -333,12 +337,13 @@ pub async fn update_user(
 
     let result = sqlx::query!(
         r#"UPDATE users SET
-             username = COALESCE(?, username),
-             display_name = COALESCE(?, display_name),
-             is_admin = COALESCE(?, is_admin),
-             language = COALESCE(?, language),
-             timezone = COALESCE(?, timezone)
-           WHERE id = ?"#,
+             username = COALESCE(?1, username),
+             display_name = COALESCE(?2, display_name),
+             is_admin = COALESCE(?3, is_admin),
+             language = COALESCE(?4, language),
+             timezone = COALESCE(?5, timezone),
+             timezone_chosen = CASE WHEN ?5 IS NULL THEN timezone_chosen ELSE 1 END
+           WHERE id = ?6"#,
         username,
         display_name,
         is_admin,

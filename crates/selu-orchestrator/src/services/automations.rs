@@ -551,7 +551,7 @@ pub async fn set_user_timezone(
 ) -> Result<String, AutomationError> {
     let timezone = validate_timezone(timezone)?;
     let result = sqlx::query!(
-        "UPDATE users SET timezone = ? WHERE id = ?",
+        "UPDATE users SET timezone = ?, timezone_chosen = 1 WHERE id = ?",
         timezone,
         user_id,
     )
@@ -866,7 +866,7 @@ mod tests {
             .await
             .unwrap();
         sqlx::query(
-            "CREATE TABLE users (id TEXT PRIMARY KEY, timezone TEXT NOT NULL DEFAULT 'UTC')",
+            "CREATE TABLE users (id TEXT PRIMARY KEY, timezone TEXT NOT NULL DEFAULT 'UTC', timezone_chosen INTEGER NOT NULL DEFAULT 0)",
         )
         .execute(&db)
         .await

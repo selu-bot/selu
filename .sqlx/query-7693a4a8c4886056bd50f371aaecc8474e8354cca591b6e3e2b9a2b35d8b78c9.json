@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE users SET\n             username = COALESCE(?1, username),\n             display_name = COALESCE(?2, display_name),\n             is_admin = COALESCE(?3, is_admin),\n             language = COALESCE(?4, language),\n             timezone = COALESCE(?5, timezone),\n             timezone_chosen = CASE WHEN ?5 IS NULL THEN timezone_chosen ELSE 1 END\n           WHERE id = ?6",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "7693a4a8c4886056bd50f371aaecc8474e8354cca591b6e3e2b9a2b35d8b78c9"
+}

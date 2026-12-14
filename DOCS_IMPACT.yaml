@@ -3487,3 +3487,26 @@ entries:
     /feedback now return 404. Only / and /app still redirect to /app/.
 
     The Docker image no longer sets the unused SELU__AGENTS_DIR variable.
+
+  - id: 2026-12-14-time-zone-from-device
+    date: "2026-12-14"
+    pr:
+    area: api
+    type: changed
+    audience: both
+    summary: "The first device sync sets the user's time zone when none was chosen"
+    affected_files:
+      - crates/selu-orchestrator/migrations/0071_user_timezone_chosen.sql
+      - crates/selu-orchestrator/src/devices/sync.rs
+      - crates/selu-orchestrator/src/services/accounts.rs
+      - crates/selu-orchestrator/src/services/automations.rs
+    docs_sections:
+      - user-guide/self-hosting/updating
+      - reference/api
+    details: |
+      When a paired phone syncs and the user's time zone is still the UTC
+      default that nobody chose, the phone's zone (`device.tz` in
+      `POST /api/v1/devices/{id}/sync`) becomes the user's, so quiet hours
+      follow the user's real day. A zone picked in settings (or by an admin)
+      is never overwritten, including an explicit choice of UTC. Response
+      shapes are unchanged.
