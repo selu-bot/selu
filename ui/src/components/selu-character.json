@@ -294,13 +294,14 @@
     },
     {
       "id": "headphones",
+      "_doc": "Worn behind the head (layer 'back'), so a hat or beanie always sits on top of the band and the band shows as a rim around the head. The cups sit one unit outside the side anchors so enough of them shows past the body.",
       "slot": "ear",
       "follows": "head",
-      "layer": "front",
+      "layer": "back",
       "shapes": [
-        { "anchor": "head_top", "fit": "outline", "grow": 0.6, "d": "M-24.59 23 A24.61 24.61 0 0 1 24.59 23", "stroke": "ink", "stroke_width": 2.6 },
-        { "anchor": "side_left", "d": "M-3.5 -7 H1.5 A3 3 0 0 1 4.5 -4 V4 A3 3 0 0 1 1.5 7 H-3.5 A3 3 0 0 1 -6.5 4 V-4 A3 3 0 0 1 -3.5 -7 Z", "fill": "ink" },
-        { "anchor": "side_right", "d": "M3.5 -7 H-1.5 A3 3 0 0 0 -4.5 -4 V4 A3 3 0 0 0 -1.5 7 H3.5 A3 3 0 0 0 6.5 4 V-4 A3 3 0 0 0 3.5 -7 Z", "fill": "ink" }
+        { "anchor": "head_top", "fit": "outline", "grow": 1.3, "d": "M-24.59 23 A24.61 24.61 0 0 1 24.59 23", "stroke": "ink", "stroke_width": 2.6 },
+        { "anchor": "side_left", "d": "M-4.5 -7 H0.5 A3 3 0 0 1 3.5 -4 V4 A3 3 0 0 1 0.5 7 H-4.5 A3 3 0 0 1 -7.5 4 V-4 A3 3 0 0 1 -4.5 -7 Z", "fill": "ink" },
+        { "anchor": "side_right", "d": "M4.5 -7 H-0.5 A3 3 0 0 0 -3.5 -4 V4 A3 3 0 0 0 -0.5 7 H4.5 A3 3 0 0 0 7.5 4 V-4 A3 3 0 0 0 4.5 -7 Z", "fill": "ink" }
       ]
     },
     {
