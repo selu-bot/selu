@@ -282,6 +282,7 @@ pub async fn open_run(state: &AppState, request: &RunRequest) -> Result<Run> {
                 tool_call_id: None,
                 attachments: None,
                 compacted: false,
+                card_id: None,
             };
             run.publish(
                 state,
@@ -629,6 +630,7 @@ fn persisted_user_message(
         tool_call_id: None,
         attachments: (!attachments.is_empty()).then(|| serde_json::json!(attachments)),
         compacted: false,
+        card_id: None,
     }
 }
 

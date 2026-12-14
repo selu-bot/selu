@@ -4260,3 +4260,27 @@ entries:
       Unchanged: quiet hours, and the guard on "let things in from outside"
       (an address accepts a limited number of posts per hour and answers 429
       with Retry-After beyond that).
+
+  - id: 2026-12-14-message-card-id
+    date: 2026-12-14
+    pr:
+    area: api
+    type: added
+    audience: developers
+    summary: "Every conversation message carries card_id, so a card is placed in the Selu chat by id"
+    affected_files:
+      - crates/selu-orchestrator/src/services/conversations.rs
+      - crates/selu-orchestrator/src/notifications/outbox.rs
+    docs_sections:
+      - reference/api
+    details: |
+      Every message object now has `card_id` (string or null; always present):
+      in `messages[]` of GET /api/v1/conversations/{id} and
+      GET /api/v1/conversations/main, and in `payload.message` of the
+      `message.created` events on the events stream. It is the id of the card
+      (GET /api/v1/cards) the message shows, and null for ordinary messages.
+      The `conversation.changed` event published when a card is put into the
+      Selu chat (payload `source: "card"`, `card_id`) now also carries
+      `message`: the card's message in the same shape. Clients should match
+      by `card_id` instead of comparing the message text with the card's
+      title and body.

@@ -748,6 +748,7 @@ async fn execute_command_run(state: AppState, run: Run, text: String) {
         tool_call_id: None,
         attachments: None,
         compacted: false,
+        card_id: None,
     };
     if let Err(error) = run
         .publish(

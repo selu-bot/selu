@@ -20,6 +20,7 @@ use crate::notifications::relay::{DevicePush, RelayOutcome};
 use crate::proactive::cards::{self, Card};
 use crate::proactive::deliberate::home_pipe;
 use crate::proactive::delivery::{Decision, Policy};
+use crate::services::conversations::ConversationMessage;
 use crate::state::AppState;
 
 /// A notification is tried this often before it is given up.
@@ -112,7 +113,8 @@ async fn post_to_main_thread(state: &AppState, user_id: &str, card: &Card) -> Re
     let (pipe_id, thread_id) = main_thread(db, user_id).await?;
     let message_id = Uuid::new_v4().to_string();
     let content = format!("**{}**\n\n{}", card.title, card.body_md);
-    let created_at = Utc::now().format("%Y-%m-%dT%H:%M:%S%.3f").to_string();
+    let now = Utc::now();
+    let created_at = now.format("%Y-%m-%dT%H:%M:%S%.3f").to_string();
     sqlx::query!(
         "INSERT INTO messages (id, pipe_id, thread_id, role, content, card_id, created_at)
          VALUES (?, ?, ?, 'assistant', ?, ?, ?)",
@@ -142,7 +144,23 @@ async fn post_to_main_thread(state: &AppState, user_id: &str, card: &Card) -> Re
             None,
             "conversation.changed",
             Some(&thread_id),
-            json!({ "source": "card", "card_id": card.id }),
+            // The message as the conversation endpoints return it, so a
+            // client can place the card in the chat by `message.card_id`.
+            json!({
+                "source": "card",
+                "card_id": card.id,
+                "message": ConversationMessage {
+                    id: message_id,
+                    role: "assistant".to_owned(),
+                    content,
+                    created_at: crate::services::timestamps::to_rfc3339_utc(now),
+                    tool_calls: None,
+                    tool_call_id: None,
+                    attachments: None,
+                    compacted: false,
+                    card_id: Some(card.id.clone()),
+                },
+            }),
         )
         .await?;
     Ok(())
@@ -520,6 +538,7 @@ pub(crate) mod tests {
     use crate::proactive::cards::Proposal;
     use crate::proactive::test_support::{TestApp, test_app};
     use async_trait::async_trait;
+    use serde_json::Value;
     use sqlx::Row;
     use std::sync::Arc;
     use tokio::sync::Mutex;
@@ -951,6 +970,55 @@ pub(crate) mod tests {
         .await
         .unwrap();
         assert_eq!(changed, 1);
+    }
+
+    /// Clients place a card in the Selu chat by `card_id` on the message,
+    /// not by comparing texts: every message carries the field, in the
+    /// conversation snapshot and on the events stream.
+    #[tokio::test]
+    async fn the_card_message_carries_its_card_id_and_ordinary_messages_null() {
+        let app = test_app().await;
+        let card = new_card(&app, "Two things at 10:30").await;
+        announce(&app.state, &app.user_id, &card, Decision::Digest).await;
+        let (pipe_id, thread_id) = main_thread(&app.state.db, &app.user_id).await.unwrap();
+        sqlx::query(
+            "INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at)
+             VALUES ('plain', ?, ?, 'user', 'Thanks', '2099-01-01T00:00:00.000')",
+        )
+        .bind(&pipe_id)
+        .bind(&thread_id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+
+        let messages = crate::services::conversations::list_messages(&app.state.db, &thread_id, 50)
+            .await
+            .unwrap();
+        let listed = serde_json::to_value(&messages).unwrap();
+        assert_eq!(listed[0]["card_id"], json!(card.id));
+        assert_eq!(listed[1]["id"], "plain");
+        assert!(listed[1].as_object().unwrap().contains_key("card_id"));
+        assert_eq!(listed[1]["card_id"], Value::Null);
+
+        let events = crate::services::conversations::list_events(
+            &app.state.db,
+            &app.user_id,
+            0,
+            Some(&thread_id),
+        )
+        .await
+        .unwrap();
+        let changed = events
+            .iter()
+            .find(|event| event.event_type == "conversation.changed")
+            .expect("the card message is announced on the stream");
+        assert_eq!(changed.payload["card_id"], json!(card.id));
+        assert_eq!(changed.payload["message"]["card_id"], json!(card.id));
+        assert_eq!(changed.payload["message"]["id"], listed[0]["id"]);
+        assert_eq!(
+            changed.payload["message"]["created_at"],
+            listed[0]["created_at"]
+        );
     }
 
     #[tokio::test]
