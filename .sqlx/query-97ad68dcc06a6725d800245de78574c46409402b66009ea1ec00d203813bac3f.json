@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE devices SET\n            name = COALESCE(?1, name),\n            model = COALESCE(?2, model),\n            os_version = COALESCE(?3, os_version),\n            app_version = COALESCE(?4, app_version),\n            push_token = COALESCE(?5, push_token),\n            push_env = COALESCE(?6, push_env),\n            capabilities_json = CASE WHEN ?7 IS NULL THEN capabilities_json\n                                     ELSE json_patch(capabilities_json, ?7) END,\n            last_seen_at = datetime('now')\n         WHERE id = ?8 AND user_id = ?9",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 9
+    },
+    "nullable": []
+  },
+  "hash": "97ad68dcc06a6725d800245de78574c46409402b66009ea1ec00d203813bac3f"
+}

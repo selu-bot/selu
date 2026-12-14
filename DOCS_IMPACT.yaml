@@ -3382,3 +3382,27 @@ entries:
 
       For developers: poses and parts are data in
       ui/src/components/selu-character.json, shared with the iOS app.
+
+  - id: 2026-12-14-device-capabilities-merge
+    date: "2026-12-14"
+    pr:
+    area: api
+    type: changed
+    audience: developers
+    summary: "Device capabilities are merged, accept a notifications state, and treat unavailable as not granted"
+    affected_files:
+      - crates/selu-orchestrator/src/devices/registry.rs
+      - crates/selu-orchestrator/src/devices/sync.rs
+    docs_sections:
+      - reference/api
+    details: |
+      `capabilities` in `PATCH /api/v1/devices/{id}` and in
+      `POST /api/v1/devices/{id}/sync` is now merged key by key into what the
+      server holds for the device (a key sent as `null` is removed); it used to
+      replace the whole map. The map may carry a `notifications` key
+      (`full`, `denied`, `not_asked`, ...). A phone that reports `denied`,
+      `off`, `restricted`, `unavailable`, `not_asked` or `not_determined`
+      there is not pushed to, and cards then go to the messaging channel
+      instead. For a connector, `unavailable` now counts like `off`, `denied`
+      and `restricted`: the server asks nothing of it. A sync with an already
+      seen `seq` still updates the capabilities.

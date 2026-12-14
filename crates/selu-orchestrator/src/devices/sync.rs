@@ -24,7 +24,8 @@ pub struct SyncRequest {
     pub wake: Option<String>,
     #[serde(default)]
     pub taken_at: Option<String>,
-    /// One key per connector id.
+    /// One key per connector id, plus `notifications` (`full`, `denied`,
+    /// `not_asked`, …). Merged into what is stored for the device.
     #[serde(default)]
     pub capabilities: Option<Map<String, Value>>,
     /// Hash of the connector descriptors this app version ships.
@@ -101,8 +102,13 @@ pub async fn record_check_in(
 
     if request.seq <= current {
         sqlx::query!(
-            "UPDATE devices SET last_seen_at = datetime('now'), last_wake_reason = COALESCE(?, last_wake_reason) WHERE id = ?",
+            "UPDATE devices SET last_seen_at = datetime('now'),
+                last_wake_reason = COALESCE(?1, last_wake_reason),
+                capabilities_json = CASE WHEN ?2 IS NULL THEN capabilities_json
+                                         ELSE json_patch(capabilities_json, ?2) END
+             WHERE id = ?3",
             wake,
+            capabilities_json,
             device_id
         )
         .execute(db)
@@ -112,12 +118,13 @@ pub async fn record_check_in(
 
     sqlx::query!(
         "UPDATE devices SET
-            context_seq = ?,
+            context_seq = ?1,
             last_seen_at = datetime('now'),
             last_context_at = datetime('now'),
-            last_wake_reason = COALESCE(?, last_wake_reason),
-            capabilities_json = COALESCE(?, capabilities_json)
-         WHERE id = ?",
+            last_wake_reason = COALESCE(?2, last_wake_reason),
+            capabilities_json = CASE WHEN ?3 IS NULL THEN capabilities_json
+                                     ELSE json_patch(capabilities_json, ?3) END
+         WHERE id = ?4",
         request.seq,
         wake,
         capabilities_json,
@@ -204,7 +211,7 @@ fn refused(capabilities: Option<&Map<String, Value>>, connector_id: &str) -> boo
     capabilities
         .and_then(|capabilities| capabilities.get(connector_id))
         .and_then(Value::as_str)
-        .is_some_and(|state| matches!(state, "off" | "denied" | "restricted"))
+        .is_some_and(crate::devices::registry::capability_refused)
 }
 
 /// Handle one sync call for a device the caller owns.
@@ -604,6 +611,115 @@ mod tests {
         .await
         .unwrap();
         assert!(response.want.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_connector_is_not_asked_for_anything() {
+        let (db, user, device) = seeded().await;
+        let response = handle(
+            &db,
+            &user,
+            &device,
+            request(json!({
+                "seq": 1, "connectors_hash": "h1", "descriptors": [phone_descriptor()],
+                "capabilities": { "calendar": "unavailable" }
+            })),
+        )
+        .await
+        .unwrap();
+        assert!(response.want.is_empty());
+    }
+
+    #[tokio::test]
+    async fn capabilities_merge_and_the_notifications_key_decides_about_push() {
+        let (db, user, device) = seeded().await;
+        devices::update(
+            &db,
+            &user,
+            &device,
+            devices::DeviceUpdate {
+                push_token: Some("apns-token".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        // No word about notifications yet: an older app is still notified.
+        assert_eq!(devices::push_targets(&db, &user).await.unwrap().len(), 1);
+
+        let sync = |seq: i64, capabilities: Value| {
+            request(json!({ "seq": seq, "capabilities": capabilities }))
+        };
+        handle(
+            &db,
+            &user,
+            &device,
+            sync(
+                1,
+                json!({ "calendar": "full", "notifications": "not_asked" }),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(devices::push_targets(&db, &user).await.unwrap().is_empty());
+
+        // A later sync that only reports a connector keeps the other keys.
+        handle(
+            &db,
+            &user,
+            &device,
+            sync(2, json!({ "reminders": "denied" })),
+        )
+        .await
+        .unwrap();
+        let stored = devices::get(&db, &user, &device).await.unwrap().unwrap();
+        assert_eq!(
+            stored.capabilities,
+            json!({ "calendar": "full", "notifications": "not_asked", "reminders": "denied" })
+        );
+        assert!(devices::push_targets(&db, &user).await.unwrap().is_empty());
+
+        // So does a PATCH, and a repeated (stale) sync still updates the state.
+        devices::update(
+            &db,
+            &user,
+            &device,
+            devices::DeviceUpdate {
+                capabilities: Some(
+                    json!({ "calendar": "unavailable" })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        handle(
+            &db,
+            &user,
+            &device,
+            sync(2, json!({ "notifications": "full" })),
+        )
+        .await
+        .unwrap();
+        let stored = devices::get(&db, &user, &device).await.unwrap().unwrap();
+        assert_eq!(
+            stored.capabilities,
+            json!({ "calendar": "unavailable", "notifications": "full", "reminders": "denied" })
+        );
+        assert_eq!(devices::push_targets(&db, &user).await.unwrap().len(), 1);
+        for refused in [
+            "denied",
+            "off",
+            "restricted",
+            "unavailable",
+            "not_determined",
+        ] {
+            assert!(devices::cannot_notify(refused), "{refused}");
+        }
+        assert!(!devices::cannot_notify("provisional"));
     }
 
     #[test]

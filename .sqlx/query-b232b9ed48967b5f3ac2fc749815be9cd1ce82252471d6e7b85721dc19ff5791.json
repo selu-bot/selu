@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE devices SET last_seen_at = datetime('now'),\n                last_wake_reason = COALESCE(?1, last_wake_reason),\n                capabilities_json = CASE WHEN ?2 IS NULL THEN capabilities_json\n                                         ELSE json_patch(capabilities_json, ?2) END\n             WHERE id = ?3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "b232b9ed48967b5f3ac2fc749815be9cd1ce82252471d6e7b85721dc19ff5791"
+}

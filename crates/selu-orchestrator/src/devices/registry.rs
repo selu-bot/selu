@@ -219,7 +219,24 @@ pub async fn list(db: &SqlitePool, user_id: &str) -> Result<Vec<Device>> {
     Ok(rows.into_iter().map(Device::from).collect())
 }
 
+/// Whether a state a device reports for one of its capabilities means the
+/// user has not granted it. `unavailable` is what a phone sends when the
+/// system itself withholds access (a restricted calendar, for instance).
+pub fn capability_refused(state: &str) -> bool {
+    matches!(state, "off" | "denied" | "restricted" | "unavailable")
+}
+
+/// Whether the `notifications` state a phone reports means it cannot show a
+/// notification: refused, withheld, or never asked for. An unknown or absent
+/// state counts as able, so an older app keeps being notified.
+pub fn cannot_notify(state: &str) -> bool {
+    capability_refused(state) || matches!(state, "not_asked" | "not_determined")
+}
+
 /// Apply an update. Returns `None` when the device is not the caller's.
+///
+/// `capabilities` is merged key by key into what is stored, so an update
+/// that reports one capability does not lose the others.
 pub async fn update(
     db: &SqlitePool,
     user_id: &str,
@@ -252,15 +269,16 @@ pub async fn update(
     let push_env = clean(input.push_env, 20);
     sqlx::query!(
         "UPDATE devices SET
-            name = COALESCE(?, name),
-            model = COALESCE(?, model),
-            os_version = COALESCE(?, os_version),
-            app_version = COALESCE(?, app_version),
-            push_token = COALESCE(?, push_token),
-            push_env = COALESCE(?, push_env),
-            capabilities_json = COALESCE(?, capabilities_json),
+            name = COALESCE(?1, name),
+            model = COALESCE(?2, model),
+            os_version = COALESCE(?3, os_version),
+            app_version = COALESCE(?4, app_version),
+            push_token = COALESCE(?5, push_token),
+            push_env = COALESCE(?6, push_env),
+            capabilities_json = CASE WHEN ?7 IS NULL THEN capabilities_json
+                                     ELSE json_patch(capabilities_json, ?7) END,
             last_seen_at = datetime('now')
-         WHERE id = ? AND user_id = ?",
+         WHERE id = ?8 AND user_id = ?9",
         name,
         model,
         os_version,
@@ -289,8 +307,9 @@ pub async fn revoke(db: &SqlitePool, user_id: &str, device_id: &str) -> Result<b
     Ok(result.rows_affected() > 0)
 }
 
-/// A device the server may push to: it has a token and the user has not
-/// refused notifications on it.
+/// A device the server may push to: it has a token and says it can show
+/// notifications (`capabilities.notifications`, reported by the app in
+/// `PATCH /devices/{id}` or in the sync call).
 #[derive(Debug, Clone)]
 pub struct PushTarget {
     pub device_id: String,
@@ -312,7 +331,7 @@ pub async fn push_targets(db: &SqlitePool, user_id: &str) -> Result<Vec<PushTarg
         let refused = capabilities
             .get("notifications")
             .and_then(Value::as_str)
-            .is_some_and(|value| matches!(value, "denied" | "off"));
+            .is_some_and(cannot_notify);
         if !refused {
             targets.push(PushTarget {
                 device_id: row.id,
