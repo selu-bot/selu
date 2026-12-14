@@ -21,7 +21,7 @@ async fn call(app: &TestApp, name: &str, args: Value) -> Value {
 }
 
 #[tokio::test]
-async fn every_run_has_the_same_six_tools_and_nothing_else_is_one_of_them() {
+async fn every_run_has_the_same_notebook_tools_and_nothing_else_is_one_of_them() {
     for proactive in [false, true] {
         let names: Vec<String> = tool_specs(proactive)
             .into_iter()
@@ -35,7 +35,9 @@ async fn every_run_has_the_same_six_tools_and_nothing_else_is_one_of_them() {
                 OPEN_LOOP_CLOSE,
                 OPEN_LOOP_LIST,
                 WATCH_SET,
-                CARDS_RECENT
+                CARDS_RECENT,
+                crate::proactive::watch_tools::WATCH_ADD,
+                crate::proactive::watch_tools::WATCH_REMOVE
             ]
         );
         assert!(names.iter().all(|name| is_loop_tool(name)));

@@ -33,6 +33,13 @@ pub const WATCH_SET: &str = "watch_set";
 const MAX_AHEAD_DAYS: i64 = 366;
 
 pub fn tool_specs(proactive: bool) -> Vec<ToolSpec> {
+    let mut specs = notebook_specs(proactive);
+    // Watches the Selu sets up itself: a page, a feed.
+    specs.extend(crate::proactive::watch_tools::tool_specs(proactive));
+    specs
+}
+
+fn notebook_specs(proactive: bool) -> Vec<ToolSpec> {
     let mut wakeup_properties = json!({
         "when": { "type": "string", "description": "The moment, ISO 8601. Without an offset it is the user's local time, e.g. 2026-03-04T17:00." },
         "in_minutes": { "type": "integer", "minimum": 1, "description": "Instead of `when`: this many minutes from now." },
@@ -157,6 +164,7 @@ pub fn is_loop_tool(name: &str) -> bool {
         WATCH_SET,
     ]
     .contains(&name)
+        || crate::proactive::watch_tools::is_watch_tool(name)
 }
 
 fn done(value: Value) -> Result<ToolDispatchResult> {
@@ -187,7 +195,7 @@ pub async fn dispatch(
         OPEN_LOOP_LIST => Some(open_loop_list(state, user_id).await),
         CARDS_RECENT => Some(cards_recent(state, user_id, args).await),
         WATCH_SET => Some(watch_set(state, user_id, args).await),
-        _ => None,
+        _ => crate::proactive::watch_tools::dispatch(state, user_id, proactive, name, args).await,
     }
 }
 

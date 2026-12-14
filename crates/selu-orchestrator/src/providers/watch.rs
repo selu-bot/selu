@@ -64,6 +64,7 @@ pub async fn reconcile(state: &AppState) -> Result<()> {
     let loaded = state.skills.load_full();
     // Core's own watches are declared like everybody else's.
     crate::providers::core::ensure(db).await?;
+    crate::providers::core::watches::forget_old_suggestions(db, Utc::now()).await?;
     skills::sync(db, &loaded).await?;
     let providers = registry::list(db, Origin::Skill).await?;
     if providers.is_empty() {

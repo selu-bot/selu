@@ -5726,3 +5726,66 @@ entries:
       Schema: `sources.target` (what one of core's watches looks at; empty
       for everything a provider declares once per user). The rule "one
       watched thing per declared entry and user" now includes it.
+
+  - id: 2026-12-14-own-watches-add-remove
+    date: 2026-12-14
+    pr:
+    area: api
+    type: added
+    audience: both
+    summary: "The Selu and the user can add a page or a feed to watch and remove it again; \"What I watch\" says who added it"
+    affected_files:
+      - crates/selu-orchestrator/src/proactive/watch_tools.rs
+      - crates/selu-orchestrator/src/providers/core/watches.rs
+      - crates/selu-orchestrator/src/api/sources.rs
+      - crates/selu-orchestrator/src/proactive/watching.rs
+      - crates/selu-orchestrator/src/proactive/loop_tools.rs
+    docs_sections:
+      - user-guide/agents/subscriptions
+      - developer-guide/built-in-tools/emit_event
+      - reference/api
+    details: |
+      For users: say "tell me when the tickets go on sale" or "let me know
+      when there is news about …" and the Selu keeps an eye on that page or
+      feed by itself. It shows up under "What I watch" as added by your Selu,
+      with why, and can be removed there. A page or feed can also be added
+      by hand with just its address; Selu sees for itself whether it is a
+      feed or a page and uses its title as the name. When the Selu comes
+      across an address while looking around on its own, it only suggests
+      watching it (on a card); nothing is fetched and nothing is watched
+      until the user says yes. Suggestions nobody answered are forgotten
+      after 14 days. Something the user stopped is never started again by
+      the Selu.
+
+      Built-in tools (every run has them, no tool policy applies):
+      - `watch_add { url | id, name?, reason?, pace?: fast|normal|slow, until? }`.
+        In a chat it adds the page or feed and starts watching at once, with
+        the reason shown under "What I watch". In a run the Selu started
+        itself it only records a suggestion. With `id` (chat only) it starts
+        something suggested earlier. Without arguments it lists the pages
+        and feeds the Selu watches or has suggested.
+      - `watch_remove { id }`. In a chat it removes any page or feed of the
+        user; in a run the Selu started itself only one the Selu added.
+
+      API:
+      - `POST /api/v1/sources` now also takes
+        `{ "url": string, "name"?: string, "kind"?: "feed" | "page" }`.
+        Answer `201` (or `200` when that address was already watched):
+        `{ "item": <row of GET /api/v1/watching>, "kind": "feed" | "page" }`.
+        Errors, each with a plain message in the user's language:
+        `422 source.address_invalid`, `422 source.address_not_public`,
+        `422 source.address_unreachable`, `422 source.address_too_large`,
+        `422 source.not_a_feed`, `422 source.kind_unknown`,
+        `409 source.too_many`. Without `url` the call opens an inbound door
+        as before (`{ "name": string }`).
+      - `DELETE /api/v1/sources/{id}` now also removes a page or feed
+        (`204`). For something a skill or a device lets the Selu watch it
+        answers `409 source.cannot_remove`; those can only be stopped with
+        `PATCH`.
+      - `PATCH /api/v1/sources/{id}` with `{ "stopped": false }` on a
+        suggested page or feed is the user's yes: it starts being watched.
+      - Every row of `GET /api/v1/watching` has three new fields:
+        `added_by`: `"selu" | "user" | null` (null for what a skill, a
+        device or an inbound door brings), `address`: string or null (the
+        page's or feed's address), `removable`: boolean. `state` has the new
+        value `"suggested"`. `added_by_selu` is unchanged.

@@ -9,6 +9,7 @@
 pub mod feed;
 pub mod fetch;
 pub mod text;
+pub mod watches;
 pub mod web_watch;
 
 use anyhow::{Context, Result};

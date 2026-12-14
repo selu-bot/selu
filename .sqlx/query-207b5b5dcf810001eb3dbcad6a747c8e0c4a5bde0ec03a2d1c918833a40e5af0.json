@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id as \"id!\" FROM sources\n           WHERE user_id = ? AND target = ? AND mode = 'watch' AND provider_id IN (?, ?)",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "207b5b5dcf810001eb3dbcad6a747c8e0c4a5bde0ec03a2d1c918833a40e5af0"
+}

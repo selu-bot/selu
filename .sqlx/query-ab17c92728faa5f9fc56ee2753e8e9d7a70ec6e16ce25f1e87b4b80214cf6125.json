@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT s.id as \"id!\", s.name, s.mode, s.pace, s.pace_reason, s.poll_every_s, s.last_ok_at,\n                  s.last_error, s.paused_until, s.sensitivity, s.created_by,\n                  s.enabled as \"enabled: bool\", s.stopped_by_user as \"stopped: bool\",\n                  p.origin as \"origin?\"\n           FROM sources s LEFT JOIN providers p ON p.id = s.provider_id WHERE s.id = ?",
+  "query": "SELECT s.id as \"id!\", s.name, s.mode, s.pace, s.pace_reason, s.poll_every_s, s.last_ok_at,\n                  s.last_error, s.paused_until, s.sensitivity, s.created_by, s.provider_id, s.target,\n                  s.enabled as \"enabled: bool\", s.stopped_by_user as \"stopped: bool\",\n                  p.origin as \"origin?\"\n           FROM sources s LEFT JOIN providers p ON p.id = s.provider_id WHERE s.id = ?",
   "describe": {
     "columns": [
       {
@@ -125,8 +125,30 @@
         }
       },
       {
-        "name": "enabled: bool",
+        "name": "provider_id",
         "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "provider_id"
+          }
+        }
+      },
+      {
+        "name": "target",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "target"
+          }
+        }
+      },
+      {
+        "name": "enabled: bool",
+        "ordinal": 13,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -137,7 +159,7 @@
       },
       {
         "name": "stopped: bool",
-        "ordinal": 12,
+        "ordinal": 14,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -148,7 +170,7 @@
       },
       {
         "name": "origin?",
-        "ordinal": 13,
+        "ordinal": 15,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -175,8 +197,10 @@
       false,
       false,
       false,
+      false,
+      false,
       true
     ]
   },
-  "hash": "2b82743903251320aafe25836074559df10412ed0d265cbb07b2f3ba6bfe6c89"
+  "hash": "ab17c92728faa5f9fc56ee2753e8e9d7a70ec6e16ce25f1e87b4b80214cf6125"
 }

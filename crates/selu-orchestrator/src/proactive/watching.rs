@@ -507,6 +507,16 @@ fn problem_message(code: &str, language: &str) -> &'static str {
     }
 }
 
+/// One row of "What I watch", as the list shows it.
+pub async fn item(
+    db: &SqlitePool,
+    source_id: &str,
+    language: &str,
+    now: DateTime<Utc>,
+) -> Result<Option<Value>> {
+    list_item(db, source_id, language, now).await
+}
+
 /// One row of "What I watch", built from the source's state alone.
 async fn list_item(
     db: &SqlitePool,
@@ -516,7 +526,7 @@ async fn list_item(
 ) -> Result<Option<Value>> {
     let Some(row) = sqlx::query!(
         r#"SELECT s.id as "id!", s.name, s.mode, s.pace, s.pace_reason, s.poll_every_s, s.last_ok_at,
-                  s.last_error, s.paused_until, s.sensitivity, s.created_by,
+                  s.last_error, s.paused_until, s.sensitivity, s.created_by, s.provider_id, s.target,
                   s.enabled as "enabled: bool", s.stopped_by_user as "stopped: bool",
                   p.origin as "origin?"
            FROM sources s LEFT JOIN providers p ON p.id = s.provider_id WHERE s.id = ?"#,
@@ -535,7 +545,13 @@ async fn list_item(
         .as_deref()
         .is_some_and(|until| until > now_text.as_str());
     let very_busy = crate::providers::watch::is_very_busy(db, &row.id, now).await?;
-    let state = if row.stopped || !row.enabled {
+    // A page or a feed the user or their Selu added: it can be taken away
+    // again, and it says who added it.
+    let own_watch = polled && crate::providers::core::is_own_watch(&row.provider_id);
+    let state = if own_watch && !row.enabled && !row.stopped {
+        // The Selu's idea; nothing is looked at until the user says yes.
+        "suggested"
+    } else if row.stopped || !row.enabled {
         "stopped"
     } else if paused {
         "paused"
@@ -564,6 +580,9 @@ async fn list_item(
         "stopped_by_user": row.stopped,
         "only_on_my_machine": row.sensitivity == "private",
         "added_by_selu": row.created_by == "selu" && row.origin.as_deref() == Some("core") && row.mode != "inbound",
+        "added_by": own_watch.then_some(if row.created_by == "selu" { "selu" } else { "user" }),
+        "address": own_watch.then_some(row.target),
+        "removable": own_watch,
         "very_busy": very_busy,
     })))
 }
@@ -679,6 +698,8 @@ pub async fn change_source(
             )
             .execute(db)
             .await?;
+            // Starting something the Selu only suggested is the user's yes.
+            crate::providers::core::watches::start(db, user_id, source_id).await?;
         }
     }
     if let Some(private) = change.only_on_my_machine {

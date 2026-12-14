@@ -27,6 +27,7 @@ pub(crate) mod test_support;
 pub mod tools;
 pub mod triage;
 pub mod wakeups;
+pub mod watch_tools;
 pub mod watching;
 
 use std::collections::{HashMap, HashSet};
