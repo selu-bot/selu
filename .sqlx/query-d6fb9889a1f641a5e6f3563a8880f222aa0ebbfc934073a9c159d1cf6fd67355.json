@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT summary, summary_through FROM threads\n         WHERE id = ? AND user_id = ? AND thread_kind = 'main'",
+  "describe": {
+    "columns": [
+      {
+        "name": "summary",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "threads",
+            "name": "summary"
+          }
+        }
+      },
+      {
+        "name": "summary_through",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "threads",
+            "name": "summary_through"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "d6fb9889a1f641a5e6f3563a8880f222aa0ebbfc934073a9c159d1cf6fd67355"
+}

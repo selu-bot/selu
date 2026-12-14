@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT role, content, tool_call_id, tool_calls_json FROM messages\n         WHERE thread_id = ? AND pipe_id = ? AND compacted = 0\n         ORDER BY created_at DESC, rowid DESC\n         LIMIT ?",
+  "query": "SELECT role, content, tool_call_id, tool_calls_json FROM messages\n         WHERE thread_id = ? AND pipe_id = ? AND compacted = 0\n           AND (? IS NULL OR created_at > ? OR (created_at = ? AND rowid > ?))\n         ORDER BY created_at DESC, rowid DESC\n         LIMIT ?",
   "describe": {
     "columns": [
       {
@@ -49,7 +49,7 @@
       }
     ],
     "parameters": {
-      "Right": 3
+      "Right": 7
     },
     "nullable": [
       false,
@@ -58,5 +58,5 @@
       true
     ]
   },
-  "hash": "0b79e91c1a93716d1cc02c147902bea5e9d23a1e2badfb559094c94298ecd761"
+  "hash": "2553d2b359c89041045b55d502966d8b877cac86accfffa6f0f2b8577d1b127d"
 }

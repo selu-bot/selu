@@ -140,6 +140,7 @@ fn skills_prompt(selu: &SkillDefinition, toolbox: &Toolbox, user_language: &str)
 ///   [user profile (always available)]                            — changes slowly
 ///   [behavioral lessons]                                         — changes slowly
 ///   [current date and time + user location]                      — volatile, marked as such
+///   [the Selu chat only: the summary of its older part]          — changes rarely
 ///   [recent N messages from this thread]
 ///
 /// Skills and capabilities are written in id order, so the same installation
@@ -341,13 +342,35 @@ pub async fn build(
     // knows about the user (profile, lessons) is shared across all of them.
     // The notebook only needs enough of the past to avoid repeating itself.
     let history_limit = if proactive { 12_i64 } else { 50_i64 };
+    // The Selu chat never ends: its older part travels as a summary, and only
+    // the messages after it are loaded. Every other thread has no summary. If
+    // it cannot be read, the plain history is used.
+    let summary = match super::main_thread::summary_scope(db, thread_id).await {
+        Ok(scope) => scope,
+        Err(e) => {
+            debug!("Loading the chat summary failed (non-fatal): {e}");
+            None
+        }
+    };
+    if let Some(block) = summary.as_ref().and_then(|scope| scope.prompt_block()) {
+        messages.push(block);
+    }
+    let after_created_at = summary
+        .as_ref()
+        .map(|scope| scope.after_created_at.as_str());
+    let after_rowid = summary.as_ref().map_or(0, |scope| scope.after_rowid);
     let history = sqlx::query!(
         "SELECT role, content, tool_call_id, tool_calls_json FROM messages
          WHERE thread_id = ? AND pipe_id = ? AND compacted = 0
+           AND (? IS NULL OR created_at > ? OR (created_at = ? AND rowid > ?))
          ORDER BY created_at DESC, rowid DESC
          LIMIT ?",
         thread_id,
         pipe_id,
+        after_created_at,
+        after_created_at,
+        after_created_at,
+        after_rowid,
         history_limit,
     )
     .fetch_all(db)

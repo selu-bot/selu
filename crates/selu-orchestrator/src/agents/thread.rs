@@ -399,7 +399,8 @@ pub async fn fail_thread(db: &SqlitePool, thread_id: &str) -> Result<()> {
 /// Close idle threads whose last message is older than `idle_hours`.
 ///
 /// Completed threads remain visible in the UI (read-only history) but
-/// won't match for BlueBubbles reply-to routing.
+/// won't match for BlueBubbles reply-to routing. The Selu chat (`main`) and
+/// the notebook are ongoing by nature and never close.
 ///
 /// Returns the number of threads closed.
 pub async fn close_idle_threads(db: &SqlitePool, idle_hours: u32) -> Result<u64> {
@@ -408,6 +409,7 @@ pub async fn close_idle_threads(db: &SqlitePool, idle_hours: u32) -> Result<u64>
     let result = sqlx::query!(
         r#"UPDATE threads SET status = 'completed', completed_at = datetime('now')
            WHERE status = 'active'
+             AND thread_kind NOT IN ('main', 'notebook')
              AND id NOT IN (
                  SELECT DISTINCT thread_id FROM messages
                  WHERE thread_id IS NOT NULL
@@ -537,6 +539,34 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(status, "active");
+    }
+
+    #[tokio::test]
+    async fn idle_closing_leaves_the_selu_chat_and_the_notebook_open() {
+        let db = setup_db().await;
+        for (id, kind) in [
+            ("t-main", "main"),
+            ("t-notes", "notebook"),
+            ("t-old", "conversation"),
+        ] {
+            sqlx::query(
+                "INSERT INTO threads (id, pipe_id, user_id, thread_kind, created_at)
+                 VALUES (?, 'p', 'u', ?, datetime('now', '-10 days'))",
+            )
+            .bind(id)
+            .bind(kind)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+
+        assert_eq!(close_idle_threads(&db, 48).await.unwrap(), 1);
+        let open: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM threads WHERE status = 'active' ORDER BY id")
+                .fetch_all(&db)
+                .await
+                .unwrap();
+        assert_eq!(open, vec!["t-main".to_string(), "t-notes".to_string()]);
     }
 
     #[tokio::test]

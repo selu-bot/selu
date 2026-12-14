@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE threads SET status = 'completed', completed_at = datetime('now')\n           WHERE status = 'active'\n             AND thread_kind NOT IN ('main', 'notebook')\n             AND id NOT IN (\n                 SELECT DISTINCT thread_id FROM messages\n                 WHERE thread_id IS NOT NULL\n                   AND created_at > datetime('now', ?)\n             )\n             AND created_at < datetime('now', ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "33f04e03432b7f149d95c035e4906ab17cf2faa521270ecd8328571a5093f7ec"
+}

@@ -40,6 +40,10 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
             "error.agent_turn_failed",
             "Something went wrong — please try again.",
         );
+        en.insert(
+            "conversation.cannot_be_deleted",
+            "This chat is always here for you, so it can't be deleted.",
+        );
         en.insert("chat.tool.using", "Using {tool}...");
         en.insert("chat.tool.preparing", "Preparing {tool}...");
         en.insert("chat.thinking", "Thinking...");
@@ -192,6 +196,10 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
         de.insert(
             "error.agent_turn_failed",
             "Da ist leider etwas schiefgelaufen — versuch es bitte nochmal.",
+        );
+        de.insert(
+            "conversation.cannot_be_deleted",
+            "Dieser Chat ist immer für dich da und kann deshalb nicht gelöscht werden.",
         );
         de.insert("chat.tool.using", "Nutze {tool}...");
         de.insert("chat.tool.preparing", "Bereite {tool} vor...");

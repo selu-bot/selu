@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.summary AS \"summary!\", m.created_at AS \"after_created_at!\", m.rowid AS \"after_rowid!\"\n           FROM threads t\n           JOIN messages m ON m.id = t.summary_through AND m.thread_id = t.id\n           WHERE t.id = ? AND t.thread_kind = 'main' AND t.summary IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "summary!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "threads",
+            "name": "summary"
+          }
+        }
+      },
+      {
+        "name": "after_created_at!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "after_rowid!",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "rowid"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "155d1a50c8a461d0d27e60bcfb21ae865fc7e2b4199bd69dedabb7520975478f"
+}

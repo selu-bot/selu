@@ -337,6 +337,112 @@ mod tests {
     /// memory and artifact reference must still be there afterwards, with
     /// the values it had.
     #[tokio::test]
+    async fn summary_migration_keeps_existing_threads() {
+        const THREAD_SUMMARY: i64 = 76;
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::from_str("sqlite::memory:")
+                    .unwrap()
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        let before = sqlx::migrate::Migrator {
+            migrations: sqlx::migrate!("./migrations")
+                .iter()
+                .filter(|migration| migration.version < THREAD_SUMMARY)
+                .cloned()
+                .collect(),
+            ..sqlx::migrate!("./migrations")
+        };
+        before.run(&db).await.expect("migrations before 0076");
+        sqlx::raw_sql(
+            "INSERT INTO users (id, username, display_name, password_hash)
+               VALUES ('u1', 'u1', 'One', 'x');
+             INSERT INTO pipes (id, user_id, name, transport, inbound_token, outbound_url)
+               VALUES ('p1', 'u1', 'Web', 'web', 't', '');
+             INSERT INTO threads (id, pipe_id, user_id, status, title, thread_kind, saved_at)
+               VALUES ('t-main', 'p1', 'u1', 'active', NULL, 'main', NULL),
+                      ('t-notes', 'p1', 'u1', 'active', NULL, 'notebook', NULL),
+                      ('t-trip', 'p1', 'u1', 'completed', 'Trip', 'conversation', '2026-01-01T00:00:00.000Z');
+             INSERT INTO messages (id, pipe_id, thread_id, role, content)
+               VALUES ('m1', 'p1', 't-main', 'user', 'Hello'), ('m2', 'p1', 't-trip', 'user', 'Rome?');",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        sqlx::migrate!("./migrations")
+            .run(&db)
+            .await
+            .expect("all migrations");
+
+        let threads: Vec<(
+            String,
+            String,
+            Option<String>,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        )> = sqlx::query_as(
+            "SELECT id, status, title, thread_kind, saved_at, summary, summary_through
+                 FROM threads ORDER BY id",
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(
+            threads,
+            vec![
+                (
+                    "t-main".into(),
+                    "active".into(),
+                    None,
+                    "main".into(),
+                    None,
+                    None,
+                    None
+                ),
+                (
+                    "t-notes".into(),
+                    "active".into(),
+                    None,
+                    "notebook".into(),
+                    None,
+                    None,
+                    None
+                ),
+                (
+                    "t-trip".into(),
+                    "completed".into(),
+                    Some("Trip".into()),
+                    "conversation".into(),
+                    Some("2026-01-01T00:00:00.000Z".into()),
+                    None,
+                    None
+                ),
+            ]
+        );
+        let messages: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(messages, 2);
+        // One Selu chat per user still holds after the change.
+        assert!(
+            sqlx::query(
+                "INSERT INTO threads (id, pipe_id, user_id, status, thread_kind)
+                 VALUES ('t-main-2', 'p1', 'u1', 'active', 'main')"
+            )
+            .execute(&db)
+            .await
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
     async fn sessions_migration_keeps_conversations_and_drops_session_tables() {
         const DROP_SESSIONS: i64 = 73;
         // Names from before 0073, spelled in halves so that a search for

@@ -38,6 +38,8 @@ pub mod purpose {
     pub const REFLECT: &str = "reflect";
     /// Tidying up the user's profile facts.
     pub const PROFILE_DEDUPE: &str = "profile_dedupe";
+    /// Folding the older part of the Selu chat into its rolling summary.
+    pub const SUMMARY: &str = "summary";
     /// Turning "every weekday at 7" into a schedule.
     pub const NL_PARSE: &str = "nl_parse";
 }

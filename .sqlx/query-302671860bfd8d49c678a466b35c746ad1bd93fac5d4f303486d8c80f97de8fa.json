@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE threads SET summary = ?, summary_through = ?\n         WHERE id = ? AND thread_kind = 'main' AND summary_through IS ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "302671860bfd8d49c678a466b35c746ad1bd93fac5d4f303486d8c80f97de8fa"
+}

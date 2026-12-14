@@ -1469,6 +1469,14 @@ async fn start_post_turn_steps(
             });
         }
     }
+
+    // ── Rolling summary of the one ongoing chat (best-effort) ────────────
+    super::main_thread::summarise_after_turn(
+        state,
+        &turn.thread_id,
+        &turn.user_id,
+        &turn.user_language,
+    );
 }
 
 /// Find the artifacts this turn produced, keep them beyond the in-memory

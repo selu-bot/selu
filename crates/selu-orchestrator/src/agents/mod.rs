@@ -6,6 +6,7 @@ pub mod image_tools;
 pub mod improvement;
 pub mod loader;
 pub mod localization;
+pub mod main_thread;
 pub mod marketplace;
 pub mod memory;
 pub mod model;

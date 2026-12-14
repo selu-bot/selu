@@ -4027,3 +4027,59 @@ entries:
       `user_message`, `schedule`, `signal`, `wakeup`), what set it off
       (`trigger_ref`), and `mode` (`chat` or `proactive`). Model usage rows
       (`llm_usage.run_id`) now name the run for chat turns as well.
+  - id: 2026-12-14-main-conversation
+    date: 2026-12-14
+    pr:
+    area: conversations
+    type: added
+    audience: both
+    summary: "Every user has one ongoing chat with their Selu, with a rolling summary of its older part"
+    affected_files:
+      - crates/selu-orchestrator/migrations/0076_thread_summary.sql
+      - crates/selu-orchestrator/src/agents/main_thread.rs
+      - crates/selu-orchestrator/src/agents/context.rs
+      - crates/selu-orchestrator/src/agents/thread.rs
+      - crates/selu-orchestrator/src/api/conversations.rs
+      - crates/selu-orchestrator/src/services/conversations.rs
+    docs_sections:
+      - user-guide/channels/*
+      - reference/*
+    details: |
+      - Besides the conversations on the list, every user has exactly one
+        ongoing chat with their Selu (thread kind `main`). It is created the
+        first time it is asked for and lives on the user's browser-chat
+        channel, where new conversations are created too.
+      - New endpoint `GET /api/v1/conversations/main` (signed-in user or
+        device token). It returns the same body as
+        `GET /api/v1/conversations/{conversation_id}`: `conversation`,
+        `messages`, `runs`, `pending_approval`, `latest_turn_rating`,
+        `event_cursor`, with `conversation.kind = "main"` and
+        `conversation.can_save = false`. No new fields. Sending messages,
+        events and files work through the existing endpoints with
+        `conversation.id`.
+      - The ongoing chat is not part of `GET /api/v1/conversations`, cannot
+        be saved (`409 conversation.cannot_be_saved`, as before) and cannot
+        be deleted: `DELETE /api/v1/conversations/{id}` answers
+        `409 {"code": "conversation.cannot_be_deleted", "message": "…"}`
+        with a plain sentence in the user's language (English, German). The
+        same answer is given for the Selu's hidden notebook. Ordinary and
+        saved conversations are deleted as before.
+      - The ongoing chat never closes: the idle clean-up that marks
+        conversations as completed after 48 hours skips it (and the notebook).
+      - Rolling summary: when more than 40 messages of the ongoing chat (or
+        an estimated 24,000 tokens) are not summarised yet, the older ones
+        are folded into a summary by the utility model after a reply, in the
+        background, in the user's language; the newest 16 messages always
+        stay word for word. From then on the Selu reads the summary plus the
+        messages after it. Nothing is deleted — the user can scroll back and
+        the API still returns every message. There is no setting for this.
+        If the utility model cannot be reached, nothing changes and the
+        usual history limit applies. These calls appear in the usage
+        overview under the purpose `summary`.
+      - Ordinary conversations see nothing of the ongoing chat (neither its
+        messages nor its summary), and the ongoing chat sees nothing of
+        their messages. What is shared is what was shared before: the
+        persona, profile facts and searchable memory.
+      - Database: `threads.summary` and `threads.summary_through` (the id of
+        the newest message the summary covers), both empty for every other
+        conversation.

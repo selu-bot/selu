@@ -21,7 +21,7 @@ const PER_TOOL_RESULT_CAP: usize = 12_288;
 /// Rough token estimate: 1 token ≈ 4 characters.
 /// Conservative for English + JSON; slightly over-counts, which is safer than
 /// under-counting.
-fn estimate_tokens(text: &str) -> usize {
+pub(crate) fn estimate_tokens(text: &str) -> usize {
     // Ceiling division so even a 1-char string counts as 1 token.
     (text.len() + 3) / 4
 }

@@ -223,6 +223,12 @@ pub fn can_be_saved(kind: &str) -> bool {
     !matches!(kind, "schedule" | "main" | "notebook")
 }
 
+/// Whether a conversation of this kind can be deleted. The Selu chat is the
+/// one chat that is always there, and the notebook belongs to the Selu.
+pub fn can_be_deleted(kind: &str) -> bool {
+    !matches!(kind, "main" | "notebook")
+}
+
 pub async fn list_conversations(
     db: &SqlitePool,
     user_id: &str,

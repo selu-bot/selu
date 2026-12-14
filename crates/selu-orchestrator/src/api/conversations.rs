@@ -31,6 +31,9 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/session", get(session))
         .route("/api/v1/conversations", get(list))
         .route("/api/v1/conversations", post(create))
+        // A fixed path wins over `{conversation_id}`; ids are UUIDs, so no
+        // conversation can be called "main".
+        .route("/api/v1/conversations/main", get(main_conversation))
         .route(
             "/api/v1/conversations/{conversation_id}",
             get(snapshot).patch(update).delete(delete),
@@ -268,6 +271,22 @@ async fn delete(
         )
             .into_response();
     }
+    // The Selu chat is the one ongoing chat and the notebook is the Selu's
+    // own: neither is a conversation on the list, and neither can be deleted.
+    match conversations::get_conversation(&state.db, &user.user_id, &conversation_id).await {
+        Ok(Some(conversation)) if !conversations::can_be_deleted(&conversation.kind) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "code": "conversation.cannot_be_deleted",
+                    "message": crate::i18n::t(&user.language, "conversation.cannot_be_deleted"),
+                })),
+            )
+                .into_response();
+        }
+        Ok(_) => {}
+        Err(error) => return internal_error(error),
+    }
     let artifacts = match conversations::delete_conversation(
         &state.db,
         &user.user_id,
@@ -352,6 +371,16 @@ async fn create(
     match conversations::get_conversation(&state.db, &user.user_id, &thread.id.to_string()).await {
         Ok(Some(conversation)) => Json(conversation).into_response(),
         Ok(None) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(error) => internal_error(error),
+    }
+}
+
+/// The Selu chat — the caller's one ongoing conversation — made on first use
+/// and returned exactly like `GET /conversations/{id}`. Everything else
+/// (sending, events, artifacts) goes through the ordinary endpoints by its id.
+async fn main_conversation(user: ApiPrincipal, State(state): State<AppState>) -> Response {
+    match crate::agents::main_thread::get_or_create(&state.db, &user.user_id).await {
+        Ok((_, conversation_id)) => snapshot(user, State(state), Path(conversation_id)).await,
         Err(error) => internal_error(error),
     }
 }
@@ -1018,5 +1047,258 @@ mod photo_tests {
         let result = decode_photos(vec![input]).unwrap();
         assert!(!result[0].filename.contains('/'));
         assert!(!result[0].filename.contains('\n'));
+    }
+}
+
+#[cfg(test)]
+mod main_conversation_tests {
+    use super::*;
+    use crate::proactive::test_support::{TestApp, test_app};
+    use crate::services::auth::SESSION_COOKIE;
+    use axum::body::Body;
+    use http_body_util::BodyExt;
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    async fn call(
+        app: &TestApp,
+        method: &str,
+        path: &str,
+        session: Option<&str>,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut builder = axum::http::Request::builder().method(method).uri(path);
+        if let Some(session) = session {
+            builder = builder.header("cookie", format!("{SESSION_COOKIE}={session}"));
+        }
+        let body = match body {
+            Some(value) => {
+                builder = builder.header("content-type", "application/json");
+                Body::from(serde_json::to_vec(&value).unwrap())
+            }
+            None => Body::empty(),
+        };
+        let response = router()
+            .with_state(app.state.clone())
+            .oneshot(builder.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    async fn session(app: &TestApp, user_id: &str) -> String {
+        crate::services::auth::create_session(&app.state.db, user_id)
+            .await
+            .unwrap()
+    }
+
+    fn keys(value: &Value) -> Vec<String> {
+        let mut keys: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+
+    #[tokio::test]
+    async fn the_selu_chat_is_made_on_first_use_and_looks_like_any_conversation() {
+        let app = test_app().await;
+        let (status, _) = call(&app, "GET", "/api/v1/conversations/main", None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let session = session(&app, &app.user_id).await;
+        let (status, first) = call(
+            &app,
+            "GET",
+            "/api/v1/conversations/main",
+            Some(&session),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let id = first["conversation"]["id"].as_str().unwrap().to_string();
+        assert_eq!(first["conversation"]["kind"], "main");
+        assert_eq!(first["conversation"]["can_save"], false);
+        assert_eq!(first["conversation"]["status"], "active");
+        assert_eq!(first["conversation"]["message_count"], 0);
+        assert_eq!(first["messages"], json!([]));
+        assert_eq!(first["runs"], json!([]));
+
+        // The same one every time, and the same answer as asking by id.
+        let (_, again) = call(
+            &app,
+            "GET",
+            "/api/v1/conversations/main",
+            Some(&session),
+            None,
+        )
+        .await;
+        assert_eq!(again["conversation"]["id"], id.as_str());
+        let (status, by_id) = call(
+            &app,
+            "GET",
+            &format!("/api/v1/conversations/{id}"),
+            Some(&session),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(by_id, again);
+
+        // Exactly the shape of an ordinary conversation.
+        let (_, created) = call(
+            &app,
+            "POST",
+            "/api/v1/conversations",
+            Some(&session),
+            Some(json!({})),
+        )
+        .await;
+        let ordinary_id = created["id"].as_str().unwrap();
+        let (_, ordinary) = call(
+            &app,
+            "GET",
+            &format!("/api/v1/conversations/{ordinary_id}"),
+            Some(&session),
+            None,
+        )
+        .await;
+        assert_eq!(keys(&first), keys(&ordinary));
+        assert_eq!(
+            keys(&first["conversation"]),
+            keys(&ordinary["conversation"])
+        );
+        assert_eq!(
+            first["conversation"]["channel_id"], ordinary["conversation"]["channel_id"],
+            "the Selu chat lives where new conversations are made"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_selu_chat_is_not_on_the_list_and_cannot_be_saved_or_deleted() {
+        let app = test_app().await;
+        let session = session(&app, &app.user_id).await;
+        let (_, main) = call(
+            &app,
+            "GET",
+            "/api/v1/conversations/main",
+            Some(&session),
+            None,
+        )
+        .await;
+        let id = main["conversation"]["id"].as_str().unwrap().to_string();
+        let path = format!("/api/v1/conversations/{id}");
+        // Even with messages in it, it is not a conversation on the list.
+        sqlx::query(
+            "INSERT INTO messages (id, pipe_id, thread_id, role, content) VALUES ('m1', ?, ?, 'user', 'Hello')",
+        )
+        .bind(main["conversation"]["channel_id"].as_str().unwrap())
+        .bind(&id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE threads SET started_at = created_at WHERE id = ?")
+            .bind(&id)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+
+        for list in ["/api/v1/conversations", "/api/v1/conversations?saved=false"] {
+            let (status, listed) = call(&app, "GET", list, Some(&session), None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(listed["conversations"], json!([]), "{list}");
+        }
+
+        let (status, body) = call(
+            &app,
+            "PATCH",
+            &path,
+            Some(&session),
+            Some(json!({"saved": true})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["code"], "conversation.cannot_be_saved");
+
+        let (status, body) = call(&app, "DELETE", &path, Some(&session), None).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["code"], "conversation.cannot_be_deleted");
+        assert_eq!(
+            body["message"],
+            "This chat is always here for you, so it can't be deleted."
+        );
+        sqlx::query("UPDATE users SET language = 'de' WHERE id = ?")
+            .bind(&app.user_id)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        let (_, body) = call(&app, "DELETE", &path, Some(&session), None).await;
+        assert_eq!(
+            body["message"],
+            "Dieser Chat ist immer für dich da und kann deshalb nicht gelöscht werden."
+        );
+        let (status, still) = call(&app, "GET", &path, Some(&session), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(still["messages"].as_array().unwrap().len(), 1);
+
+        // The notebook is the Selu's own and stays as well.
+        let notebook = crate::agents::thread::find_or_create_singleton_thread(
+            &app.state.db,
+            main["conversation"]["channel_id"].as_str().unwrap(),
+            &app.user_id,
+            "notebook",
+        )
+        .await
+        .unwrap();
+        let (status, body) = call(
+            &app,
+            "DELETE",
+            &format!("/api/v1/conversations/{notebook}"),
+            Some(&session),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["code"], "conversation.cannot_be_deleted");
+
+        // An ordinary conversation is deleted as before; somebody else's Selu
+        // chat is not there for me at all.
+        let (_, created) = call(
+            &app,
+            "POST",
+            "/api/v1/conversations",
+            Some(&session),
+            Some(json!({})),
+        )
+        .await;
+        let ordinary = format!("/api/v1/conversations/{}", created["id"].as_str().unwrap());
+        let (status, _) = call(&app, "DELETE", &ordinary, Some(&session), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+
+        let other = uuid::Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO users (id, username, display_name, password_hash, language, timezone)
+             VALUES (?, ?, 'Other', 'x', 'en', 'UTC')",
+        )
+        .bind(&other)
+        .bind(&other)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+        let other_session = self::session(&app, &other).await;
+        let (_, theirs) = call(
+            &app,
+            "GET",
+            "/api/v1/conversations/main",
+            Some(&other_session),
+            None,
+        )
+        .await;
+        assert_ne!(theirs["conversation"]["id"], id.as_str());
+        let (status, _) = call(&app, "GET", &path, Some(&other_session), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 }
