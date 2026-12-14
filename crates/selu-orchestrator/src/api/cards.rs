@@ -27,6 +27,9 @@ struct ListQuery {
 #[derive(Serialize)]
 struct CardListResponse {
     cards: Vec<Card>,
+    /// Where the events stream stood when the list was read: open
+    /// `/api/v1/events?after=<event_cursor>` to hear of every later change.
+    event_cursor: i64,
 }
 
 #[derive(Deserialize)]
@@ -60,8 +63,24 @@ async fn list(
             "That is not a way to filter cards.",
         );
     };
+    // The cursor first: a card that arrives while the list is read is then
+    // also on the stream, never lost between the two.
+    let event_cursor = match sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT MAX(id) FROM conversation_events WHERE user_id = ?",
+    )
+    .bind(&principal.user_id)
+    .fetch_one(&state.db)
+    .await
+    {
+        Ok(cursor) => cursor.unwrap_or(0),
+        Err(e) => return failed("Could not read the events cursor", e.into()),
+    };
     match cards::list(&state.db, &principal.user_id, &states, 100).await {
-        Ok(cards) => Json(CardListResponse { cards }).into_response(),
+        Ok(cards) => Json(CardListResponse {
+            cards,
+            event_cursor,
+        })
+        .into_response(),
         Err(e) => failed("Could not list cards", e),
     }
 }

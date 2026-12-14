@@ -163,6 +163,19 @@ pub async fn delete_door(
     user_id: &str,
     door_id: &str,
 ) -> Result<bool> {
+    // What came through and has not been looked at yet goes with the door.
+    sqlx::query(
+        "UPDATE signals SET status = 'dropped', reason = 'its source was removed'
+         WHERE source_id = ? AND user_id = ? AND run_id IS NULL AND status IN ('new', 'escalated')
+           AND EXISTS (SELECT 1 FROM sources WHERE id = ? AND user_id = ? AND mode = ?)",
+    )
+    .bind(door_id)
+    .bind(user_id)
+    .bind(door_id)
+    .bind(user_id)
+    .bind(MODE)
+    .execute(db)
+    .await?;
     let removed = sqlx::query("DELETE FROM sources WHERE id = ? AND user_id = ? AND mode = ?")
         .bind(door_id)
         .bind(user_id)
@@ -595,15 +608,31 @@ pub(crate) mod tests {
             Err(DoorError::NameMissing)
         );
         assert!(list_doors(&db, &stranger).await.unwrap().is_empty());
+        assert!(post(&db, &door.id, &token, &finished()).await.is_ok());
         assert!(
             !delete_door(&db, &credentials, &stranger, &door.id)
                 .await
                 .unwrap()
         );
+        let waiting: String = sqlx::query_scalar("SELECT status FROM signals")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(waiting, "new");
         assert!(
             delete_door(&db, &credentials, &owner, &door.id)
                 .await
                 .unwrap()
+        );
+        // What had come through and was not looked at yet goes with the door.
+        let (status, reason): (String, String) =
+            sqlx::query_as("SELECT status, reason FROM signals")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(
+            (status.as_str(), reason.as_str()),
+            ("dropped", "its source was removed")
         );
         assert_eq!(
             post(&db, &door.id, &token, &finished()).await,

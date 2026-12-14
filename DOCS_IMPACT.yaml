@@ -3302,3 +3302,37 @@ entries:
       signal.occurred_at_invalid, signal.payload_too_large; 429 signal.too_many with a Retry-After
       header — a door takes 30 signals per hour.
     The older webhook pipe is unchanged for now.
+
+- id: 2026-12-14-for-you-home
+  date: 2026-12-14
+  pr:
+  area: web-ui
+  type: added
+  audience: both
+  summary: "Home shows \"For you\" — what Selu noticed on its own, live — and a sheet to let things in from outside (proactive Selu M1-U1)"
+  affected_files:
+    - ui/src/features/home/ForYou.tsx
+    - ui/src/features/home/forYouApi.ts
+    - ui/src/features/home/HomePage.tsx
+    - crates/selu-orchestrator/src/api/cards.rs
+    - crates/selu-orchestrator/src/providers/inbound.rs
+  docs_sections:
+    - user-guide/channels/web-chat
+    - getting-started/first-conversation
+    - reference/api
+  details: |
+    The Home page has a new "For you" section above today's timeline. It lists the open cards —
+    what Selu noticed on its own — newest first, each with its title, text, the reason it is shown
+    and the time. New cards appear without a reload (they arrive on the events stream). "Got it"
+    marks a card as seen (it stays, quieter); "Dismiss" removes it, also on other open devices.
+    When nothing is waiting the section says so.
+
+    "Let things in from outside" opens a sheet: name what it is for (for example "Washing
+    machine"), create it, and the sheet shows an address and a key with copy buttons. The key is
+    shown only once. Whatever is set up with both can tell Selu when something happens; Selu looks
+    at it and only tells the person when it is worth it. The sheet also lists what is already set
+    up, with when it was last used, and lets each one be removed (asks first). Removing one also
+    discards what came through it and had not been looked at yet. English and German.
+
+    API: GET /api/v1/cards now also returns event_cursor (number) next to cards — open
+    GET /api/v1/events?after=<event_cursor> to receive every later card.created / card.updated.

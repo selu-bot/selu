@@ -15,6 +15,7 @@ import { photoUploadPayload, preparePhotoFiles, type SelectedPhoto } from '../..
 import { failedSendQueryKey, type RetryableSend } from '../../shared/sendRetry'
 import { navigateWithTransition } from '../../shared/transitions'
 import { useAppChrome } from '../shell/useAppChrome'
+import { ForYou } from './ForYou'
 
 type StartConversationDependencies = {
   text: string
@@ -161,6 +162,7 @@ export function HomePage() {
       </header>
       <div className="home-scroll">
         <div className="home-content today-content">
+          <ForYou timezone={timezone} />
           <section className="today-timeline dayline" aria-labelledby="today-timeline-title">
             <header className="today-section-heading">
               <div className="today-heading-copy">
