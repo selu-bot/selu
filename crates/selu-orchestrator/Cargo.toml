@@ -2,6 +2,8 @@
 name = "selu-orchestrator"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
+license.workspace = true
 
 [dependencies]
 selu-core = { path = "../selu-core" }
