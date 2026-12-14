@@ -36,6 +36,7 @@ async fn chat_turn(app: &TestApp, message: &str) -> TurnOutput {
             location_context: None,
             proactive: None,
             run_id: None,
+            trail: Default::default(),
         },
         noop_sender(),
     )

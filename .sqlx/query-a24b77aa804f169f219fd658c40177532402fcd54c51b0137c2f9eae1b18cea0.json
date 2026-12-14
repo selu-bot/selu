@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT declaration_json FROM providers WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "declaration_json",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "providers",
+            "name": "declaration_json"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a24b77aa804f169f219fd658c40177532402fcd54c51b0137c2f9eae1b18cea0"
+}

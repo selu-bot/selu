@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO agent_memories (id, agent_id, user_id, memory_text, tags, source) VALUES (?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "07ad62156cabe164c2f37a260fc1bba431e30536e714f0270efde7714d82dc40"
+}

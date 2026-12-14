@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT 1 as \"found!: i64\" FROM agent_memories WHERE id = ? AND user_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "found!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "551ce84505dbd3c7c1bb5c3f572ee67109a3d290d0ebfca049d7ca63bc1eaf8a"
+}

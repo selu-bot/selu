@@ -8,6 +8,7 @@ use chrono::{Duration, Utc};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
+use crate::agents::noticed::RunTrail;
 use crate::llm::provider::ToolSpec;
 use crate::llm::tool_loop::ToolDispatchResult;
 use crate::proactive::cards::{ACTION_KINDS, CARD_KINDS, Proposal, URGENCIES};
@@ -134,11 +135,12 @@ pub async fn dispatch(
     state: &AppState,
     user_id: &str,
     turn: &ProactiveTurn,
+    trail: &RunTrail,
     name: &str,
     args: &Value,
 ) -> Option<Result<ToolDispatchResult>> {
     match name {
-        PROPOSE_CARD => Some(propose_card(state, user_id, turn, args).await),
+        PROPOSE_CARD => Some(propose_card(state, user_id, turn, trail, args).await),
         STAY_QUIET => {
             let reason = args
                 .get("reason")
@@ -162,6 +164,7 @@ async fn propose_card(
     state: &AppState,
     user_id: &str,
     turn: &ProactiveTurn,
+    trail: &RunTrail,
     args: &Value,
 ) -> Result<ToolDispatchResult> {
     let proposal = match Proposal::from_args(args) {
@@ -173,6 +176,13 @@ async fn propose_card(
         }
     };
     let accepted = deliberate::accept_proposal(state, user_id, turn, &proposal).await?;
+    if accepted.card_id.is_some() {
+        // The noticed notes this run was shown went into a card: they were
+        // used, so they are kept for another while.
+        trail
+            .card_accepted(&state.db, user_id, state.proactive.now())
+            .await;
+    }
     let mut outcome = turn.outcome.lock().await;
     match &accepted.card_id {
         Some(_) => outcome.cards.push(proposal.title.clone()),

@@ -1,19 +1,26 @@
-//! The notes Selu keeps for a person: list, search, add, change, delete.
+//! The notes Selu keeps for a person: list, search, add, change, delete —
+//! and, for what Selu noticed on its own, "that's right" and forgetting
+//! everything noticed in one place.
 //!
-//! Notes belong to the signed-in user. Which skill saved a note is not part
-//! of these shapes.
+//! Notes belong to the signed-in user. `source` tells the two kinds apart:
+//! `manual` and `agent` are what the person told Selu, `observed` is what
+//! Selu noticed, shown with where and when it was seen (`origin_line`).
+//! Which skill saved a note is not part of these shapes.
 
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{get, put},
+    routing::{delete, get, post, put},
 };
+use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
-use crate::agents::memory;
+use crate::agents::memory::{self, AgentMemory};
+use crate::agents::noticed;
 use crate::api::auth::{ApiPrincipal, internal_error, json_error};
 use crate::services::timestamps;
 use crate::state::AppState;
@@ -22,8 +29,6 @@ const DEFAULT_LIMIT: i64 = 200;
 const MAX_LIMIT: i64 = 500;
 const MAX_MEMORY_CHARS: usize = 4000;
 const MAX_TAGS_CHARS: usize = 400;
-/// Notes a person writes themselves carry this origin, as they always have.
-const MANUAL: &str = "manual";
 
 pub fn router() -> Router<AppState> {
     routes::<AppState>()
@@ -36,7 +41,9 @@ where
 {
     Router::new()
         .route("/api/v1/memories", get(list).post(create))
+        .route("/api/v1/memories/noticed", delete(forget_noticed))
         .route("/api/v1/memories/{memory_id}", put(update).delete(remove))
+        .route("/api/v1/memories/{memory_id}/confirm", post(confirm))
 }
 
 #[derive(Deserialize)]
@@ -51,8 +58,17 @@ struct MemoryResponse {
     id: String,
     memory: String,
     tags: String,
-    /// `manual` when the person wrote it, `agent` when Selu did.
+    /// `manual` when the person wrote it, `agent` when they told Selu,
+    /// `observed` when Selu noticed it on its own.
     source: String,
+    /// Where and when Selu saw it, in the person's language. Present for
+    /// what Selu noticed, also after the person confirmed it.
+    origin_line: Option<String>,
+    seen_at: Option<String>,
+    /// When a noticed note is forgotten unless it is used again.
+    expires_at: Option<String>,
+    /// When the person said a noticed note is right.
+    confirmed_at: Option<String>,
     updated_at: String,
 }
 
@@ -66,6 +82,17 @@ struct MemoryRequest {
 #[derive(Serialize)]
 struct CreatedResponse {
     id: String,
+}
+
+#[derive(Deserialize)]
+struct ForgetQuery {
+    /// The watched thing whose noticed notes are to be forgotten.
+    source_id: String,
+}
+
+#[derive(Serialize)]
+struct ForgottenResponse {
+    removed: u64,
 }
 
 fn failed(context: &'static str, error: anyhow::Error) -> Response {
@@ -82,18 +109,25 @@ fn not_found() -> Response {
 }
 
 fn response(
-    id: String,
-    memory: String,
-    tags: String,
-    source: String,
-    updated_at: &str,
+    note: AgentMemory,
+    language: &str,
+    tz: Tz,
+    now: DateTime<Utc>,
 ) -> anyhow::Result<MemoryResponse> {
+    let origin = noticed::read_origin(note.origin_json.as_deref());
+    let canonical = |value: Option<&str>| value.map(timestamps::canonical_utc).transpose();
     Ok(MemoryResponse {
-        id,
-        memory,
-        tags,
-        source,
-        updated_at: timestamps::canonical_utc(updated_at)?,
+        origin_line: origin
+            .as_ref()
+            .map(|origin| noticed::origin_line(origin, language, tz, now)),
+        seen_at: canonical(origin.as_ref().map(|origin| origin.seen_at.as_str()))?,
+        expires_at: canonical(note.expires_at.as_deref())?,
+        confirmed_at: canonical(note.confirmed_at.as_deref())?,
+        updated_at: timestamps::canonical_utc(&note.updated_at)?,
+        id: note.id,
+        memory: note.memory,
+        tags: note.tags,
+        source: note.source,
     })
 }
 
@@ -125,32 +159,20 @@ async fn list(
 ) -> Response {
     let limit = query.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
     let search = query.search.as_deref().map(str::trim).unwrap_or_default();
-    let items = if search.is_empty() {
-        memory::list_memories(&db, &principal.user_id, limit)
-            .await
-            .and_then(|entries| {
-                entries
-                    .into_iter()
-                    .map(|entry| {
-                        response(
-                            entry.id,
-                            entry.memory,
-                            entry.tags,
-                            entry.source,
-                            &entry.updated_at,
-                        )
-                    })
-                    .collect::<anyhow::Result<Vec<_>>>()
-            })
+    let now = Utc::now();
+    let notes = if search.is_empty() {
+        memory::list_memories(&db, &principal.user_id, limit, now).await
     } else {
-        memory::search_memories(&db, &principal.user_id, search, limit)
-            .await
-            .and_then(|hits| {
-                hits.into_iter()
-                    .map(|hit| response(hit.id, hit.memory, hit.tags, hit.source, &hit.updated_at))
-                    .collect::<anyhow::Result<Vec<_>>>()
-            })
+        memory::search_memories(&db, &principal.user_id, search, limit, now).await
     };
+    let language = crate::i18n::user_language(&db, &principal.user_id).await;
+    let tz = crate::proactive::user_time_zone(&db, &principal.user_id).await;
+    let items = notes.and_then(|notes| {
+        notes
+            .into_iter()
+            .map(|note| response(note, &language, tz, now))
+            .collect::<anyhow::Result<Vec<_>>>()
+    });
     match items {
         Ok(items) => Json(items).into_response(),
         Err(error) => failed("Could not list memories", error),
@@ -166,12 +188,16 @@ async fn create(
         Ok(input) => input,
         Err(response) => return response,
     };
-    match memory::add_memory(&db, MANUAL, &principal.user_id, &text, &tags, MANUAL).await {
+    // Notes a person writes themselves carry this origin, as they always have.
+    let manual = memory::SOURCE_MANUAL;
+    match memory::add_memory(&db, manual, &principal.user_id, &text, &tags, manual).await {
         Ok(id) => (StatusCode::CREATED, Json(CreatedResponse { id })).into_response(),
         Err(error) => failed("Could not add a memory", error),
     }
 }
 
+/// `PUT /api/v1/memories/{id}`. A noticed note the person rewrites becomes
+/// their own (`source = manual`) and is no longer forgotten after a while.
 async fn update(
     principal: ApiPrincipal,
     State(db): State<SqlitePool>,
@@ -182,7 +208,8 @@ async fn update(
         Ok(input) => input,
         Err(response) => return response,
     };
-    match memory::update_memory(&db, &principal.user_id, &memory_id, &text, &tags).await {
+    let user_id = &principal.user_id;
+    match memory::update_memory(&db, user_id, &memory_id, &text, &tags, Utc::now()).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => not_found(),
         Err(error) => failed("Could not update a memory", error),
@@ -201,8 +228,38 @@ async fn remove(
     }
 }
 
+/// `POST /api/v1/memories/{id}/confirm` — "That's right": what Selu noticed
+/// becomes something the person told it (`source = agent`, `confirmed_at`)
+/// and stays. Confirming a note that is already told changes nothing.
+async fn confirm(
+    principal: ApiPrincipal,
+    State(db): State<SqlitePool>,
+    Path(memory_id): Path<String>,
+) -> Response {
+    match memory::confirm_noticed(&db, &principal.user_id, &memory_id, Utc::now()).await {
+        Ok(Some(_)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(None) => not_found(),
+        Err(error) => failed("Could not confirm a memory", error),
+    }
+}
+
+/// `DELETE /api/v1/memories/noticed?source_id=…` — forget what was noticed
+/// in one of the things Selu watches, for when the person disconnects it.
+/// Call it before the thing itself is removed. Notes the person confirmed
+/// stay.
+async fn forget_noticed(
+    principal: ApiPrincipal,
+    State(db): State<SqlitePool>,
+    Query(query): Query<ForgetQuery>,
+) -> Response {
+    match memory::forget_noticed_from(&db, &principal.user_id, &query.source_id).await {
+        Ok(removed) => Json(ForgottenResponse { removed }).into_response(),
+        Err(error) => failed("Could not forget what was noticed", error),
+    }
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::devices::registry::{
         self, NewDevice,
@@ -258,6 +315,228 @@ mod tests {
         )
     }
 
+    /// `GET /api/v1/memories` as this user's app gets it.
+    pub(crate) async fn listed(db: &SqlitePool, user: &str) -> Value {
+        let token = device_token(db, user).await;
+        let app = routes::<SqlitePool>().with_state(db.clone());
+        let (status, listed) = call(&app, "GET", "/api/v1/memories", &token, None).await;
+        assert_eq!(status, StatusCode::OK);
+        listed
+    }
+
+    /// A note Selu noticed in a watched thing of this user, 40 days ago.
+    async fn noticed_note(
+        db: &SqlitePool,
+        user: &str,
+        text: &str,
+        source_id: Option<&str>,
+    ) -> String {
+        let origin = json!({
+            "provider_id": "skill:tide-table", "source_id": source_id,
+            "label_en": "Flood warning", "label_de": "Sturmflutwarnung",
+            "seen_at": "2026-12-12T09:30:00.000Z",
+        });
+        let note = memory::NewNoticed {
+            agent_id: "default",
+            user_id: user,
+            text,
+            origin_json: &origin.to_string(),
+            people_json: "[]",
+            keep_days: 90,
+        };
+        memory::add_noticed(db, &note, Utc::now() - chrono::Duration::days(40))
+            .await
+            .unwrap()
+            .0
+    }
+
+    #[tokio::test]
+    async fn what_selu_noticed_is_listed_with_its_origin_and_can_be_confirmed_or_removed() {
+        let db = test_db().await;
+        let owner = seed_user(&db).await;
+        let stranger = seed_user(&db).await;
+        sqlx::query("UPDATE users SET language = 'de', timezone = 'Europe/Berlin' WHERE id = ?")
+            .bind(&owner)
+            .execute(&db)
+            .await
+            .unwrap();
+        let token = device_token(&db, &owner).await;
+        let stranger_token = device_token(&db, &stranger).await;
+        let app = routes::<SqlitePool>().with_state(db.clone());
+        let right = noticed_note(&db, &owner, "Sturmflut am Freitag", None).await;
+        let wrong = noticed_note(&db, &owner, "Der Deich ist gesperrt", None).await;
+        let edited = noticed_note(&db, &owner, "Pegel 2,40 m", None).await;
+
+        let (_, listed) = call(&app, "GET", "/api/v1/memories", &token, None).await;
+        assert_eq!(listed.as_array().unwrap().len(), 3);
+        for note in listed.as_array().unwrap() {
+            assert_eq!(note["source"], "observed");
+            let line = note["origin_line"].as_str().unwrap();
+            assert!(
+                line.starts_with("Sturmflutwarnung · gesehen am 12. Dez."),
+                "{line}"
+            );
+            assert_eq!(note["seen_at"], "2026-12-12T09:30:00.000Z");
+            assert!(note["expires_at"].as_str().unwrap().ends_with('Z'));
+            assert!(note["confirmed_at"].is_null());
+        }
+        // Search finds noticed notes too, with the same shape.
+        let (_, found) = call(&app, "GET", "/api/v1/memories?search=Deich", &token, None).await;
+        assert_eq!(found[0]["source"], "observed");
+        assert!(found[0]["origin_line"].is_string());
+
+        // Somebody else can neither confirm nor see them.
+        let confirm = |id: &str| format!("/api/v1/memories/{id}/confirm");
+        let (status, body) = call(&app, "POST", &confirm(&right), &stranger_token, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"]["code"], "memory.not_found");
+
+        // "That's right": it becomes something the person told Selu and stays.
+        let (status, _) = call(&app, "POST", &confirm(&right), &token, None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        // Saying so twice changes nothing.
+        let (status, _) = call(&app, "POST", &confirm(&right), &token, None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        // Rewriting a noticed note makes it the person's own.
+        let (status, _) = call(
+            &app,
+            "PUT",
+            &format!("/api/v1/memories/{edited}"),
+            &token,
+            Some(json!({ "memory": "Pegel 2,10 m" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        // Removing works as for any note.
+        let (status, _) = call(
+            &app,
+            "DELETE",
+            &format!("/api/v1/memories/{wrong}"),
+            &token,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+
+        let (_, listed) = call(&app, "GET", "/api/v1/memories", &token, None).await;
+        let by_id = |id: &str| {
+            listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|note| note["id"] == id)
+                .cloned()
+        };
+        assert!(by_id(&wrong).is_none());
+        let right = by_id(&right).unwrap();
+        assert_eq!(right["source"], "agent");
+        assert!(right["confirmed_at"].as_str().unwrap().ends_with('Z'));
+        assert!(right["expires_at"].is_null());
+        // Where it was first seen is still told.
+        assert!(right["origin_line"].is_string());
+        let edited = by_id(&edited).unwrap();
+        assert_eq!(edited["source"], "manual");
+        assert_eq!(edited["memory"], "Pegel 2,10 m");
+        assert!(edited["expires_at"].is_null());
+        assert!(edited["confirmed_at"].is_string());
+
+        // A note the person wrote has no origin.
+        call(
+            &app,
+            "POST",
+            "/api/v1/memories",
+            &token,
+            Some(json!({"memory": "Deichtor Code 4711"})),
+        )
+        .await;
+        let (_, found) = call(&app, "GET", "/api/v1/memories?search=4711", &token, None).await;
+        assert_eq!(found[0]["source"], "manual");
+        assert!(found[0]["origin_line"].is_null() && found[0]["seen_at"].is_null());
+        assert!(found[0]["expires_at"].is_null() && found[0]["confirmed_at"].is_null());
+    }
+
+    #[tokio::test]
+    async fn what_was_noticed_in_one_place_can_be_forgotten_when_it_is_disconnected() {
+        let db = test_db().await;
+        let owner = seed_user(&db).await;
+        let stranger = seed_user(&db).await;
+        let token = device_token(&db, &owner).await;
+        let stranger_token = device_token(&db, &stranger).await;
+        let app = routes::<SqlitePool>().with_state(db.clone());
+        sqlx::query(
+            "INSERT INTO providers (id, origin, contract, declaration_json, declaration_hash)
+             VALUES ('skill:tide-table', 'skill', 1, '{}', 'h')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        for id in ["north", "south"] {
+            sqlx::query(
+                "INSERT INTO sources (id, user_id, provider_id, decl_id, mode, name)
+                 VALUES (?, ?, 'skill:tide-table', ?, 'watch', ?)",
+            )
+            .bind(id)
+            .bind(&owner)
+            .bind(id)
+            .bind(id)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+        let north = noticed_note(&db, &owner, "North: surge on Friday", Some("north")).await;
+        let confirmed = noticed_note(&db, &owner, "North: gate closed", Some("north")).await;
+        let south = noticed_note(&db, &owner, "South: calm", Some("south")).await;
+        let in_chat = noticed_note(&db, &owner, "Read in a chat", None).await;
+        memory::confirm_noticed(&db, &owner, &confirmed, Utc::now())
+            .await
+            .unwrap();
+        let ids = |listed: &Value| -> Vec<String> {
+            let mut ids: Vec<String> = listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|note| note["id"].as_str().unwrap().to_string())
+                .collect();
+            ids.sort();
+            ids
+        };
+        let sorted = |mut ids: Vec<String>| {
+            ids.sort();
+            ids
+        };
+
+        // Somebody else's request forgets nothing.
+        let forget = |source: &str| format!("/api/v1/memories/noticed?source_id={source}");
+        let (status, body) = call(&app, "DELETE", &forget("north"), &stranger_token, None).await;
+        assert_eq!((status, &body["removed"]), (StatusCode::OK, &json!(0)));
+
+        // Only what was noticed there goes; what the person confirmed stays,
+        // and so does what was read in a chat while another connection to
+        // the same provider remains.
+        let (status, body) = call(&app, "DELETE", &forget("north"), &token, None).await;
+        assert_eq!((status, &body["removed"]), (StatusCode::OK, &json!(1)));
+        let (_, listed) = call(&app, "GET", "/api/v1/memories", &token, None).await;
+        assert_eq!(
+            ids(&listed),
+            sorted(vec![confirmed.clone(), south.clone(), in_chat.clone()])
+        );
+        assert!(!ids(&listed).contains(&north));
+
+        // The last connection to the provider takes the chat notes with it.
+        sqlx::query("DELETE FROM sources WHERE id = 'north'")
+            .execute(&db)
+            .await
+            .unwrap();
+        let (_, body) = call(&app, "DELETE", &forget("south"), &token, None).await;
+        assert_eq!(body["removed"], 2);
+        let (_, listed) = call(&app, "GET", "/api/v1/memories", &token, None).await;
+        assert_eq!(ids(&listed), vec![confirmed]);
+
+        // The address needs to say which place.
+        let (status, _) = call(&app, "DELETE", "/api/v1/memories/noticed", &token, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
     #[tokio::test]
     async fn memories_are_created_listed_searched_changed_and_deleted_per_user() {
         let db = test_db().await;
@@ -287,6 +566,8 @@ mod tests {
         assert_eq!(listed[0]["tags"], "home");
         assert_eq!(listed[0]["source"], "manual");
         assert!(listed[0].get("category").is_none());
+        // A note the person wrote was not noticed anywhere.
+        assert!(listed[0]["origin_line"].is_null());
         assert!(listed[0]["updated_at"].as_str().unwrap().ends_with('Z'));
         // Which skill saved a note is not part of the shape.
         assert!(listed[0].get("agent_id").is_none());

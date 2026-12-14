@@ -4645,3 +4645,79 @@ entries:
     Each note in the `GET /api/v1/memories` response used to carry
     `category`, which was always an empty string and read by no client. The
     field is gone; nothing replaces it. Requests are unchanged.
+
+- id: 2026-12-14-noticed-notes
+  date: 2026-12-14
+  pr:
+  area: agents
+  type: added
+  audience: both
+  summary: "Selu keeps notes about what it noticed, apart from what you told it, with where and when it saw them"
+  affected_files:
+    - crates/selu-orchestrator/src/agents/noticed.rs
+    - crates/selu-orchestrator/src/agents/memory.rs
+    - crates/selu-orchestrator/src/agents/profile.rs
+    - crates/selu-orchestrator/src/agents/engine.rs
+    - crates/selu-orchestrator/src/agents/context.rs
+    - crates/selu-orchestrator/src/api/memories.rs
+    - crates/selu-orchestrator/migrations/0090_noticed_notes.sql
+  docs_sections:
+    - user-guide/personality
+    - user-guide/security/tool-policies
+    - developer-guide/built-in-tools/note-observation
+    - reference/api
+  details: |
+    Selu's notes now come in two kinds. What you told it ("You told me") is
+    unchanged. What it noticed on its own ("I noticed") — in something it
+    watches, or in a result one of its skills gave it during a chat — is kept
+    with where and when it was seen, for 90 days unless it is used again
+    (found in a chat, or part of something Selu tells you); each use restarts
+    the time. You can remove such a note, say "That's right" (it then stays
+    for good as something you told Selu), or rewrite it (same effect).
+
+    Built-in tool `note_observation { text, about_people?, expires_in_days?,
+    replaces?, item? }`, offered in every run. `text` is one sentence of at
+    most 400 characters without links. Where the note was seen is filled in
+    by core from what the run was shown and cannot be set by the model: the
+    signal the run is about (`item` picks one when there are several), or the
+    skill whose tool answered last in a chat. A chat in which no skill's tool
+    answered has nothing it noticed and is told to use `memory_remember`. A
+    run can keep at most three notes. `replaces` removes an earlier noticed
+    note (never one you told or confirmed). The tool is not behind a tool
+    policy, like the other notebook tools.
+
+    Safety rules, for the security pages:
+    - a noticed note is never part of a system prompt; `memory_search` and
+      `memory_list` return noticed notes in their own list (`noticed`),
+      fenced as data with where they were seen;
+    - when Selu looks around on its own it has no `memory_remember`,
+      `memory_forget` or `update_persona`, so nothing it reads can be saved
+      as your word or change who it is;
+    - in a chat, once a skill's tool has answered, `memory_remember` also
+      saves as noticed (with that skill as where it was seen);
+    - a run that was shown source content — anything a watched thing
+      reported, a skill tool's answer, or a noticed note — is marked
+      (`conversation_runs.read_source_content`), and the step that learns
+      facts about you after a chat then only reads your own message;
+    - the daily tidy-up of profile facts keeps who added each fact instead of
+      marking everything as learned automatically.
+
+    API (`/api/v1`, signed-in user):
+    - `GET /api/v1/memories` items are now `{ id, memory, tags, source,
+      origin_line, seen_at, expires_at, confirmed_at, updated_at }`. `source`
+      is `manual`, `agent` or the new `observed`. `origin_line` (string or
+      null) is a ready sentence in the user's language, built from the label
+      the skill declared, e.g. "Flood warning · seen on 12 Dec" /
+      "Sturmflutwarnung · gesehen am 12. Dez."; `seen_at`, `expires_at` and
+      `confirmed_at` are RFC 3339 UTC or null. Noticed notes whose time is
+      over are not listed.
+    - `POST /api/v1/memories/{id}/confirm` → 204: "That's right". The note
+      becomes `source: agent` with `confirmed_at` set and `expires_at` null;
+      `origin_line` stays. 204 also when it already was a told note; 404
+      `memory.not_found` otherwise.
+    - `PUT /api/v1/memories/{id}` on a noticed note turns it into
+      `source: manual` (confirmed, no end date).
+    - `DELETE /api/v1/memories/{id}` removes a noticed note like any other.
+    - `DELETE /api/v1/memories/noticed?source_id={id}` → `{ "removed": n }`:
+      forget what was noticed in one watched thing; call it before removing
+      that thing. Confirmed notes stay.

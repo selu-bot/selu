@@ -583,6 +583,7 @@ mod tests {
                 location_context: None,
                 proactive: None,
                 run_id: None,
+                trail: Default::default(),
             },
             noop_sender(),
         )

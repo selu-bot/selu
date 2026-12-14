@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM agent_memories\n         WHERE user_id = ?1 AND source = 'observed'\n           AND (json_extract(origin_json, '$.source_id') = ?2\n                OR (json_extract(origin_json, '$.source_id') IS NULL\n                    AND json_extract(origin_json, '$.provider_id') IN (\n                        SELECT s.provider_id FROM sources s\n                        WHERE s.id = ?2 AND s.user_id = ?1\n                          AND NOT EXISTS (SELECT 1 FROM sources o\n                                          WHERE o.user_id = s.user_id\n                                            AND o.provider_id = s.provider_id\n                                            AND o.id <> s.id))))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "ff2e6da07e97405c1718353f385d773410e9fa521d75f79964c0d8216e45e378"
+}

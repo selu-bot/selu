@@ -62,11 +62,11 @@ pub struct SignalView {
     pub relates_to: Vec<String>,
 }
 
-const FENCE_OPEN: &str = "<provider_data>";
-const FENCE_CLOSE: &str = "</provider_data>";
+pub(crate) const FENCE_OPEN: &str = "<provider_data>";
+pub(crate) const FENCE_CLOSE: &str = "</provider_data>";
 
 /// Text from a provider can never close the fence it is shown in.
-fn defuse(text: &str) -> String {
+pub(crate) fn defuse(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let lower = text.to_ascii_lowercase();
     let mut index = 0;
@@ -1069,8 +1069,9 @@ mod tests {
         assert!(second.contains("Quarterly review"));
 
         // Only the proactive tools were offered: nothing that acts and
-        // nothing that writes memory. It may note what is pending and plan
-        // a later look for itself.
+        // nothing that saves something as the user's word. It may note what
+        // is pending, plan a later look for itself, and keep what it noticed
+        // as noticed.
         let mut offered = calls[0].tool_names.clone();
         offered.sort();
         assert_eq!(
@@ -1080,6 +1081,7 @@ mod tests {
                 "context_query",
                 "memory_list",
                 "memory_search",
+                "note_observation",
                 "open_loop_add",
                 "open_loop_close",
                 "open_loop_list",
