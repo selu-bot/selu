@@ -3104,3 +3104,46 @@ entries:
 
       Migration 0068 creates the tables for devices, providers, sources, context items, signals,
       wake-ups, cards and the notification outbox, and adds the thread kinds "main" and "notebook".
+  - id: 2026-12-14-provider-ingest
+    date: "2026-12-14"
+    pr:
+    area: providers
+    type: added
+    audience: developers
+    summary: "Adds the provider contract and the one generic ingest path; device connectors arrive as descriptors (proactive Selu M1-S2)"
+    affected_files:
+      - crates/selu-orchestrator/src/providers/contract.rs
+      - crates/selu-orchestrator/src/providers/concepts.rs
+      - crates/selu-orchestrator/src/providers/paths.rs
+      - crates/selu-orchestrator/src/providers/registry.rs
+      - crates/selu-orchestrator/src/providers/ingest.rs
+      - crates/selu-orchestrator/src/devices/sync.rs
+    docs_sections:
+      - reference/api
+      - developer-guide/capabilities/manifests
+    details: |
+      A device connector describes itself with a descriptor: { contract: 1, id, label: { en, de },
+      context: [ { id, concept, sync, items?, label?, map } ] }. `map` names how to read one item:
+      `id` and `title` are required; for the concept `event` the fields starts_at, ends_at, all_day,
+      location, status and uid are understood, plus `people: [ { path, type, name?, role? } ]`.
+      Values are paths (`$.a.b`, `$.a[*].b`, `$.a[0]`) or templates (`{{a.b}}`); constants are refused.
+      `serves`, `tools`, `signals`, `watchers` and `listeners` are stored untouched for later versions.
+
+      The server has no code per connector. The sync call hands each context block to the same ingest
+      a skill's items will use. A block is read by the wire format alone: `mode` ("full" | "delta"),
+      optional `window` [from, to], items under `upsert` or `items` (or the descriptor's `items` path),
+      removed ids under `delete`. Changes become the concept's signals event.added, event.changed and
+      event.removed with stable dedup keys.
+
+      Sync additions: the request may carry `descriptors` (array); the response carries
+      `want_descriptors: true` when the server has no descriptors for `connectors_hash` or received a
+      block it has no descriptor for (nothing is stored from such a block). `want` holds, per connector
+      key, { window_days: [-1, 14], full } computed per concept; `full` is true before the first
+      successful upload and after a skipped sequence number.
+
+      Each descriptor entry is validated alone. A bad entry is dropped, the provider becomes "partial"
+      and providers.problems_json records a stable code: not_an_object, contract_missing,
+      contract_too_new, contract_unsupported, bad_id, duplicate_id, label_missing_language,
+      unknown_concept, concept_not_available_yet (task, person, thing, place, media are known but not
+      handled yet), sync_missing, map_missing, map_field_missing, bad_path, unknown_key (noted only),
+      descriptor_missing.

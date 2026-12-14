@@ -17,6 +17,7 @@ mod llm;
 mod permissions;
 mod persistence;
 mod pipes;
+mod providers;
 mod schedules;
 mod services;
 mod state;

@@ -146,7 +146,7 @@ async fn sync_device(
         Ok(None) => return not_found(),
         Err(error) => return failed("Could not load a device", error),
     }
-    match sync::handle(&state.db, &device_id, request).await {
+    match sync::handle(&state.db, &principal.user_id, &device_id, request).await {
         Ok(response) => Json(response).into_response(),
         Err(error) => failed("Device sync failed", error),
     }

@@ -37,6 +37,12 @@ pub fn to_db_utc(value: DateTime<Utc>) -> String {
     value.format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
+/// The format of every timestamp the proactive tables store: RFC 3339 UTC
+/// with milliseconds. Values in this one format sort as plain text.
+pub fn to_rfc3339_utc(value: DateTime<Utc>) -> String {
+    value.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

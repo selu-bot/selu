@@ -4,12 +4,18 @@
 //! maps keyed by connector id, so a new connector changes nothing here.
 
 use anyhow::Result;
+use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::{Row, SqlitePool};
 
-// The context blocks are handed to the provider ingest in the next step.
-#[allow(dead_code)]
+use crate::providers::concepts;
+use crate::providers::contract::{CompiledFeed, Origin};
+use crate::providers::ingest::{self, ContextBatch};
+use crate::providers::paths::scalar_text;
+use crate::providers::registry;
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct SyncRequest {
     /// Monotonic per device; stale uploads are acknowledged and ignored.
@@ -35,6 +41,7 @@ pub struct SyncRequest {
     #[serde(default)]
     pub context: Map<String, Value>,
     /// Results of device commands. There are no commands before M5.
+    #[allow(dead_code)]
     #[serde(default)]
     pub results: Vec<Value>,
 }
@@ -65,8 +72,9 @@ const KNOWN_WAKES: &[&str] = &[
 /// What the bookkeeping step decided about an upload.
 #[derive(Debug, PartialEq, Eq)]
 pub enum SeqOutcome {
-    /// Newer than anything seen: take the context.
-    Accepted,
+    /// Newer than anything seen: take the context. `gap` says uploads in
+    /// between never arrived, so deltas may be missing.
+    Accepted { gap: bool },
     /// Already seen (or older): acknowledge the stored sequence, take nothing.
     Stale { ack_seq: i64 },
 }
@@ -118,40 +126,259 @@ pub async fn record_check_in(
     .bind(device_id)
     .execute(db)
     .await?;
-    Ok(SeqOutcome::Accepted)
+    Ok(SeqOutcome::Accepted {
+        gap: current > 0 && request.seq > current + 1,
+    })
+}
+
+/// Context blocks that belong to no connector: they have no descriptor and
+/// are not handed to the ingest. Nothing is stored from them yet.
+const PLAIN_BLOCKS: &[&str] = &["place", "focus"];
+
+/// One connector's block, read by the wire format alone.
+struct Block {
+    items: Vec<Value>,
+    removed_ids: Vec<String>,
+    full: bool,
+    window: Option<(DateTime<Utc>, DateTime<Utc>)>,
+}
+
+/// Read a block. The wire format is the same for every connector: `mode`,
+/// an optional `window`, items under `upsert` or `items` (or wherever the
+/// descriptor says), and ids under `delete`.
+fn read_block(block: &Value, feed: &CompiledFeed, tz: Tz) -> Option<Block> {
+    let object = block.as_object()?;
+    let items = match &feed.items {
+        Some(path) => path.first(block).and_then(Value::as_array).cloned(),
+        None => ["upsert", "items"]
+            .iter()
+            .find_map(|key| object.get(*key).and_then(Value::as_array).cloned()),
+    }
+    .unwrap_or_default();
+    let removed_ids = object
+        .get("delete")
+        .and_then(Value::as_array)
+        .map(|ids| ids.iter().filter_map(scalar_text).collect())
+        .unwrap_or_default();
+    let window = object
+        .get("window")
+        .and_then(Value::as_array)
+        .filter(|bounds| bounds.len() == 2)
+        .and_then(|bounds| {
+            Some((
+                concepts::parse_time(&bounds[0], tz)?,
+                concepts::parse_time(&bounds[1], tz)?,
+            ))
+        });
+    Some(Block {
+        items,
+        removed_ids,
+        full: object.get("mode").and_then(Value::as_str) == Some("full"),
+        window,
+    })
+}
+
+/// The time zone for times the device sent without an offset: the user's
+/// own, or the device's while the user's is still the unset default.
+async fn user_time_zone(db: &SqlitePool, user_id: &str, request: &SyncRequest) -> Result<Tz> {
+    let stored: Option<String> = sqlx::query_scalar("SELECT timezone FROM users WHERE id = ?")
+        .bind(user_id)
+        .fetch_optional(db)
+        .await?;
+    let stored = stored.unwrap_or_default();
+    let from_device = request
+        .device
+        .as_ref()
+        .and_then(|device| device.get("tz"))
+        .and_then(Value::as_str)
+        .and_then(|tz| tz.parse::<Tz>().ok());
+    Ok(match (stored.parse::<Tz>(), from_device) {
+        (Ok(tz), Some(device_tz)) if tz == chrono_tz::UTC => device_tz,
+        (Ok(tz), _) => tz,
+        (Err(_), Some(device_tz)) => device_tz,
+        (Err(_), None) => chrono_tz::UTC,
+    })
+}
+
+/// Whether the device says the user has not granted a connector.
+fn refused(capabilities: Option<&Map<String, Value>>, connector_id: &str) -> bool {
+    capabilities
+        .and_then(|capabilities| capabilities.get(connector_id))
+        .and_then(Value::as_str)
+        .is_some_and(|state| matches!(state, "off" | "denied" | "restricted"))
 }
 
 /// Handle one sync call for a device the caller owns.
+///
+/// There is no handler per connector: each block is handed, with the feed its
+/// connector's descriptor declares for it, to `providers::ingest`.
 pub async fn handle(
     db: &SqlitePool,
+    user_id: &str,
     device_id: &str,
     request: SyncRequest,
 ) -> Result<SyncResponse> {
-    match record_check_in(db, device_id, &request).await? {
-        SeqOutcome::Stale { ack_seq } => Ok(SyncResponse {
-            ack_seq,
-            ..Default::default()
-        }),
-        SeqOutcome::Accepted => Ok(SyncResponse {
-            ack_seq: request.seq,
-            ..Default::default()
-        }),
+    let gap = match record_check_in(db, device_id, &request).await? {
+        SeqOutcome::Stale { ack_seq } => {
+            return Ok(SyncResponse {
+                ack_seq,
+                ..Default::default()
+            });
+        }
+        SeqOutcome::Accepted { gap } => gap,
+    };
+    let mut response = SyncResponse {
+        ack_seq: request.seq,
+        ..Default::default()
+    };
+
+    // Descriptors first, so a block in the same upload can already use them.
+    let known_hash: Option<String> =
+        sqlx::query_scalar("SELECT connectors_hash FROM devices WHERE id = ?")
+            .bind(device_id)
+            .fetch_one(db)
+            .await?;
+    match (&request.descriptors, &request.connectors_hash) {
+        (Some(descriptors), hash) => {
+            for descriptor in descriptors.iter().take(MAX_DESCRIPTORS) {
+                registry::store_declaration(db, Origin::Device, descriptor).await?;
+            }
+            sqlx::query("UPDATE devices SET connectors_hash = ? WHERE id = ?")
+                .bind(hash)
+                .bind(device_id)
+                .execute(db)
+                .await?;
+        }
+        (None, Some(hash)) if known_hash.as_deref() != Some(hash.as_str()) => {
+            response.want_descriptors = true;
+        }
+        _ => {}
     }
+
+    let providers = registry::list(db, Origin::Device).await?;
+    let tz = user_time_zone(db, user_id, &request).await?;
+    let language = crate::i18n::user_language(db, user_id).await;
+    let observed_at = request
+        .taken_at
+        .as_ref()
+        .and_then(|taken_at| concepts::parse_time(&Value::String(taken_at.clone()), tz))
+        .filter(|taken_at| *taken_at <= Utc::now())
+        .unwrap_or_else(Utc::now);
+
+    for (key, block) in &request.context {
+        if PLAIN_BLOCKS.contains(&key.as_str()) {
+            continue;
+        }
+        let mut handled = false;
+        for provider in &providers {
+            let Some(declaration) = &provider.declaration else {
+                continue;
+            };
+            for feed in &declaration.context {
+                if feed.sync.as_deref() != Some(key.as_str()) {
+                    continue;
+                }
+                handled = true;
+                let Some(compiled) = feed.compile() else {
+                    continue;
+                };
+                let Some(block) = read_block(block, &compiled, tz) else {
+                    continue;
+                };
+                let source = registry::ensure_declared_source(
+                    db,
+                    user_id,
+                    &provider.id,
+                    &declaration.id,
+                    "sync",
+                    declaration.label.for_language(&language),
+                )
+                .await?;
+                let report = ingest::ingest_context(
+                    db,
+                    &source,
+                    &compiled,
+                    &ContextBatch {
+                        items: &block.items,
+                        removed_ids: &block.removed_ids,
+                        full: block.full,
+                        window: block.window,
+                        device_id: Some(device_id),
+                        observed_at,
+                        tz,
+                    },
+                )
+                .await?;
+                tracing::debug!(
+                    provider = %provider.id,
+                    added = report.added,
+                    changed = report.changed,
+                    removed = report.removed,
+                    skipped = report.skipped,
+                    "Device context ingested"
+                );
+            }
+        }
+        if !handled {
+            // No descriptor for this key: nothing is stored from it, the
+            // provider row says so, and the app is asked for its descriptors.
+            registry::note_missing_declaration(db, Origin::Device, key).await?;
+            response.want_descriptors = true;
+        }
+    }
+
+    // What the server wants next, computed per concept — never by the phone
+    // and never by connector-specific code.
+    for provider in &providers {
+        let Some(declaration) = &provider.declaration else {
+            continue;
+        };
+        if refused(request.capabilities.as_ref(), &declaration.id) {
+            continue;
+        }
+        for feed in &declaration.context {
+            let (Some(key), Some(concept)) = (&feed.sync, concepts::find(&feed.concept)) else {
+                continue;
+            };
+            let synced_before: bool = sqlx::query_scalar(
+                "SELECT COUNT(*) > 0 FROM sources
+                 WHERE user_id = ? AND provider_id = ? AND decl_id = ? AND mode = 'sync' AND last_ok_at IS NOT NULL",
+            )
+            .bind(user_id)
+            .bind(&provider.id)
+            .bind(&declaration.id)
+            .fetch_one(db)
+            .await?;
+            let mut want = Map::new();
+            if let Some((from, until)) = concept.window_days {
+                want.insert("window_days".into(), serde_json::json!([from, until]));
+            }
+            want.insert("full".into(), Value::Bool(gap || !synced_before));
+            response.want.insert(key.clone(), Value::Object(want));
+        }
+    }
+
+    Ok(response)
 }
+
+/// More descriptors than any app ships are not read.
+const MAX_DESCRIPTORS: usize = 32;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::devices::registry::{self, tests as fixtures};
+    use crate::devices::registry::{self as devices, tests as fixtures};
+    use crate::providers::contract::tests::{made_up_descriptor, phone_descriptor};
+    use serde_json::json;
 
-    async fn seeded() -> (SqlitePool, String) {
+    async fn seeded() -> (SqlitePool, String, String) {
         let db = fixtures::test_db().await;
         let user = fixtures::seed_user(&db).await;
-        let device = registry::register(
+        let device = devices::register(
             &db,
             &fixtures::test_credentials(&db),
             &user,
-            registry::NewDevice {
+            devices::NewDevice {
                 name: "Phone".into(),
                 platform: "ios".into(),
                 model: None,
@@ -161,28 +388,35 @@ mod tests {
         )
         .await
         .unwrap();
-        (db, device.device_id)
+        (db, user, device.device_id)
     }
 
-    fn request(seq: i64) -> SyncRequest {
-        serde_json::from_value(serde_json::json!({
-            "seq": seq,
-            "wake": "foreground",
-            "capabilities": { "calendar": "full" },
-        }))
-        .unwrap()
+    fn request(value: Value) -> SyncRequest {
+        serde_json::from_value(value).unwrap()
+    }
+
+    async fn kinds(db: &SqlitePool) -> Vec<String> {
+        sqlx::query_scalar("SELECT kind FROM signals ORDER BY kind, title")
+            .fetch_all(db)
+            .await
+            .unwrap()
     }
 
     #[tokio::test]
     async fn sync_acknowledges_new_uploads_and_ignores_stale_ones() {
-        let (db, device) = seeded().await;
-        let first = handle(&db, &device, request(5)).await.unwrap();
+        let (db, user, device) = seeded().await;
+        let upload = |seq: i64| {
+            request(
+                json!({ "seq": seq, "wake": "foreground", "capabilities": { "calendar": "full" } }),
+            )
+        };
+        let first = handle(&db, &user, &device, upload(5)).await.unwrap();
         assert_eq!(first.ack_seq, 5);
         assert!(first.commands.is_empty());
 
-        let stale = handle(&db, &device, request(3)).await.unwrap();
+        let stale = handle(&db, &user, &device, upload(3)).await.unwrap();
         assert_eq!(stale.ack_seq, 5);
-        let repeated = handle(&db, &device, request(5)).await.unwrap();
+        let repeated = handle(&db, &user, &device, upload(5)).await.unwrap();
         assert_eq!(repeated.ack_seq, 5);
 
         let row = sqlx::query(
@@ -200,9 +434,178 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_block_without_descriptor_stores_nothing_and_asks_for_descriptors() {
+        let (db, user, device) = seeded().await;
+        let response = handle(
+            &db,
+            &user,
+            &device,
+            request(json!({
+                "seq": 1, "connectors_hash": "h1",
+                "context": {
+                    "calendar": { "mode": "full", "upsert": [ { "id": "a", "title": "Dentist", "start": "2026-12-15T09:00:00Z" } ] },
+                    "focus": { "active": true }
+                }
+            })),
+        )
+        .await
+        .unwrap();
+        assert!(response.want_descriptors);
+        assert!(response.want.is_empty());
+        let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM context_items")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(stored, 0);
+        let problems: String =
+            sqlx::query_scalar("SELECT problems_json FROM providers WHERE id = 'device:calendar'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert!(problems.contains("descriptor_missing"));
+        // Plain blocks have no connector and are not reported as missing.
+        let focus: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM providers WHERE id = 'device:focus'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(focus, 0);
+    }
+
+    #[tokio::test]
+    async fn descriptors_then_blocks_flow_into_the_ingest_and_shape_the_next_want() {
+        let (db, user, device) = seeded().await;
+        // The app answers the request for descriptors; no context yet.
+        let described = handle(
+            &db,
+            &user,
+            &device,
+            request(
+                json!({ "seq": 1, "connectors_hash": "h1", "descriptors": [phone_descriptor()] }),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(!described.want_descriptors);
+        assert_eq!(
+            Value::Object(described.want.clone()),
+            json!({ "calendar": { "window_days": [-1, 14], "full": true } })
+        );
+
+        let full = handle(
+            &db,
+            &user,
+            &device,
+            request(json!({
+                "seq": 2, "connectors_hash": "h1", "taken_at": "2026-12-14T08:02:11Z",
+                "context": { "calendar": { "mode": "full", "window": ["2026-12-13", "2026-12-28"], "upsert": [
+                    { "id": "a", "title": "Dentist", "start": "2026-12-15T09:00:00Z", "end": "2026-12-15T10:00:00Z" },
+                    { "id": "b", "title": "Stand-up", "start": "2026-12-15T09:30:00Z", "end": "2026-12-15T09:45:00Z" }
+                ], "delete": [] } }
+            })),
+        )
+        .await
+        .unwrap();
+        assert!(!full.want_descriptors);
+        assert_eq!(full.want["calendar"]["full"], false);
+        assert_eq!(kinds(&db).await, vec!["event.added", "event.added"]);
+
+        let source = sqlx::query(
+            "SELECT provider_id, decl_id, mode, name, enabled FROM sources WHERE user_id = ?",
+        )
+        .bind(&user)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(source.get::<String, _>("provider_id"), "device:calendar");
+        assert_eq!(source.get::<String, _>("decl_id"), "calendar");
+        assert_eq!(source.get::<String, _>("mode"), "sync");
+        assert_eq!(source.get::<String, _>("name"), "Calendar");
+        assert_eq!(source.get::<i64, _>("enabled"), 1);
+        let item_device: Option<String> =
+            sqlx::query_scalar("SELECT device_id FROM context_items WHERE external_id = 'a'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(item_device.as_deref(), Some(device.as_str()));
+
+        // A delta: one deleted. A skipped sequence number asks for a full resend.
+        let delta = handle(
+            &db,
+            &user,
+            &device,
+            request(json!({
+                "seq": 4, "connectors_hash": "h1",
+                "context": { "calendar": { "mode": "delta", "upsert": [], "delete": ["b"] } }
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(delta.want["calendar"]["full"], true);
+        assert_eq!(
+            kinds(&db).await,
+            vec!["event.added", "event.added", "event.removed"]
+        );
+
+        // A new app version ships other descriptors: the hash differs.
+        let upgraded = handle(
+            &db,
+            &user,
+            &device,
+            request(json!({ "seq": 5, "connectors_hash": "h2" })),
+        )
+        .await
+        .unwrap();
+        assert!(upgraded.want_descriptors);
+    }
+
+    #[tokio::test]
+    async fn a_connector_the_server_has_never_heard_of_needs_no_server_change() {
+        let (db, user, device) = seeded().await;
+        let response = handle(
+            &db,
+            &user,
+            &device,
+            request(json!({
+                "seq": 1, "connectors_hash": "h1", "descriptors": [made_up_descriptor()],
+                "capabilities": { "tide-table": "full" },
+                "context": { "tide-table": { "mode": "full", "rows": [
+                    { "ref": "1", "what": "High water", "window": { "from": "2026-12-15T09:00:00Z", "until": "2026-12-15T10:00:00Z" }, "harbour": "Pier 3" }
+                ] } }
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.want["tide-table"]["full"], false);
+        assert_eq!(kinds(&db).await, vec!["event.added"]);
+        let title: String = sqlx::query_scalar("SELECT title FROM context_items")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(title, "High water");
+    }
+
+    #[tokio::test]
+    async fn a_refused_connector_is_not_asked_for_anything() {
+        let (db, user, device) = seeded().await;
+        let response = handle(
+            &db,
+            &user,
+            &device,
+            request(json!({
+                "seq": 1, "connectors_hash": "h1", "descriptors": [phone_descriptor()],
+                "capabilities": { "calendar": "denied" }
+            })),
+        )
+        .await
+        .unwrap();
+        assert!(response.want.is_empty());
+    }
+
     #[test]
     fn the_full_wire_request_of_the_plan_parses() {
-        let request: SyncRequest = serde_json::from_value(serde_json::json!({
+        let request: SyncRequest = serde_json::from_value(json!({
             "seq": 418,
             "wake": "silent_push",
             "taken_at": "2026-12-14T08:02:11Z",
@@ -226,7 +629,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             response,
-            serde_json::json!({ "ack_seq": 418, "want": {}, "commands": [] })
+            json!({ "ack_seq": 418, "want": {}, "commands": [] })
         );
     }
 }

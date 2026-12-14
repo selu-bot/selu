@@ -1,0 +1,14 @@
+//! Providers: one contract for everything that reports to the Selu.
+//!
+//! A provider declares; core handles. A skill declares in its manifest, a
+//! device connector in the descriptor the app sends, and core's own doors
+//! through the same types. `ingest` takes a declared entry and items and does
+//! not know which origin it is serving.
+//!
+//! No file here is named after a skill or a connector, and none handles one.
+
+pub mod concepts;
+pub mod contract;
+pub mod ingest;
+pub mod paths;
+pub mod registry;
