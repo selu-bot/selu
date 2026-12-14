@@ -62,7 +62,8 @@ import { appPath } from './shared/paths'
 export { appPath } from './shared/paths'
 
 export class ApiError extends Error {
-  constructor(public readonly status: number, public readonly code?: string) {
+  /** `explanation` is the server's own plain-language sentence in the person's language, when it sent one. */
+  constructor(public readonly status: number, public readonly code?: string, public readonly explanation?: string) {
     super(code ?? `Request failed (${status})`)
   }
 }
@@ -79,8 +80,8 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
     throw new ApiError(401, 'session.expired')
   }
   if (!response.ok) {
-    const detail = await response.json().catch(() => undefined) as { code?: string; error?: { code?: string } } | undefined
-    throw new ApiError(response.status, detail?.code ?? detail?.error?.code)
+    const detail = await response.json().catch(() => undefined) as { code?: string; error?: { code?: string; message?: string } } | undefined
+    throw new ApiError(response.status, detail?.code ?? detail?.error?.code, typeof detail?.error?.message === 'string' ? detail.error.message : undefined)
   }
   return response.status === 204 ? undefined as T : response.json() as Promise<T>
 }

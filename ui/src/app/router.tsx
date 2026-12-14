@@ -50,7 +50,7 @@ const todayRoute = createRoute({ getParentRoute: () => appRoute, path: 'today', 
 const conversationsRoute = createRoute({ getParentRoute: () => appRoute, path: 'conversations', component: () => <ChatPage conversationId={null} /> })
 // Schedules stay reachable from Today until wake-ups replace them.
 const automationsRoute = createRoute({ getParentRoute: () => appRoute, path: 'automations', component: lazyRouteComponent(() => import('../features/automations/AutomationsPage'), 'AutomationsPage') })
-const yourSeluRoute = createRoute({ getParentRoute: () => appRoute, path: 'your-selu', component: lazyRouteComponent(() => import('../features/about/AboutPage'), 'AboutPage') })
+const yourSeluRoute = createRoute({ getParentRoute: () => appRoute, path: 'your-selu', component: lazyRouteComponent(() => import('../features/selu/YourSeluPage'), 'YourSeluPage') })
 const feedbackRoute = createRoute({ getParentRoute: () => appRoute, path: 'feedback', component: lazyRouteComponent(() => import('../features/feedback/FeedbackPage'), 'FeedbackPage') })
 const systemRoute = createRoute({ getParentRoute: () => appRoute, path: 'system', component: lazyRouteComponent(() => import('../features/system/SystemPage'), 'SystemPage') })
 const skillsRoute = createRoute({ getParentRoute: () => appRoute, path: 'system/skills', component: lazyRouteComponent(() => import('../features/agents/AgentsPage'), 'AgentsPage') })

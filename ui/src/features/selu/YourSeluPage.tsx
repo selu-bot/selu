@@ -1,0 +1,432 @@
+import { useEffect, useId, useRef, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
+import { ChevronRight, MessageSquareHeart } from 'lucide-react'
+import { SeluCharacter } from '../../components/SeluCharacter'
+import { ACCESSORY_SLOTS, WEB_STATES, parseLook, resolveLook, seluCatalogue, type SeluLook, type SeluState } from '../../components/seluCharacterModel'
+import { defineTranslations, useTranslations } from '../../i18n'
+import { describeError, useNotices, useQueryErrorNotice } from '../../notices'
+import { useStartScreen, type StartScreen } from '../../shared/preferences'
+import { Button, EmptyState, Field, Input, PageHeader, Textarea } from '../../shared/ui'
+import { ApiError } from '../../api'
+import { characterLabels } from '../character/labels'
+import { ManagementLoading, ManagementSection } from '../management/Management'
+import { AppPageShell } from '../shell/AppPageShell'
+import { PERSONA_KEY, seluApi, type Persona, type PersonaChange } from './api'
+import { WhatIKnow } from './WhatIKnow'
+import './YourSeluPage.css'
+
+const messages = defineTranslations(
+  {
+    eyebrow: 'Your Selu',
+    title: 'Make {name} yours',
+    description: 'Choose a name, a look and a manner. Everything you change here is saved straight away.',
+    loadError: 'Couldn’t load your Selu',
+    loadErrorBody: 'Selu may still be starting, or it needs an update.',
+    retry: 'Try again',
+    saveError: 'Couldn’t save that',
+    preview: 'Preview',
+    tryMood: 'See a mood',
+    whoTitle: 'Name',
+    whoDescription: 'What you call each other.',
+    name: 'Its name',
+    nameHint: 'Up to 40 characters.',
+    nameRequired: 'Your Selu needs a name.',
+    nickname: 'What it calls you',
+    nicknameHint: 'Leave empty to use your own name.',
+    lookTitle: 'Look',
+    lookDescription: 'The same look shows up on your phone.',
+    body: 'Shape',
+    ears: 'Ears',
+    colour: 'Colour',
+    ownColours: 'Your own colours',
+    colourTop: 'Top',
+    colourBottom: 'Bottom',
+    nudged: 'We adjusted this colour a little so the face stays easy to see.',
+    nothing: 'Nothing',
+    mannerTitle: 'Manner',
+    mannerDescription: 'How it talks with you.',
+    warmth: 'Warmth',
+    warmth0: 'Matter-of-fact', warmth1: 'Friendly', warmth2: 'Warm', warmth3: 'Affectionate',
+    humour: 'Humour',
+    humour0: 'None', humour1: 'A little', humour2: 'Playful', humour3: 'Lots',
+    brevity: 'Length of replies',
+    brevity0: 'Chatty', brevity1: 'Relaxed', brevity2: 'Short', brevity3: 'Very short',
+    formality: 'In German it says',
+    formalityDu: 'du', formalitySie: 'Sie',
+    instructions: 'Anything else it should keep in mind',
+    instructionsHint: 'In your own words — for example “Always give me the short version first.”',
+    speakTitle: 'When it speaks up',
+    speakDescription: 'How much it tells you unasked, and how much it does without asking first.',
+    proactivity: 'How often it speaks up',
+    proactivityQuiet: 'Quiet', proactivityQuietBody: 'Only when something really matters.',
+    proactivityBalanced: 'Balanced', proactivityBalancedBody: 'What is useful now; the rest waits for a good moment.',
+    proactivityEager: 'Eager', proactivityEagerBody: 'More things, and sooner.',
+    independence: 'How much it does by itself',
+    independenceCareful: 'Careful', independenceCarefulBody: 'Asks you before it does anything for you.',
+    independenceBalanced: 'Balanced', independenceBalancedBody: 'Does small, safe things by itself and asks about the rest.',
+    independenceTrusted: 'Trusted', independenceTrustedBody: 'Acts by itself where that is safe. It still asks before anything that can’t be undone.',
+    quietHours: 'Quiet hours',
+    quietHoursHint: 'In this time it keeps things for later instead of notifying you.',
+    quietFrom: 'From', quietTo: 'Until',
+    briefing: 'Morning summary',
+    briefingAlways: 'Every day', briefingWhenUseful: 'When there is something to say', briefingNever: 'Never',
+    reach: 'Also reach me on',
+    reachHint: 'One of your messaging channels, used when your phone can’t be reached.',
+    reachNone: 'Nowhere else',
+    reachNoneAvailable: 'You haven’t connected a messaging channel yet.',
+    browserTitle: 'This browser',
+    browserDescription: 'Only for the browser you are using right now.',
+    startScreen: 'Open Selu on',
+    startSelu: 'The chat with {name}', startToday: 'Today',
+    feedback: 'Tell us what you think of Selu',
+  },
+  {
+    eyebrow: 'Dein Selu',
+    title: 'Mach {name} zu deinem',
+    description: 'Such einen Namen, ein Aussehen und eine Art aus. Alles, was du hier änderst, wird sofort gespeichert.',
+    loadError: 'Dein Selu konnte nicht geladen werden',
+    loadErrorBody: 'Vielleicht startet Selu noch oder braucht ein Update.',
+    retry: 'Erneut versuchen',
+    saveError: 'Das konnte nicht gespeichert werden',
+    preview: 'Vorschau',
+    tryMood: 'Stimmung ansehen',
+    whoTitle: 'Name',
+    whoDescription: 'Wie ihr euch nennt.',
+    name: 'Sein Name',
+    nameHint: 'Bis zu 40 Zeichen.',
+    nameRequired: 'Dein Selu braucht einen Namen.',
+    nickname: 'Wie es dich nennt',
+    nicknameHint: 'Leer lassen, um deinen eigenen Namen zu verwenden.',
+    lookTitle: 'Aussehen',
+    lookDescription: 'Auf deinem Handy sieht es genauso aus.',
+    body: 'Form',
+    ears: 'Ohren',
+    colour: 'Farbe',
+    ownColours: 'Eigene Farben',
+    colourTop: 'Oben',
+    colourBottom: 'Unten',
+    nudged: 'Wir haben diese Farbe leicht angepasst, damit das Gesicht gut zu erkennen bleibt.',
+    nothing: 'Nichts',
+    mannerTitle: 'Art',
+    mannerDescription: 'Wie es mit dir spricht.',
+    warmth: 'Wärme',
+    warmth0: 'Sachlich', warmth1: 'Freundlich', warmth2: 'Warm', warmth3: 'Herzlich',
+    humour: 'Humor',
+    humour0: 'Keiner', humour1: 'Ein wenig', humour2: 'Verspielt', humour3: 'Viel',
+    brevity: 'Länge der Antworten',
+    brevity0: 'Ausführlich', brevity1: 'Locker', brevity2: 'Kurz', brevity3: 'Sehr kurz',
+    formality: 'Auf Deutsch sagt es',
+    formalityDu: 'du', formalitySie: 'Sie',
+    instructions: 'Was es sonst noch beachten soll',
+    instructionsHint: 'In deinen eigenen Worten – zum Beispiel „Gib mir immer zuerst die Kurzfassung.“',
+    speakTitle: 'Wann es sich meldet',
+    speakDescription: 'Wie viel es dir von sich aus sagt und wie viel es tut, ohne vorher zu fragen.',
+    proactivity: 'Wie oft es sich meldet',
+    proactivityQuiet: 'Ruhig', proactivityQuietBody: 'Nur, wenn etwas wirklich wichtig ist.',
+    proactivityBalanced: 'Ausgewogen', proactivityBalancedBody: 'Was jetzt nützlich ist; der Rest wartet auf einen guten Moment.',
+    proactivityEager: 'Eifrig', proactivityEagerBody: 'Mehr Dinge, und früher.',
+    independence: 'Wie viel es selbst erledigt',
+    independenceCareful: 'Vorsichtig', independenceCarefulBody: 'Fragt dich, bevor es etwas für dich tut.',
+    independenceBalanced: 'Ausgewogen', independenceBalancedBody: 'Erledigt kleine, sichere Dinge selbst und fragt beim Rest nach.',
+    independenceTrusted: 'Vertraut', independenceTrustedBody: 'Handelt selbst, wo das sicher ist. Vor allem, was sich nicht rückgängig machen lässt, fragt es weiterhin.',
+    quietHours: 'Ruhezeit',
+    quietHoursHint: 'In dieser Zeit hebt es Dinge für später auf, statt dich zu benachrichtigen.',
+    quietFrom: 'Von', quietTo: 'Bis',
+    briefing: 'Zusammenfassung am Morgen',
+    briefingAlways: 'Jeden Tag', briefingWhenUseful: 'Wenn es etwas zu sagen gibt', briefingNever: 'Nie',
+    reach: 'Erreiche mich auch über',
+    reachHint: 'Einer deiner Nachrichtenkanäle, wenn dein Handy nicht erreichbar ist.',
+    reachNone: 'Sonst nirgends',
+    reachNoneAvailable: 'Du hast noch keinen Nachrichtenkanal verbunden.',
+    browserTitle: 'Dieser Browser',
+    browserDescription: 'Gilt nur für den Browser, den du gerade benutzt.',
+    startScreen: 'Selu öffnen mit',
+    startSelu: 'Dem Chat mit {name}', startToday: 'Heute',
+    feedback: 'Sag uns, was du von Selu hältst',
+  },
+)
+
+type Copy = Record<keyof typeof messages.en, string>
+type Labels = Record<string, string>
+
+const NAME_LIMIT = 40
+const INSTRUCTIONS_LIMIT = 2000
+const LOOK_SAVE_DELAY = 350
+
+/** A look with one part changed, the way it is stored. Choosing a palette
+ *  drops the free colours, because those would win over it. */
+export function changeLook(look: SeluLook, change: { body?: string; ears?: string; palette?: string; colors?: { from: string; to: string } }): SeluLook {
+  const next: SeluLook = { ...look, ...change }
+  if (change.palette !== undefined && change.colors === undefined) delete next.colors
+  return next
+}
+
+/** A look with this accessory put on (taking the place of whatever was in its
+ *  slot), or with the slot emptied when `id` is null. */
+export function wearAccessory(look: SeluLook, slot: string, id: string | null, catalogue = seluCatalogue): SeluLook {
+  const slotOf = (accessory: string) => catalogue.accessories.find((part) => part.id === accessory)?.slot
+  const kept = (look.accessories ?? []).filter((accessory) => slotOf(accessory) !== slot)
+  return { ...look, accessories: id ? [...kept, id] : kept }
+}
+
+export function YourSeluPage() {
+  const copy = useTranslations(messages)
+  const labels: Labels = useTranslations(characterLabels)
+  const cache = useQueryClient()
+  const notices = useNotices()
+  const persona = useQuery({ queryKey: PERSONA_KEY, queryFn: seluApi.persona })
+  useQueryErrorNotice(persona.error, copy.loadError)
+
+  const save = useMutation({
+    mutationKey: ['selu', 'change'],
+    mutationFn: seluApi.changePersona,
+    onMutate: (changes: PersonaChange) => {
+      cache.setQueryData<Persona>(PERSONA_KEY, (current) => current && { ...current, ...changes })
+    },
+    onSuccess: (saved) => {
+      // While another change is on its way, its optimistic value stays in charge.
+      if (cache.isMutating({ mutationKey: ['selu', 'change'] }) <= 1) cache.setQueryData(PERSONA_KEY, saved)
+    },
+    onError: (error) => {
+      // The server explains what was wrong with a value in plain words.
+      const said = error instanceof ApiError && error.status === 422 ? error.explanation : undefined
+      notices.notify({ kind: 'error', title: copy.saveError, body: said || describeError(error, copy.saveError).body })
+      void cache.invalidateQueries({ queryKey: PERSONA_KEY })
+    },
+  })
+  const change = save.mutate
+
+  // The look follows the pointer at once; the server hears about it when the
+  // pointer rests, so dragging through a colour picker is one save, not fifty.
+  const lookTimer = useRef<number | null>(null)
+  const pendingLook = useRef<SeluLook | null>(null)
+  const setLook = (look: SeluLook) => {
+    cache.setQueryData<Persona>(PERSONA_KEY, (current) => current && { ...current, look })
+    pendingLook.current = look
+    if (lookTimer.current !== null) window.clearTimeout(lookTimer.current)
+    lookTimer.current = window.setTimeout(flushLook, LOOK_SAVE_DELAY)
+  }
+  const flushLook = () => {
+    if (lookTimer.current !== null) window.clearTimeout(lookTimer.current)
+    lookTimer.current = null
+    if (pendingLook.current) change({ look: pendingLook.current })
+    pendingLook.current = null
+  }
+  const flushRef = useRef(flushLook)
+  flushRef.current = flushLook
+  useEffect(() => () => flushRef.current(), [])
+
+  const [mood, setMood] = useState<SeluState>('resting')
+  const [startScreen, setStartScreen] = useStartScreen()
+
+  if (persona.isPending) return <AppPageShell active="your-selu" width="wide"><ManagementLoading cards={2} /></AppPageShell>
+  if (!persona.data) return <AppPageShell active="your-selu" width="wide">
+    <EmptyState title={copy.loadError} description={copy.loadErrorBody} action={<Button variant="primary" onClick={() => void persona.refetch()} disabled={persona.isFetching}>{copy.retry}</Button>} />
+  </AppPageShell>
+
+  const data = persona.data
+  const name = data.name.trim() || 'Selu'
+  const look = parseLook(data.look)
+  const resolved = resolveLook(look)
+  const withName = (text: string) => text.replace('{name}', name)
+
+  return <AppPageShell active="your-selu" width="wide">
+    <PageHeader eyebrow={copy.eyebrow} title={withName(copy.title)} description={copy.description} />
+    <div className="your-selu">
+      <aside className="your-selu-preview" aria-label={copy.preview}>
+        <SeluCharacter look={look} state={mood} name={name} className="your-selu-figure" />
+        <strong>{name}</strong>
+        <ChoiceRow label={copy.tryMood} value={mood} onChange={setMood} compact
+          options={WEB_STATES.map((state) => ({ value: state, label: labels[`state.${state}`] ?? state }))} />
+      </aside>
+
+      <div className="your-selu-sections">
+        <ManagementSection title={copy.whoTitle} description={copy.whoDescription}>
+          <div className="management-form">
+            <div className="management-form-row">
+              <TextSetting label={copy.name} hint={copy.nameHint} value={data.name} maxLength={NAME_LIMIT} required requiredMessage={copy.nameRequired} onSave={(value) => change({ name: value })} />
+              <TextSetting label={copy.nickname} hint={copy.nicknameHint} value={data.user_nickname ?? ''} maxLength={NAME_LIMIT} onSave={(value) => change({ user_nickname: value || null })} />
+            </div>
+          </div>
+        </ManagementSection>
+
+        <ManagementSection title={copy.lookTitle} description={copy.lookDescription}>
+          <div className="management-form">
+            <PartRow label={copy.body} value={resolved.body.id} onChange={(id) => setLook(changeLook(look, { body: id }))}
+              options={seluCatalogue.bodies.map((part) => ({ value: part.id, label: labels[`body.${part.id}`] ?? part.id, look: { ...look, body: part.id } }))} />
+            <PartRow label={copy.ears} value={resolved.ears.id} onChange={(id) => setLook(changeLook(look, { ears: id }))}
+              options={seluCatalogue.ears.map((part) => ({ value: part.id, label: labels[`ears.${part.id}`] ?? part.id, look: { ...look, ears: part.id } }))} />
+            <ColourRow copy={copy} labels={labels} look={look} onChange={setLook} />
+            {ACCESSORY_SLOTS.map((slot) => {
+              const parts = seluCatalogue.accessories.filter((part) => part.slot === slot)
+              if (parts.length === 0) return null
+              const worn = resolved.accessories.find((part) => part.slot === slot)?.id ?? ''
+              return <PartRow key={slot} label={labels[`slot.${slot}`] ?? slot} value={worn} onChange={(id) => setLook(wearAccessory(look, slot, id || null))}
+                options={[
+                  { value: '', label: copy.nothing, look: wearAccessory(look, slot, null) },
+                  ...parts.map((part) => ({ value: part.id, label: labels[`accessory.${part.id}`] ?? part.id, look: wearAccessory(look, slot, part.id) })),
+                ]} />
+            })}
+          </div>
+        </ManagementSection>
+
+        <ManagementSection title={copy.mannerTitle} description={copy.mannerDescription}>
+          <div className="management-form">
+            <ChoiceRow label={copy.warmth} value={data.warmth} onChange={(warmth) => change({ warmth })}
+              options={[{ value: 0, label: copy.warmth0 }, { value: 1, label: copy.warmth1 }, { value: 2, label: copy.warmth2 }, { value: 3, label: copy.warmth3 }]} />
+            <ChoiceRow label={copy.humour} value={data.humour} onChange={(humour) => change({ humour })}
+              options={[{ value: 0, label: copy.humour0 }, { value: 1, label: copy.humour1 }, { value: 2, label: copy.humour2 }, { value: 3, label: copy.humour3 }]} />
+            <ChoiceRow label={copy.brevity} value={data.brevity} onChange={(brevity) => change({ brevity })}
+              options={[{ value: 0, label: copy.brevity0 }, { value: 1, label: copy.brevity1 }, { value: 2, label: copy.brevity2 }, { value: 3, label: copy.brevity3 }]} />
+            <ChoiceRow label={copy.formality} value={data.formality} onChange={(formality) => change({ formality })}
+              options={[{ value: 'du', label: copy.formalityDu }, { value: 'sie', label: copy.formalitySie }]} />
+            <TextSetting multiline label={copy.instructions} hint={copy.instructionsHint} value={data.custom_instructions ?? ''} maxLength={INSTRUCTIONS_LIMIT} onSave={(value) => change({ custom_instructions: value || null })} />
+          </div>
+        </ManagementSection>
+
+        <ManagementSection title={copy.speakTitle} description={copy.speakDescription}>
+          <div className="management-form">
+            <ChoiceRow label={copy.proactivity} value={data.proactivity} onChange={(proactivity) => change({ proactivity })} cards
+              options={[
+                { value: 'quiet', label: copy.proactivityQuiet, description: copy.proactivityQuietBody },
+                { value: 'balanced', label: copy.proactivityBalanced, description: copy.proactivityBalancedBody },
+                { value: 'eager', label: copy.proactivityEager, description: copy.proactivityEagerBody },
+              ]} />
+            <ChoiceRow label={copy.independence} value={data.independence} onChange={(independence) => change({ independence })} cards
+              options={[
+                { value: 'careful', label: copy.independenceCareful, description: copy.independenceCarefulBody },
+                { value: 'balanced', label: copy.independenceBalanced, description: copy.independenceBalancedBody },
+                { value: 'trusted', label: copy.independenceTrusted, description: copy.independenceTrustedBody },
+              ]} />
+            <fieldset className="your-selu-row">
+              <legend>{copy.quietHours}</legend>
+              <p className="your-selu-hint">{copy.quietHoursHint}</p>
+              <div className="your-selu-times">
+                <TimeSetting label={copy.quietFrom} value={data.quiet_start_local} onSave={(value) => change({ quiet_start_local: value })} />
+                <TimeSetting label={copy.quietTo} value={data.quiet_end_local} onSave={(value) => change({ quiet_end_local: value })} />
+              </div>
+            </fieldset>
+            <ChoiceRow label={copy.briefing} value={data.briefing_mode} onChange={(briefing_mode) => change({ briefing_mode })}
+              options={[{ value: 'always', label: copy.briefingAlways }, { value: 'when_useful', label: copy.briefingWhenUseful }, { value: 'never', label: copy.briefingNever }]} />
+            <Field label={copy.reach} hint={data.reach_options.length ? copy.reachHint : copy.reachNoneAvailable}>
+              <select className="selu-ui-control selu-ui-select" value={data.reach_pipe_id ?? ''} disabled={data.reach_options.length === 0}
+                onChange={(event) => change({ reach_pipe_id: event.target.value || null })}>
+                <option value="">{copy.reachNone}</option>
+                {data.reach_options.map((option) => <option key={option.pipe_id} value={option.pipe_id}>{option.name}</option>)}
+              </select>
+            </Field>
+          </div>
+        </ManagementSection>
+
+        <ManagementSection title={copy.browserTitle} description={copy.browserDescription}>
+          <ChoiceRow<StartScreen> label={copy.startScreen} value={startScreen} onChange={setStartScreen}
+            options={[{ value: 'selu', label: withName(copy.startSelu) }, { value: 'today', label: copy.startToday }]} />
+        </ManagementSection>
+
+        <WhatIKnow />
+
+        <Link to="/app/feedback" className="your-selu-link"><MessageSquareHeart aria-hidden="true" /><span>{copy.feedback}</span><ChevronRight aria-hidden="true" /></Link>
+      </div>
+    </div>
+  </AppPageShell>
+}
+
+type Option<T> = { value: T; label: string; description?: string }
+
+/** One choice out of a few, as a row of buttons that behaves like radio buttons. */
+function ChoiceRow<T extends string | number>({ label, value, options, onChange, cards = false, compact = false }: {
+  label: string; value: T; options: Option<T>[]; onChange: (value: T) => void; cards?: boolean; compact?: boolean
+}) {
+  const group = useId()
+  return <fieldset className={`your-selu-row${compact ? ' is-compact' : ''}`}>
+    <legend>{label}</legend>
+    <div className={`your-selu-choices${cards ? ' is-cards' : ''}`}>
+      {options.map((option) => <label key={String(option.value)} className={`your-selu-choice${option.value === value ? ' is-chosen' : ''}`}>
+        <input type="radio" name={group} checked={option.value === value} onChange={() => onChange(option.value)} />
+        <span>{option.label}</span>
+        {option.description && <small>{option.description}</small>}
+      </label>)}
+    </div>
+  </fieldset>
+}
+
+/** A choice between parts of the character, each shown as the Selu would look with it. */
+function PartRow({ label, value, options, onChange }: {
+  label: string; value: string; options: (Option<string> & { look: SeluLook })[]; onChange: (value: string) => void
+}) {
+  const group = useId()
+  return <fieldset className="your-selu-row">
+    <legend>{label}</legend>
+    <div className="your-selu-parts">
+      {options.map((option) => <label key={option.value} className={`your-selu-part${option.value === value ? ' is-chosen' : ''}`}>
+        <input type="radio" name={group} checked={option.value === value} onChange={() => onChange(option.value)} />
+        <SeluCharacter look={option.look} animated={false} decorative className="your-selu-part-figure" />
+        <span>{option.label}</span>
+      </label>)}
+    </div>
+  </fieldset>
+}
+
+function ColourRow({ copy, labels, look, onChange }: { copy: Copy; labels: Labels; look: SeluLook; onChange: (look: SeluLook) => void }) {
+  const group = useId()
+  const resolved = resolveLook(look)
+  const own = resolved.palette === null
+  // The pickers start from what is on screen, so switching to own colours changes nothing at first.
+  const picked = own && look.colors ? look.colors : { from: resolved.from, to: resolved.to }
+  const pick = (colors: { from: string; to: string }) => onChange(changeLook(look, { colors }))
+  return <fieldset className="your-selu-row">
+    <legend>{copy.colour}</legend>
+    <div className="your-selu-swatches">
+      {seluCatalogue.palettes.map((palette) => <label key={palette.id} className={`your-selu-swatch${resolved.palette === palette.id ? ' is-chosen' : ''}`} title={labels[`palette.${palette.id}`] ?? palette.id}>
+        <input type="radio" name={group} checked={resolved.palette === palette.id} onChange={() => onChange(changeLook(look, { palette: palette.id }))} />
+        <i style={{ background: `linear-gradient(180deg, ${palette.from}, ${palette.to})` }} aria-hidden="true" />
+        <span>{labels[`palette.${palette.id}`] ?? palette.id}</span>
+      </label>)}
+      <label className={`your-selu-swatch${own ? ' is-chosen' : ''}`}>
+        <input type="radio" name={group} checked={own} onChange={() => pick(picked)} />
+        <i className="is-own" style={own ? { background: `linear-gradient(180deg, ${resolved.from}, ${resolved.to})` } : undefined} aria-hidden="true" />
+        <span>{copy.ownColours}</span>
+      </label>
+    </div>
+    {own && <div className="your-selu-own">
+      <label><span>{copy.colourTop}</span><input type="color" value={picked.from} onChange={(event) => pick({ from: event.target.value, to: picked.to })} /></label>
+      <label><span>{copy.colourBottom}</span><input type="color" value={picked.to} onChange={(event) => pick({ from: picked.from, to: event.target.value })} /></label>
+      {resolved.nudged && <p className="your-selu-hint" role="status">{copy.nudged}</p>}
+    </div>}
+  </fieldset>
+}
+
+/** A text field that saves when you leave it (or press Enter in a one-line field). */
+function TextSetting({ label, hint, value, maxLength, multiline = false, required = false, requiredMessage, onSave }: {
+  label: string; hint?: string; value: string; maxLength: number; multiline?: boolean; required?: boolean; requiredMessage?: string; onSave: (value: string) => void
+}) {
+  const [draft, setDraft] = useState(value)
+  const [missing, setMissing] = useState(false)
+  useEffect(() => setDraft(value), [value])
+  const commit = () => {
+    const next = draft.trim()
+    if (required && !next) { setMissing(true); setDraft(value); return }
+    if (next !== value) onSave(next)
+    else setDraft(value)
+  }
+  const shared = {
+    value: draft, maxLength,
+    onBlur: commit,
+  }
+  return <Field label={label} hint={hint} error={missing ? requiredMessage : undefined}>
+    {multiline
+      ? <Textarea rows={4} {...shared} onChange={(event) => { setDraft(event.target.value); setMissing(false) }} />
+      : <Input {...shared} onChange={(event) => { setDraft(event.target.value); setMissing(false) }} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} />}
+  </Field>
+}
+
+function TimeSetting({ label, value, onSave }: { label: string; value: string; onSave: (value: string) => void }) {
+  const [draft, setDraft] = useState(value)
+  useEffect(() => setDraft(value), [value])
+  return <label className="your-selu-time">
+    <span>{label}</span>
+    <input type="time" className="selu-ui-control" value={draft} onChange={(event) => setDraft(event.target.value)}
+      onBlur={() => { if (/^\d{2}:\d{2}$/.test(draft) && draft !== value) onSave(draft); else setDraft(value) }} />
+  </label>
+}

@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { Menu } from 'lucide-react'
 import { BrandMark } from '../../components/BrandMark'
+import { SeluIdentityProvider } from '../../components/SeluIdentity'
 import { t } from '../../i18n'
 import { PageLayout, type PageLayoutProps } from '../../shared/ui'
 import { useAppChrome, type AppSection } from './useAppChrome'
@@ -15,9 +16,9 @@ export type AppPageShellProps = {
 }
 
 export function AppPageShell({ active, children, width = 'default', sidebar, aside }: AppPageShellProps) {
-  const { navigation, navCollapsed, openMobileNavigation } = useAppChrome(active)
+  const { navigation, navCollapsed, openMobileNavigation, persona } = useAppChrome(active)
 
-  return <div className={`app-page-shell${navCollapsed ? ' nav-collapsed' : ''}`}>
+  return <SeluIdentityProvider name={persona.data?.name} look={persona.data?.look}><div className={`app-page-shell${navCollapsed ? ' nav-collapsed' : ''}`}>
     {navigation}
     <section className="app-page-surface">
       <header className="app-page-topbar">
@@ -28,5 +29,5 @@ export function AppPageShell({ active, children, width = 'default', sidebar, asi
         <PageLayout width={width} sidebar={sidebar} aside={aside}>{children}</PageLayout>
       </div>
     </section>
-  </div>
+  </div></SeluIdentityProvider>
 }
