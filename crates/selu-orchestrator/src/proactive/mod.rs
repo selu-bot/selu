@@ -146,8 +146,15 @@ pub async fn tick(state: &AppState) {
     if let Err(error) = planner::fire_due(&state.db, now).await {
         tracing::error!("Firing wake-ups failed: {error:#}");
     }
-    if let Err(error) = triage::run_tier0(&state.db, now).await {
-        tracing::error!("Signal triage failed: {error:#}");
+    match triage::run_tier0(&state.db, now).await {
+        // What came in and what became of it: today's entry is kept current.
+        Ok(judged) if judged > 0 => {
+            if let Err(error) = crate::activity::note_looked_for_all(&state.db, now).await {
+                tracing::error!("Could not note what was looked through: {error:#}");
+            }
+        }
+        Ok(_) => {}
+        Err(error) => tracing::error!("Signal triage failed: {error:#}"),
     }
 
     // The cheap tier: one background pass per user whose signals have waited
@@ -175,6 +182,17 @@ pub async fn tick(state: &AppState) {
                                 user_id,
                                 "Cheap tier could not run; signals wait: {error:#}"
                             )
+                        }
+                    }
+                    if result.is_ok() {
+                        let tz = user_time_zone(&state.db, &user_id).await;
+                        if let Err(error) =
+                            crate::activity::note_looked(&state.db, &user_id, tz, Utc::now()).await
+                        {
+                            tracing::error!(
+                                user_id,
+                                "Could not note what was looked through: {error:#}"
+                            );
                         }
                     }
                     state

@@ -1,0 +1,35 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT\n             COALESCE(SUM(status = 'dropped'), 0) as \"nothing!: i64\",\n             COALESCE(SUM(status = 'escalated' OR (status = 'handled' AND tier = 2)), 0) as \"closer!: i64\",\n             COALESCE(SUM(status = 'held' OR (status = 'handled' AND COALESCE(tier, 0) < 2)), 0) as \"kept!: i64\"\n           FROM signals\n           WHERE user_id = ? AND provider_id <> ? AND received_at >= ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "nothing!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "closer!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "kept!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "a40e7358271ce6f68c85a5b913e3037987936a431099ccb0ddf4cd6952b1ddad"
+}

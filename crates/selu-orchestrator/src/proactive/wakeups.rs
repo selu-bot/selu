@@ -349,6 +349,7 @@ pub async fn deliver_due_reminders(state: &AppState, now: DateTime<Utc>) -> Resu
         };
         let card =
             cards::insert(db, &user_id, &proposal, decision.as_str(), None, None, &[]).await?;
+        crate::activity::card_decided(db, &user_id, &card, None, None, false).await;
         crate::notifications::outbox::announce(state, &user_id, &card, decision).await;
         debug_assert_eq!(decision, Decision::Notify);
 

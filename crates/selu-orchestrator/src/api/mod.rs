@@ -5,6 +5,7 @@ use axum::{
 };
 
 pub mod accounts;
+pub mod activity;
 pub mod agents;
 pub mod artifacts;
 pub mod auth;
@@ -32,6 +33,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/api/v1/auth/logout", post(auth::logout))
         .merge(conversations::router())
         .merge(jobs::router())
+        .merge(activity::router())
         .merge(cards::router())
         .merge(devices::router())
         .merge(instance::router())

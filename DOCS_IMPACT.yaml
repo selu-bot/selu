@@ -4479,3 +4479,46 @@ entries:
       `automation` block (schedule presets); it is ignored if present.
       Migration 0080 drops `schedules`, `schedule_pipes` and
       `threads.schedule_id`; existing schedules are not converted.
+
+  - id: 2026-12-14-activity-log
+    date: 2026-12-14
+    pr:
+    area: proactive
+    type: added
+    audience: both
+    summary: "The Selu writes down what it looked at, told, held back or kept quiet about, and why; GET /api/v1/activity; old signals are removed after 30 days"
+    affected_files:
+      - crates/selu-orchestrator/src/activity/mod.rs
+      - crates/selu-orchestrator/src/activity/retention.rs
+      - crates/selu-orchestrator/src/api/activity.rs
+      - crates/selu-orchestrator/src/proactive/deliberate.rs
+      - crates/selu-orchestrator/src/main.rs
+    docs_sections:
+      - user-guide/personality
+      - reference/api
+    details: |
+      Every time the Selu decides something on its own it writes one plain
+      sentence, in the user's language, with the reason: "Told you: …",
+      "Kept for your next briefing: …" (with why it waits — quiet time, or
+      it can wait), "Looked at … — nothing you need to hear about." (with
+      the Selu's own reason), "Not passed on: …" when something was not
+      important enough, and one entry a day that says how many new things
+      it looked through and what became of them. Reminders the user asked
+      for are entries too.
+
+      New endpoint `GET /api/v1/activity?before=&limit=` (signed-in user or
+      paired device), newest first. Response:
+      `{ "entries": [ { "id": string, "kind": "looked" | "stayed_quiet" |
+      "told" | "held", "summary": string, "why": string | null,
+      "run_id": string | null, "card_id": string | null,
+      "created_at": RFC 3339 UTC string } ], "next_before": string | null }`.
+      `limit` defaults to 50 (1–200). Pass `next_before` as `before` for the
+      next older page; `null` means there is none. An unreadable `before`
+      answers 422 `activity.before_invalid`. More kinds (`did`, `asked`,
+      `undone`, `failed`, `learned`) arrive with later milestones; clients
+      should show an unknown kind as a plain entry.
+
+      Housekeeping: once a day, signals older than 30 days that have been
+      judged are removed (what became of them stays on the card and in the
+      activity log), and items a source reported as gone are removed for
+      good a day after.

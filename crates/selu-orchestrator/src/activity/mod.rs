@@ -1,0 +1,451 @@
+//! The activity log: what the Selu looked at, decided and did, and why.
+//!
+//! One plain sentence per entry, written in the user's language at the time
+//! it happens. It is the answer to "what did my Selu do, and why?" — so an
+//! entry is written where the decision is taken, never reconstructed later.
+
+pub mod retention;
+
+use anyhow::Result;
+use chrono::{DateTime, Duration, TimeZone, Utc};
+use chrono_tz::Tz;
+use serde::Serialize;
+use sqlx::SqlitePool;
+use uuid::Uuid;
+
+use crate::proactive::cards::Card;
+use crate::proactive::planner::TIME_PROVIDER;
+use crate::services::timestamps::to_rfc3339_utc;
+
+/// The Selu looked through what came in (one entry a day, kept up to date).
+pub const LOOKED: &str = "looked";
+/// It took a closer look and decided not to say anything.
+pub const STAYED_QUIET: &str = "stayed_quiet";
+/// It told the user something.
+pub const TOLD: &str = "told";
+/// It kept something for the next briefing.
+pub const HELD: &str = "held";
+
+const MAX_SUMMARY_CHARS: usize = 300;
+const MAX_WHY_CHARS: usize = 500;
+pub const DEFAULT_PAGE: i64 = 50;
+pub const MAX_PAGE: i64 = 200;
+
+#[derive(Debug, Clone, Default)]
+pub struct NewEntry<'a> {
+    pub kind: &'a str,
+    pub summary: &'a str,
+    pub why: Option<&'a str>,
+    pub run_id: Option<&'a str>,
+    pub card_id: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Entry {
+    pub id: String,
+    pub kind: String,
+    pub summary: String,
+    pub why: Option<String>,
+    pub run_id: Option<String>,
+    pub card_id: Option<String>,
+    pub created_at: String,
+}
+
+fn clip(text: &str, max: usize) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() <= max {
+        return text;
+    }
+    let mut clipped: String = text.chars().take(max - 1).collect();
+    clipped.push('…');
+    clipped
+}
+
+fn german(language: &str) -> bool {
+    language.starts_with("de")
+}
+
+/// Write one entry. Returns its id.
+pub async fn record(db: &SqlitePool, user_id: &str, entry: &NewEntry<'_>) -> Result<String> {
+    record_at(db, user_id, entry, Utc::now()).await
+}
+
+async fn record_at(
+    db: &SqlitePool,
+    user_id: &str,
+    entry: &NewEntry<'_>,
+    at: DateTime<Utc>,
+) -> Result<String> {
+    let id = Uuid::new_v4().to_string();
+    let summary = clip(entry.summary, MAX_SUMMARY_CHARS);
+    let why = entry
+        .why
+        .map(|why| clip(why, MAX_WHY_CHARS))
+        .filter(|why| !why.is_empty());
+    let created_at = to_rfc3339_utc(at);
+    sqlx::query!(
+        "INSERT INTO activity_log (id, user_id, kind, summary, why, run_id, card_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        id,
+        user_id,
+        entry.kind,
+        summary,
+        why,
+        entry.run_id,
+        entry.card_id,
+        created_at
+    )
+    .execute(db)
+    .await?;
+    Ok(id)
+}
+
+/// Write an entry where a failure must not undo what was decided: the
+/// decision stands, the missing entry is logged.
+pub async fn record_or_log(db: &SqlitePool, user_id: &str, entry: &NewEntry<'_>) {
+    if let Err(error) = record(db, user_id, entry).await {
+        tracing::error!(
+            user_id,
+            kind = entry.kind,
+            "Could not write to the activity log: {error:#}"
+        );
+    }
+}
+
+/// A card was made: the user was told, or it is kept for the briefing.
+/// `quietly` is a card that arrives without a sound.
+pub async fn card_decided(
+    db: &SqlitePool,
+    user_id: &str,
+    card: &Card,
+    run_id: Option<&str>,
+    note: Option<&str>,
+    quietly: bool,
+) {
+    let language = crate::i18n::user_language(db, user_id).await;
+    let de = german(&language);
+    let (kind, summary) = match card.decision.as_str() {
+        "digest" => (
+            HELD,
+            if de {
+                format!("Für deinen nächsten Überblick aufgehoben: {}", card.title)
+            } else {
+                format!("Kept for your next briefing: {}", card.title)
+            },
+        ),
+        "notify" | "ask" if !quietly => (
+            TOLD,
+            if de {
+                format!("Dir Bescheid gegeben: {}", card.title)
+            } else {
+                format!("Told you: {}", card.title)
+            },
+        ),
+        _ => (
+            TOLD,
+            if de {
+                format!("Dir ohne Ton gezeigt: {}", card.title)
+            } else {
+                format!("Showed you without a sound: {}", card.title)
+            },
+        ),
+    };
+    // Why it matters is the card's own sentence; why it was held is ours.
+    let held_because = note.and_then(|note| held_reason(note, de));
+    let why = match (kind, held_because) {
+        (HELD, Some(reason)) => format!("{} {}", card.why.trim(), reason),
+        _ => card.why.trim().to_string(),
+    };
+    record_or_log(
+        db,
+        user_id,
+        &NewEntry {
+            kind,
+            summary: &summary,
+            why: Some(&why),
+            run_id,
+            card_id: Some(&card.id),
+        },
+    )
+    .await;
+}
+
+/// The delivery policy's note in words for the user.
+fn held_reason(note: &str, de: bool) -> Option<&'static str> {
+    let reason = if note.contains("quiet hours") {
+        if de {
+            "Es ist gerade Ruhezeit."
+        } else {
+            "It is your quiet time right now."
+        }
+    } else if note.contains("can wait") || note.contains("not urgent") || note.contains("held") {
+        if de {
+            "Es kann bis zum nächsten Überblick warten."
+        } else {
+            "It can wait until your next briefing."
+        }
+    } else {
+        return None;
+    };
+    Some(reason)
+}
+
+/// A closer look ended without anything to say.
+pub async fn stayed_quiet(
+    db: &SqlitePool,
+    user_id: &str,
+    run_id: &str,
+    looked_at: &[String],
+    why: Option<&str>,
+) {
+    let language = crate::i18n::user_language(db, user_id).await;
+    let de = german(&language);
+    let summary = match looked_at {
+        [] => {
+            if de {
+                "Mich umgesehen – nichts, was du wissen musst.".to_string()
+            } else {
+                "Looked around — nothing you need to hear about.".to_string()
+            }
+        }
+        [one] => {
+            if de {
+                format!("„{one}“ angesehen – nichts, was du wissen musst.")
+            } else {
+                format!("Looked at “{one}” — nothing you need to hear about.")
+            }
+        }
+        [first, rest @ ..] => {
+            let more = rest.len();
+            if de {
+                format!("„{first}“ und {more} weitere angesehen – nichts, was du wissen musst.")
+            } else {
+                format!("Looked at “{first}” and {more} more — nothing you need to hear about.")
+            }
+        }
+    };
+    record_or_log(
+        db,
+        user_id,
+        &NewEntry {
+            kind: STAYED_QUIET,
+            summary: &summary,
+            why,
+            run_id: Some(run_id),
+            card_id: None,
+        },
+    )
+    .await;
+}
+
+/// Something the Selu wanted to say was not worth a card.
+pub async fn not_worth_telling(db: &SqlitePool, user_id: &str, run_id: &str, title: &str) {
+    let language = crate::i18n::user_language(db, user_id).await;
+    let (summary, why) = if german(&language) {
+        (
+            format!("Nicht gemeldet: {title}"),
+            "Es war nicht wichtig genug, um dich damit zu stören.",
+        )
+    } else {
+        (
+            format!("Not passed on: {title}"),
+            "It was not important enough to bother you with.",
+        )
+    };
+    record_or_log(
+        db,
+        user_id,
+        &NewEntry {
+            kind: STAYED_QUIET,
+            summary: &summary,
+            why: Some(why),
+            run_id: Some(run_id),
+            card_id: None,
+        },
+    )
+    .await;
+}
+
+/// The start of the user's day, in UTC.
+fn local_day_start(tz: Tz, now: DateTime<Utc>) -> DateTime<Utc> {
+    let midnight = now
+        .with_timezone(&tz)
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .expect("midnight exists as a naive time");
+    tz.from_local_datetime(&midnight)
+        .earliest()
+        .map(|local| local.with_timezone(&Utc))
+        // A day that starts in a clock change: the last 24 hours will do.
+        .unwrap_or(now - Duration::hours(24))
+}
+
+/// Keep today's "looked through what came in" entry up to date: one entry a
+/// day that says how much came in and what became of it. Returns whether
+/// there was anything to say.
+pub async fn note_looked(
+    db: &SqlitePool,
+    user_id: &str,
+    tz: Tz,
+    now: DateTime<Utc>,
+) -> Result<bool> {
+    let since = to_rfc3339_utc(local_day_start(tz, now));
+    let counts = sqlx::query!(
+        r#"SELECT
+             COALESCE(SUM(status = 'dropped'), 0) as "nothing!: i64",
+             COALESCE(SUM(status = 'escalated' OR (status = 'handled' AND tier = 2)), 0) as "closer!: i64",
+             COALESCE(SUM(status = 'held' OR (status = 'handled' AND COALESCE(tier, 0) < 2)), 0) as "kept!: i64"
+           FROM signals
+           WHERE user_id = ? AND provider_id <> ? AND received_at >= ?"#,
+        user_id,
+        TIME_PROVIDER,
+        since
+    )
+    .fetch_one(db)
+    .await?;
+    let total = counts.nothing + counts.closer + counts.kept;
+    if total == 0 {
+        return Ok(false);
+    }
+    let language = crate::i18n::user_language(db, user_id).await;
+    let summary = looked_summary(
+        german(&language),
+        total,
+        counts.closer,
+        counts.kept,
+        counts.nothing,
+    );
+    let existing = sqlx::query!(
+        r#"SELECT id as "id!", summary FROM activity_log
+           WHERE user_id = ? AND kind = ? AND run_id IS NULL AND created_at >= ?
+           ORDER BY created_at DESC LIMIT 1"#,
+        user_id,
+        LOOKED,
+        since
+    )
+    .fetch_optional(db)
+    .await?;
+    match existing {
+        Some(row) if row.summary == summary => {}
+        Some(row) => {
+            let at = to_rfc3339_utc(now);
+            sqlx::query!(
+                "UPDATE activity_log SET summary = ?, created_at = ? WHERE id = ?",
+                summary,
+                at,
+                row.id
+            )
+            .execute(db)
+            .await?;
+        }
+        None => {
+            record_at(
+                db,
+                user_id,
+                &NewEntry {
+                    kind: LOOKED,
+                    summary: &summary,
+                    ..NewEntry::default()
+                },
+                now,
+            )
+            .await?;
+        }
+    }
+    Ok(true)
+}
+
+fn looked_summary(de: bool, total: i64, closer: i64, kept: i64, nothing: i64) -> String {
+    let mut parts = Vec::new();
+    if de {
+        if closer > 0 {
+            parts.push(format!("{closer} genauer angesehen"));
+        }
+        if kept > 0 {
+            parts.push(format!("{kept} für später aufgehoben"));
+        }
+        if nothing > 0 {
+            parts.push(format!("{nothing} waren nichts für dich"));
+        }
+        let things = if total == 1 {
+            "neue Sache"
+        } else {
+            "neue Sachen"
+        };
+        format!("Heute {total} {things} durchgesehen: {}.", parts.join(", "))
+    } else {
+        if closer > 0 {
+            parts.push(format!("{closer} looked at more closely"));
+        }
+        if kept > 0 {
+            parts.push(format!("{kept} kept for later"));
+        }
+        if nothing > 0 {
+            parts.push(format!("{nothing} not for you"));
+        }
+        let things = if total == 1 {
+            "new thing"
+        } else {
+            "new things"
+        };
+        format!(
+            "Looked through {total} {things} today: {}.",
+            parts.join(", ")
+        )
+    }
+}
+
+/// Bring today's entry up to date for everyone something came in for lately.
+pub async fn note_looked_for_all(db: &SqlitePool, now: DateTime<Utc>) -> Result<()> {
+    let since = to_rfc3339_utc(now - Duration::hours(1));
+    let users = sqlx::query_scalar!(
+        r#"SELECT DISTINCT user_id as "user_id!" FROM signals
+           WHERE received_at >= ? AND provider_id <> ?"#,
+        since,
+        TIME_PROVIDER
+    )
+    .fetch_all(db)
+    .await?;
+    for user_id in users {
+        let tz = crate::proactive::user_time_zone(db, &user_id).await;
+        note_looked(db, &user_id, tz, now).await?;
+    }
+    Ok(())
+}
+
+/// A page of the log, newest first. `before` is the `created_at` of the last
+/// entry of the page before.
+pub async fn list(
+    db: &SqlitePool,
+    user_id: &str,
+    before: Option<&str>,
+    limit: i64,
+) -> Result<Vec<Entry>> {
+    let limit = limit.clamp(1, MAX_PAGE);
+    let before = before.unwrap_or("9999");
+    let rows = sqlx::query!(
+        r#"SELECT id as "id!", kind, summary, why, run_id, card_id, created_at
+           FROM activity_log WHERE user_id = ? AND created_at < ?
+           ORDER BY created_at DESC, id LIMIT ?"#,
+        user_id,
+        before,
+        limit
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| Entry {
+            id: row.id,
+            kind: row.kind,
+            summary: row.summary,
+            why: row.why,
+            run_id: row.run_id,
+            card_id: row.card_id,
+            created_at: row.created_at,
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests;

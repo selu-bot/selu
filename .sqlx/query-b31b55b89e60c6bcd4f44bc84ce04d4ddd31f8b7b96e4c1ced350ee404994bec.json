@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM context_items WHERE deleted = 1 AND observed_at < ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "b31b55b89e60c6bcd4f44bc84ce04d4ddd31f8b7b96e4c1ced350ee404994bec"
+}

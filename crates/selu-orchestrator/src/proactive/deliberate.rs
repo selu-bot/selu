@@ -496,6 +496,20 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
             None,
         ),
     };
+    // A look that ended in silence is written down with its reason; cards
+    // and proposals that were turned down wrote their own entries.
+    if let (Some(quiet), true, true) = (
+        &outcome.quiet_reason,
+        outcome.cards.is_empty(),
+        outcome.declined.is_empty(),
+    ) {
+        let looked_at: Vec<String> = signals
+            .iter()
+            .filter(|signal| !signal.kind.starts_with("time."))
+            .map(|signal| signal.title.clone())
+            .collect();
+        crate::activity::stayed_quiet(db, user_id, &run_id, &looked_at, Some(quiet)).await;
+    }
     let reason: String = reason.chars().take(500).collect();
     sqlx::query!(
         "UPDATE signals SET status = ?, reason = ? WHERE run_id = ?",
@@ -587,11 +601,14 @@ async fn accept_proposal_at(
     .await?;
     moment.user_request = !turn.signal_ids.is_empty() && asked_for == turn.signal_ids.len() as i64;
     match delivery::route(proposal, &moment, &policy) {
-        Route::Drop { note } => Ok(Accepted {
-            card_id: None,
-            decision: "drop".to_string(),
-            note: note.to_string(),
-        }),
+        Route::Drop { note } => {
+            crate::activity::not_worth_telling(db, user_id, &turn.run_id, &proposal.title).await;
+            Ok(Accepted {
+                card_id: None,
+                decision: "drop".to_string(),
+                note: note.to_string(),
+            })
+        }
         Route::Merge { card_id } => {
             // Said already: the card is brought up to date and nobody is
             // told a second time.
@@ -635,6 +652,8 @@ async fn accept_proposal_at(
                 .execute(db)
                 .await?;
             }
+            crate::activity::card_decided(db, user_id, &card, Some(&turn.run_id), note, passive)
+                .await;
             if passive {
                 crate::notifications::outbox::announce_quietly(state, user_id, &card).await;
             } else {

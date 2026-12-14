@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use tracing::{info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
+mod activity;
 mod admin;
 mod agents;
 mod api;
@@ -337,6 +338,26 @@ async fn main() -> Result<()> {
                 tracing::warn!("System update auto-check failed: {e}");
             }
             interval.tick().await;
+        }
+    });
+
+    // Retention: signals older than 30 days and items their source reported
+    // as gone are removed once a day.
+    let retention_db = state.db.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(24 * 60 * 60));
+        loop {
+            interval.tick().await;
+            match activity::retention::purge(&retention_db, chrono::Utc::now()).await {
+                Ok(purged) if purged.signals + purged.context_items > 0 => info!(
+                    signals = purged.signals,
+                    context_items = purged.context_items,
+                    "Removed what is no longer kept"
+                ),
+                Ok(_) => {}
+                Err(error) => tracing::error!("Retention pass failed: {error:#}"),
+            }
         }
     });
 

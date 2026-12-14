@@ -92,7 +92,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "reason": { "type": "string", "description": "One short sentence: what you looked at and why it can wait." }
+                    "reason": { "type": "string", "description": "One short sentence in the user's language: what you looked at and why it can wait. The user can read it later." }
                 },
                 "required": ["reason"]
             }),

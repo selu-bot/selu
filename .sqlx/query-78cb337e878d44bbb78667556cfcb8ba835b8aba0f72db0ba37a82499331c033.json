@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM signals\n         WHERE received_at < ? AND status IN ('dropped', 'held', 'handled')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "78cb337e878d44bbb78667556cfcb8ba835b8aba0f72db0ba37a82499331c033"
+}
