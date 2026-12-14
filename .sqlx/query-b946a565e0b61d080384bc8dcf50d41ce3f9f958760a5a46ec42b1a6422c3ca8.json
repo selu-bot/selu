@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE devices SET audio_route = ?, audio_route_at = ? WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "b946a565e0b61d080384bc8dcf50d41ce3f9f958760a5a46ec42b1a6422c3ca8"
+}

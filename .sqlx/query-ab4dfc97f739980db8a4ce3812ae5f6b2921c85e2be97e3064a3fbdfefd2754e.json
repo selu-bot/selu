@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT audio_route as \"audio_route!\" FROM devices\n           WHERE user_id = ? AND revoked_at IS NULL AND audio_route IS NOT NULL AND audio_route_at >= ?\n           ORDER BY audio_route_at DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "audio_route!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "devices",
+            "name": "audio_route"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "ab4dfc97f739980db8a4ce3812ae5f6b2921c85e2be97e3064a3fbdfefd2754e"
+}

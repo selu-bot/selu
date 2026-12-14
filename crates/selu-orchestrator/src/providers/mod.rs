@@ -12,4 +12,5 @@ pub mod contract;
 pub mod inbound;
 pub mod ingest;
 pub mod paths;
+pub mod people;
 pub mod registry;

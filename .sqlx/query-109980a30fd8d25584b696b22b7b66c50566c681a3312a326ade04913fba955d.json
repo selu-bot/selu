@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.match_key, c.title, c.starts_at, c.ends_at, c.data_json, c.observed_at, s.name AS source_name\n         FROM context_items c JOIN sources s ON s.id = c.source_id\n         WHERE c.user_id = ? AND c.concept = ? AND c.match_key = ? AND c.deleted = 0\n           AND s.enabled = 1 AND s.stopped_by_user = 0\n         ORDER BY c.observed_at DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "match_key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "match_key"
+          }
+        }
+      },
+      {
+        "name": "title",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "starts_at",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "starts_at"
+          }
+        }
+      },
+      {
+        "name": "ends_at",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "ends_at"
+          }
+        }
+      },
+      {
+        "name": "data_json",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "data_json"
+          }
+        }
+      },
+      {
+        "name": "observed_at",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "observed_at"
+          }
+        }
+      },
+      {
+        "name": "source_name",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "109980a30fd8d25584b696b22b7b66c50566c681a3312a326ade04913fba955d"
+}

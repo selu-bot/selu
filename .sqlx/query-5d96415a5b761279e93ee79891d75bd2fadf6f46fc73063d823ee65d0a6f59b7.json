@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO people_links (user_id, source_id, external_id, person_id, content_hash, device_id)\n                 VALUES (?, ?, ?, ?, ?, ?)\n                 ON CONFLICT(user_id, source_id, external_id) DO UPDATE SET\n                    person_id = excluded.person_id, content_hash = excluded.content_hash,\n                    device_id = excluded.device_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "5d96415a5b761279e93ee79891d75bd2fadf6f46fc73063d823ee65d0a6f59b7"
+}

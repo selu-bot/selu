@@ -127,6 +127,10 @@ pub struct DeliveryState {
     /// One of the user's devices says they do not want to be disturbed
     /// right now. Only ever known when a device reports it.
     pub focus_on: bool,
+    /// Where sound would come out on the device that said so last
+    /// (`headphones`, `car`, `speaker` …), if one did lately. Known to the
+    /// policy; no decision depends on it yet.
+    pub audio_route: Option<String>,
     /// The run composes a briefing at one of the day's digest moments.
     pub digest_run: bool,
     /// The user asked for exactly this at exactly this time (a reminder).
@@ -251,6 +255,9 @@ pub fn route(proposal: &Proposal, state: &DeliveryState, policy: &Policy) -> Rou
 /// How long a device's "do not disturb" is believed without hearing from it
 /// again.
 pub const FOCUS_BELIEVED_HOURS: i64 = 12;
+/// Where sound comes out changes quickly: what a device said is believed
+/// for this long.
+pub const AUDIO_ROUTE_BELIEVED_MINUTES: i64 = 30;
 
 /// Read the moment the policy decides in.
 pub async fn load_state(
@@ -283,10 +290,21 @@ pub async fn load_state(
     .fetch_one(db)
     .await?
         > 0;
+    let route_since = to_rfc3339_utc(now - Duration::minutes(AUDIO_ROUTE_BELIEVED_MINUTES));
+    let audio_route: Option<String> = sqlx::query_scalar!(
+        r#"SELECT audio_route as "audio_route!" FROM devices
+           WHERE user_id = ? AND revoked_at IS NULL AND audio_route IS NOT NULL AND audio_route_at >= ?
+           ORDER BY audio_route_at DESC LIMIT 1"#,
+        user_id,
+        route_since
+    )
+    .fetch_optional(db)
+    .await?;
     Ok(DeliveryState {
         local_minute: minute_of_day(now.with_timezone(&tz).time()),
         same_topic_card,
         focus_on,
+        audio_route,
         digest_run: false,
         user_request: false,
     })

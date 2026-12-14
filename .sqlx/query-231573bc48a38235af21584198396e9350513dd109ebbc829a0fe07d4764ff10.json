@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT identifiers_json FROM people WHERE id = ? AND user_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "identifiers_json",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "people",
+            "name": "identifiers_json"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "231573bc48a38235af21584198396e9350513dd109ebbc829a0fe07d4764ff10"
+}

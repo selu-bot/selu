@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM people_links\n         WHERE user_id = ?1 AND device_id = ?2 AND (?3 IS NULL OR source_id = ?3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "6ba26d5549d3ff906fb1439586f86f16d0a1a38bcdf23a5050c1a4b0e5f1e6d7"
+}

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id as \"id!\", name, platform, model, os_version, app_version, push_env, push_token,\n                  capabilities_json, last_seen_at, last_context_at, created_at\n           FROM devices WHERE id = ? AND user_id = ? AND revoked_at IS NULL",
+  "query": "SELECT id as \"id!\", name, platform, model, os_version, app_version, push_env, push_token,\n                  capabilities_json, audio_route, last_seen_at, last_context_at, created_at\n           FROM devices WHERE id = ? AND user_id = ? AND revoked_at IS NULL",
   "describe": {
     "columns": [
       {
@@ -103,8 +103,19 @@
         }
       },
       {
-        "name": "last_seen_at",
+        "name": "audio_route",
         "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "devices",
+            "name": "audio_route"
+          }
+        }
+      },
+      {
+        "name": "last_seen_at",
+        "ordinal": 10,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -115,7 +126,7 @@
       },
       {
         "name": "last_context_at",
-        "ordinal": 10,
+        "ordinal": 11,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -126,7 +137,7 @@
       },
       {
         "name": "created_at",
-        "ordinal": 11,
+        "ordinal": 12,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -151,8 +162,9 @@
       false,
       true,
       true,
+      true,
       false
     ]
   },
-  "hash": "bb8b2cd3ebcb4cab8e3e2da3d887f376d4f9d74b632169544c567ebf5eefeb0d"
+  "hash": "115c082e2aefe0c43b9daf18011da5e9aa6c90cc8e3e304fe7823ece31fb43c3"
 }

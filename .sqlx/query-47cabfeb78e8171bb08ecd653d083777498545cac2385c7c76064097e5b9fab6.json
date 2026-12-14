@@ -1,0 +1,28 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) as \"any!: i64\", COALESCE(SUM(source_id = ?1), 0) as \"own!: i64\"\n           FROM people_links WHERE person_id = ?2",
+  "describe": {
+    "columns": [
+      {
+        "name": "any!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "own!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "47cabfeb78e8171bb08ecd653d083777498545cac2385c7c76064097e5b9fab6"
+}

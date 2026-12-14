@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT external_id, person_id, content_hash, device_id FROM people_links\n         WHERE user_id = ? AND source_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "external_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "people_links",
+            "name": "external_id"
+          }
+        }
+      },
+      {
+        "name": "person_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "people_links",
+            "name": "person_id"
+          }
+        }
+      },
+      {
+        "name": "content_hash",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "people_links",
+            "name": "content_hash"
+          }
+        }
+      },
+      {
+        "name": "device_id",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "people_links",
+            "name": "device_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "6427885b31cca7b60fc7c678aa3d06a339f388376f40aca2250c3bb411e82bc2"
+}

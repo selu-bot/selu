@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT name, nickname, relation, importance, birthday, details_json, identifiers_json\n         FROM people WHERE user_id = ? ORDER BY importance DESC, name",
+  "describe": {
+    "columns": [
+      {
+        "name": "name",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "people",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "nickname",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "people",
+            "name": "nickname"
+          }
+        }
+      },
+      {
+        "name": "relation",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "people",
+            "name": "relation"
+          }
+        }
+      },
+      {
+        "name": "importance",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "people",
+            "name": "importance"
+          }
+        }
+      },
+      {
+        "name": "birthday",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "people",
+            "name": "birthday"
+          }
+        }
+      },
+      {
+        "name": "details_json",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "people",
+            "name": "details_json"
+          }
+        }
+      },
+      {
+        "name": "identifiers_json",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "people",
+            "name": "identifiers_json"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "1499ea36021ce0044547b8b66058d46724488b9f22e38e7ba839984c3ec314be"
+}

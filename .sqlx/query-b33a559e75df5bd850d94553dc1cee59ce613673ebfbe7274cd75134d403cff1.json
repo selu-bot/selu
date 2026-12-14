@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE people_links SET device_id = ?\n                         WHERE user_id = ? AND source_id = ? AND external_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "b33a559e75df5bd850d94553dc1cee59ce613673ebfbe7274cd75134d403cff1"
+}

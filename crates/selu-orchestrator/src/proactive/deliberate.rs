@@ -1069,8 +1069,8 @@ mod tests {
         assert!(second.contains("Quarterly review"));
 
         // Only the proactive tools were offered: nothing that acts and
-        // nothing that writes memory. It may note what is pending and plan
-        // a later look for itself.
+        // nothing that writes memory. It may note what is pending, plan a
+        // later look for itself and look up who someone is.
         let mut offered = calls[0].tool_names.clone();
         offered.sort();
         assert_eq!(
@@ -1083,6 +1083,7 @@ mod tests {
                 "open_loop_add",
                 "open_loop_close",
                 "open_loop_list",
+                "person_find",
                 "propose_card",
                 "schedule_wakeup",
                 "stay_quiet"

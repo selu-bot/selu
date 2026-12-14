@@ -63,7 +63,12 @@ pub struct Device {
     pub app_version: Option<String>,
     pub push_env: Option<String>,
     pub has_push_token: bool,
+    /// What the device says it may read and do, keyed by what it offers.
+    /// Reported by the device; never set through this API by anyone else.
     pub capabilities: Value,
+    /// Where sound would come out, as the device last said (see
+    /// [`AUDIO_ROUTES`]).
+    pub audio_route: Option<String>,
     pub last_seen_at: Option<String>,
     pub last_context_at: Option<String>,
     pub created_at: String,
@@ -234,6 +239,16 @@ pub async fn redeem_pairing_token(db: &SqlitePool, token: &str) -> Result<Option
     Ok(user_id)
 }
 
+/// The audio routes a device can report: where sound would come out.
+pub const AUDIO_ROUTES: &[&str] = &[
+    "speaker",
+    "receiver",
+    "headphones",
+    "bluetooth",
+    "car",
+    "airplay",
+];
+
 /// The columns a `Device` is built from.
 struct DeviceRow {
     id: String,
@@ -245,6 +260,7 @@ struct DeviceRow {
     push_env: Option<String>,
     push_token: Option<String>,
     capabilities_json: String,
+    audio_route: Option<String>,
     last_seen_at: Option<String>,
     last_context_at: Option<String>,
     created_at: String,
@@ -263,6 +279,7 @@ impl From<DeviceRow> for Device {
             has_push_token: row.push_token.is_some_and(|token| !token.is_empty()),
             capabilities: serde_json::from_str(&row.capabilities_json)
                 .unwrap_or_else(|_| Value::Object(Map::new())),
+            audio_route: row.audio_route,
             last_seen_at: row.last_seen_at,
             last_context_at: row.last_context_at,
             created_at: row.created_at,
@@ -275,7 +292,7 @@ pub async fn get(db: &SqlitePool, user_id: &str, device_id: &str) -> Result<Opti
     let row = sqlx::query_as!(
         DeviceRow,
         r#"SELECT id as "id!", name, platform, model, os_version, app_version, push_env, push_token,
-                  capabilities_json, last_seen_at, last_context_at, created_at
+                  capabilities_json, audio_route, last_seen_at, last_context_at, created_at
            FROM devices WHERE id = ? AND user_id = ? AND revoked_at IS NULL"#,
         device_id,
         user_id
@@ -289,7 +306,7 @@ pub async fn list(db: &SqlitePool, user_id: &str) -> Result<Vec<Device>> {
     let rows = sqlx::query_as!(
         DeviceRow,
         r#"SELECT id as "id!", name, platform, model, os_version, app_version, push_env, push_token,
-                  capabilities_json, last_seen_at, last_context_at, created_at
+                  capabilities_json, audio_route, last_seen_at, last_context_at, created_at
            FROM devices WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC, id"#,
         user_id
     )

@@ -44,8 +44,14 @@ impl ContextRow {
     pub fn for_model(&self, tz: Tz) -> Value {
         let mut out = self.data.clone();
         if let Some(object) = out.as_object_mut() {
+            // The item's own time: an event's start, a task's due time.
+            let key = if object.contains_key("starts_at") {
+                "starts_local"
+            } else {
+                "at_local"
+            };
             if let Some(local) = self.starts_at.as_deref().and_then(|at| local_time(at, tz)) {
-                object.insert("starts_local".into(), json!(local));
+                object.insert(key.into(), json!(local));
             }
             if let Some(local) = self.ends_at.as_deref().and_then(|at| local_time(at, tz)) {
                 object.insert("ends_local".into(), json!(local));
@@ -117,6 +123,36 @@ pub async fn query(
         }
     }
     Ok(items)
+}
+
+/// The live item of a concept with this match key, as it was last observed.
+pub async fn by_match_key(
+    db: &SqlitePool,
+    user_id: &str,
+    concept: &str,
+    match_key: &str,
+) -> Result<Option<ContextRow>> {
+    let row = sqlx::query!(
+        "SELECT c.match_key, c.title, c.starts_at, c.ends_at, c.data_json, c.observed_at, s.name AS source_name
+         FROM context_items c JOIN sources s ON s.id = c.source_id
+         WHERE c.user_id = ? AND c.concept = ? AND c.match_key = ? AND c.deleted = 0
+           AND s.enabled = 1 AND s.stopped_by_user = 0
+         ORDER BY c.observed_at DESC LIMIT 1",
+        user_id,
+        concept,
+        match_key
+    )
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|row| ContextRow {
+        match_key: row.match_key.unwrap_or_default(),
+        title: row.title,
+        starts_at: row.starts_at,
+        ends_at: row.ends_at,
+        data: serde_json::from_str(&row.data_json).unwrap_or(Value::Null),
+        observed_at: row.observed_at,
+        source_name: row.source_name,
+    }))
 }
 
 /// Other things of the same concept that take place during `[from, until)`.

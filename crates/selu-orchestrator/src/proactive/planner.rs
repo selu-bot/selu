@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use anyhow::Result;
-use chrono::{DateTime, Duration, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
@@ -15,23 +15,172 @@ use uuid::Uuid;
 
 use crate::proactive::{context_store, digest, wakeups};
 use crate::providers::ingest::{SignalEnvelope, write_core_signal};
+use crate::providers::people;
 use crate::services::timestamps::to_rfc3339_utc;
 
 /// How long before an event the Selu takes a look.
 pub const EVENT_LEAD_MINUTES: i64 = 45;
 /// How far ahead events get a lead wake-up.
 const PLANNING_HORIZON_DAYS: i64 = 14;
+/// How many days before a birthday or another yearly date the Selu looks.
+pub const DATE_LEAD_DAYS: i64 = 3;
+/// A task whose due time passed while nothing was listening (the provider
+/// was out of reach) is still looked at when it passed this recently.
+const TASK_DUE_LOOKBACK_HOURS: i64 = 24;
 /// The provider id of signals that time itself raises.
 pub const TIME_PROVIDER: &str = "core:time";
 
 const KIND_EVENT_LEAD: &str = "event_lead";
+const KIND_TASK_DUE: &str = "task_due";
+const KIND_DATE_AHEAD: &str = "date_ahead";
 const KIND_DAY_START: &str = "day_start";
+
+/// The kind of the signal a wake-up becomes. A wake-up about an item of a
+/// concept speaks with the concept's voice; every other one is `time.*`.
+fn signal_kind(wakeup_kind: &str) -> String {
+    if wakeup_kind == KIND_TASK_DUE {
+        "task.overdue".to_string()
+    } else {
+        format!("time.{wakeup_kind}")
+    }
+}
 
 fn wakeup_key(reference: &Value) -> Option<(String, String)> {
     Some((
         reference.get("match_key")?.as_str()?.to_string(),
         reference.get("starts_at")?.as_str()?.to_string(),
     ))
+}
+
+/// A look the planner wants to exist.
+struct Wanted {
+    /// What makes this look this look: planned once, never again while a
+    /// wake-up with the same key is pending or has fired.
+    key: String,
+    due: DateTime<Utc>,
+    reason: String,
+    /// What the wake-up is about. `key` is added to it.
+    reference: Value,
+}
+
+/// Bring the wake-ups of one kind in line with what is wanted: plan what is
+/// missing, call off what is still ahead and no longer wanted, and leave
+/// alone what has fired.
+async fn sync_wakeups(
+    db: &SqlitePool,
+    user_id: &str,
+    kind: &str,
+    wanted: Vec<Wanted>,
+) -> Result<()> {
+    let rows = sqlx::query!(
+        r#"SELECT id as "id!", status, ref_json FROM wakeups
+           WHERE user_id = ? AND kind = ? AND status IN ('pending', 'fired')"#,
+        user_id,
+        kind
+    )
+    .fetch_all(db)
+    .await?;
+    let wanted_keys: HashSet<&str> = wanted.iter().map(|wanted| wanted.key.as_str()).collect();
+    let mut known = HashSet::new();
+    for row in rows {
+        let key = row
+            .ref_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+            .and_then(|reference| Some(reference.get("key")?.as_str()?.to_string()));
+        match key {
+            Some(key) if wanted_keys.contains(key.as_str()) => {
+                known.insert(key);
+            }
+            // What it was about moved, was done or is gone: the look is off.
+            _ if row.status == "pending" => {
+                sqlx::query!(
+                    "UPDATE wakeups SET status = 'cancelled' WHERE id = ?",
+                    row.id
+                )
+                .execute(db)
+                .await?;
+            }
+            _ => {}
+        }
+    }
+    for wanted in wanted {
+        // The same thing wanted twice (or known already) is planned once.
+        if !known.insert(wanted.key.clone()) {
+            continue;
+        }
+        let id = Uuid::new_v4().to_string();
+        let due_at = to_rfc3339_utc(wanted.due);
+        let mut reference = wanted.reference;
+        reference["key"] = json!(wanted.key);
+        let ref_json = reference.to_string();
+        sqlx::query!(
+            "INSERT INTO wakeups (id, user_id, due_at, reason, kind, ref_json, created_by)
+             VALUES (?, ?, ?, ?, ?, ?, 'planner')",
+            id,
+            user_id,
+            due_at,
+            wanted.reason,
+            kind,
+            ref_json
+        )
+        .execute(db)
+        .await?;
+    }
+    Ok(())
+}
+
+/// The moment `time` comes on `day` where the user is.
+fn local_moment(day: NaiveDate, time: NaiveTime, tz: Tz) -> Option<DateTime<Utc>> {
+    tz.from_local_datetime(&day.and_time(time))
+        .earliest()
+        .map(|moment| moment.with_timezone(&Utc))
+}
+
+/// The looks ahead of the yearly dates of people: a few days before each
+/// birthday and each other date, at the start of the user's day.
+fn date_looks(
+    people: &[people::DatedPerson],
+    tz: Tz,
+    day_start: NaiveTime,
+    now: DateTime<Utc>,
+) -> Vec<Wanted> {
+    let today = now.with_timezone(&tz).date_naive();
+    let last = today + Duration::days(DATE_LEAD_DAYS + PLANNING_HORIZON_DAYS);
+    let mut wanted = Vec::new();
+    for person in people {
+        for (label, date) in &person.dates {
+            let Some(occurrence) = date.next_occurrence(today).filter(|day| *day <= last) else {
+                continue;
+            };
+            let due = local_moment(occurrence - Duration::days(DATE_LEAD_DAYS), day_start, tz)
+                .unwrap_or(now)
+                .max(now);
+            let on = occurrence.format("%Y-%m-%d").to_string();
+            let mut reference = json!({
+                "concept": "person",
+                "person_id": person.id,
+                "label": label,
+                "date": on,
+            });
+            if let Some(turns) = date.turns(occurrence) {
+                reference["turns"] = json!(turns);
+            }
+            wanted.push(Wanted {
+                // One look per person, date and year.
+                key: format!("{}|{}|{}", person.id, label, on),
+                due,
+                reason: format!(
+                    "Coming up: {} — {} on {}",
+                    person.name,
+                    label,
+                    occurrence.format("%-d %b")
+                ),
+                reference,
+            });
+        }
+    }
+    wanted
 }
 
 /// The next start of the user's day: `day_start` in their local time — their
@@ -65,6 +214,7 @@ pub async fn refresh(db: &SqlitePool, user_id: &str, tz: Tz, now: DateTime<Utc>)
     .await?;
     let now_text = to_rfc3339_utc(now);
     let mut wanted = Vec::new();
+    // One row per match key: the same event from two providers is one look.
     for event in &events {
         let Some(starts_at) = event.starts_at.as_deref() else {
             continue;
@@ -82,77 +232,60 @@ pub async fn refresh(db: &SqlitePool, user_id: &str, tz: Tz, now: DateTime<Utc>)
         let Ok(start) = DateTime::parse_from_rfc3339(starts_at) else {
             continue;
         };
-        let due = (start.with_timezone(&Utc) - Duration::minutes(EVENT_LEAD_MINUTES)).max(now);
-        wanted.push((
-            event.match_key.clone(),
-            starts_at.to_string(),
-            due,
-            event.title.clone(),
-        ));
+        wanted.push(Wanted {
+            key: format!("{}|{}", event.match_key, starts_at),
+            due: (start.with_timezone(&Utc) - Duration::minutes(EVENT_LEAD_MINUTES)).max(now),
+            reason: format!("Coming up: {}", event.title),
+            reference: json!({ "concept": "event", "match_key": event.match_key, "starts_at": starts_at }),
+        });
     }
+    sync_wakeups(db, user_id, KIND_EVENT_LEAD, wanted).await?;
 
-    let rows = sqlx::query!(
-        r#"SELECT id as "id!", status, ref_json FROM wakeups
-           WHERE user_id = ? AND kind = ? AND status IN ('pending', 'fired')"#,
+    // ── A look when a task passes its due time ───────────────────────────
+    let tasks = context_store::query(
+        db,
         user_id,
-        KIND_EVENT_LEAD
+        "task",
+        now - Duration::hours(TASK_DUE_LOOKBACK_HOURS),
+        now + Duration::days(PLANNING_HORIZON_DAYS),
+        500,
     )
-    .fetch_all(db)
     .await?;
-    let wanted_keys: HashSet<(String, String)> = wanted
-        .iter()
-        .map(|(match_key, starts_at, _, _)| (match_key.clone(), starts_at.clone()))
-        .collect();
-    let mut known = HashSet::new();
-    for row in rows {
-        let reference: Value =
-            serde_json::from_str(&row.ref_json.unwrap_or_default()).unwrap_or(Value::Null);
-        let key = wakeup_key(&reference);
-        let pending = row.status == "pending";
-        match key {
-            Some(key) if wanted_keys.contains(&key) => {
-                known.insert(key);
-            }
-            // The event moved, was cancelled or is gone: the look is off.
-            _ if pending => {
-                sqlx::query!(
-                    "UPDATE wakeups SET status = 'cancelled' WHERE id = ?",
-                    row.id
-                )
-                .execute(db)
-                .await?;
-            }
-            _ => {}
-        }
-    }
-    for (match_key, starts_at, due, title) in wanted {
-        if known.contains(&(match_key.clone(), starts_at.clone())) {
+    let mut wanted = Vec::new();
+    for task in &tasks {
+        let Some(due_at) = task.starts_at.as_deref() else {
+            continue;
+        };
+        if task.flag("done") {
             continue;
         }
-        let id = Uuid::new_v4().to_string();
-        let due_at = to_rfc3339_utc(due);
-        let reason = format!("Coming up: {title}");
-        let ref_json =
-            json!({ "concept": "event", "match_key": match_key, "starts_at": starts_at })
-                .to_string();
-        sqlx::query!(
-            "INSERT INTO wakeups (id, user_id, due_at, reason, kind, ref_json, created_by)
-             VALUES (?, ?, ?, ?, ?, ?, 'planner')",
-            id,
-            user_id,
-            due_at,
-            reason,
-            KIND_EVENT_LEAD,
-            ref_json
-        )
-        .execute(db)
-        .await?;
+        let Ok(due) = DateTime::parse_from_rfc3339(due_at) else {
+            continue;
+        };
+        wanted.push(Wanted {
+            // The key holds the due time: a task that moves gets a new look.
+            key: task.match_key.clone(),
+            due: due.with_timezone(&Utc).max(now),
+            reason: format!("Due: {}", task.title),
+            reference: json!({ "concept": "task", "match_key": task.match_key, "due_at": due_at }),
+        });
     }
+    sync_wakeups(db, user_id, KIND_TASK_DUE, wanted).await?;
 
-    // ── The start of the day ─────────────────────────────────────────────
+    // ── A look a few days before a birthday or another yearly date ───────
     let day_start = crate::persona::load_or_default(db, user_id)
         .await
         .day_start();
+    let dated = people::with_yearly_dates(db, user_id).await?;
+    sync_wakeups(
+        db,
+        user_id,
+        KIND_DATE_AHEAD,
+        date_looks(&dated, tz, day_start, now),
+    )
+    .await?;
+
+    // ── The start of the day ─────────────────────────────────────────────
     let due_at = to_rfc3339_utc(next_day_start(now, tz, day_start));
     let planned = sqlx::query!(
         r#"SELECT id as "id!", due_at FROM wakeups
@@ -257,6 +390,67 @@ pub async fn fire_due(db: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
                 // Once the event has begun, a heads-up is of no use.
                 expires_at = Some(starts_at);
             }
+        } else if kind == KIND_TASK_DUE {
+            // The task as it is stored now. One that was done or is gone in
+            // the meantime needs no look.
+            let match_key = reference
+                .get("match_key")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let item = context_store::by_match_key(db, &user_id, "task", match_key)
+                .await?
+                .filter(|item| !item.flag("done"));
+            let Some(item) = item else {
+                sqlx::query!("UPDATE wakeups SET status = 'cancelled' WHERE id = ?", id)
+                    .execute(db)
+                    .await?;
+                continue;
+            };
+            payload["concept"] = json!("task");
+            payload["match_key"] = json!(item.match_key);
+            payload["item"] = item.data.clone();
+            expires_at = Some(to_rfc3339_utc(now + Duration::hours(24)));
+        } else if kind == KIND_DATE_AHEAD {
+            // The person as they are known now; someone who is no longer
+            // known needs no look.
+            let person_id = reference
+                .get("person_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let person = sqlx::query!(
+                "SELECT name, relation, nickname FROM people WHERE id = ? AND user_id = ?",
+                person_id,
+                user_id
+            )
+            .fetch_optional(db)
+            .await?;
+            let Some(person) = person else {
+                sqlx::query!("UPDATE wakeups SET status = 'cancelled' WHERE id = ?", id)
+                    .execute(db)
+                    .await?;
+                continue;
+            };
+            payload["person_id"] = json!(person_id);
+            payload["name"] = json!(person.name);
+            payload["nickname"] = json!(person.nickname);
+            payload["relation"] = json!(person.relation);
+            for field in ["label", "date", "turns"] {
+                if let Some(value) = reference.get(field) {
+                    payload[field] = value.clone();
+                }
+            }
+            // Worth a look until the day itself is over.
+            let day = reference
+                .get("date")
+                .and_then(Value::as_str)
+                .and_then(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok());
+            if let Some(day) = day {
+                let tz = crate::proactive::user_time_zone(db, &user_id).await;
+                let midnight = NaiveTime::from_hms_opt(0, 0, 0).unwrap_or_default();
+                expires_at = local_moment(day + Duration::days(1), midnight, tz)
+                    .map(to_rfc3339_utc)
+                    .or(expires_at);
+            }
         } else if kind == KIND_DAY_START || kind == digest::KIND_DIGEST {
             // A digest moment with nothing in it needs no look — and none
             // happens at all when the user wants no briefings.
@@ -276,7 +470,7 @@ pub async fn fire_due(db: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
             &user_id,
             TIME_PROVIDER,
             &SignalEnvelope {
-                kind: format!("time.{kind}"),
+                kind: signal_kind(&kind),
                 dedup_key: format!("wakeup:{id}"),
                 title: reason,
                 people: json!([]),
@@ -304,9 +498,55 @@ mod tests {
     use super::*;
     use crate::devices::registry::tests as fixtures;
     use crate::proactive::context_store::tests::ingest;
-    use crate::providers::contract::tests::{made_up_descriptor, phone_descriptor};
+    use crate::providers::contract::tests::{
+        contacts_descriptor, made_up_descriptor, phone_descriptor, reminders_descriptor,
+    };
     use crate::providers::ingest::tests::seeded_source;
+    use crate::providers::registry;
     use sqlx::Row;
+
+    /// A second provider for the same user.
+    async fn another_source(
+        db: &SqlitePool,
+        user_id: &str,
+        descriptor: &Value,
+    ) -> registry::Source {
+        let (provider_id, validated) =
+            registry::store_declaration(db, crate::providers::contract::Origin::Device, descriptor)
+                .await
+                .unwrap()
+                .unwrap();
+        let declaration = validated.declaration.unwrap();
+        registry::ensure_declared_source(
+            db,
+            user_id,
+            &provider_id,
+            &declaration.id,
+            "sync",
+            &declaration.label.en,
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn signals_of(db: &SqlitePool, kind: &str) -> Vec<(String, String, Value)> {
+        sqlx::query(
+            "SELECT provider_id, title, payload_json FROM signals WHERE kind = ? ORDER BY title",
+        )
+        .bind(kind)
+        .fetch_all(db)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row.get::<String, _>("provider_id"),
+                row.get::<String, _>("title"),
+                serde_json::from_str(&row.get::<String, _>("payload_json")).unwrap(),
+            )
+        })
+        .collect()
+    }
 
     fn now() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2030, 5, 6, 6, 0, 0).unwrap()
@@ -526,5 +766,317 @@ mod tests {
         let leads = wakeups(&db, "event_lead").await;
         assert_eq!(leads.len(), 1);
         assert_eq!(leads[0].2, "fired");
+    }
+
+    /// The planner works on distinct match keys: the same event from the
+    /// phone and from a provider core has never heard of is one look.
+    #[tokio::test]
+    async fn one_event_from_two_providers_gets_one_look() {
+        let db = fixtures::test_db().await;
+        let phone = seeded_source(&db, &phone_descriptor()).await;
+        let other = another_source(&db, &phone.user_id, &made_up_descriptor()).await;
+        ingest(&db, &phone, &phone_descriptor(), &[
+            json!({ "id": "1", "title": "Dentist", "start": "2030-05-06T09:00:00Z", "end": "2030-05-06T10:00:00Z" }),
+        ]).await;
+        ingest(&db, &other, &made_up_descriptor(), &[
+            json!({ "ref": "x", "what": "dentist", "window": { "from": "2030-05-06T09:00:00Z", "until": "2030-05-06T10:00:00Z" } }),
+            json!({ "ref": "y", "what": "High water", "window": { "from": "2030-05-06T12:00:00Z", "until": "2030-05-06T13:00:00Z" } }),
+        ]).await;
+        let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM context_items")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(stored, 3);
+
+        refresh(&db, &phone.user_id, chrono_tz::UTC, now())
+            .await
+            .unwrap();
+        refresh(&db, &phone.user_id, chrono_tz::UTC, now())
+            .await
+            .unwrap();
+        let leads = wakeups(&db, "event_lead").await;
+        assert_eq!(leads.len(), 2, "{leads:?}");
+        assert_eq!(
+            leads
+                .iter()
+                .filter(|(reason, _, _)| reason.to_lowercase().contains("dentist"))
+                .count(),
+            1
+        );
+
+        // One of the two providers loses it: the look stays, as the other
+        // still reports the event.
+        sqlx::query(
+            "UPDATE context_items SET deleted = 1 WHERE source_id = ? AND external_id = '1'",
+        )
+        .bind(&phone.id)
+        .execute(&db)
+        .await
+        .unwrap();
+        refresh(&db, &phone.user_id, chrono_tz::UTC, now())
+            .await
+            .unwrap();
+        let leads = wakeups(&db, "event_lead").await;
+        assert_eq!(leads.len(), 2);
+        assert!(leads.iter().all(|(_, _, status)| status == "pending"));
+    }
+
+    #[tokio::test]
+    async fn a_task_gets_a_look_when_it_passes_its_due_time_unless_it_is_done_by_then() {
+        let db = fixtures::test_db().await;
+        let source = seeded_source(&db, &reminders_descriptor()).await;
+        let user = source.user_id.clone();
+        let roofer = json!({ "id": "r1", "list": "Home", "title": "Call the roofer", "due": "2030-05-06T09:00:00Z", "done": false });
+        let tulips = json!({ "id": "r2", "list": "Home", "title": "Buy tulips", "due": "2030-05-06T10:00:00Z", "done": false });
+        ingest(&db, &source, &reminders_descriptor(), &[
+            roofer.clone(),
+            tulips.clone(),
+            json!({ "id": "r3", "title": "No due time", "done": false }),
+            json!({ "id": "r4", "title": "Done already", "due": "2030-05-06T08:00:00Z", "done": true }),
+            json!({ "id": "r5", "title": "Missed while away", "due": "2030-05-06T01:00:00Z", "done": false }),
+            json!({ "id": "r6", "title": "Overdue for weeks", "due": "2030-04-01T09:00:00Z", "done": false }),
+        ]).await;
+        refresh(&db, &user, chrono_tz::UTC, now()).await.unwrap();
+        refresh(&db, &user, chrono_tz::UTC, now()).await.unwrap();
+        assert_eq!(
+            wakeups(&db, "task_due").await,
+            vec![
+                // Passed a few hours ago with nobody listening: looked at now.
+                (
+                    "Due: Missed while away".to_string(),
+                    "2030-05-06T06:00:00.000Z".to_string(),
+                    "pending".to_string()
+                ),
+                (
+                    "Due: Call the roofer".to_string(),
+                    "2030-05-06T09:00:00.000Z".to_string(),
+                    "pending".to_string()
+                ),
+                (
+                    "Due: Buy tulips".to_string(),
+                    "2030-05-06T10:00:00.000Z".to_string(),
+                    "pending".to_string()
+                ),
+            ]
+        );
+
+        // The roofer is called in time; the tulips move to the evening.
+        let mut called = roofer.clone();
+        called["done"] = json!(true);
+        let mut moved = tulips.clone();
+        moved["due"] = json!("2030-05-06T18:00:00Z");
+        ingest(&db, &source, &reminders_descriptor(), &[called, moved]).await;
+        refresh(&db, &user, chrono_tz::UTC, now()).await.unwrap();
+        let planned = wakeups(&db, "task_due").await;
+        let state = |reason: &str, due: &str| {
+            planned
+                .iter()
+                .find(|(found, due_at, _)| found == reason && due_at.starts_with(due))
+                .map(|(_, _, status)| status.as_str())
+        };
+        assert_eq!(
+            state("Due: Call the roofer", "2030-05-06T09"),
+            Some("cancelled")
+        );
+        assert_eq!(state("Due: Buy tulips", "2030-05-06T10"), Some("cancelled"));
+        assert_eq!(state("Due: Buy tulips", "2030-05-06T18"), Some("pending"));
+
+        // The due time passes: the look is a signal of the concept, raised
+        // by time, carrying the task as it is stored now.
+        let evening = Utc.with_ymd_and_hms(2030, 5, 6, 18, 0, 0).unwrap();
+        fire_due(&db, evening).await.unwrap();
+        let overdue = signals_of(&db, "task.overdue").await;
+        let titles: Vec<&str> = overdue.iter().map(|(_, title, _)| title.as_str()).collect();
+        assert_eq!(titles, vec!["Due: Buy tulips", "Due: Missed while away"]);
+        let (provider, _, payload) = &overdue[0];
+        assert_eq!(provider, "core:time");
+        assert_eq!(payload["concept"], "task");
+        assert_eq!(payload["item"]["title"], "Buy tulips");
+        assert_eq!(payload["item"]["due_at"], "2030-05-06T18:00:00.000Z");
+        assert_eq!(payload["item"]["list"], "Home");
+        assert_eq!(payload["item"]["done"], false);
+        // Still overdue at the next pass: not planned a second time.
+        refresh(&db, &user, chrono_tz::UTC, evening).await.unwrap();
+        fire_due(&db, evening + Duration::minutes(1)).await.unwrap();
+        assert_eq!(signals_of(&db, "task.overdue").await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_task_done_between_planning_and_its_due_time_raises_nothing() {
+        let db = fixtures::test_db().await;
+        let source = seeded_source(&db, &reminders_descriptor()).await;
+        let task = json!({ "id": "r1", "title": "Call the roofer", "due": "2030-05-06T09:00:00Z", "done": false });
+        ingest(&db, &source, &reminders_descriptor(), &[task.clone()]).await;
+        refresh(&db, &source.user_id, chrono_tz::UTC, now())
+            .await
+            .unwrap();
+        let mut done = task;
+        done["done"] = json!(true);
+        ingest(&db, &source, &reminders_descriptor(), &[done]).await;
+        // No planning pass in between: the wake-up is still pending.
+        fire_due(&db, Utc.with_ymd_and_hms(2030, 5, 6, 9, 0, 0).unwrap())
+            .await
+            .unwrap();
+        assert!(signals_of(&db, "task.overdue").await.is_empty());
+        assert_eq!(wakeups(&db, "task_due").await[0].2, "cancelled");
+    }
+
+    fn person(id: &str, name: &str, dates: &[(&str, &str)]) -> people::DatedPerson {
+        people::DatedPerson {
+            id: id.to_string(),
+            name: name.to_string(),
+            dates: dates
+                .iter()
+                .map(|(label, date)| (label.to_string(), people::YearlyDate::parse(date).unwrap()))
+                .collect(),
+        }
+    }
+
+    /// The birthday planner on its own: which looks it wants, and when.
+    #[test]
+    fn birthdays_and_other_dates_get_a_look_a_few_days_ahead() {
+        let berlin: Tz = "Europe/Berlin".parse().unwrap();
+        let seven = NaiveTime::from_hms_opt(7, 0, 0).unwrap();
+        // Monday 6 May 2030, 08:00 in Berlin.
+        let looks =
+            |people: &[people::DatedPerson], at: DateTime<Utc>| -> Vec<(String, String, Value)> {
+                date_looks(people, berlin, seven, at)
+                    .into_iter()
+                    .map(|wanted| (wanted.key, to_rfc3339_utc(wanted.due), wanted.reference))
+                    .collect()
+            };
+
+        // Year unknown: a look three days ahead at the start of the day, no age.
+        let anna = person(
+            "p1",
+            "Anna",
+            &[("birthday", "05-12"), ("anniversary", "2015-05-20")],
+        );
+        let found = looks(&[anna.clone()], now());
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].0, "p1|birthday|2030-05-12");
+        assert_eq!(found[0].1, "2030-05-09T05:00:00.000Z");
+        assert_eq!(found[0].2["date"], "2030-05-12");
+        assert!(found[0].2.get("turns").is_none());
+        // Year known: which time round it is.
+        assert_eq!(found[1].0, "p1|anniversary|2030-05-20");
+        assert_eq!(found[1].1, "2030-05-17T05:00:00.000Z");
+        assert_eq!(found[1].2["turns"], 15);
+
+        // Less than three days away — or today: looked at now, once.
+        let soon = person("p2", "Ben", &[("birthday", "1990-05-07")]);
+        let found = looks(&[soon.clone()], now());
+        assert_eq!(found[0].1, to_rfc3339_utc(now()));
+        assert_eq!(found[0].2["turns"], 40);
+        let today = person("p3", "Carla", &[("birthday", "05-06")]);
+        assert_eq!(looks(&[today], now())[0].0, "p3|birthday|2030-05-06");
+        // Yesterday's birthday is next year's, and that is too far to plan.
+        let passed = person("p4", "Dora", &[("birthday", "05-05")]);
+        assert!(looks(&[passed], now()).is_empty());
+        let far = person("p5", "Emil", &[("birthday", "09-01")]);
+        assert!(looks(&[far], now()).is_empty());
+
+        // 29 February: the 28th in a year without one …
+        let leap = person("p6", "Finn", &[("birthday", "2000-02-29")]);
+        let february_2030 = Utc.with_ymd_and_hms(2030, 2, 20, 12, 0, 0).unwrap();
+        let found = looks(&[leap.clone()], february_2030);
+        assert_eq!(found[0].0, "p6|birthday|2030-02-28");
+        assert_eq!(found[0].1, "2030-02-25T06:00:00.000Z");
+        assert_eq!(found[0].2["turns"], 30);
+        // … and the 29th in a leap year.
+        let february_2032 = Utc.with_ymd_and_hms(2032, 2, 20, 12, 0, 0).unwrap();
+        let found = looks(&[leap], february_2032);
+        assert_eq!(found[0].0, "p6|birthday|2032-02-29");
+        assert_eq!(found[0].1, "2032-02-26T06:00:00.000Z");
+        assert_eq!(found[0].2["turns"], 32);
+
+        // A new year is a new key: no look is planned twice, none is skipped.
+        let next_year = Utc.with_ymd_and_hms(2031, 5, 6, 6, 0, 0).unwrap();
+        assert_eq!(looks(&[anna], next_year)[0].0, "p1|birthday|2031-05-12");
+    }
+
+    #[tokio::test]
+    async fn a_birthday_in_three_days_produces_one_wakeup_and_one_signal() {
+        let db = fixtures::test_db().await;
+        let source = seeded_source(&db, &contacts_descriptor()).await;
+        let user = source.user_id.clone();
+        ingest(&db, &source, &contacts_descriptor(), &[
+            json!({ "id": "c1", "name": "Anna Weber", "nickname": "Anni", "birthday": "1990-05-09",
+                    "dates": [ { "label": "anniversary", "date": "06-02" } ] }),
+            json!({ "id": "c2", "name": "Ben Okafor", "birthday": "05-10" }),
+            json!({ "id": "c3", "name": "Carla Diaz" }),
+        ]).await;
+        // Ben does not matter to the user at all: no look for him.
+        sqlx::query("UPDATE people SET importance = 0 WHERE name = 'Ben Okafor'")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE people SET relation = 'sister' WHERE name = 'Anna Weber'")
+            .execute(&db)
+            .await
+            .unwrap();
+
+        refresh(&db, &user, chrono_tz::UTC, now()).await.unwrap();
+        refresh(&db, &user, chrono_tz::UTC, now()).await.unwrap();
+        // Day start is 07:00; it is 06:00 on the day three days ahead.
+        assert_eq!(
+            wakeups(&db, "date_ahead").await,
+            vec![(
+                "Coming up: Anna Weber — birthday on 9 May".to_string(),
+                "2030-05-06T07:00:00.000Z".to_string(),
+                "pending".to_string()
+            )]
+        );
+
+        let seven = Utc.with_ymd_and_hms(2030, 5, 6, 7, 0, 0).unwrap();
+        fire_due(&db, seven).await.unwrap();
+        let ahead = signals_of(&db, "time.date_ahead").await;
+        assert_eq!(ahead.len(), 1);
+        let (provider, title, payload) = &ahead[0];
+        assert_eq!(provider, "core:time");
+        assert_eq!(title, "Coming up: Anna Weber — birthday on 9 May");
+        assert_eq!(payload["name"], "Anna Weber");
+        assert_eq!(payload["relation"], "sister");
+        assert_eq!(payload["label"], "birthday");
+        assert_eq!(payload["date"], "2030-05-09");
+        assert_eq!(payload["turns"], 40);
+        let expires: String =
+            sqlx::query_scalar("SELECT expires_at FROM signals WHERE kind = 'time.date_ahead'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(expires, "2030-05-10T00:00:00.000Z");
+
+        // Planned once: the days until the birthday bring no second look.
+        for day in 6..=9 {
+            let at = Utc.with_ymd_and_hms(2030, 5, day, 12, 0, 0).unwrap();
+            refresh(&db, &user, chrono_tz::UTC, at).await.unwrap();
+            fire_due(&db, at).await.unwrap();
+        }
+        assert_eq!(signals_of(&db, "time.date_ahead").await.len(), 1);
+        assert_eq!(wakeups(&db, "date_ahead").await.len(), 1);
+
+        // Someone who is no longer known loses the looks still ahead.
+        let june = Utc.with_ymd_and_hms(2030, 5, 20, 12, 0, 0).unwrap();
+        refresh(&db, &user, chrono_tz::UTC, june).await.unwrap();
+        assert_eq!(
+            wakeups(&db, "date_ahead")
+                .await
+                .iter()
+                .filter(|(_, _, status)| status == "pending")
+                .count(),
+            1
+        );
+        sqlx::query("DELETE FROM people WHERE name = 'Anna Weber'")
+            .execute(&db)
+            .await
+            .unwrap();
+        refresh(&db, &user, chrono_tz::UTC, june).await.unwrap();
+        assert!(
+            wakeups(&db, "date_ahead")
+                .await
+                .iter()
+                .all(|(_, _, status)| status != "pending")
+        );
     }
 }

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE signals SET status = 'dropped', reason = 'it is no longer shared'\n         WHERE user_id = ?1\n           AND (status IN ('new', 'held') OR (status = 'escalated' AND run_id IS NULL))\n           AND EXISTS (\n             SELECT 1 FROM people_links l\n             WHERE l.user_id = ?1 AND l.device_id = ?2\n               AND l.source_id = signals.source_id\n               AND (?3 IS NULL OR l.source_id = ?3)\n               AND l.external_id = json_extract(signals.payload_json, '$.external_id'))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "a808b6b830a811810da72b6f9b5209a5e9cbe33f024391eccee75dba4601366e"
+}

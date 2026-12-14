@@ -14,17 +14,21 @@ use serde_json::{Value, json};
 use sqlx::{Sqlite, SqlitePool, Transaction};
 use uuid::Uuid;
 
-use crate::providers::concepts::{self, Change, FieldKind};
+use crate::providers::concepts::{self, Change, FieldKind, Store};
 use crate::providers::contract::CompiledFeed;
 use crate::providers::paths::scalar_text;
+use crate::providers::people;
 use crate::providers::registry::Source;
 use crate::services::digest::sha256_hex;
 use crate::services::timestamps::to_rfc3339_utc;
 
-/// At most this many items are taken from one batch; the rest wait.
-pub const MAX_ITEMS_PER_BATCH: usize = 200;
+/// A guard against a broken sender, far above what any provider holds — not
+/// a limit on how much a user may have. More than this in one batch is cut.
+pub const MAX_ITEMS_PER_BATCH: usize = 20_000;
 const MAX_TITLE_CHARS: usize = 200;
 const MAX_ID_CHARS: usize = 255;
+/// How much structured data one pass-through field may carry.
+const MAX_JSON_FIELD_BYTES: usize = 4_000;
 
 /// One item, read through a feed's declared paths into its concept's fields.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,8 +43,27 @@ pub struct MappedItem {
     pub data: Value,
 }
 
-fn clip(text: &str, max_chars: usize) -> String {
+pub(crate) fn clip(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
+}
+
+/// Structured data as the provider sent it, if it is small enough. A list
+/// that is too long keeps its leading entries; anything else is left out.
+fn clip_json(value: &Value) -> Option<Value> {
+    if value.to_string().len() <= MAX_JSON_FIELD_BYTES {
+        return Some(value.clone());
+    }
+    let entries = value.as_array()?;
+    let mut kept = Vec::new();
+    let mut size = 2;
+    for entry in entries {
+        size += entry.to_string().len() + 1;
+        if size > MAX_JSON_FIELD_BYTES {
+            break;
+        }
+        kept.push(entry.clone());
+    }
+    Some(Value::Array(kept))
 }
 
 /// Read one item. `None` when it lacks the declared id or title.
@@ -62,6 +85,7 @@ pub fn map_item(feed: &CompiledFeed, item: &Value, tz: Tz) -> Option<MappedItem>
             FieldKind::Text => scalar_text(&raw)
                 .filter(|text| !text.is_empty())
                 .map(|text| Value::String(clip(&text, 500))),
+            FieldKind::Json => clip_json(&raw),
         };
         if let Some(value) = value {
             data.insert(field.clone(), value);
@@ -96,7 +120,9 @@ pub fn map_item(feed: &CompiledFeed, item: &Value, tz: Tz) -> Option<MappedItem>
     }
 
     let text_of = |field: &str| data.get(field).and_then(Value::as_str).map(str::to_string);
-    let starts_at = text_of("starts_at");
+    // The concept's own time places the item: an event's start, a task's
+    // due time.
+    let starts_at = feed.concept.time_field.and_then(text_of);
     let ends_at = text_of("ends_at");
     let identity = feed
         .concept
@@ -177,7 +203,7 @@ pub struct SignalTarget<'a> {
 }
 
 impl Source {
-    fn target(&self) -> SignalTarget<'_> {
+    pub(crate) fn target(&self) -> SignalTarget<'_> {
         SignalTarget {
             user_id: &self.user_id,
             source_id: Some(&self.id),
@@ -187,7 +213,7 @@ impl Source {
     }
 }
 
-async fn insert_signal(
+pub(crate) async fn insert_signal(
     tx: &mut Transaction<'_, Sqlite>,
     target: SignalTarget<'_>,
     envelope: &SignalEnvelope,
@@ -267,7 +293,8 @@ pub async fn write_core_signal(
 }
 
 /// Forget what one device shared: its context items are deleted (not marked
-/// gone — nothing is announced) and signals about them that are still
+/// gone — nothing is announced), so are the links to people it shared and
+/// the people only it brought, and signals about them that are still
 /// waiting are dropped. With `source_id` only that source is forgotten;
 /// without, everything the device ever shared.
 ///
@@ -308,6 +335,7 @@ pub async fn forget_device_context(
     .await
     .context("delete forgotten context")?
     .rows_affected();
+    let removed = removed + people::forget_device(&mut tx, user_id, device_id, source_id).await?;
     tx.commit().await?;
     Ok(removed)
 }
@@ -321,6 +349,7 @@ struct Stored {
     data: Value,
 }
 
+/// The signal for a change the concept announces; `None` when it does not.
 fn change_signal(
     feed: &CompiledFeed,
     source: &Source,
@@ -333,7 +362,8 @@ fn change_signal(
     previous: Option<&Value>,
     until: Option<&str>,
     observed_at: DateTime<Utc>,
-) -> SignalEnvelope {
+) -> Option<SignalEnvelope> {
+    let kind = feed.concept.signal_kind(change, previous, item)?;
     let mut payload = json!({
         "concept": feed.concept.name,
         "external_id": external_id,
@@ -343,25 +373,35 @@ fn change_signal(
     if let Some(previous) = previous {
         payload["previous"] = previous.clone();
     }
-    SignalEnvelope {
-        kind: feed.concept.signal_kind(change),
-        dedup_key: format!(
-            "ctx:{}:{}:{}:{}",
-            source.id,
-            sha256_hex(external_id.as_bytes())[..16].to_string(),
-            change.as_str(),
-            &content_hash[..16.min(content_hash.len())]
-        ),
+    Some(SignalEnvelope {
+        kind,
+        dedup_key: change_dedup_key(source, external_id, change, content_hash),
         title: title.to_string(),
         people: json!([]),
         refs: json!([]),
         topic: None,
-        hint_importance: None,
+        hint_importance: feed.concept.signal_importance.map(str::to_string),
         hint_urgency: None,
         payload,
         occurred_at: observed_at,
         expires_at: until.map(str::to_string),
-    }
+    })
+}
+
+/// The same change to the same item of the same source is one signal.
+pub(crate) fn change_dedup_key(
+    source: &Source,
+    external_id: &str,
+    change: Change,
+    content_hash: &str,
+) -> String {
+    format!(
+        "ctx:{}:{}:{}:{}",
+        source.id,
+        &sha256_hex(external_id.as_bytes())[..16],
+        change.as_str(),
+        &content_hash[..16.min(content_hash.len())]
+    )
 }
 
 /// Take a batch for one context feed: upsert the concept store, mark what is
@@ -381,6 +421,19 @@ pub async fn ingest_context(
     report.truncated = batch.items.len() > MAX_ITEMS_PER_BATCH;
 
     let mut tx = db.begin().await?;
+    // Where the concept is kept is the only thing that differs.
+    if feed.concept.store == Store::People {
+        people::ingest(&mut tx, source, feed, batch, &mut report).await?;
+        sqlx::query!(
+            "UPDATE sources SET last_ok_at = ?, last_error = NULL WHERE id = ?",
+            observed_at,
+            source.id
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return Ok(report);
+    }
     let rows = sqlx::query!(
         r#"SELECT external_id, content_hash, deleted as "deleted: bool", title, starts_at, ends_at, data_json
            FROM context_items WHERE user_id = ? AND source_id = ? AND concept = ?"#,
@@ -470,8 +523,10 @@ pub async fn ingest_context(
             mapped.ends_at.as_deref().or(mapped.starts_at.as_deref()),
             batch.observed_at,
         );
-        if let Some(id) = insert_signal(&mut tx, source.target(), &envelope).await? {
-            report.signal_ids.push(id);
+        if let Some(envelope) = envelope {
+            if let Some(id) = insert_signal(&mut tx, source.target(), &envelope).await? {
+                report.signal_ids.push(id);
+            }
         }
     }
 
@@ -543,8 +598,10 @@ pub async fn ingest_context(
             known.ends_at.as_deref().or(known.starts_at.as_deref()),
             batch.observed_at,
         );
-        if let Some(id) = insert_signal(&mut tx, source.target(), &envelope).await? {
-            report.signal_ids.push(id);
+        if let Some(envelope) = envelope {
+            if let Some(id) = insert_signal(&mut tx, source.target(), &envelope).await? {
+                report.signal_ids.push(id);
+            }
         }
     }
 
@@ -563,7 +620,9 @@ pub async fn ingest_context(
 pub(crate) mod tests {
     use super::*;
     use crate::devices::registry::tests as fixtures;
-    use crate::providers::contract::tests::{made_up_descriptor, phone_descriptor};
+    use crate::providers::contract::tests::{
+        made_up_descriptor, phone_descriptor, reminders_descriptor,
+    };
     use crate::providers::contract::{Origin, validate};
     use crate::providers::registry;
     use chrono::TimeZone;
@@ -927,6 +986,95 @@ pub(crate) mod tests {
                 .await
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_task_announces_that_it_is_new_and_that_it_is_done_and_nothing_else() {
+        let db = fixtures::test_db().await;
+        let source = seeded_source(&db, &reminders_descriptor()).await;
+        let feed = compiled(&reminders_descriptor());
+        let roofer = json!({ "id": "r1", "list": "Home", "title": "Call the roofer", "due": "2026-12-18T09:00:00Z", "done": false, "hash": "a" });
+        let offer = json!({ "id": "r2", "list": "Work", "title": "Send the offer", "done": true, "hash": "b" });
+
+        let first = ingest_context(
+            &db,
+            &source,
+            &feed,
+            &batch(&[roofer.clone(), offer], &[], true),
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.added, 2);
+        // The one that was done before it was ever seen is not news.
+        assert_eq!(first.signal_ids.len(), 1);
+
+        // Moved to another day and another list: stored, not announced.
+        let mut moved = roofer.clone();
+        moved["due"] = json!("2026-12-19T09:00:00Z");
+        moved["list"] = json!("Garden");
+        let second = ingest_context(&db, &source, &feed, &batch(&[moved.clone()], &[], false))
+            .await
+            .unwrap();
+        assert_eq!(second.changed, 1);
+        assert!(second.signal_ids.is_empty());
+        let row = sqlx::query(
+            "SELECT starts_at, match_key, data_json FROM context_items WHERE external_id = 'r1'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        // A task's time is its due time, and its key is title and due time.
+        assert_eq!(
+            row.get::<String, _>("starts_at"),
+            "2026-12-19T09:00:00.000Z"
+        );
+        assert_eq!(
+            row.get::<String, _>("match_key"),
+            concepts::match_key(
+                feed.concept,
+                None,
+                "call the roofer",
+                Some("2026-12-19T09:00:00.000Z")
+            )
+        );
+
+        // Ticked off: told. Removed afterwards: not told.
+        let mut done = moved;
+        done["done"] = json!(true);
+        let third = ingest_context(&db, &source, &feed, &batch(&[done], &[], false))
+            .await
+            .unwrap();
+        assert_eq!(third.signal_ids.len(), 1);
+        let fourth = ingest_context(&db, &source, &feed, &batch(&[], &[], true))
+            .await
+            .unwrap();
+        assert_eq!(fourth.removed, 2);
+        assert!(fourth.signal_ids.is_empty());
+
+        let kinds: Vec<String> =
+            sqlx::query_scalar("SELECT kind FROM signals WHERE source_id = ? ORDER BY kind")
+                .bind(&source.id)
+                .fetch_all(&db)
+                .await
+                .unwrap();
+        assert_eq!(kinds, vec!["task.added", "task.completed"]);
+    }
+
+    #[test]
+    fn structured_fields_pass_through_and_are_clipped_in_size() {
+        let small = json!([{ "label": "sister", "name": "Maria" }]);
+        assert_eq!(clip_json(&small), Some(small));
+        let long: Vec<Value> = (0..500)
+            .map(|index| json!({ "label": "friend", "name": format!("Person {index}") }))
+            .collect();
+        let clipped = clip_json(&Value::Array(long)).unwrap();
+        let kept = clipped.as_array().unwrap().len();
+        assert!(kept > 0 && kept < 500);
+        assert!(clipped.to_string().len() <= MAX_JSON_FIELD_BYTES);
+        assert_eq!(
+            clip_json(&json!("x".repeat(MAX_JSON_FIELD_BYTES + 1))),
+            None
         );
     }
 }

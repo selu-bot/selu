@@ -592,6 +592,8 @@ async fn offered_tool_specs(state: &AppState, turn: &Turn) -> Vec<ToolSpec> {
     }
     // Every run, chat or proactive, can plan a look and keep what is pending.
     tool_specs.extend(crate::proactive::loop_tools::tool_specs(is_proactive));
+    // Reading what is known about a shared concept, whoever supplied it.
+    tool_specs.extend(crate::proactive::concept_tools::tool_specs());
     let tool_names: Vec<String> = tool_specs.iter().map(|t| t.name.clone()).collect();
     info!(
         tool_count = tool_names.len(),
@@ -802,6 +804,15 @@ async fn dispatch_tool(
             &invoke_args,
         )
         .await
+        {
+            return result;
+        }
+    }
+
+    // ── Lookups on shared concepts: who someone is ──────────
+    if offered && crate::proactive::concept_tools::is_concept_tool(&name) {
+        if let Some(result) =
+            crate::proactive::concept_tools::dispatch(&state, &user, &name, &invoke_args).await
         {
             return result;
         }

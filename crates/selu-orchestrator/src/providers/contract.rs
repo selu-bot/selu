@@ -340,7 +340,12 @@ fn validate_feed(
             people = validate_people(value, &field_at)?;
             continue;
         }
-        let known = matches!(field.as_str(), "id" | "title") || concept.field(field).is_some();
+        // A concept may call its one line something else (a person's `name`).
+        let field = match concept.title_alias {
+            Some(alias) if alias == field => "title",
+            _ => field.as_str(),
+        };
+        let known = matches!(field, "id" | "title") || concept.field(field).is_some();
         if !known {
             // Small additions do not need a new contract version: the key is
             // ignored and noted, and the entry stays.
@@ -351,7 +356,7 @@ fn validate_feed(
             .as_str()
             .ok_or_else(|| problem(codes::BAD_PATH, &field_at))?;
         ValueSpec::parse(raw).map_err(|_| problem(codes::BAD_PATH, &field_at))?;
-        map.insert(field.clone(), raw.trim().to_string());
+        map.insert(field.to_string(), raw.trim().to_string());
     }
     for required in ["id", "title"] {
         if !map.contains_key(required) {
@@ -484,6 +489,63 @@ pub(crate) mod tests {
         })
     }
 
+    /// The descriptor the phone's reminders connector is expected to send:
+    /// its block fills the concept `task`.
+    pub(crate) fn reminders_descriptor() -> Value {
+        json!({
+            "contract": 1, "id": "reminders", "label": { "en": "Reminders", "de": "Erinnerungen" },
+            "context": [ { "id": "reminders", "concept": "task", "sync": "reminders",
+                "map": { "id": "$.id", "title": "$.title", "due_at": "$.due", "done": "$.done",
+                         "list": "$.list" } } ],
+            "serves": [],
+            "tools": []
+        })
+    }
+
+    /// The descriptor the phone's contacts connector is expected to send:
+    /// its block fills the concept `person`.
+    pub(crate) fn contacts_descriptor() -> Value {
+        json!({
+            "contract": 1, "id": "contacts", "label": { "en": "Contacts", "de": "Kontakte" },
+            "context": [ { "id": "people", "concept": "person", "sync": "contacts",
+                "map": { "id": "$.id", "name": "$.name", "nickname": "$.nickname",
+                         "birthday": "$.birthday", "relations": "$.relations", "dates": "$.dates",
+                         "identifiers": "$.identifiers" } } ],
+            "serves": [],
+            "tools": []
+        })
+    }
+
+    #[test]
+    fn the_reminders_and_contacts_descriptors_need_nothing_but_their_concepts() {
+        for descriptor in [reminders_descriptor(), contacts_descriptor()] {
+            let validated = validate(Origin::Device, &descriptor);
+            assert_eq!(validated.status, Status::Ok);
+            assert!(validated.problems.is_empty(), "{:?}", validated.problems);
+            let declaration = validated.declaration.unwrap();
+            assert!(declaration.context[0].compile().is_some());
+        }
+        // A person's one line may be declared as `name` or as `title`; an
+        // unknown key is noted and the entry stays.
+        let mut by_title = contacts_descriptor();
+        let map = by_title["context"][0]["map"].as_object_mut().unwrap();
+        let name = map.remove("name").unwrap();
+        map.insert("title".into(), name);
+        map.insert("company".into(), json!("$.company"));
+        let validated = validate(Origin::Device, &by_title);
+        assert_eq!(validated.status, Status::Ok);
+        assert_eq!(validated.problems.len(), 1);
+        assert_eq!(validated.problems[0].code, codes::UNKNOWN_KEY);
+        assert_eq!(
+            validated.declaration.unwrap().context[0].map,
+            validate(Origin::Device, &contacts_descriptor())
+                .declaration
+                .unwrap()
+                .context[0]
+                .map
+        );
+    }
+
     #[test]
     fn a_well_formed_descriptor_is_accepted_whole() {
         let validated = validate(Origin::Device, &phone_descriptor());
@@ -543,7 +605,7 @@ pub(crate) mod tests {
     fn stable_codes_cover_the_other_ways_an_entry_can_be_wrong() {
         let cases = [
             (
-                json!({ "id": "a", "concept": "task", "sync": "a", "map": { "id": "$.id", "title": "$.t" } }),
+                json!({ "id": "a", "concept": "place", "sync": "a", "map": { "id": "$.id", "title": "$.t" } }),
                 codes::CONCEPT_NOT_AVAILABLE_YET,
             ),
             (

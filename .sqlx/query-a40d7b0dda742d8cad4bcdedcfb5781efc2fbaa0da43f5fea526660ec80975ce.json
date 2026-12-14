@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT DISTINCT l.person_id, l.source_id, s.provider_id\n           FROM people_links l JOIN sources s ON s.id = l.source_id\n           WHERE l.user_id = ?1 AND l.device_id = ?2 AND (?3 IS NULL OR l.source_id = ?3)",
+  "describe": {
+    "columns": [
+      {
+        "name": "person_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "people_links",
+            "name": "person_id"
+          }
+        }
+      },
+      {
+        "name": "source_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "people_links",
+            "name": "source_id"
+          }
+        }
+      },
+      {
+        "name": "provider_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "provider_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "a40d7b0dda742d8cad4bcdedcfb5781efc2fbaa0da43f5fea526660ec80975ce"
+}

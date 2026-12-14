@@ -4824,3 +4824,75 @@ entries:
       Thinking tokens are billed as output tokens by the AI service and show
       up in the usage figures under the utility model. Nothing is
       configurable: there is no new setting or environment variable.
+
+  - id: 2026-12-14-shared-concepts
+    date: 2026-12-14
+    pr:
+    area: providers
+    type: added
+    audience: both
+    summary: "Reminders and contacts from the phone are understood through shared concepts: tasks and people, due-time and birthday looks, a person lookup tool, and the audio route of a device"
+    affected_files:
+      - crates/selu-orchestrator/src/providers/concepts.rs
+      - crates/selu-orchestrator/src/providers/people.rs
+      - crates/selu-orchestrator/src/providers/ingest.rs
+      - crates/selu-orchestrator/src/providers/contract.rs
+      - crates/selu-orchestrator/src/proactive/planner.rs
+      - crates/selu-orchestrator/src/proactive/concept_tools.rs
+      - crates/selu-orchestrator/src/devices/sync.rs
+      - crates/selu-orchestrator/src/devices/registry.rs
+      - crates/selu-orchestrator/migrations/0083_people_links.sql
+    docs_sections:
+      - developer-guide/capabilities/manifest
+      - reference/api
+      - user-guide/personality
+    details: |
+      Core now handles five of its six shared concepts through a context feed
+      (`context:` in a skill's `proactivity` block, or a device descriptor):
+      `event`, `task`, `person`, `thing` and `media`. `place` stays a plain
+      block. No provider needs server code: a feed names the concept and maps
+      its fields.
+
+      Fields a `map` may fill, besides `id`, `title` and `people`:
+      - `event`: `starts_at`, `ends_at`, `all_day`, `location`, `status`, `uid`
+      - `task`: `due_at` (time), `done` (true/false), `list`
+      - `person`: `nickname`, `relation`, `birthday` (`MM-DD` or `YYYY-MM-DD`),
+        `relations` (`[{label, name}]`), `dates` (`[{label, date}]`),
+        `identifiers` (`[{type, value}]` or plain strings). For `person` and
+        `thing` the required `title` may be declared as `name`.
+      - `thing`: `room`, `class`, `state`, `secures`
+      - `media`: `artist`, `state`
+      Unknown keys in a `map` are noted on the provider and ignored.
+
+      What core announces by itself: `event.added|changed|removed`;
+      `task.added`, `task.completed` (when `done` turns true) and
+      `task.overdue` (when an open task passes `due_at`); `person.added` and
+      `person.changed` (marked as of low importance, and never while a source
+      that had nothing fills up for the first time); `thing.changed`;
+      `media.changed` (low importance).
+
+      People are kept as people, not as context items. An item joins someone
+      already known by exactly the same name, otherwise a new person is made.
+      A provider never overwrites a relation that is set, nor importance or
+      notes. When a provider drops an item, the person goes only if that
+      provider brought them and nothing else refers to them. Disconnecting
+      contacts on the phone removes the people only it brought.
+
+      Looks the Selu plans on its own, with no set-up: when an open task passes
+      its due time, and three days before the birthday or another yearly date
+      (for example an anniversary) of anyone who is not marked as unimportant —
+      at the start of the user's day. 29 February is observed on 28 February in
+      years without it.
+
+      New built-in tool `person_find` (`{ "query": string }`), offered in chat
+      and when the Selu looks around on its own: finds people by name, nickname
+      or relation, ignoring case and accents, and returns up to ten with
+      relation, importance, birthday, other dates and the addresses or numbers
+      that are known.
+
+      Device sync (`POST /api/v1/devices/{id}/sync`): `device.audio_route`
+      (`speaker`, `receiver`, `headphones`, `bluetooth`, `car`, `airplay`) is
+      now stored; other values are ignored. `GET /api/v1/devices` returns
+      `audio_route` (string or null) next to the read-only `capabilities` map
+      for each device. `want` for a feed whose concept is not bound to a time
+      window carries only `full`.

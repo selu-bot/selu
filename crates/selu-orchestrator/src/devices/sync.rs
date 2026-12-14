@@ -35,8 +35,8 @@ pub struct SyncRequest {
     /// The descriptors themselves, sent only after the server asked for them.
     #[serde(default)]
     pub descriptors: Option<Vec<Value>>,
-    /// Battery, locale, audio route … Not a connector; nothing is stored from
-    /// it yet.
+    /// Battery, locale, audio route … Not a connector. The time zone and
+    /// the audio route are kept.
     #[serde(default)]
     pub device: Option<Value>,
     /// One block per connector id.
@@ -314,6 +314,26 @@ pub async fn handle(
         .await?;
     }
 
+    // Where sound would come out right now. One of six plain values; anything
+    // else is not kept.
+    if let Some(route) = request
+        .device
+        .as_ref()
+        .and_then(|device| device.get("audio_route"))
+        .and_then(Value::as_str)
+        .filter(|route| crate::devices::registry::AUDIO_ROUTES.contains(route))
+    {
+        let route_at = to_rfc3339_utc(observed_at);
+        sqlx::query!(
+            "UPDATE devices SET audio_route = ?, audio_route_at = ? WHERE id = ?",
+            route,
+            route_at,
+            device_id
+        )
+        .execute(db)
+        .await?;
+    }
+
     for (key, block) in &request.context {
         if PLAIN_BLOCKS.contains(&key.as_str()) {
             continue;
@@ -438,7 +458,9 @@ const MAX_DESCRIPTORS: usize = 32;
 mod tests {
     use super::*;
     use crate::devices::registry::{self as devices, tests as fixtures};
-    use crate::providers::contract::tests::{made_up_descriptor, phone_descriptor};
+    use crate::providers::contract::tests::{
+        contacts_descriptor, made_up_descriptor, phone_descriptor, reminders_descriptor,
+    };
     use serde_json::json;
     use sqlx::Row;
 
@@ -960,6 +982,235 @@ mod tests {
             .unwrap();
         assert_eq!(queued, "dropped");
         assert!(devices::get(&db, &user, &device).await.unwrap().is_none());
+    }
+
+    /// The reminders and contacts blocks exactly as the plan writes them,
+    /// with nothing on the server but their descriptors.
+    #[tokio::test]
+    async fn reminders_and_contacts_need_a_descriptor_and_no_server_code() {
+        let (db, user, device) = seeded().await;
+        let described = handle(
+            &db,
+            &user,
+            &device,
+            request(json!({
+                "seq": 1, "connectors_hash": "h1",
+                "descriptors": [reminders_descriptor(), contacts_descriptor()],
+                "capabilities": { "reminders": "full", "contacts": "limited" }
+            })),
+        )
+        .await
+        .unwrap();
+        // Neither is bound to a window: only whether everything is wanted.
+        assert_eq!(
+            Value::Object(described.want.clone()),
+            json!({ "contacts": { "full": true }, "reminders": { "full": true } })
+        );
+
+        let first = handle(
+            &db,
+            &user,
+            &device,
+            request(json!({
+                "seq": 2, "connectors_hash": "h1", "taken_at": "2026-12-14T08:02:11Z",
+                "capabilities": { "reminders": "full", "contacts": "limited" },
+                "device": { "battery": 0.62, "tz": "Europe/Berlin", "audio_route": "bluetooth" },
+                "context": {
+                    "reminders": { "mode": "full", "items": [
+                        { "id": "r1", "list": "Home", "title": "Call the roofer", "due": "2026-12-18T09:00:00Z", "done": false, "hash": "a" },
+                        { "id": "r2", "list": "Home", "title": "Buy tulips", "due": null, "done": false, "hash": "b" },
+                        { "id": "r3", "list": "Work", "title": "Send the offer", "due": "2026-12-12T09:00:00Z", "done": true, "hash": "c" }
+                    ] },
+                    "contacts": { "mode": "delta", "access": "limited",
+                        "upsert": [ { "id": "c1", "name": "Anna Weber", "nickname": "Anni",
+                                      "relations": [ { "label": "sister", "name": "Maria Weber" } ],
+                                      "birthday": "03-14", "dates": [ { "label": "anniversary", "date": "06-02" } ], "hash": "d" } ],
+                        "delete": ["gone"] }
+                }
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            Value::Object(first.want.clone()),
+            json!({ "contacts": { "full": false }, "reminders": { "full": false } })
+        );
+        assert!(!first.want_descriptors);
+        // Open reminders are new things to do; the one already done and the
+        // address book filling up are not news.
+        assert_eq!(kinds(&db).await, vec!["task.added", "task.added"]);
+
+        let task = sqlx::query(
+            "SELECT concept, title, starts_at, data_json, device_id FROM context_items WHERE external_id = 'r1'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(task.get::<String, _>("concept"), "task");
+        assert_eq!(
+            task.get::<String, _>("starts_at"),
+            "2026-12-18T09:00:00.000Z"
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&task.get::<String, _>("data_json")).unwrap(),
+            json!({ "title": "Call the roofer", "due_at": "2026-12-18T09:00:00.000Z", "done": false, "list": "Home" })
+        );
+        let person = sqlx::query(
+            "SELECT name, nickname, birthday, importance, source, identifiers_json FROM people WHERE user_id = ?",
+        )
+        .bind(&user)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(person.get::<String, _>("name"), "Anna Weber");
+        assert_eq!(person.get::<String, _>("nickname"), "Anni");
+        assert_eq!(person.get::<String, _>("birthday"), "03-14");
+        assert_eq!(person.get::<i64, _>("importance"), 1);
+        assert_eq!(person.get::<String, _>("source"), "device:contacts");
+        assert_eq!(person.get::<String, _>("identifiers_json"), "[]");
+        // People are people, not context items.
+        let stored: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM context_items WHERE concept <> 'task'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(stored, 0);
+
+        // A reminder is ticked off, another edited; a contact the server
+        // asked about arrives with its identifiers.
+        handle(
+            &db,
+            &user,
+            &device,
+            request(json!({
+                "seq": 3, "connectors_hash": "h1",
+                "context": {
+                    "reminders": { "mode": "full", "items": [
+                        { "id": "r1", "list": "Home", "title": "Call the roofer", "due": "2026-12-18T09:00:00Z", "done": true, "hash": "a2" },
+                        { "id": "r2", "list": "Garden", "title": "Buy tulips", "due": null, "done": false, "hash": "b2" }
+                    ] },
+                    "contacts": { "mode": "delta", "access": "limited",
+                        "upsert": [ { "id": "c1", "name": "Anna Weber", "nickname": "Anni",
+                                      "relations": [ { "label": "sister", "name": "Maria Weber" } ],
+                                      "birthday": "03-14", "dates": [ { "label": "anniversary", "date": "06-02" } ], "hash": "d",
+                                      "identifiers": [ { "type": "email", "value": "anna@example.test" } ] } ],
+                        "delete": [] }
+                }
+            })),
+        )
+        .await
+        .unwrap();
+        // Done is told; the edit and the reminder that is gone are not.
+        assert_eq!(
+            kinds(&db).await,
+            vec!["task.added", "task.added", "task.completed"]
+        );
+        let identifiers: String = sqlx::query_scalar("SELECT identifiers_json FROM people")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&identifiers).unwrap(),
+            json!([ { "type": "email", "value": "anna@example.test", "provider_id": "device:contacts", "confirmed": true } ])
+        );
+
+        // The user takes the address book away on the phone: its people go.
+        let off = handle(
+            &db,
+            &user,
+            &device,
+            request(
+                json!({ "seq": 4, "connectors_hash": "h1", "capabilities": { "contacts": "off" } }),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(!off.want.contains_key("contacts"));
+        let (people, links): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM people), (SELECT COUNT(*) FROM people_links)",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!((people, links), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn the_audio_route_is_kept_when_it_is_one_of_the_six_and_ignored_otherwise() {
+        let (db, user, device) = seeded().await;
+        let sync = |seq: i64, device: Value| request(json!({ "seq": seq, "device": device }));
+        let route = || async {
+            devices::get(&db, &user, &device)
+                .await
+                .unwrap()
+                .unwrap()
+                .audio_route
+        };
+        handle(&db, &user, &device, sync(1, json!({ "battery": 0.5 })))
+            .await
+            .unwrap();
+        assert_eq!(route().await, None);
+        handle(
+            &db,
+            &user,
+            &device,
+            sync(2, json!({ "audio_route": "headphones" })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(route().await.as_deref(), Some("headphones"));
+        // Not one of the six (a device name, a number): not an error, not kept.
+        for (seq, odd) in [
+            (3, json!("Anna's AirPods")),
+            (4, json!(7)),
+            (5, json!(null)),
+        ] {
+            handle(
+                &db,
+                &user,
+                &device,
+                sync(seq, json!({ "audio_route": odd })),
+            )
+            .await
+            .unwrap();
+            assert_eq!(route().await.as_deref(), Some("headphones"));
+        }
+        for (seq, known) in devices::AUDIO_ROUTES.iter().enumerate() {
+            handle(
+                &db,
+                &user,
+                &device,
+                sync(10 + seq as i64, json!({ "audio_route": known })),
+            )
+            .await
+            .unwrap();
+            assert_eq!(route().await.as_deref(), Some(*known));
+        }
+
+        // The delivery policy knows it while it is fresh.
+        let policy = crate::proactive::delivery::Policy::for_user(&db, &user).await;
+        let moment = crate::proactive::delivery::load_state(
+            &db,
+            &user,
+            "topic",
+            chrono_tz::UTC,
+            Utc::now(),
+            &policy,
+        )
+        .await
+        .unwrap();
+        assert_eq!(moment.audio_route.as_deref(), Some("airplay"));
+        let later = crate::proactive::delivery::load_state(
+            &db,
+            &user,
+            "topic",
+            chrono_tz::UTC,
+            Utc::now() + chrono::Duration::hours(2),
+            &policy,
+        )
+        .await
+        .unwrap();
+        assert_eq!(later.audio_route, None);
     }
 
     #[test]

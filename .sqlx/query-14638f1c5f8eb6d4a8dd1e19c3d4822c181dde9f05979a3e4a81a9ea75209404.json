@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE people SET\n                    name = CASE WHEN source = ?1 THEN ?2 ELSE name END,\n                    nickname = CASE WHEN source = ?1 THEN ?3 ELSE COALESCE(?3, nickname) END,\n                    birthday = CASE WHEN source = ?1 THEN ?4 ELSE COALESCE(?4, birthday) END,\n                    relation = COALESCE(relation, ?5),\n                    details_json = CASE WHEN source = ?1 OR ?6 THEN ?7 ELSE details_json END\n                 WHERE id = ?8 AND user_id = ?9",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 9
+    },
+    "nullable": []
+  },
+  "hash": "14638f1c5f8eb6d4a8dd1e19c3d4822c181dde9f05979a3e4a81a9ea75209404"
+}

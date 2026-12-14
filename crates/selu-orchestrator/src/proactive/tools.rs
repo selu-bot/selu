@@ -56,10 +56,17 @@ impl ProactiveTurn {
     }
 }
 
+fn time_bound(concept: &concepts::Concept) -> bool {
+    concept.available && concept.time_field.is_some() && concept.store == concepts::Store::Context
+}
+
 pub fn tool_specs() -> Vec<ToolSpec> {
-    let concept_names: Vec<&str> = ["event"]
-        .into_iter()
-        .filter(|name| concepts::find(name).is_some_and(|concept| concept.available))
+    // What can be read by a span of time: every concept that is bound to
+    // time and kept in the context store.
+    let concept_names: Vec<&str> = concepts::all()
+        .iter()
+        .filter(|concept| time_bound(concept))
+        .map(|concept| concept.name)
         .collect();
     vec![
         ToolSpec {
@@ -112,7 +119,8 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: CONTEXT_QUERY.to_string(),
-            description: "Read what is stored about the user's world for a span of time. \
+            description: "Read what is stored about the user's world for a span of time: \
+                what takes place in it (event), what is due in it (task). \
                 Every item says where it came from and when it was last observed."
                 .to_string(),
             parameters: json!({
@@ -199,7 +207,7 @@ async fn context_query(
         .get("concept")
         .and_then(Value::as_str)
         .unwrap_or("event");
-    if !concepts::find(concept).is_some_and(|concept| concept.available) {
+    if !concepts::find(concept).is_some_and(time_bound) {
         return Ok(ToolDispatchResult::Done(
             json!({ "error": "unknown concept" }).to_string(),
         ));

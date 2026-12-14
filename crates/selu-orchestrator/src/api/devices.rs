@@ -786,4 +786,42 @@ mod tests {
         assert_eq!(stale["ack_seq"], 2);
         assert_eq!(stale["home"]["cards"].as_array().unwrap().len(), 2);
     }
+
+    #[tokio::test]
+    async fn the_list_shows_what_each_device_may_do_and_where_sound_comes_out() {
+        let (app, db) = test_app().await;
+        let user = seed_user(&db).await;
+        let session = session(&db, &user).await;
+        let (device_id, token) = register_phone(&app, &session).await;
+
+        let (status, _) = call(
+            &app,
+            "POST",
+            &format!("/api/v1/devices/{device_id}/sync"),
+            As::Token(&token),
+            Some(json!({
+                "seq": 1,
+                "capabilities": { "calendar": "full", "contacts": "limited", "notifications": "full" },
+                "device": { "audio_route": "car" }
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        for who in [As::Cookie(&session), As::Token(&token)] {
+            let (status, body) = call(&app, "GET", "/api/v1/devices", who, None).await;
+            assert_eq!(status, StatusCode::OK);
+            let listed = &body["devices"][0];
+            assert_eq!(listed["id"], device_id.as_str());
+            assert_eq!(
+                listed["capabilities"],
+                json!({ "calendar": "full", "contacts": "limited", "notifications": "full" })
+            );
+            assert_eq!(listed["audio_route"], "car");
+            // Nothing that lets someone act as the device.
+            for secret in ["token_hash", "payload_key", "payload_key_enc", "push_token"] {
+                assert!(listed.get(secret).is_none(), "{secret}");
+            }
+        }
+    }
 }

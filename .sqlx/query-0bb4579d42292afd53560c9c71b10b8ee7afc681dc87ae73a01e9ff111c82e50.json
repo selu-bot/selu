@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM people_links WHERE user_id = ? AND source_id = ? AND external_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "0bb4579d42292afd53560c9c71b10b8ee7afc681dc87ae73a01e9ff111c82e50"
+}
