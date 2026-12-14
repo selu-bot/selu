@@ -44,6 +44,7 @@ impl RecordedCall {
 pub struct ScriptedModel {
     script: Mutex<VecDeque<LlmResponse>>,
     calls: Mutex<Vec<RecordedCall>>,
+    failures: Mutex<u32>,
 }
 
 impl ScriptedModel {
@@ -59,6 +60,11 @@ impl ScriptedModel {
             arguments,
         }]))
         .await;
+    }
+
+    /// Make the next `count` calls fail, as an unreachable AI service would.
+    pub async fn fail_next(&self, count: u32) {
+        *self.failures.lock().await = count;
     }
 
     pub async fn calls(&self) -> Vec<RecordedCall> {
@@ -82,6 +88,13 @@ impl LlmProvider for ScriptedModel {
             messages: messages.to_vec(),
             tool_names: tools.iter().map(|tool| tool.name.clone()).collect(),
         });
+        {
+            let mut failures = self.failures.lock().await;
+            if *failures > 0 {
+                *failures -= 1;
+                anyhow::bail!("the scripted model is unreachable");
+            }
+        }
         Ok(self
             .script
             .lock()

@@ -172,6 +172,12 @@ pub fn build_prompt(signals: &[SignalView], held_cards: &[(String, String)], tz:
     prompt
 }
 
+/// How long a failed look waits before its one retry.
+#[cfg(not(test))]
+const RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_secs(20);
+#[cfg(test)]
+const RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_millis(10);
+
 const REPROMPT: &str = "You have not finished yet. End this look now with `propose_card` if \
     something is worth telling the user, or with `stay_quiet` and a short reason if not.";
 
@@ -401,7 +407,21 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
 
     let turn = ProactiveTurn::new(run_id.clone(), signal_ids.clone());
     let prompt = build_prompt(&signals, &held_cards, tz);
-    let mut result = one_turn(state, user_id, &pipe_id, &thread_id, prompt, &turn).await;
+    let mut result = one_turn(state, user_id, &pipe_id, &thread_id, prompt.clone(), &turn).await;
+    // A look that failed before deciding anything (the AI service was
+    // unreachable, say) is tried once more after a short pause. Once only:
+    // a failing run must not be able to loop.
+    if let Err(error) = &result {
+        if !turn.outcome.lock().await.decided() {
+            tracing::warn!(
+                user_id,
+                run_id,
+                "Proactive turn failed, trying once more: {error:#}"
+            );
+            tokio::time::sleep(RETRY_BACKOFF).await;
+            result = one_turn(state, user_id, &pipe_id, &thread_id, prompt, &turn).await;
+        }
+    }
     // The run must end with a card or with `stay_quiet`: ask once more, then
     // record the silence ourselves.
     if result.is_ok() && !turn.outcome.lock().await.decided() {
@@ -418,10 +438,9 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
 
     let outcome = turn.outcome.lock().await.clone();
     let (signal_status, reason, run_status, error_code) = match &result {
-        Err(error) => {
-            tracing::error!(user_id, run_id, "Proactive turn failed: {error:#}");
-            // Not retried: until usage is accounted for, a failing run must
-            // not be able to loop.
+        // What was decided before something broke stands.
+        Err(error) if !outcome.decided() => {
+            tracing::error!(user_id, run_id, "Proactive turn failed twice: {error:#}");
             (
                 "held",
                 "the look could not be finished".to_string(),
@@ -429,19 +448,19 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
                 Some("proactive.run_failed"),
             )
         }
-        Ok(()) if !outcome.cards.is_empty() => (
+        _ if !outcome.cards.is_empty() => (
             "handled",
             format!("told you: {}", outcome.cards.join("; ")),
             "completed",
             None,
         ),
-        Ok(()) if !outcome.declined.is_empty() => (
+        _ if !outcome.declined.is_empty() => (
             "handled",
             format!("not told: {}", outcome.declined.join("; ")),
             "completed",
             None,
         ),
-        Ok(()) => (
+        _ => (
             "handled",
             format!(
                 "stayed quiet: {}",
@@ -1104,6 +1123,60 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cards, 0);
+    }
+
+    #[tokio::test]
+    async fn a_failed_look_is_retried_once_before_its_signals_are_held() {
+        // One failure: the retry succeeds and the signals are handled.
+        let app = test_app().await;
+        two_overlapping_events(&app).await;
+        age_signals(&app).await;
+        app.model.fail_next(1).await;
+        app.model
+            .push_tool_call(STAY_QUIET, json!({ "reason": "Routine." }))
+            .await;
+        run_for_user(&app.state, &app.user_id)
+            .await
+            .unwrap()
+            .unwrap();
+        for (status, reason, _) in signal_rows(&app).await {
+            assert_eq!(status, "handled");
+            assert_eq!(reason, "stayed quiet: Routine.");
+        }
+        assert_eq!(app.model.calls().await.len(), 2);
+        let run: (String, Option<String>) =
+            sqlx::query_as("SELECT status, error_code FROM conversation_runs")
+                .fetch_one(&app.state.db)
+                .await
+                .unwrap();
+        assert_eq!(run, ("completed".to_string(), None));
+
+        // Two failures: tried twice, not a third time, and then held.
+        let app = test_app().await;
+        two_overlapping_events(&app).await;
+        age_signals(&app).await;
+        app.model.fail_next(5).await;
+        run_for_user(&app.state, &app.user_id)
+            .await
+            .unwrap()
+            .unwrap();
+        for (status, reason, _) in signal_rows(&app).await {
+            assert_eq!(status, "held");
+            assert_eq!(reason, "the look could not be finished");
+        }
+        assert_eq!(app.model.calls().await.len(), 2);
+        let run: (String, Option<String>) =
+            sqlx::query_as("SELECT status, error_code FROM conversation_runs")
+                .fetch_one(&app.state.db)
+                .await
+                .unwrap();
+        assert_eq!(
+            run,
+            (
+                "failed".to_string(),
+                Some("proactive.run_failed".to_string())
+            )
+        );
     }
 
     #[tokio::test]
