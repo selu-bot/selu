@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { ApiError } from '../../api'
 import type { CatalogueSkill, InstalledSkill, SkillDetail, SkillPart } from './api'
 import { skillMessages } from './messages'
-import { allCredentials, allTools, missingCredentials, partsToDownload, partsWithAddressList, policyOf, setupDefaults, setupPayload, sheetView, skillProblem, skillState, skillsToAdd, updatePhase } from './skills'
+import { allCredentials, allTools, declarationProblemKind, missingCredentials, partsToDownload, partsWithAddressList, policyOf, problemsToShow, setupDefaults, setupPayload, sheetView, skillProblem, skillState, skillsToAdd, updatePhase, watchGroupsOf } from './skills'
 
 const installed = (extra: Partial<InstalledSkill> = {}): InstalledSkill => ({ id: 'mail', name: 'Mail', version: '1.0.0', capability_count: 1, is_bundled: false, setup_complete: true, auto_update: false, update_available: false, marketplace_version: '1.0.0', ...extra })
 const entry = (extra: Partial<CatalogueSkill> = {}): CatalogueSkill => ({ id: 'mail', name: 'Mail', description: 'Reads your mail.', version: '1.1.0', author: 'Selu', is_installed: true, installed_version: '1.0.0', update_available: false, entry_json: '{"id":"mail"}', ...extra })
@@ -155,5 +155,35 @@ describe('words shown to people', () => {
     for (const language of ['en', 'de'] as const) {
       for (const [key, text] of Object.entries(skillMessages[language])) expect(banned.test(text), `${language}.${key}: ${text}`).toBe(false)
     }
+  })
+})
+
+describe('what a skill can watch', () => {
+  const group = (id: string, problems: { code: string; at: string }[] = []): import('../selu/watchingApi').WatchGroup => ({ provider: { id, origin: 'skill', name: id, status: 'ok', needs_newer_selu: false, problems }, items: [] })
+  const capability = (id: string) => ({ id }) as SkillPart
+
+  it('finds the groups its own parts declared, and no one else’s', () => {
+    const groups = [group('skill:pim'), group('skill:ledger'), group('device:pim'), group('skill:pim-extra')]
+    expect(watchGroupsOf({ capabilities: [capability('pim'), capability('pim-extra')] }, groups).map((item) => item.provider.id)).toEqual(['skill:pim', 'skill:pim-extra'])
+    expect(watchGroupsOf({ capabilities: [capability('weather-api')] }, groups)).toEqual([])
+    expect(watchGroupsOf({ capabilities: [capability('pim')] }, undefined)).toEqual([])
+  })
+
+  it('has a plain sentence for every problem, also one it has never heard of', () => {
+    expect(declarationProblemKind('tool_not_found')).toBe('tool')
+    expect(declarationProblemKind('tool_not_read_only')).toBe('notReadOnly')
+    expect(declarationProblemKind('label_missing_language')).toBe('label')
+    expect(declarationProblemKind('bad_path')).toBe('path')
+    expect(declarationProblemKind('unknown_concept')).toBe('concept')
+    expect(declarationProblemKind('unknown_kind')).toBe('kind')
+    expect(declarationProblemKind('duplicate_id')).toBe('name')
+    expect(declarationProblemKind('bad_value')).toBe('value')
+    expect(declarationProblemKind('contract_missing')).toBe('format')
+    expect(declarationProblemKind('something_new')).toBe('other')
+  })
+
+  it('does not list being made for a newer Selu, or skipped settings, as problems', () => {
+    expect(problemsToShow([{ code: 'contract_too_new', at: 'contract' }, { code: 'unknown_key', at: 'watchers[0].colour' }, { code: 'bad_path', at: 'watchers[1].items' }]))
+      .toEqual([{ code: 'bad_path', at: 'watchers[1].items' }])
   })
 })

@@ -1,4 +1,5 @@
 import { ApiError } from '../../api'
+import type { DeclarationProblem, WatchGroup } from '../selu/watchingApi'
 import type { CatalogueSkill, Credential, InstalledSkill, Policy, SkillDetail, SkillPart, SkillSetup, SkillsSnapshot, Tool, UpdateJob } from './api'
 
 /** The server reports "not set" for a tool nobody decided on; such a tool is blocked. */
@@ -120,4 +121,39 @@ export function skillProblem(error: unknown): SkillProblem {
     case 'agent_conflict': return 'busy'
     default: return null
   }
+}
+
+/**
+ * The groups of "What I watch" that belong to a skill. What a skill can watch
+ * is declared by its parts, and the server lists each under `skill:<part id>`.
+ */
+export function watchGroupsOf(detail: Pick<SkillDetail, 'capabilities'>, groups: WatchGroup[] | undefined): WatchGroup[] {
+  const ids = new Set(detail.capabilities.map((part) => `skill:${part.id}`))
+  return (groups ?? []).filter((group) => ids.has(group.provider.id))
+}
+
+export type DeclarationProblemKind = 'tool' | 'notReadOnly' | 'label' | 'path' | 'concept' | 'kind' | 'name' | 'value' | 'format' | 'other'
+/** The plain sentence a problem code gets. A code this version does not know gets the general one. */
+export function declarationProblemKind(code: string): DeclarationProblemKind {
+  switch (code) {
+    case 'tool_not_found': case 'tool_missing': return 'tool'
+    case 'tool_not_read_only': return 'notReadOnly'
+    case 'label_missing_language': return 'label'
+    case 'bad_path': case 'map_missing': case 'map_field_missing': case 'item_missing': case 'sync_missing': return 'path'
+    case 'unknown_concept': case 'concept_not_available_yet': return 'concept'
+    case 'unknown_kind': return 'kind'
+    case 'bad_id': case 'duplicate_id': case 'kind_reserved': return 'name'
+    case 'bad_value': return 'value'
+    case 'not_an_object': case 'contract_missing': case 'contract_unsupported': case 'descriptor_missing': return 'format'
+    default: return 'other'
+  }
+}
+
+/**
+ * The problems worth listing: not the one that only says the skill is made
+ * for a newer Selu (that has its own sentence), and not settings that were
+ * merely skipped.
+ */
+export function problemsToShow(problems: DeclarationProblem[]): DeclarationProblem[] {
+  return problems.filter((problem) => problem.code !== 'contract_too_new' && problem.code !== 'unknown_key')
 }

@@ -17,6 +17,7 @@ import { PersonalSettings } from '../settings/PersonalSettings'
 import { Activity } from './Activity'
 import { OnYourPhone } from './OnYourPhone'
 import { WhatIKnow } from './WhatIKnow'
+import { WhatIWatch } from './WhatIWatch'
 import './YourSeluPage.css'
 
 const messages = defineTranslations(
@@ -330,6 +331,8 @@ export function YourSeluPage() {
         </ManagementSection>
 
         <OnYourPhone name={name} />
+
+        <WhatIWatch />
 
         <WhatIKnow />
 

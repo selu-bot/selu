@@ -33,3 +33,11 @@
 }
 .skill-sheet .final-list-actions { align-items: center; }
 .skill-sheet .final-list-row .selu-ui-select { width: auto; min-width: 146px; }
+.skill-left-out { display: grid; gap: 8px; padding: 14px 16px; border: 1px solid color-mix(in srgb, var(--amber) 45%, var(--line)); border-radius: 15px; background: color-mix(in srgb, var(--amber) 9%, var(--panel)); }
+.skill-left-out > h4 { margin: 0; color: var(--ink); font-size: 12.5px; font-weight: 760; }
+.skill-left-out > .management-muted { margin: 0; }
+.skill-left-out > ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.skill-left-out li { display: grid; gap: 2px; padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--amber) 30%, var(--line)); color: var(--ink); font-size: 12px; line-height: 1.5; }
+.skill-left-out li small { color: var(--muted); font-size: 10.5px; overflow-wrap: anywhere; }
+.skill-left-out code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; }
+.skill-left-out > ul:first-child > li:first-child { padding-top: 0; border-top: 0; }

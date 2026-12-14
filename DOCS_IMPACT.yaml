@@ -5547,3 +5547,125 @@ entries:
       "Later"; a card whose moment has passed disappears by itself.
 
       Schedules no longer exist in the app: no screen, no commands.
+
+  - id: 2026-12-14-web-what-i-watch
+    date: 2026-12-14
+    pr:
+    area: web
+    type: added
+    audience: users
+    summary: "Your Selu shows “What I watch”: what the Selu keeps an eye on, how often and why, with a way to stop each thing"
+    affected_files:
+      - ui/src/features/selu/WhatIWatch.tsx
+      - ui/src/features/selu/watchingApi.ts
+      - ui/src/features/selu/memoriesApi.ts
+      - ui/src/features/selu/YourSeluPage.tsx
+    docs_sections:
+      - user-guide/agents/subscriptions
+      - user-guide/personality
+      - user-guide/security/tool-policies
+    details: |
+      A new section on `/app/your-selu`, below "On your phone": "What I watch"
+      / "Worauf ich achte". It is a window on what the Selu decided, not a
+      list of switches, and is generated entirely from `GET /api/v1/watching`:
+      nothing in the web app names a particular skill or device.
+
+      Things are grouped by where they come from (a skill, the phone, Selu
+      itself), under the name that was declared. Each row shows the name, a
+      state (Watching, Resting, Paused, Stopped, A lot going on), how often it
+      is looked at and why — both are the server's own sentences — when it was
+      last checked, and a problem in plain words when there is one ("I can't
+      read this at the moment.").
+
+      Two things can be changed per row (`PATCH /api/v1/sources/{id}`):
+      "Stop watching this" / "Start again" — a veto the Selu never overrides —
+      and the switch "Only on my machine", which keeps what is seen there to
+      AI running on the person's own machine. Stopping asks once whether to
+      also forget what was noticed there (`DELETE
+      /api/v1/memories/noticed?source_id=…`); notes confirmed with "That's
+      right" stay.
+
+      A group can also carry a note instead of rows: "Needs a newer Selu to
+      watch things for you" (the skill was made for a newer version), "Not set
+      up yet" (a skill that is installed but not set up), or that part of what
+      it could watch is missing because it could not be understood.
+      Administrators get a link to Skills next to these. With nothing to watch
+      at all the section says so and that things appear on their own once a
+      skill is set up or a phone is paired.
+
+  - id: 2026-12-14-web-what-i-know-noticed
+    date: 2026-12-14
+    pr:
+    area: web
+    type: changed
+    audience: users
+    summary: "“What I know” in Your Selu has two groups, “You told me” and “I noticed”, with where each noticed thing was seen"
+    affected_files:
+      - ui/src/features/selu/WhatIKnow.tsx
+      - ui/src/features/selu/memoriesApi.ts
+    docs_sections:
+      - user-guide/personality
+    details: |
+      "What I know" / "Was ich weiß" on `/app/your-selu` now shows the Selu's
+      notes (`GET /api/v1/memories`) next to the profile details it already
+      showed, in two groups.
+
+      "You told me" / "Das hast du mir gesagt": the profile details (add,
+      edit, remove, as before) and the notes the person wrote or told the
+      Selu (`source` `manual` or `agent`). A note can be edited
+      (`PUT /api/v1/memories/{id}`) or removed. A note that started as
+      something the Selu noticed and was confirmed keeps its line about where
+      it was seen, followed by "You said that's right".
+
+      "I noticed" / "Das ist mir aufgefallen": what the Selu saw on its own
+      in the things it watches (`source` `observed`). Each shows the server's
+      origin line ("Seen in a mail on 12 Dec") and when it will be forgotten
+      unless it comes up again. Two actions: "That's right" / "Stimmt"
+      (`POST /api/v1/memories/{id}/confirm`) moves it to "You told me" and it
+      is no longer forgotten; "Remove" deletes it after a confirmation
+      (`DELETE /api/v1/memories/{id}`). With nothing noticed yet the group
+      says so. Noticed notes are hints, not facts, and the group says that.
+
+  - id: 2026-12-14-web-skill-sheet-what-it-can-watch
+    date: 2026-12-14
+    pr:
+    area: web
+    type: added
+    audience: both
+    summary: "A skill's sheet shows what the skill can watch and what in its declaration could not be used"
+    affected_files:
+      - ui/src/features/skills/SkillSheet.tsx
+      - ui/src/features/skills/skills.ts
+      - ui/src/features/skills/messages.ts
+    docs_sections:
+      - user-guide/agents/installing
+      - developer-guide/capabilities/manifests
+      - reference/manifest-yaml-schema
+    details: |
+      The sheet of an installed skill under `/app/system/skills` has a new
+      section "What it can watch" / "Worauf es achten kann", between
+      Permissions and Updates. It only appears for a skill that declares
+      something to watch (a `proactivity` block in a capability's
+      `manifest.yaml`); the web app finds it in `GET /api/v1/watching` under
+      the provider id `skill:<capability id>` and has no text for any
+      particular skill.
+
+      For users: the things the skill lets the Selu keep an eye on, each with
+      its declared name, how often it is looked at and a problem if there is
+      one, plus a link to "What I watch" under Your Selu where each can be
+      stopped. A skill made for a newer version shows "Needs a newer Selu to
+      watch things for you"; its other abilities keep working.
+
+      For skill developers: entries of the declaration that were dropped are
+      listed under "Left out", one plain sentence per problem code and the
+      place in the declaration it was found (for example
+      `watchers[2].tool`). The codes are grouped as: `tool_not_found`,
+      `tool_missing` (points at something the skill cannot do);
+      `tool_not_read_only`; `label_missing_language`; `bad_path`,
+      `map_missing`, `map_field_missing`, `item_missing`, `sync_missing`
+      (does not say where to find what is needed); `unknown_concept`,
+      `concept_not_available_yet`; `unknown_kind`; `bad_id`, `duplicate_id`,
+      `kind_reserved`; `bad_value`; `not_an_object`, `contract_missing`,
+      `contract_unsupported`, `descriptor_missing` (not written the way Selu
+      expects). Any other code gets a general sentence. `unknown_key` is not
+      listed. A problem never stops the skill's other abilities.
