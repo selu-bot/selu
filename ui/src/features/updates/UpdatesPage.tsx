@@ -31,7 +31,7 @@ export function UpdatesPage() {
   const apply = useMutation({ mutationFn: updatesApi.apply, onSuccess: () => { markStarted('apply'); setConfirming(null); notices.info(copy.started); void refresh() }, onError: (error) => notices.error(error, copy.applyFailed) })
   const rollback = useMutation({ mutationFn: updatesApi.rollback, onSuccess: () => { markStarted('rollback'); setConfirming(null); notices.info(copy.rollbackStarted); void refresh() }, onError: (error) => notices.error(error, copy.rollbackFailed) })
 
-  return <AppPageShell active="updates" width="wide">
+  return <AppPageShell active="system" width="wide">
     <PageHeader eyebrow={copy.eyebrow} title={copy.title} description={copy.description} actions={<Button leadingIcon={<Settings2 />} onClick={() => setEditing(true)}>{copy.settings}</Button>} />
     {settings.isPending || status.isPending ? <ManagementLoading /> : forbidden ? <EmptyState icon={<ShieldCheck />} title={copy.forbidden} description={copy.forbiddenBody} /> : !settings.data || !status.data ? <EmptyState icon={<AlertTriangle />} title={copy.loadError} action={<Button onClick={() => void refresh()}>{copy.retry}</Button>} /> : <UpdatesContent copy={copy} language={language} settings={settings.data} status={status.data} checking={check.isPending} onCheck={() => check.mutate()} onApply={() => setConfirming('apply')} onRollback={() => setConfirming('rollback')} />}
     {settings.data && <SettingsSheet open={editing} copy={copy} settings={settings.data} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); notices.success(copy.saved); void refresh() }} />}

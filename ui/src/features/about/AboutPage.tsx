@@ -44,7 +44,7 @@ export function AboutPage() {
     onError: (error) => notices.error(error, copy.saveError),
   })
 
-  return <AppPageShell active="about-you" width="wide">
+  return <AppPageShell active="your-selu" width="wide">
     <PageHeader eyebrow={copy.eyebrow} title={copy.title} description={copy.description} actions={<Button variant="primary" leadingIcon={<Pencil />} onClick={() => setProfileOpen(true)}>{copy.editProfile}</Button>} />
     {profile.isPending || facts.isPending ? <ManagementLoading cards={2} /> : <>
       {profile.data && <OverviewGrid>

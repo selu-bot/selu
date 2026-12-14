@@ -1,0 +1,48 @@
+import { describe, expect, it } from 'vitest'
+import type { Message } from '../../api'
+import type { Card } from '../home/forYouApi'
+import { cardForMessage, statusLine } from './SeluChatPage'
+
+const card = (id: string, title: string, body: string) => ({ id, title, body_md: body, status: 'delivered' }) as unknown as Card
+const message = (content: string, extra: Partial<Message> = {}) => ({ id: 'm1', role: 'assistant', content, ...extra }) as unknown as Message
+const copy = {
+  quiet: 'quiet', oneThing: 'one', manyThings: '{count} things', needsOk: 'ok?', thinking: 'thinking', done: 'done',
+  wentWrong: 'wrong', reconnecting: 'reconnecting', resting: 'resting',
+} as unknown as Parameters<typeof statusLine>[2]
+
+describe('cards in the Selu chat', () => {
+  const cards = [card('a', 'Rain at five', 'Take an umbrella.'), card('b', 'Parcel', 'It arrives today.')]
+
+  it('finds the card a message names', () => {
+    expect(cardForMessage(message('anything', { card_id: 'b' }), cards)?.id).toBe('b')
+  })
+
+  it('falls back to the text the server writes for a card', () => {
+    expect(cardForMessage(message('**Rain at five**\n\nTake an umbrella.'), cards)?.id).toBe('a')
+  })
+
+  it('leaves ordinary messages alone', () => {
+    expect(cardForMessage(message('Rain at five'), cards)).toBeNull()
+    expect(cardForMessage(message('**Rain at five**\n\nTake an umbrella.', { role: 'user' }), cards)).toBeNull()
+    expect(cardForMessage(message('x', { card_id: 'gone' }), cards)).toBeNull()
+  })
+})
+
+describe('the status line', () => {
+  const facts = { openCards: 0, streamDown: false, pendingApproval: false }
+
+  it('counts what is waiting', () => {
+    expect(statusLine('has-something', { ...facts, openCards: 1 }, copy)).toBe('one')
+    expect(statusLine('has-something', { ...facts, openCards: 3 }, copy)).toBe('3 things')
+    expect(statusLine('has-something', { ...facts, pendingApproval: true }, copy)).toBe('ok?')
+  })
+
+  it('tells sleeping from a lost connection', () => {
+    expect(statusLine('asleep', facts, copy)).toBe('resting')
+    expect(statusLine('asleep', { ...facts, streamDown: true }, copy)).toBe('reconnecting')
+  })
+
+  it('is quiet when nothing is going on', () => {
+    expect(statusLine('resting', facts, copy)).toBe('quiet')
+  })
+})

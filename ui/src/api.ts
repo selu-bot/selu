@@ -29,6 +29,8 @@ export type Message = {
   content: string
   created_at: string
   compacted: boolean
+  /** Set when the message is a card Selu put into the Selu chat. */
+  card_id?: string | null
   tool_calls?: unknown
   attachments?: MessageAttachment[] | null
 }
@@ -131,7 +133,7 @@ export function openEvents(after: number, onEvent: (event: ConversationEvent) =>
   const source = new EventSource(appPath(`/api/v1/events?after=${after}`), { withCredentials: true })
   source.onmessage = () => undefined
   source.onerror = () => onGap()
-  for (const type of ['run.created', 'run.updated', 'run.progress', 'message.created', 'message.text_delta', 'message.part_finished', 'message.artifacts', 'approval.requested', 'run.output_finished', 'run.error', 'conversation.changed', 'conversation.deleted']) {
+  for (const type of ['run.created', 'run.updated', 'run.progress', 'message.created', 'message.text_delta', 'message.part_finished', 'message.artifacts', 'approval.requested', 'run.output_finished', 'run.error', 'conversation.changed', 'conversation.deleted', 'card.created', 'card.updated']) {
     source.addEventListener(type, (raw) => onEvent(JSON.parse((raw as MessageEvent).data) as ConversationEvent))
   }
   return source

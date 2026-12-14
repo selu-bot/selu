@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, Copy, DoorOpen, Sparkles, Trash2, X } from 'lucide-react'
+import { Check, Copy, DoorOpen, Reply, Sparkles, Trash2, X } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { defineTranslations, useLanguage, useTranslations } from '../../i18n'
@@ -8,7 +8,7 @@ import { useNotices } from '../../notices'
 import { formatInTimeZone } from '../../shared/dateTime'
 import { Button, ConfirmDialog, Field, Input } from '../../shared/ui'
 import { ManagementSheet } from '../management/Management'
-import { applyCard, forYouApi, openCardEvents, type Card, type CardList, type CreatedDoor, type InboundDoor } from './forYouApi'
+import { OPEN_CARDS_KEY, forYouApi, isOpenCard, openCardEvents, showCardEverywhere, type Card, type CreatedDoor, type InboundDoor } from './forYouApi'
 import './ForYou.css'
 
 const messages = defineTranslations(
@@ -21,6 +21,7 @@ const messages = defineTranslations(
     why: 'Why you’re seeing this',
     gotIt: 'Got it',
     dismiss: 'Dismiss',
+    reply: 'Reply',
     seen: 'Seen',
     updateError: 'Couldn’t update this',
     letThingsIn: 'Let things in from outside',
@@ -64,6 +65,7 @@ const messages = defineTranslations(
     why: 'Warum du das siehst',
     gotIt: 'Verstanden',
     dismiss: 'Ausblenden',
+    reply: 'Antworten',
     seen: 'Gesehen',
     updateError: 'Das konnte nicht geändert werden',
     letThingsIn: 'Dinge von außen hereinlassen',
@@ -101,35 +103,37 @@ const messages = defineTranslations(
 )
 
 type CopyText = ReturnType<typeof useTranslations<typeof messages.en>>
+export type CardCopy = Pick<CopyText, 'why' | 'gotIt' | 'seen' | 'reply' | 'dismiss' | 'updateError'>
+/** The words on a card, for the places that show one outside "For you". */
+export const useCardCopy = (): CardCopy => useTranslations(messages)
 
-const CARDS_KEY = ['cards', 'open'] as const
 const DOORS_KEY = ['inbound-doors'] as const
 const REMARK_PLUGINS = [remarkGfm]
 const EXAMPLE_BODY = '{ "kind": "appliance.finished", "title": "The washing machine has finished" }'
 
 /** "For you": what Selu noticed on its own, live from the events stream. */
-export function ForYou({ timezone }: { timezone: string }) {
+export function ForYou({ timezone, onReply }: { timezone: string; onReply: (cardId: string) => void }) {
   const copy = useTranslations(messages)
   const language = useLanguage()
   const cache = useQueryClient()
   const notices = useNotices()
   const [doorOpen, setDoorOpen] = useState(false)
-  const cards = useQuery({ queryKey: CARDS_KEY, queryFn: forYouApi.cards })
+  const cards = useQuery({ queryKey: OPEN_CARDS_KEY, queryFn: forYouApi.cards })
   const cursor = cards.data?.event_cursor
 
   useEffect(() => {
     if (cursor === undefined) return
     const source = openCardEvents(
       cursor,
-      (card) => cache.setQueryData<CardList>(CARDS_KEY, (old) => old ? { ...old, cards: applyCard(old.cards, card) } : old),
-      () => void cache.invalidateQueries({ queryKey: CARDS_KEY }),
+      (card) => showCardEverywhere(cache, card),
+      () => void cache.invalidateQueries({ queryKey: OPEN_CARDS_KEY }),
     )
     return () => source.close()
   }, [cache, cursor])
 
   const setState = useMutation({
     mutationFn: ({ id, state }: { id: string; state: 'seen' | 'dismissed' }) => forYouApi.setCardState(id, state),
-    onSuccess: (card) => cache.setQueryData<CardList>(CARDS_KEY, (old) => old ? { ...old, cards: applyCard(old.cards, card) } : old),
+    onSuccess: (card) => showCardEverywhere(cache, card),
     onError: (error) => notices.error(error, copy.updateError),
   })
   const items = cards.data?.cards ?? []
@@ -154,6 +158,7 @@ export function ForYou({ timezone }: { timezone: string }) {
         busy={setState.isPending && setState.variables?.id === card.id}
         onSeen={() => setState.mutate({ id: card.id, state: 'seen' })}
         onDismiss={() => setState.mutate({ id: card.id, state: 'dismissed' })}
+        onReply={() => onReply(card.id)}
       />)}
       {cards.isError && items.length === 0 && <p className="for-you-quiet" role="status">
         {copy.loadError} <button type="button" className="text-link" onClick={() => void cards.refetch()}>{copy.retry}</button>
@@ -164,11 +169,13 @@ export function ForYou({ timezone }: { timezone: string }) {
   </section>
 }
 
-function ForYouCard({ card, copy, time, busy, onSeen, onDismiss }: {
-  card: Card; copy: CopyText; time: string; busy: boolean; onSeen: () => void; onDismiss: () => void
+/** One card: what Selu noticed, why, and what to do with it. Shown under "For you" and inline in the Selu chat. */
+export function ForYouCard({ card, copy, time, busy, onSeen, onDismiss, onReply, highlighted = false }: {
+  card: Card; copy: CardCopy; time: string; busy: boolean; onSeen: () => void; onDismiss: () => void; onReply?: () => void; highlighted?: boolean
 }) {
   const isNew = card.status === 'pending' || card.status === 'delivered'
-  return <article className={`for-you-card${isNew ? ' is-new' : ''}`} aria-labelledby={`card-${card.id}`}>
+  const open = isOpenCard(card)
+  return <article className={`for-you-card${isNew ? ' is-new' : ''}${open ? '' : ' is-closed'}${highlighted ? ' is-highlighted' : ''}`} aria-labelledby={`card-${card.id}`}>
     <span className="for-you-card-icon" aria-hidden="true"><Sparkles /></span>
     <div className="for-you-card-copy">
       <header>
@@ -180,12 +187,13 @@ function ForYouCard({ card, copy, time, busy, onSeen, onDismiss }: {
           a: ({ href, children }) => <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>,
         }}>{card.body_md}</ReactMarkdown>
       </div>
-      {card.why && <p className="for-you-card-why"><strong>{copy.why}:</strong> {card.why}</p>}
+      {card.why && <details className="for-you-card-why"><summary>{copy.why}</summary><p>{card.why}</p></details>}
       <footer>
         {isNew
           ? <Button size="sm" variant="primary" leadingIcon={<Check />} disabled={busy} onClick={onSeen}>{copy.gotIt}</Button>
           : <span className="for-you-card-seen"><Check aria-hidden="true" />{copy.seen}</span>}
-        <Button size="sm" variant="ghost" leadingIcon={<X />} disabled={busy} onClick={onDismiss}>{copy.dismiss}</Button>
+        {onReply && <Button size="sm" variant="secondary" leadingIcon={<Reply />} onClick={onReply}>{copy.reply}</Button>}
+        {open && <Button size="sm" variant="ghost" leadingIcon={<X />} disabled={busy} onClick={onDismiss}>{copy.dismiss}</Button>}
       </footer>
     </div>
   </article>

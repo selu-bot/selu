@@ -1,0 +1,29 @@
+@layer components {
+  .selu-chat-shell .chat-workspace { visibility: visible; }
+  .selu-chat-header { display: flex; min-height: 132px; align-items: center; gap: 22px; padding: 22px 34px 18px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--canvas) 78%, transparent); backdrop-filter: blur(22px); }
+  .selu-chat-character { width: 84px; height: 84px; }
+  .selu-chat-heading { display: grid; min-width: 0; gap: 4px; }
+  .selu-chat-heading h1 { overflow: hidden; margin: 0; color: var(--ink); font-size: 24px; font-weight: 760; letter-spacing: -.035em; text-overflow: ellipsis; white-space: nowrap; }
+  .selu-chat-status { width: max-content; max-width: 100%; margin: 0; padding: 0; border: 0; color: var(--ink-soft); background: none; font: inherit; font-size: 14px; text-align: left; }
+  .selu-chat-status.is-link { color: var(--coral-deep); font-weight: 650; cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--coral) 40%, transparent); text-underline-offset: 3px; }
+  .selu-chat-status.is-link:hover { text-decoration-color: currentColor; }
+  .selu-chat-status.is-link:focus-visible { border-radius: 6px; outline: 2px solid var(--coral); outline-offset: 3px; }
+  .selu-chat-welcome { display: grid; max-width: 460px; gap: 8px; margin: auto; padding: 24px 0; text-align: center; }
+  .selu-chat-welcome h2 { margin: 0; color: var(--ink); font-size: 22px; letter-spacing: -.035em; }
+  .selu-chat-welcome p { margin: 0; color: var(--ink-soft); font-size: 14px; line-height: 1.6; }
+  .selu-chat-unavailable { display: grid; place-items: center; padding: 32px; }
+  .selu-chat-card { width: min(650px, calc(100% - 46px)); margin-left: 46px; scroll-margin: 24px; }
+  .pinned-approval { width: min(830px, calc(100% - 48px)); margin: 0 auto; padding-top: 8px; }
+  .pinned-approval .approval-card { width: 100%; margin-left: 0; }
+}
+
+@layer responsive {
+  @media (max-width: 760px) {
+    .selu-chat-header { min-height: 96px; gap: 14px; padding: 14px 14px 12px; }
+    .selu-chat-character { width: 60px; height: 60px; }
+    .selu-chat-heading h1 { font-size: 19px; }
+    .selu-chat-status { font-size: 13px; }
+    .selu-chat-card { width: 100%; margin-left: 0; }
+    .pinned-approval { width: calc(100% - 20px); }
+  }
+}

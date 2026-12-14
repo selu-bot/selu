@@ -46,7 +46,7 @@ export function ConnectionsPage() {
     onError: (error) => notices.error(error, copy.saveError),
   })
 
-  return <AppPageShell active="connections" width="wide">
+  return <AppPageShell active="system" width="wide">
     <PageHeader eyebrow={copy.eyebrow} title={copy.title} description={copy.description} />
     {providers.isPending ? <ManagementLoading /> : forbidden ?
       <EmptyState icon={<ShieldCheck />} title={copy.forbidden} description={copy.forbiddenBody} /> :

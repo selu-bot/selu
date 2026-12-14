@@ -577,6 +577,14 @@
   .archive-search svg { width: 17px; }
   .archive-search input { width: 100%; min-width: 0; border: 0; outline: 0; color: var(--ink); background: transparent; }
   .archive-search kbd { padding: 3px 7px; border-radius: 7px; background: var(--hover); font-size: 10px; }
+  .today-tools { display: flex; align-items: center; gap: 10px; }
+  .today-tools .archive-search { flex: 1 1 auto; }
+  .saved-filter { display: inline-flex; min-height: 48px; flex: none; align-items: center; gap: 7px; padding: 0 16px; border: 1px solid var(--line); border-radius: 15px; color: var(--ink-soft); background: var(--panel); font: inherit; font-size: 13px; font-weight: 650; cursor: pointer; }
+  .saved-filter:hover { color: var(--ink); background: var(--hover); }
+  .saved-filter:focus-visible { outline: 0; box-shadow: var(--focus); }
+  .saved-filter.is-on { color: var(--coral-deep); border-color: color-mix(in srgb, var(--coral) 40%, var(--line)); background: var(--selected); }
+  .saved-filter svg { width: 15px; }
+  .saved-filter.is-on svg { fill: currentColor; }
   .archive-groups { display: grid; gap: 34px; margin-top: 34px; }
   .archive-day > h2 { margin: 0 0 8px 75px; color: var(--muted); font-size: 11px; font-weight: 760; letter-spacing: .06em; text-transform: uppercase; }
   .archive-empty { display: grid; min-height: 280px; place-items: center; align-content: center; gap: 8px; color: var(--muted); text-align: center; }

@@ -22,7 +22,7 @@ export function FeedbackPage() {
   const copy = useTranslations(messages), notices = useNotices(), [category, setCategory] = useState<Category | null>(null), [receipt, setReceipt] = useState<FeedbackReceipt | null>(null)
   const submit = useMutation({ mutationFn: feedbackApi.submit, onSuccess: setReceipt, onError: (error) => notices.error(error, copy.failed) })
   const close = () => { if (!submit.isPending) { setCategory(null); setReceipt(null) } }
-  return <AppPageShell active="feedback" width="wide"><PageHeader eyebrow={copy.eyebrow} title={copy.title} description={copy.description} />
+  return <AppPageShell active="your-selu" width="wide"><PageHeader eyebrow={copy.eyebrow} title={copy.title} description={copy.description} />
     <OverviewGrid>{categories.map(({ id, icon: Icon, title, body }) => <OverviewCard key={id} icon={<Icon />} title={copy[title]} description={copy[body]} actions={<Button size="sm" onClick={() => setCategory(id)}>{copy.start}</Button>} />)}</OverviewGrid>
     <FeedbackSheet category={category} receipt={receipt} copy={copy} busy={submit.isPending} onClose={close} onSubmit={(input) => submit.mutate(input)} onAgain={() => setReceipt(null)} />
   </AppPageShell>
