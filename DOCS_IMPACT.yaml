@@ -3935,3 +3935,42 @@ entries:
     the first wins). Unknown ids fall back to the default part or are left
     out; reading never fails. Palette ids are `coral, sky, mint, lilac, sun,
     slate`; the older web-only ids are not understood any more.
+
+- id: 2026-12-14-web-system-area
+  date: 2026-12-14
+  pr:
+  area: web
+  type: changed
+  audience: users
+  summary: "One System area for administrators: AI services with models and usage, Skills with one sheet each, People, Messaging, Updates, Settings"
+  affected_files:
+    - ui/src/features/system/SystemPage.tsx
+    - ui/src/features/skills/SkillsPage.tsx
+    - ui/src/features/connections/ConnectionsPage.tsx
+    - ui/src/features/settings/SettingsPage.tsx
+    - ui/src/features/settings/PersonalSettings.tsx
+  docs_sections:
+    - user-guide/agents
+    - user-guide/llm-providers
+    - user-guide/security/tool-policies
+    - user-guide/security/credentials
+    - user-guide/self-hosting/updating
+  details: |
+    `/app/system` is an overview for administrators with a card and live
+    status for AI services, Skills, People, Messaging, Updates and Settings;
+    each page links back. People who are not administrators see a short
+    explanation that points them to Your Selu.
+
+    Skills (`/app/system/skills`) replace the agents console and its detail
+    page. Each skill has one sheet for set-up, keys, Allow / Ask / Block
+    permissions, updates, an advanced list of allowed addresses, rating and
+    removal. The automation presets, saved values, memory, network log and
+    learning tabs are gone. The word "agent" is no longer used in the UI.
+
+    AI services (`/app/system/ai-services`) now also holds the main,
+    background and picture model choices and a usage summary (requests and
+    tokens for today, 7 days and 30 days, by purpose and by model; no cost).
+
+    Personal settings (pair a phone, change password, your own private
+    details) moved to Your Selu. System → Settings keeps the public web
+    address, private details shared by everyone, and stored files.

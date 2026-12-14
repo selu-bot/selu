@@ -44,6 +44,8 @@
   .your-selu-time { display: grid; gap: 5px; color: var(--ink-soft); font-size: 12px; font-weight: 650; }
   .your-selu-time input { width: 140px; }
 
+  .your-selu-account { margin-top: 30px; }
+  .your-selu-account h2 { margin: 0 0 -12px; color: var(--ink); font-size: 17px; letter-spacing: -.02em; }
   .your-selu-link { display: flex; align-items: center; gap: 12px; margin-top: 22px; padding: 16px 20px; border: 1px solid var(--line); border-radius: 18px; color: var(--ink); background: var(--panel); font-size: 14px; font-weight: 650; text-decoration: none; }
   .your-selu-link span { flex: 1; }
   .your-selu-link svg { width: 18px; height: 18px; color: var(--ink-soft); }

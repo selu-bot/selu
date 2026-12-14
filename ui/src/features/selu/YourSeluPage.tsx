@@ -13,6 +13,7 @@ import { characterLabels } from '../character/labels'
 import { ManagementLoading, ManagementSection } from '../management/Management'
 import { AppPageShell } from '../shell/AppPageShell'
 import { PERSONA_KEY, seluApi, type Persona, type PersonaChange } from './api'
+import { PersonalSettings } from '../settings/PersonalSettings'
 import { WhatIKnow } from './WhatIKnow'
 import './YourSeluPage.css'
 
@@ -79,6 +80,7 @@ const messages = defineTranslations(
     browserDescription: 'Only for the browser you are using right now.',
     startScreen: 'Open Selu on',
     startSelu: 'The chat with {name}', startToday: 'Today',
+    accountTitle: 'Your phone and your account',
     feedback: 'Tell us what you think of Selu',
   },
   {
@@ -143,6 +145,7 @@ const messages = defineTranslations(
     browserDescription: 'Gilt nur für den Browser, den du gerade benutzt.',
     startScreen: 'Selu öffnen mit',
     startSelu: 'Dem Chat mit {name}', startToday: 'Heute',
+    accountTitle: 'Dein Handy und dein Konto',
     feedback: 'Sag uns, was du von Selu hältst',
   },
 )
@@ -325,6 +328,11 @@ export function YourSeluPage() {
         </ManagementSection>
 
         <WhatIKnow />
+
+        <section className="your-selu-account" aria-label={copy.accountTitle}>
+          <h2>{copy.accountTitle}</h2>
+          <PersonalSettings />
+        </section>
 
         <Link to="/app/feedback" className="your-selu-link"><MessageSquareHeart aria-hidden="true" /><span>{copy.feedback}</span><ChevronRight aria-hidden="true" /></Link>
       </div>
