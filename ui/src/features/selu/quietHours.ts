@@ -5,7 +5,7 @@ function minutes(value: string): number | null {
 }
 
 /** The time of day at `now` in a timezone, as minutes since midnight. */
-function minutesInTimeZone(now: Date | number, timezone: string): number | null {
+export function minutesInTimeZone(now: Date | number, timezone: string): number | null {
   try {
     const parts = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: timezone }).formatToParts(now)
     const hour = Number(parts.find((part) => part.type === 'hour')?.value)

@@ -26,6 +26,19 @@ describe('For you cards from the events stream', () => {
     expect(applyCard(before, card('c', '2026-12-14T10:00:00.000Z', 'expired'))).toEqual(before)
   })
 
+  it('keeps what needs an answer in front, as the server orders it', () => {
+    const question = { ...card('q', '2026-12-14T07:00:00.000Z'), kind: 'question' }
+    const cards = applyCard([card('b', '2026-12-14T09:00:00.000Z'), card('a', '2026-12-14T08:00:00.000Z')], question)
+    expect(cards.map((item) => item.id)).toEqual(['q', 'b', 'a'])
+  })
+
+  it('takes a card out when it is put away and back in when it returns', () => {
+    const before = [card('a', '2026-12-14T08:00:00.000Z')]
+    const away = applyCard(before, { ...card('a', '2026-12-14T08:00:00.000Z', 'snoozed'), snoozed_until: '2026-12-15T07:00:00.000Z' })
+    expect(away).toEqual([])
+    expect(applyCard(away, card('a', '2026-12-14T08:00:00.000Z', 'delivered')).map((item) => item.id)).toEqual(['a'])
+  })
+
   it('knows which cards are still in front of the user', () => {
     expect(isOpenCard(card('a', '', 'delivered'))).toBe(true)
     expect(isOpenCard(card('a', '', 'opened'))).toBe(true)

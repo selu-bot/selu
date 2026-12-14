@@ -15,12 +15,7 @@ const conversation: Conversation = {
 }
 
 describe('Continuous Dayline save eligibility', () => {
-  it('never allows an automation-owned scheduled result to be saved', () => {
-    expect(canSaveTopic({ ...conversation, kind: 'schedule', can_save: true })).toBe(false)
-    expect(canSaveTopic({ ...conversation, kind: 'schedule', can_save: undefined })).toBe(false)
-  })
-
-  it('preserves the API save guard for ordinary conversations', () => {
+  it('follows what the server says can be saved', () => {
     expect(canSaveTopic(conversation)).toBe(true)
     expect(canSaveTopic({ ...conversation, can_save: false })).toBe(false)
   })

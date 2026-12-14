@@ -37,6 +37,14 @@ describe('the status line', () => {
     expect(statusLine('has-something', { ...facts, pendingApproval: true }, copy)).toBe('ok?')
   })
 
+  it('uses the server’s own sentence for what is waiting and for quiet', () => {
+    expect(statusLine('has-something', { ...facts, openCards: 2, serverLine: 'I need an answer from you.' }, copy)).toBe('I need an answer from you.')
+    expect(statusLine('resting', { ...facts, serverLine: 'All quiet.' }, copy)).toBe('All quiet.')
+    // What the chat itself is doing is never replaced by it.
+    expect(statusLine('thinking', { ...facts, serverLine: 'All quiet.' }, copy)).toBe('thinking')
+    expect(statusLine('has-something', { ...facts, pendingApproval: true, serverLine: 'All quiet.' }, copy)).toBe('ok?')
+  })
+
   it('tells sleeping from a lost connection', () => {
     expect(statusLine('asleep', facts, copy)).toBe('resting')
     expect(statusLine('asleep', { ...facts, streamDown: true }, copy)).toBe('reconnecting')

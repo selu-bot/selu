@@ -67,6 +67,19 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * What the server said went wrong. It answers either with the envelope
+ * `{"error": {"code", "message"}}` or, on older endpoints, with a bare
+ * `{"code", "message"}`; both are read, the envelope first.
+ */
+export function readFailure(body: unknown): { code?: string; explanation?: string } {
+  const text = (value: unknown) => typeof value === 'string' && value ? value : undefined
+  const fields = (value: unknown) => value && typeof value === 'object' ? value as Record<string, unknown> : {}
+  const bare = fields(body)
+  const envelope = fields(bare.error)
+  return { code: text(envelope.code) ?? text(bare.code), explanation: text(envelope.message) ?? text(bare.message) }
+}
+
 export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(appPath(path), {
     credentials: 'same-origin',
@@ -79,8 +92,8 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
     throw new ApiError(401, 'session.expired')
   }
   if (!response.ok) {
-    const detail = await response.json().catch(() => undefined) as { code?: string; message?: string; error?: { code?: string; message?: string } } | undefined
-    throw new ApiError(response.status, detail?.code ?? detail?.error?.code, [detail?.error?.message, detail?.message].find((text) => typeof text === 'string'))
+    const { code, explanation } = readFailure(await response.json().catch(() => undefined))
+    throw new ApiError(response.status, code, explanation)
   }
   return response.status === 204 ? undefined as T : response.json() as Promise<T>
 }

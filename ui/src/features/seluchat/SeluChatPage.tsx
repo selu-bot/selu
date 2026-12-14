@@ -1,17 +1,19 @@
-import { useEffect, useMemo, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { Menu } from 'lucide-react'
 import { api, type Message } from '../../api'
 import { SeluCharacter } from '../../components/SeluCharacter'
 import { resolveSeluState, type SeluState } from '../../components/seluCharacterModel'
 import { defineTranslations, t, useTranslations } from '../../i18n'
-import { useNotices, useQueryErrorNotice } from '../../notices'
+import { useQueryErrorNotice } from '../../notices'
 import { formatInTimeZone } from '../../shared/dateTime'
 import { Button, EmptyState } from '../../shared/ui'
 import { ConversationThreadView } from '../chat/ConversationThreadView'
 import { useConversationThread } from '../chat/useConversationThread'
-import { ForYouCard, useCardCopy } from '../home/ForYou'
-import { ALL_CARDS_KEY, forYouApi, isOpenCard, showCardEverywhere, type Card } from '../home/forYouApi'
+import { CardView, useCardControls } from '../home/CardView'
+import { ALL_CARDS_KEY, HOME_KEY, forYouApi, isOpenCard, type Card } from '../home/forYouApi'
+import { formatWhen, quietEntry } from '../home/QuietLine'
 import { MAIN_CONVERSATION_KEY, seluApi } from '../selu/api'
 import { isQuietTime } from '../selu/quietHours'
 import { SeluIdentityProvider } from '../../components/SeluIdentity'
@@ -35,7 +37,8 @@ const messages = defineTranslations(
     unavailableTitle: 'Couldn’t open your chat with {name}',
     unavailableBody: 'Selu may still be starting, or it needs an update. Your other conversations are on Today.',
     retry: 'Try again',
-    updateError: 'Couldn’t update this',
+    quietLine: '{summary} · {time}',
+    seeActivity: 'See what {name} has been doing',
   },
   {
     quiet: 'Alles ruhig.',
@@ -53,7 +56,8 @@ const messages = defineTranslations(
     unavailableTitle: 'Dein Chat mit {name} konnte nicht geöffnet werden',
     unavailableBody: 'Vielleicht startet Selu noch oder braucht ein Update. Deine anderen Unterhaltungen findest du unter Heute.',
     retry: 'Erneut versuchen',
-    updateError: 'Das konnte nicht geändert werden',
+    quietLine: '{summary} · {time}',
+    seeActivity: 'Ansehen, was {name} getan hat',
   },
 )
 
@@ -68,17 +72,21 @@ export function cardForMessage(message: Message, cards: Card[]): Card | null {
   return cards.find((card) => message.content === `**${card.title}**\n\n${card.body_md}`) ?? null
 }
 
-/** The one line under the Selu's name: what it is doing, or what it has. */
-export function statusLine(state: SeluState, facts: { openCards: number; streamDown: boolean; pendingApproval: boolean }, copy: Copy): string {
+/**
+ * The one line under the Selu's name: what it is doing, or what it has. What
+ * is waiting is said in the server's own sentence when there is one, so the
+ * web, the phone and its widgets use the same words.
+ */
+export function statusLine(state: SeluState, facts: { openCards: number; streamDown: boolean; pendingApproval: boolean; serverLine?: string | null }, copy: Copy): string {
   switch (state) {
     case 'asleep': return facts.streamDown ? copy.reconnecting : copy.resting
     case 'sorry': return copy.wentWrong
     case 'thinking': return copy.thinking
     case 'has-something':
       if (facts.openCards === 0) return copy.needsOk
-      return facts.openCards === 1 ? copy.oneThing : copy.manyThings.replace('{count}', String(facts.openCards))
+      return facts.serverLine || (facts.openCards === 1 ? copy.oneThing : copy.manyThings.replace('{count}', String(facts.openCards)))
     case 'pleased': return copy.done
-    default: return copy.quiet
+    default: return facts.serverLine || copy.quiet
   }
 }
 
@@ -87,9 +95,7 @@ const cardElementId = (cardId: string) => `selu-card-${cardId}`
 /** The Selu chat: one continuous conversation, led by the animated Selu. */
 export function SeluChatPage({ cardId }: { cardId: string | null }) {
   const copy = useTranslations(messages)
-  const cardCopy = useCardCopy()
   const cache = useQueryClient()
-  const notices = useNotices()
   const { navigation, navCollapsed, language, openMobileNavigation, session, persona } = useAppChrome('selu')
   const name = persona.data?.name?.trim() || 'Selu'
   const timezone = session.data?.timezone ?? 'UTC'
@@ -99,25 +105,30 @@ export function SeluChatPage({ cardId }: { cardId: string | null }) {
   const thread = useConversationThread(main.data?.id ?? null)
   const commands = useQuery({ queryKey: ['commands', language], queryFn: () => api.commands(language), staleTime: Infinity })
   const cards = useQuery({ queryKey: ALL_CARDS_KEY, queryFn: forYouApi.allCards })
+  // The Selu's own sentence about now, and the last thing it did quietly.
+  const home = useQuery({ queryKey: HOME_KEY, queryFn: forYouApi.home })
   useQueryErrorNotice(session.error ?? thread.snapshot.error)
   const allCards = useMemo(() => cards.data?.cards ?? [], [cards.data])
   const openCards = useMemo(() => allCards.filter(isOpenCard), [allCards])
 
-  const setCardState = useMutation({
-    mutationFn: ({ id, state }: { id: string; state: 'seen' | 'opened' | 'dismissed' }) => forYouApi.setCardState(id, state),
-    onSuccess: (card) => showCardEverywhere(cache, card),
-    onError: (error) => notices.error(error, copy.updateError),
+  const [replyTo, setReplyTo] = useState<string | null>(cardId)
+  useEffect(() => setReplyTo(cardId), [cardId])
+  const controls = useCardControls({
+    timezone,
+    inChat: true,
+    onReply: setReplyTo,
+    // The Selu does what the button said right here; its reply follows on the stream.
+    onStarted: (done) => void cache.invalidateQueries({ queryKey: ['conversation', done.conversation_id] }),
   })
   // Arriving from "Reply" or a notification counts as having opened the card.
   const arrivedAt = allCards.find((card) => card.id === cardId)
-  const arrivedUnopened = arrivedAt && ['pending', 'delivered', 'seen'].includes(arrivedAt.status) ? arrivedAt.id : null
-  const markOpened = setCardState.mutate
+  const arrivedUnopened = arrivedAt && ['pending', 'delivered', 'seen'].includes(arrivedAt.status) ? arrivedAt : null
+  const markedOpened = useRef<string | null>(null)
   useEffect(() => {
-    if (arrivedUnopened) markOpened({ id: arrivedUnopened, state: 'opened' })
-  }, [arrivedUnopened, markOpened])
-
-  const [replyTo, setReplyTo] = useState<string | null>(cardId)
-  useEffect(() => setReplyTo(cardId), [cardId])
+    if (!arrivedUnopened || markedOpened.current === arrivedUnopened.id) return
+    markedOpened.current = arrivedUnopened.id
+    controls.opened(arrivedUnopened)
+  })
 
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
@@ -134,23 +145,23 @@ export function SeluChatPage({ cardId }: { cardId: string | null }) {
     pendingApproval,
     justCompleted: thread.justCompleted,
   })
-  const status = statusLine(state, { openCards: openCards.length, streamDown: thread.streamDown, pendingApproval }, copy)
+  // The server's sentence counts only while it speaks of the same cards as the chat shows.
+  const serverLine = home.data && home.data.cards.length === openCards.length ? home.data.selu.status_line : null
+  const status = statusLine(state, { openCards: openCards.length, streamDown: thread.streamDown, pendingApproval, serverLine }, copy)
   // The oldest card that is still open and has a place in the chat.
   const oldestOpen = [...openCards].reverse().find((card) => thread.visibleMessages.some((message) => cardForMessage(message, [card])))
+  // The quiet line: while nothing is going on, the last thing it looked at and left alone.
+  const quiet = (state === 'resting' || (state === 'asleep' && !thread.streamDown)) && openCards.length === 0 ? quietEntry(home.data?.activity) : null
 
   const renderMessage = (message: Message) => {
     const card = cardForMessage(message, allCards)
     if (!card) return null
     return <div key={message.id} id={cardElementId(card.id)} className="selu-chat-card">
-      <ForYouCard
+      <CardView
         card={card}
-        copy={cardCopy}
+        controls={controls}
         time={formatInTimeZone(card.created_at, locale, timezone, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}
-        busy={setCardState.isPending && setCardState.variables?.id === card.id}
         highlighted={replyTo === card.id}
-        onSeen={() => setCardState.mutate({ id: card.id, state: 'seen' })}
-        onDismiss={() => setCardState.mutate({ id: card.id, state: 'dismissed' })}
-        onReply={() => setReplyTo(card.id)}
       />
     </div>
   }
@@ -168,6 +179,9 @@ export function SeluChatPage({ cardId }: { cardId: string | null }) {
           {oldestOpen
             ? <button type="button" className="selu-chat-status is-link" title={copy.showThing} onClick={() => document.getElementById(cardElementId(oldestOpen.id))?.scrollIntoView({ behavior: 'smooth', block: 'center' })}>{status}</button>
             : <p className="selu-chat-status">{status}</p>}
+          {quiet && <Link to="/app/your-selu" hash="activity" className="selu-chat-quiet" title={copy.seeActivity.replace('{name}', name)}>
+            {copy.quietLine.replace('{summary}', quiet.summary).replace('{time}', formatWhen(quiet.created_at, locale, timezone, now))}
+          </Link>}
         </div>
       </header>
       {main.isError

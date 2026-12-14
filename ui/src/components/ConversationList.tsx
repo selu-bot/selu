@@ -1,4 +1,4 @@
-import { CalendarClock, Menu, MessageCircle, Plus, Search } from 'lucide-react'
+import { Menu, MessageCircle, Plus, Search } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import type { Conversation } from '../api'
 import { t } from '../i18n'
@@ -27,10 +27,6 @@ export function ConversationList(props: ConversationListProps) {
     if (!term) return conversations
     return conversations.filter((item) => (item.title ?? t('newConversation')).toLocaleLowerCase().includes(term))
   }, [conversations, query])
-  // Schedule threads collect the output of recurring runs. They are shown in
-  // their own group so they never crowd out the conversations a person started.
-  const regular = filtered.filter((item) => item.kind !== 'schedule')
-  const scheduled = filtered.filter((item) => item.kind === 'schedule')
 
   return <section className={`conversation-panel${selectedId ? ' has-selection' : ''}`} aria-label={t('conversations')}>
     <header className="conversation-panel-header">
@@ -47,11 +43,7 @@ export function ConversationList(props: ConversationListProps) {
     <div className="conversation-scroll">
       {loading && <ConversationSkeleton />}
       {!loading && filtered.length === 0 && <div className="conversation-empty"><MessageCircle /><strong>{query ? t('nothingFound') : t('noConversations')}</strong><p>{query ? t('tryAnotherSearch') : t('startConversationHint')}</p></div>}
-      {regular.map((conversation, index) => <ConversationItem key={conversation.id} conversation={conversation} index={index} selected={conversation.id === selectedId} language={language} timezone={timezone} onSelect={onSelect} />)}
-      {scheduled.length > 0 && <>
-        <div className="conversation-group-label"><CalendarClock aria-hidden="true" />{t('scheduledRuns')}</div>
-        {scheduled.map((conversation, index) => <ConversationItem key={conversation.id} conversation={conversation} index={index} selected={conversation.id === selectedId} language={language} timezone={timezone} onSelect={onSelect} />)}
-      </>}
+      {filtered.map((conversation, index) => <ConversationItem key={conversation.id} conversation={conversation} index={index} selected={conversation.id === selectedId} language={language} timezone={timezone} onSelect={onSelect} />)}
       {hasMore && !query && <button className="load-more" onClick={onLoadMore} disabled={loadingMore}>
         {loadingMore ? t('loadingMore') : t('loadMore')}
       </button>}
@@ -69,12 +61,11 @@ type ConversationItemProps = {
 }
 
 function ConversationItem({ conversation, index, selected, language, timezone, onSelect }: ConversationItemProps) {
-  const isSchedule = conversation.kind === 'schedule'
   return <button
-    className={`conversation-item stagger-${Math.min(index, 12)}${selected ? ' is-selected' : ''}${isSchedule ? ' is-schedule' : ''}`}
+    className={`conversation-item stagger-${Math.min(index, 12)}${selected ? ' is-selected' : ''}`}
     onClick={() => onSelect(conversation.id)}
   >
-    <span className="conversation-glyph">{isSchedule ? <CalendarClock aria-hidden="true" /> : initials(conversation.title)}</span>
+    <span className="conversation-glyph">{initials(conversation.title)}</span>
     <span className="conversation-copy"><strong>{conversation.title ?? t('newConversation')}</strong><small>{conversation.channel_name}</small></span>
     <time dateTime={conversation.last_activity_at}>{formatRelative(conversation.last_activity_at, language, timezone)}</time>
     {conversation.active_run_id && <i className="conversation-live-dot" aria-label={t('working')} />}
