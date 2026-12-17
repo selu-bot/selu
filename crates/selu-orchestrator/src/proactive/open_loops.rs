@@ -340,7 +340,7 @@ pub async fn notice_in_exchange(
         String::new()
     } else {
         format!(
-            "\n\nWhat the assistant can keep an eye on:\n{}\nFor a loop you open, if one of these could bring the answer, add to that loop \"watch\":[\"W1\"], \"soon\":true (false when it is not pressing) and \"watch_reason\": a short clause in the person's language saying why the assistant looks there more often, e.g. \"because you're waiting for the roofer's offer\". Leave them out otherwise.",
+            "\n\nWhat the assistant can keep an eye on:\n{}\nFor a loop you open, if one of these could bring the answer, add to that loop \"watch\":[\"W1\"], \"soon\":true (false when it is not pressing) and \"watch_reason\": one whole sentence in the person's language saying why the assistant looks there more often, e.g. \"You're waiting for the roofer's offer.\". Leave them out otherwise.",
             crate::proactive::watching::watchable_lines(&watchable)
         )
     };

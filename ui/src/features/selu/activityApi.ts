@@ -15,6 +15,12 @@ export type PairedDevice = {
   has_push_token: boolean
   /** One entry per thing the phone can share, plus `notifications`: its id and the state the phone reported. */
   capabilities: Record<string, unknown> | null
+  /**
+   * The same as rows: what the phone can share and whether it may notify,
+   * each with the state the phone reported and its name in the person's
+   * language. `label` is null for something nobody has named yet.
+   */
+  shares?: { id: string; state: unknown; label: string | null }[] | null
   last_seen_at: string | null
   /** When the phone last shared anything. */
   last_context_at: string | null

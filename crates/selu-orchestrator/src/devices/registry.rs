@@ -337,10 +337,27 @@ pub async fn label_shares(db: &SqlitePool, language: &str, devices: &mut [Device
                 .map(|declaration| declaration.label.for_language(language).to_string());
                 labels.insert(share.id.clone(), declared);
             }
-            share.label = labels.get(&share.id).cloned().flatten();
+            share.label = labels
+                .get(&share.id)
+                .cloned()
+                .flatten()
+                .or_else(|| own_share_label(&share.id, language));
         }
     }
     Ok(())
+}
+
+/// The name of the one entry no device describes because it is core's own
+/// way out: whether the phone may show notifications.
+fn own_share_label(id: &str, language: &str) -> Option<String> {
+    (id == "notifications").then(|| {
+        if language.starts_with("de") {
+            "Mitteilungen"
+        } else {
+            "Notifications"
+        }
+        .to_string()
+    })
 }
 
 /// A device that belongs to `user_id` and has not been revoked.

@@ -26,13 +26,6 @@ const messages = defineTranslations(
     off: 'Not connected',
     blocked: 'Not allowed on the phone',
     unavailable: 'Not available on this phone',
-    calendar: 'Calendar',
-    reminders: 'Reminders',
-    contacts: 'Contacts',
-    home: 'Home',
-    music: 'Music',
-    location: 'Location',
-    notifications: 'Notifications',
   },
   {
     title: 'Auf deinem Handy',
@@ -50,22 +43,12 @@ const messages = defineTranslations(
     off: 'Nicht verbunden',
     blocked: 'Auf dem Handy nicht erlaubt',
     unavailable: 'Auf diesem Handy nicht verfügbar',
-    calendar: 'Kalender',
-    reminders: 'Erinnerungen',
-    contacts: 'Kontakte',
-    home: 'Zuhause',
-    music: 'Musik',
-    location: 'Standort',
-    notifications: 'Mitteilungen',
   },
 )
 
-type Copy = { [K in keyof typeof messages.en]: string }
 export type ShareState = 'on' | 'some' | 'off' | 'blocked' | 'unavailable'
 export type SharedThing = { id: string; label: string; state: ShareState }
 
-// The things an iPhone itself can share, in the order the phone lists them.
-const KNOWN = ['calendar', 'reminders', 'contacts', 'home', 'music', 'location'] as const
 const NOTIFICATIONS = 'notifications'
 
 /** What a state the phone reported means for the person. Anything unknown counts as not connected. */
@@ -80,27 +63,21 @@ export function shareState(value: unknown): ShareState {
   }
 }
 
-/** A name for something the phone lists that this version has no word for: its id, made readable. */
+/** A name for something the server has no name for yet: its id, made readable. */
 function readable(id: string) {
   const words = id.replace(/[_.-]+/g, ' ').trim()
   return words ? words[0].toLocaleUpperCase() + words.slice(1) : id
 }
 
 /**
- * What a phone shares, as rows: the things it can share first (the ones the
- * phone itself has, then anything else it listed, by name), notifications last.
+ * What a phone shares, as rows, named by the server (`shares[].label`): the
+ * things it can share by name, whether it may notify last. Nothing here knows
+ * what a phone can share.
  */
-export function sharedThings(device: Pick<PairedDevice, 'capabilities'>, copy: Pick<Copy, (typeof KNOWN)[number] | 'notifications'>): SharedThing[] {
-  const reported = device.capabilities && typeof device.capabilities === 'object' ? device.capabilities : {}
-  const ids = Object.keys(reported)
-  const known = KNOWN.filter((id) => ids.includes(id))
-  const others = ids.filter((id) => id !== NOTIFICATIONS && !(KNOWN as readonly string[]).includes(id)).sort((left, right) => readable(left).localeCompare(readable(right)))
-  const row = (id: string, label: string): SharedThing => ({ id, label, state: shareState(reported[id]) })
-  return [
-    ...known.map((id) => row(id, copy[id])),
-    ...others.map((id) => row(id, readable(id))),
-    ...(ids.includes(NOTIFICATIONS) ? [row(NOTIFICATIONS, copy.notifications)] : []),
-  ]
+export function sharedThings(device: Pick<PairedDevice, 'shares'>): SharedThing[] {
+  const rows = (device.shares ?? []).map((share): SharedThing => ({ id: share.id, label: share.label?.trim() || readable(share.id), state: shareState(share.state) }))
+  const things = rows.filter((row) => row.id !== NOTIFICATIONS).sort((left, right) => left.label.localeCompare(right.label))
+  return [...things, ...rows.filter((row) => row.id === NOTIFICATIONS)]
 }
 
 const TONE: Record<ShareState, 'success' | 'info' | 'neutral' | 'warning'> = { on: 'success', some: 'info', off: 'neutral', blocked: 'warning', unavailable: 'neutral' }
@@ -128,7 +105,7 @@ export function OnYourPhone({ name }: { name: string }) {
       {devices.isSuccess && phones.length === 0 && <div className="activity-empty phone-empty"><strong>{copy.empty}</strong><p>{withName(copy.emptyBody)}</p></div>}
       {phones.length > 0 && <div className="phone-list">
         {phones.map((phone) => {
-          const things = sharedThings(phone, copy)
+          const things = sharedThings(phone)
           return <article key={phone.id} className="phone-card" aria-labelledby={`phone-${phone.id}`}>
             <header>
               <span className="phone-icon" aria-hidden="true"><Smartphone /></span>

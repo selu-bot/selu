@@ -247,7 +247,11 @@ async fn the_selu_can_look_at_something_more_often_but_not_restart_what_was_stop
         .unwrap();
     let item = &listed["watching"][0]["items"][0];
     assert_eq!(item["pace"], "fast");
-    assert_eq!(item["reason"], "because the refund is due this week");
+    // The model wrote a clause; the user reads one finished sentence.
+    assert_eq!(
+        item["reason"],
+        "I look more often because the refund is due this week."
+    );
 
     // Opening a loop names what could answer it.
     let opened = call(

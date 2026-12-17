@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { asLine, providerNotice, watchLines } from './WhatIWatch'
+import { asLine, declaredThings, providerNotice, watchLines } from './WhatIWatch'
 import { withChangedItem, type WatchGroup, type WatchItem } from './watchingApi'
 
 const copy = { stoppedByYou: 'You stopped this.', notWatching: 'Not looking here.', pausedLine: 'Taking a break.' }
 const item = (changes: Partial<WatchItem> = {}): WatchItem => ({
   id: 's-1', name: 'Movements', arrives: 'polled', state: 'watching', pace: 'slow', every_seconds: 1800,
-  how_often: 'every 30 minutes', reason: 'so I don\'t miss anything', last_checked_at: null, problem: null,
+  how_often: 'every 30 minutes', reason: 'I look in now and then so I don\'t miss anything.', last_checked_at: null, problem: null,
   stopped_by_user: false, only_on_my_machine: false, added_by_selu: false, very_busy: false, ...changes,
 })
 const group = (provider: Partial<WatchGroup['provider']> = {}, items: WatchItem[] = [item()]): WatchGroup => ({
@@ -14,13 +14,13 @@ const group = (provider: Partial<WatchGroup['provider']> = {}, items: WatchItem[
 
 describe('a row of what is watched', () => {
   it('says how often and why in the server’s own words', () => {
-    expect(watchLines(item(), copy)).toEqual({ often: 'Every 30 minutes', why: 'So I don\'t miss anything' })
-    expect(watchLines(item({ how_often: 'alle 2 Minuten', reason: 'weil du auf das Angebot wartest' }), copy)).toEqual({ often: 'Alle 2 Minuten', why: 'Weil du auf das Angebot wartest' })
+    expect(watchLines(item(), copy)).toEqual({ often: 'Every 30 minutes', why: 'I look in now and then so I don\'t miss anything.' })
+    expect(watchLines(item({ how_often: 'alle 2 Minuten', reason: 'Du wartest auf das Angebot.' }), copy)).toEqual({ often: 'Alle 2 Minuten', why: 'Du wartest auf das Angebot.' })
   })
 
   it('keeps a reason that is a whole sentence as it is', () => {
-    expect(watchLines(item({ state: 'resting', pace: 'rest', how_often: 'once a day, before your day starts', reason: 'Resting — nothing going on here' }), copy))
-      .toEqual({ often: 'Once a day, before your day starts', why: 'Resting — nothing going on here' })
+    expect(watchLines(item({ state: 'resting', pace: 'rest', how_often: 'once a day, before your day starts', reason: 'Nothing is going on here at the moment.' }), copy))
+      .toEqual({ often: 'Once a day, before your day starts', why: 'Nothing is going on here at the moment.' })
   })
 
   it('leaves the reason out when there is none', () => {
@@ -54,6 +54,11 @@ describe('what is said about a whole group', () => {
     expect(providerNotice(group({ status: 'partial' }, []))).toBe('not_set_up')
     expect(providerNotice(group({ status: 'ignored' }, []))).toBe('unreadable')
     expect(providerNotice(group({ status: 'partial' }))).toBe('partial')
+  })
+
+  it('names what a skill could watch before it is set up', () => {
+    expect(declaredThings(group({ declared: [{ id: 'bookings', name: 'New bookings' }, { id: 'x', name: ' ' }] }, []))).toEqual([{ id: 'bookings', name: 'New bookings' }])
+    expect(declaredThings(group({}, []))).toEqual([])
   })
 
   it('does not ask for set-up where there is nothing to set up', () => {

@@ -48,6 +48,7 @@ const messages = defineTranslations(
     partial: 'Something that could be watched here is missing, because part of how it is described didn’t make sense to me.',
     notSetUp: 'Not set up yet. Once it is, I can keep an eye on things here.',
     nothingHere: 'Nothing here to keep an eye on at the moment.',
+    canWatch: 'What I could watch here:',
     openSkills: 'Open Skills',
     stopTitle: 'Stop watching “{thing}”?',
     stopBody: 'I won’t look here again until you start it again.',
@@ -94,6 +95,7 @@ const messages = defineTranslations(
     partial: 'Etwas, worauf ich hier achten könnte, fehlt, weil ich einen Teil der Beschreibung nicht verstanden habe.',
     notSetUp: 'Noch nicht eingerichtet. Danach kann ich hier für dich aufpassen.',
     nothingHere: 'Hier gibt es gerade nichts, worauf ich achten kann.',
+    canWatch: 'Worauf ich hier achten könnte:',
     openSkills: 'Skills öffnen',
     stopTitle: 'Nicht mehr auf „{thing}“ achten?',
     stopBody: 'Ich schaue hier erst wieder hin, wenn du es wieder startest.',
@@ -137,6 +139,11 @@ export function providerNotice(group: WatchGroup): ProviderNotice {
   if (provider.status === 'ignored') return 'unreadable'
   if (items.length === 0) return provider.origin === 'skill' ? 'not_set_up' : 'nothing'
   return provider.status === 'partial' ? 'partial' : null
+}
+
+/** What a provider says it can watch, for a group that watches nothing yet. */
+export function declaredThings(group: WatchGroup) {
+  return (group.provider.declared ?? []).filter((thing) => thing.name?.trim())
 }
 
 const TONE: Record<string, 'success' | 'neutral' | 'warning' | 'info'> = { watching: 'success', resting: 'neutral', stopped: 'neutral', paused: 'warning', busy: 'info' }
@@ -194,7 +201,9 @@ export function WhatIWatch() {
     if (!item.last_checked_at) return polled ? copy.neverChecked : copy.neverArrived
     return (polled ? copy.lastChecked : copy.lastArrived).replace('{time}', when(item.last_checked_at))
   }
-  const noticeText = (notice: Exclude<ProviderNotice, null>) => notice === 'newer' ? copy.needsNewer : notice === 'unreadable' ? copy.unreadable : notice === 'partial' ? copy.partial : notice === 'not_set_up' ? copy.notSetUp : copy.nothingHere
+  // The server's own sentence; the ones here are only for a server that sends none.
+  const noticeText = (notice: Exclude<ProviderNotice, null>, group: WatchGroup) => group.provider.problem?.message?.trim()
+    || (notice === 'newer' ? copy.needsNewer : notice === 'unreadable' ? copy.unreadable : notice === 'partial' ? copy.partial : notice === 'not_set_up' ? copy.notSetUp : copy.nothingHere)
   const busyId = change.isPending ? change.variables.id : null
 
   return <ManagementSection title={copy.title} description={copy.description}>
@@ -215,8 +224,12 @@ export function WhatIWatch() {
             </header>
             {notice && <p className={`watch-notice${notice === 'not_set_up' || notice === 'nothing' ? '' : ' is-warning'}`}>
               {notice !== 'not_set_up' && notice !== 'nothing' && <AlertTriangle aria-hidden="true" />}
-              <span>{noticeText(notice)}{group.provider.origin === 'skill' && session.data?.is_admin && <> <Link to="/app/system/skills" className="watch-link">{copy.openSkills}</Link></>}</span>
+              <span>{noticeText(notice, group)}{group.provider.origin === 'skill' && session.data?.is_admin && <> <Link to="/app/system/skills" className="watch-link">{copy.openSkills}</Link></>}</span>
             </p>}
+            {notice === 'not_set_up' && declaredThings(group).length > 0 && <div className="watch-declared">
+              <p>{copy.canWatch}</p>
+              <ul>{declaredThings(group).map((thing) => <li key={thing.id}>{thing.name}</li>)}</ul>
+            </div>}
             {group.items.length > 0 && <ul>
               {group.items.map((item) => {
                 const lines = watchLines(item, copy)

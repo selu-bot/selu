@@ -7,7 +7,7 @@ import { ApiError } from '../../api'
 import { useNotices } from '../../notices'
 import { Button, ConfirmDialog, EmptyState, Field, Input, SecretField, Select, StatusBadge } from '../../shared/ui'
 import { ManagementLoading, ManagementSheet } from '../management/Management'
-import { asLine } from '../selu/WhatIWatch'
+import { asLine, declaredThings } from '../selu/WhatIWatch'
 import { WATCHING_KEY, watchingApi, type WatchGroup } from '../selu/watchingApi'
 import { skillsApi, type CatalogueSkill, type Credential, type InstalledSkill, type Policy, type SkillPart, type Tool } from './api'
 import type { SkillCopy } from './messages'
@@ -385,19 +385,22 @@ function CanWatch({ groups, copy }: { groups: WatchGroup[]; copy: SkillCopy }) {
   const needsNewer = groups.some((group) => group.provider.needs_newer_selu)
   const unreadable = !needsNewer && items.length === 0 && groups.every((group) => group.provider.status === 'ignored')
   const problems = groups.flatMap((group) => group.provider.needs_newer_selu ? [] : problemsToShow(group.provider.problems))
+  const declared = groups.flatMap((group) => declaredThings(group))
   return <Section title={copy.canWatch} description={copy.canWatchBody}>
     {needsNewer && <div className="final-callout" role="status"><strong>{copy.watchNeedsNewer}</strong><br />{copy.watchNeedsNewerBody}</div>}
     {unreadable && <div className="final-callout" role="status">{copy.watchUnreadable}</div>}
     {items.length > 0 && <div className="final-list">{items.map((item) => <div className="final-list-row" key={item.id}>
       <div className="final-list-copy"><strong>{item.name}</strong><small>{asLine(item.how_often)}{item.problem && <><br />{item.problem.message}</>}</small></div>
     </div>)}</div>}
-    {items.length === 0 && !needsNewer && !unreadable && <p className="management-muted">{copy.watchNothingYet}</p>}
+    {items.length === 0 && !needsNewer && !unreadable && (declared.length > 0
+      ? <><p className="management-muted">{copy.watchNotSetUp}</p><div className="final-list">{declared.map((thing) => <div className="final-list-row" key={thing.id}><div className="final-list-copy"><strong>{thing.name}</strong></div></div>)}</div></>
+      : <p className="management-muted">{copy.watchNothingYet}</p>)}
     {items.length > 0 && <div className="final-actions"><Link to="/app/your-selu" className="text-link">{copy.watchOpen}</Link></div>}
     {problems.length > 0 && <div className="skill-left-out">
       {/* When nothing at all could be used, the sentence above already says so; only the reasons follow. */}
       {!unreadable && <><h4>{copy.watchLeftOut}</h4><p className="management-muted">{copy.watchLeftOutBody}</p></>}
       <ul>{problems.map((problem, index) => <li key={`${problem.at}:${problem.code}:${index}`}>
-        <span>{copy[PROBLEM_COPY[declarationProblemKind(problem.code)]]}</span>
+        <span>{problem.message?.trim() || copy[PROBLEM_COPY[declarationProblemKind(problem.code)]]}</span>
         {problem.at && <small>{copy.watchProblemWhere.split('{where}')[0]}<code>{problem.at}</code>{copy.watchProblemWhere.split('{where}')[1]}</small>}
       </li>)}</ul>
     </div>}

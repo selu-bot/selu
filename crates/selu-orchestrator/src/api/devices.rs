@@ -832,7 +832,7 @@ mod tests {
             shares(&body),
             json!([
                 { "id": "calendar", "state": "full", "label": "Calendar" },
-                { "id": "notifications", "state": "denied", "label": null },
+                { "id": "notifications", "state": "denied", "label": "Notifications" },
                 { "id": "tide-table", "state": "limited", "label": "Tide table" },
             ])
         );
@@ -850,7 +850,7 @@ mod tests {
                 shares(&body),
                 json!([
                     { "id": "calendar", "state": "full", "label": "Kalender" },
-                    { "id": "notifications", "state": "denied", "label": null },
+                    { "id": "notifications", "state": "denied", "label": "Mitteilungen" },
                     { "id": "tide-table", "state": "limited", "label": "Gezeitenplan" },
                 ])
             );
@@ -901,12 +901,13 @@ mod tests {
             );
             assert_eq!(listed["audio_route"], "car");
             // Nothing has described these things yet: they have no name.
+            // Whether the phone may notify is core's own, so it has one.
             assert_eq!(
                 listed["shares"],
                 json!([
                     { "id": "calendar", "state": "full", "label": null },
                     { "id": "contacts", "state": "limited", "label": null },
-                    { "id": "notifications", "state": "full", "label": null },
+                    { "id": "notifications", "state": "full", "label": "Notifications" },
                 ])
             );
             // Nothing that lets someone act as the device.

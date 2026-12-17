@@ -88,7 +88,7 @@ pub fn tool_specs(proactive: bool) -> Vec<ToolSpec> {
                     "people": { "type": "array", "items": { "type": "string" }, "description": "Names of who is awaited or concerned." },
                     "due": { "type": "string", "description": "ISO 8601, the user's local time when without an offset." },
                     "watch": { "type": "array", "items": { "type": "string" }, "description": "What could bring the answer, by the ids the result of this tool or `watch_set` lists (e.g. W1). You then look there more often until this is closed." },
-                    "watch_reason": { "type": "string", "description": "With `watch`: a short clause in the user's language that says why you look there more often, e.g. 'because you're waiting for the roofer's offer'." }
+                    "watch_reason": { "type": "string", "description": "With `watch`: one whole sentence in the user's language that says why you look there more often, e.g. 'You're waiting for the roofer's offer.' The user sees it." }
                 },
                 "required": ["kind", "title"]
             }),
@@ -126,7 +126,7 @@ pub fn tool_specs(proactive: bool) -> Vec<ToolSpec> {
                 "properties": {
                     "source": { "type": "string", "description": "The id from the list, e.g. W1." },
                     "pace": { "type": "string", "enum": ["fast", "normal", "slow"] },
-                    "reason": { "type": "string", "description": "A short clause in the user's language that says why, e.g. 'because you're waiting for the roofer's offer'. The user sees it." },
+                    "reason": { "type": "string", "description": "One whole sentence in the user's language that says why, e.g. 'You're waiting for the roofer's offer.' The user sees it." },
                     "until": { "type": "string", "description": "ISO 8601: when this stops applying. Leave out for 'until further notice'." }
                 }
             }),
@@ -414,11 +414,7 @@ async fn watch_set(state: &AppState, user_id: &str, args: &Value) -> Result<Tool
         .get("until")
         .and_then(|until| concepts::parse_time(until, tz))
         .filter(|until| *until > Utc::now());
-    let fallback = if language.starts_with("de") {
-        "weil das gerade wichtig ist"
-    } else {
-        "because this matters right now"
-    };
+    let fallback = watching::reason_for_own_choice(&language);
     let set = watching::add_need(
         db,
         user_id,

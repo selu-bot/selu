@@ -31,7 +31,6 @@ describe('the activity list', () => {
 })
 
 describe('what a paired phone shares', () => {
-  const copy = { calendar: 'Calendar', reminders: 'Reminders', contacts: 'Contacts', home: 'Home', music: 'Music', location: 'Location', notifications: 'Notifications' }
 
   it('reads the states a phone reports', () => {
     expect(shareState('full')).toBe('on')
@@ -51,20 +50,24 @@ describe('what a paired phone shares', () => {
     expect(shareState({ state: 'limited' })).toBe('some')
   })
 
-  it('lists the phone’s own things first, then anything else by name, notifications last', () => {
-    const things = sharedThings({ capabilities: { notifications: 'denied', music: 'not_asked', step_count: 'full', calendar: 'full', contacts: 'limited', air_quality: 'off' } }, copy)
+  it('lists what the phone shares by the server’s names, notifications last', () => {
+    const things = sharedThings({ shares: [
+      { id: 'notifications', state: 'denied', label: 'Mitteilungen' },
+      { id: 'music', state: 'not_asked', label: 'Musik' },
+      { id: 'step_count', state: 'full', label: null },
+      { id: 'calendar', state: 'full', label: 'Kalender' },
+    ] })
     expect(things).toEqual([
-      { id: 'calendar', label: 'Calendar', state: 'on' },
-      { id: 'contacts', label: 'Contacts', state: 'some' },
-      { id: 'music', label: 'Music', state: 'off' },
-      { id: 'air_quality', label: 'Air quality', state: 'off' },
+      { id: 'calendar', label: 'Kalender', state: 'on' },
+      { id: 'music', label: 'Musik', state: 'off' },
       { id: 'step_count', label: 'Step count', state: 'on' },
-      { id: 'notifications', label: 'Notifications', state: 'blocked' },
+      { id: 'notifications', label: 'Mitteilungen', state: 'blocked' },
     ])
   })
 
   it('copes with a phone that has reported nothing', () => {
-    expect(sharedThings({ capabilities: {} }, copy)).toEqual([])
-    expect(sharedThings({ capabilities: null }, copy)).toEqual([])
+    expect(sharedThings({ shares: [] })).toEqual([])
+    expect(sharedThings({ shares: null })).toEqual([])
+    expect(sharedThings({})).toEqual([])
   })
 })

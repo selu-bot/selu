@@ -5669,3 +5669,47 @@ entries:
       `contract_unsupported`, `descriptor_missing` (not written the way Selu
       expects). Any other code gets a general sentence. `unknown_key` is not
       listed. A problem never stops the skill's other abilities.
+  - id: 2026-12-17-watching-declared-messages-sentences
+    date: 2026-12-17
+    pr:
+    area: api
+    type: changed
+    audience: both
+    summary: "What I watch names what a skill could watch before it is set up, says every problem in plain words, and gives every reason as one finished sentence"
+    affected_files:
+      - crates/selu-orchestrator/src/proactive/watching.rs
+      - crates/selu-orchestrator/src/devices/registry.rs
+      - ui/src/features/selu/WhatIWatch.tsx
+      - ui/src/features/selu/OnYourPhone.tsx
+      - ui/src/features/skills/SkillSheet.tsx
+    docs_sections:
+      - user-guide/agents/installing
+      - developer-guide/capabilities/manifests
+      - reference/api
+    details: |
+      `GET /api/v1/watching`, per entry of `watching[]`:
+      - `provider.declared` (new): `[{ "id": string, "name": string }]` —
+        every watcher and context feed the provider declares, named in the
+        user's language (a context feed without a label goes by the
+        provider's name). Present, possibly empty, also when the skill is
+        not set up and `items` is empty.
+      - `provider.problem` (new): `null` or `{ "code", "message" }` — the one
+        thing to say about the provider as a whole. Codes:
+        `needs_newer_selu`, `unreadable`, `not_set_up`, `nothing_here`,
+        `partial`. `message` is one sentence in the user's language.
+      - `provider.problems[]` keeps `code` and `at` and gains `message`: what
+        is wrong in plain words in the user's language, with no code and no
+        place in the declaration.
+      - `items[].reason` is now always one finished sentence in the user's
+        language (or `null`), for example "You're waiting for the roofer's
+        offer." or "I look in now and then so I don't miss anything." It was
+        sometimes a clause ("because you're waiting …"). A clause a model
+        still writes is completed by the server.
+      `GET /api/v1/devices`: `shares[].label` is now also set for the entry
+      `notifications` ("Notifications" / "Mitteilungen").
+
+      Web: under Your Selu → "What I watch", a skill that is "Not set up
+      yet" lists what it could watch. The Skills sheet does the same in
+      "What it can watch". Both show the server's sentences and keep their
+      own only as a fallback. "On your phone" names what a phone shares
+      with `shares[].label` from the server and has no word list of its own.

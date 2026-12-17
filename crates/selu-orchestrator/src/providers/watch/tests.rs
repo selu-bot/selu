@@ -79,6 +79,40 @@ async fn a_set_up_skill_is_watched_with_no_user_action() {
     assert_eq!(listed["watching"][0]["provider"]["id"], fixture.provider_id);
     assert_eq!(listed["watching"][0]["provider"]["status"], "ok");
     assert_eq!(listed["watching"][0]["items"], json!([]));
+    // What it could watch is already named, in the user's language, and the
+    // one thing to say about it is a sentence.
+    let provider = &listed["watching"][0]["provider"];
+    assert_eq!(
+        provider["declared"],
+        json!([{ "id": watcher, "name": fixture.text("/watchers/0/label/en") }])
+    );
+    assert_eq!(provider["problem"]["code"], "not_set_up");
+    assert_eq!(
+        provider["problem"]["message"],
+        "Not set up yet. Once it is, I can keep an eye on things here."
+    );
+    sqlx::query("UPDATE users SET language = 'de' WHERE id = ?")
+        .bind(&app.user_id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let german = watching::list(&app.state.db, &app.user_id, now)
+        .await
+        .unwrap();
+    let provider = &german["watching"][0]["provider"];
+    assert_eq!(
+        provider["declared"][0]["name"],
+        fixture.text("/watchers/0/label/de")
+    );
+    assert_eq!(
+        provider["problem"]["message"],
+        "Noch nicht eingerichtet. Danach kann ich hier für dich aufpassen."
+    );
+    sqlx::query("UPDATE users SET language = 'en' WHERE id = ?")
+        .bind(&app.user_id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
 
     // Set up: watched from the next tick on, at the pace core chose.
     fixture.set_up(&app).await;
@@ -544,6 +578,16 @@ async fn a_contract_from_the_future_installs_and_its_tools_keep_working() {
     assert_eq!(provider["id"], fixture.provider_id);
     assert_eq!(provider["status"], "ignored");
     assert_eq!(provider["needs_newer_selu"], true);
+    assert_eq!(provider["problem"]["code"], "needs_newer_selu");
+    assert_eq!(
+        provider["problem"]["message"],
+        "Needs a newer Selu to watch things for you."
+    );
+    assert_eq!(
+        provider["problems"][0]["message"],
+        "This was made for a newer Selu."
+    );
+    assert_eq!(provider["declared"], json!([]));
     assert_eq!(listed["watching"][0]["items"], json!([]));
     let sources: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sources WHERE provider_id = ?")
         .bind(&fixture.provider_id)
@@ -611,7 +655,7 @@ async fn one_malformed_watcher_is_dropped_while_the_other_keeps_running() {
             .fetch_all(&app.state.db)
             .await
             .unwrap();
-    assert_eq!(declared, vec![good]);
+    assert_eq!(declared, vec![good.clone()]);
 
     // Each dropped entry is named with a stable code.
     let listed = watching::list(&app.state.db, &app.user_id, now)
@@ -620,6 +664,28 @@ async fn one_malformed_watcher_is_dropped_while_the_other_keeps_running() {
     let provider = &listed["watching"][0]["provider"];
     assert_eq!(provider["status"], "partial");
     assert_eq!(provider["needs_newer_selu"], false);
+    assert_eq!(provider["problem"]["code"], "partial");
+    // Every problem says what is wrong in plain words: no code, no place in
+    // the declaration.
+    for problem in provider["problems"].as_array().unwrap() {
+        let message = problem["message"].as_str().unwrap();
+        assert!(message.ends_with('.'), "{problem}");
+        assert!(!message.contains(problem["code"].as_str().unwrap()));
+        assert!(
+            !message.contains('[') && !message.contains('_'),
+            "{problem}"
+        );
+    }
+    // Only what could be used is offered as something to watch.
+    assert_eq!(
+        provider["declared"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|thing| thing["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec![good.as_str()]
+    );
     let problems: Vec<(String, String)> = provider["problems"]
         .as_array()
         .unwrap()

@@ -101,12 +101,12 @@ fn german(language: &str) -> bool {
 fn plain_reason(pace: Pace, because_of_rule: bool, language: &str) -> &'static str {
     let de = german(language);
     match (pace, because_of_rule) {
-        (_, true) if de => "weil du davon hören möchtest",
-        (_, true) => "because you asked to hear about this",
-        (Pace::Rest, _) if de => "Ruht – hier ist gerade nichts los",
-        (Pace::Rest, _) => "Resting — nothing going on here",
-        _ if de => "damit mir nichts entgeht",
-        _ => "so I don't miss anything",
+        (_, true) if de => "Du möchtest davon hören.",
+        (_, true) => "You asked to hear about this.",
+        (Pace::Rest, _) if de => "Hier ist gerade nichts los.",
+        (Pace::Rest, _) => "Nothing is going on here at the moment.",
+        _ if de => "Ich schaue ab und zu nach, damit mir nichts entgeht.",
+        _ => "I look in now and then so I don't miss anything.",
     }
 }
 
@@ -115,21 +115,61 @@ fn plain_reason(pace: Pace, because_of_rule: bool, language: &str) -> &'static s
 pub fn reason_for_loop(title: &str, language: &str) -> String {
     let title: String = title.chars().take(80).collect();
     if german(language) {
-        format!("wegen „{title}“")
+        format!("Ich schaue wegen „{title}“ öfter nach.")
     } else {
-        format!("because of “{title}”")
+        format!("I look more often because of “{title}”.")
     }
 }
 
-/// A reason the model wrote, kept to one short line.
-fn tidy_reason(reason: &str) -> String {
-    reason
+/// Why the Selu looks more often when it decided so itself and said nothing.
+pub fn reason_for_own_choice(language: &str) -> &'static str {
+    if german(language) {
+        "Das ist gerade wichtig."
+    } else {
+        "This matters right now."
+    }
+}
+
+/// A reason as one finished sentence. A model is asked for a sentence and
+/// sometimes writes a clause ("because you're waiting …"); a clause is
+/// completed in its own language, anything else gets a capital and a full
+/// stop. The same text comes back when it is already a sentence.
+pub fn finished_sentence(reason: &str) -> String {
+    let text: String = reason
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .chars()
         .take(160)
-        .collect()
+        .collect();
+    let Some(first) = text.chars().next() else {
+        return text;
+    };
+    let rest = &text[first.len_utf8()..];
+    let first_word = text
+        .split(' ')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(',')
+        .to_lowercase();
+    let lowered = || format!("{}{rest}", first.to_lowercase());
+    let mut sentence = match first_word.as_str() {
+        "because" | "so" | "since" | "until" | "while" => {
+            format!("I look more often {}", lowered())
+        }
+        "weil" | "damit" | "wegen" | "bis" | "solange" | "falls" => {
+            format!("Ich schaue öfter nach, {}", lowered())
+        }
+        _ => format!("{}{rest}", first.to_uppercase()),
+    };
+    let last = sentence
+        .trim_end_matches(['"', '”', '“', '\'', '’', '»', '«', ')'])
+        .chars()
+        .last();
+    if !matches!(last, Some('.' | '!' | '?' | '…')) {
+        sentence.push('.');
+    }
+    sentence
 }
 
 pub struct NewNeed<'a> {
@@ -161,7 +201,7 @@ pub async fn add_need(db: &SqlitePool, user_id: &str, need: &NewNeed<'_>) -> Res
     }
     let id = Uuid::new_v4().to_string();
     let pace = need.pace.as_str();
-    let reason = tidy_reason(need.reason);
+    let reason = finished_sentence(need.reason);
     let ref_json = need.reference.as_ref().map(Value::to_string);
     let until = need.until.map(to_rfc3339_utc);
     // One need per source and reference: saying it again replaces it.
@@ -507,6 +547,144 @@ fn problem_message(code: &str, language: &str) -> &'static str {
     }
 }
 
+/// What could not be used in what a provider says about itself, in plain
+/// words. No code and no place in the declaration: those stay in `code` and
+/// `at` for whoever made the skill.
+fn declaration_problem_message(code: &str, language: &str) -> &'static str {
+    use crate::providers::contract::codes;
+    let (en, de) = match code {
+        codes::CONTRACT_TOO_NEW => (
+            "This was made for a newer Selu.",
+            "Das wurde für ein neueres Selu gemacht.",
+        ),
+        codes::UNKNOWN_KEY => (
+            "It has a setting I don't know, which I skipped.",
+            "Eine Einstellung darin kenne ich nicht und habe sie übergangen.",
+        ),
+        codes::TOOL_NOT_FOUND | codes::TOOL_MISSING => (
+            "It points at something this skill cannot do.",
+            "Es verweist auf etwas, das dieser Skill nicht kann.",
+        ),
+        codes::TOOL_NOT_READ_ONLY => (
+            "It would use something that can change things. On my own, I only use what just reads.",
+            "Es würde etwas verwenden, das Dinge verändern kann. Von mir aus nutze ich nur, was bloß liest.",
+        ),
+        codes::LABEL_MISSING_LANGUAGE => (
+            "A name is missing in English or in German.",
+            "Ein Name fehlt auf Englisch oder auf Deutsch.",
+        ),
+        codes::BAD_PATH
+        | codes::MAP_MISSING
+        | codes::MAP_FIELD_MISSING
+        | codes::ITEM_MISSING
+        | codes::SYNC_MISSING => (
+            "It does not say properly where to find what is needed.",
+            "Es sagt nicht richtig, wo das Nötige zu finden ist.",
+        ),
+        codes::UNKNOWN_CONCEPT | codes::CONCEPT_NOT_AVAILABLE_YET => (
+            "It is about a kind of thing I don't know.",
+            "Es geht um eine Art von Dingen, die ich nicht kenne.",
+        ),
+        codes::UNKNOWN_KIND => (
+            "It refers to something that was never described.",
+            "Es verweist auf etwas, das nirgends beschrieben ist.",
+        ),
+        codes::BAD_ID | codes::DUPLICATE_ID | codes::KIND_RESERVED => (
+            "A name in it is not allowed or is used twice.",
+            "Ein Name darin ist nicht erlaubt oder kommt doppelt vor.",
+        ),
+        codes::BAD_VALUE => (
+            "One of its settings has a value I cannot use.",
+            "Eine Einstellung hat einen Wert, den ich nicht verwenden kann.",
+        ),
+        codes::NOT_AN_OBJECT
+        | codes::CONTRACT_MISSING
+        | codes::CONTRACT_UNSUPPORTED
+        | codes::DESCRIPTOR_MISSING => (
+            "It is not written the way I expect.",
+            "Es ist nicht so geschrieben, wie ich es erwarte.",
+        ),
+        _ => (
+            "Part of it could not be read.",
+            "Ein Teil davon war nicht lesbar.",
+        ),
+    };
+    if german(language) { de } else { en }
+}
+
+/// What has to be said about a provider as a whole, before (or instead of)
+/// its rows: a stable code and one sentence.
+fn provider_notice(
+    origin: &str,
+    status: &str,
+    too_new: bool,
+    has_items: bool,
+    language: &str,
+) -> Option<(&'static str, &'static str)> {
+    let (code, en, de) = if too_new {
+        (
+            "needs_newer_selu",
+            "Needs a newer Selu to watch things for you.",
+            "Braucht ein neueres Selu, um für dich aufzupassen.",
+        )
+    } else if status == "ignored" {
+        (
+            "unreadable",
+            "I can't watch anything here at the moment, because I couldn't make sense of how this is described.",
+            "Hier kann ich gerade auf nichts achten, weil ich nicht verstanden habe, wie das beschrieben ist.",
+        )
+    } else if !has_items && origin == "skill" {
+        (
+            "not_set_up",
+            "Not set up yet. Once it is, I can keep an eye on things here.",
+            "Noch nicht eingerichtet. Danach kann ich hier für dich aufpassen.",
+        )
+    } else if !has_items {
+        (
+            "nothing_here",
+            "Nothing here to keep an eye on at the moment.",
+            "Hier gibt es gerade nichts, worauf ich achten kann.",
+        )
+    } else if status == "partial" {
+        (
+            "partial",
+            "Something that could be watched here is missing, because part of how it is described didn't make sense to me.",
+            "Etwas, worauf ich hier achten könnte, fehlt, weil ich einen Teil der Beschreibung nicht verstanden habe.",
+        )
+    } else {
+        return None;
+    };
+    Some((code, if german(language) { de } else { en }))
+}
+
+/// Everything a provider declares it can watch — what is polled and what it
+/// keeps up to date — named in `language`. Read from the declaration alone,
+/// so it is there before the skill is set up.
+fn declared_things(declaration: &Value, provider_name: &str, language: &str) -> Vec<Value> {
+    let lang = if german(language) { "de" } else { "en" };
+    let mut declared = Vec::new();
+    for key in ["watchers", "context"] {
+        for entry in declaration
+            .get(key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(id) = entry.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            // An entry without a name of its own goes by the provider's.
+            let name = entry
+                .get("label")
+                .and_then(|label| label.get(lang))
+                .and_then(Value::as_str)
+                .unwrap_or(provider_name);
+            declared.push(json!({ "id": id, "name": name }));
+        }
+    }
+    declared
+}
+
 /// One row of "What I watch", built from the source's state alone.
 async fn list_item(
     db: &SqlitePool,
@@ -555,7 +733,8 @@ async fn list_item(
         "pace": polled.then_some(pace.as_str()),
         "every_seconds": if polled { row.poll_every_s } else { None },
         "how_often": how_often(&row.mode, pace, row.poll_every_s, language),
-        "reason": if polled { row.pace_reason } else { None },
+        // One finished sentence, also for a row written before reasons were sentences.
+        "reason": row.pace_reason.as_deref().filter(|_| polled).map(finished_sentence).filter(|reason| !reason.is_empty()),
         "last_checked_at": row.last_ok_at,
         "problem": row.last_error.as_deref().filter(|_| polled).map(|code| json!({
             "code": code,
@@ -598,12 +777,23 @@ pub async fn list(db: &SqlitePool, user_id: &str, now: DateTime<Utc>) -> Result<
                     .map_or(provider.id.as_str(), |(_, id)| id)
                     .to_string()
             });
-        let problems: Value = serde_json::from_str(&provider.problems_json).unwrap_or(json!([]));
-        let too_new = problems.as_array().is_some_and(|problems| {
-            problems.iter().any(|problem| {
-                problem.get("code").and_then(Value::as_str) == Some("contract_too_new")
-            })
-        });
+        let mut problems: Vec<Value> =
+            serde_json::from_str(&provider.problems_json).unwrap_or_default();
+        for problem in &mut problems {
+            let message = declaration_problem_message(
+                problem
+                    .get("code")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                &language,
+            );
+            if let Some(problem) = problem.as_object_mut() {
+                problem.insert("message".to_string(), json!(message));
+            }
+        }
+        let too_new = problems
+            .iter()
+            .any(|problem| problem.get("code").and_then(Value::as_str) == Some("contract_too_new"));
         let source_ids = sqlx::query_scalar!(
             r#"SELECT id as "id!" FROM sources WHERE provider_id = ? AND user_id = ? ORDER BY created_at, id"#,
             provider.id,
@@ -617,6 +807,13 @@ pub async fn list(db: &SqlitePool, user_id: &str, now: DateTime<Utc>) -> Result<
                 items.push(item);
             }
         }
+        let notice = provider_notice(
+            &provider.origin,
+            &provider.status,
+            too_new,
+            !items.is_empty(),
+            &language,
+        );
         groups.push(json!({
             "provider": {
                 "id": provider.id,
@@ -624,7 +821,12 @@ pub async fn list(db: &SqlitePool, user_id: &str, now: DateTime<Utc>) -> Result<
                 "name": name,
                 "status": provider.status,
                 "needs_newer_selu": too_new,
+                // What is to be said about the provider as a whole, if anything.
+                "problem": notice.map(|(code, message)| json!({ "code": code, "message": message })),
+                // What in its description could not be used: `code` and `at`
+                // for its maker, `message` for everyone else.
                 "problems": problems,
+                "declared": declared_things(&declaration, &name, &language),
             },
             "items": items,
         }));
@@ -727,6 +929,49 @@ mod tests {
         assert_eq!(floor_for("balanced"), Pace::Slow);
         assert_eq!(floor_for("eager"), Pace::Normal);
         assert!(Pace::Fast > Pace::Normal && Pace::Normal > Pace::Slow && Pace::Slow > Pace::Rest);
+    }
+
+    #[test]
+    fn a_reason_is_always_one_finished_sentence() {
+        // A sentence stays as it is.
+        for sentence in [
+            "You're waiting for the roofer's offer.",
+            "Du wartest auf das Angebot vom Dachdecker.",
+            "Is the refund in yet?",
+            "I look more often because of “the refund”.",
+        ] {
+            assert_eq!(finished_sentence(sentence), sentence);
+        }
+        // A clause is completed in its own language.
+        assert_eq!(
+            finished_sentence("because you're waiting for the roofer's offer"),
+            "I look more often because you're waiting for the roofer's offer."
+        );
+        assert_eq!(
+            finished_sentence("Weil du auf das Angebot wartest"),
+            "Ich schaue öfter nach, weil du auf das Angebot wartest."
+        );
+        // Anything else gets a capital and a full stop, on one line.
+        assert_eq!(
+            finished_sentence("  the offer is \n due today "),
+            "The offer is due today."
+        );
+        assert_eq!(finished_sentence(""), "");
+        // Core's own reasons are sentences in both languages.
+        for language in ["en", "de"] {
+            for (pace, rule) in [
+                (Pace::Rest, false),
+                (Pace::Slow, false),
+                (Pace::Normal, true),
+            ] {
+                let reason = plain_reason(pace, rule, language);
+                assert_eq!(finished_sentence(reason), reason);
+            }
+            let reason = reason_for_loop("the refund", language);
+            assert_eq!(finished_sentence(&reason), reason);
+            let reason = reason_for_own_choice(language);
+            assert_eq!(finished_sentence(reason), reason);
+        }
     }
 
     #[test]

@@ -6,8 +6,15 @@ import { apiRequest } from '../../api'
 
 export type ProviderOrigin = 'skill' | 'device' | 'core'
 export type ProviderStatus = 'ok' | 'partial' | 'ignored'
-/** Something in what a provider said about itself that could not be used: a stable code and where it was found. */
-export type DeclarationProblem = { code: string; at: string }
+/**
+ * Something in what a provider said about itself that could not be used: a
+ * stable code, where it was found, and what is wrong in the person's language.
+ */
+export type DeclarationProblem = { code: string; at: string; message?: string | null }
+/** What is to be said about a provider as a whole: a stable code and one sentence in the person's language. */
+export type ProviderProblem = { code: 'needs_newer_selu' | 'unreadable' | 'not_set_up' | 'nothing_here' | 'partial' | (string & {}); message: string }
+/** Something a provider says it can watch, named in the person's language. There before the skill is set up. */
+export type DeclaredThing = { id: string; name: string }
 export type WatchProvider = {
   /** `<origin>:<id>`; for a skill the id is the one of the skill's part that declared it. */
   id: string
@@ -15,7 +22,9 @@ export type WatchProvider = {
   name: string
   status: ProviderStatus | (string & {})
   needs_newer_selu: boolean
+  problem?: ProviderProblem | null
   problems: DeclarationProblem[]
+  declared?: DeclaredThing[] | null
 }
 
 export type WatchState = 'watching' | 'resting' | 'stopped' | 'paused' | 'busy'
@@ -29,7 +38,7 @@ export type WatchItem = {
   every_seconds: number | null
   /** A ready phrase: "every 2 minutes". */
   how_often: string
-  /** A ready phrase or sentence: "because you're waiting for …". */
+  /** One finished sentence: "You're waiting for the roofer's offer." */
   reason: string | null
   last_checked_at: string | null
   problem: { code: string; message: string } | null

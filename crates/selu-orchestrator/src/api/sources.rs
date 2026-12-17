@@ -360,10 +360,12 @@ mod tests {
         assert_eq!(
             keys,
             [
+                "declared",
                 "id",
                 "name",
                 "needs_newer_selu",
                 "origin",
+                "problem",
                 "problems",
                 "status"
             ]
