@@ -6709,12 +6709,15 @@ entries:
     details: |
       `approval.decided` on `GET /api/v1/events` used to be published only
       for a question that was asked in a conversation. It is now published
-      for every question that is answered or runs out — also one that has
-      no conversation and no card (asked on a messaging channel). Such a
-      question is announced on the user's Selu chat (`conversation_id` is
-      the id of the `main` conversation); one asked in a conversation is
-      announced on that conversation, as before. The event is journaled, so
-      a client that reconnects with `?after=` gets it.
+      for every question that is answered or runs out — also one asked in
+      a messenger (Telegram, iMessage) and one no conversation asked. A
+      question asked in a messenger carries that messenger conversation's
+      id, like any question asked in a conversation, and is announced on
+      it. Only a question no conversation asked (the Selu asks on its own,
+      on a card) has `conversation_id` `null` in `approval` and is
+      announced on the user's Selu chat: the event's `conversation_id` is
+      then the id of the `main` conversation. The event is journaled, so a
+      client that reconnects with `?after=` gets it.
 
       The payload gained `approval`: the question exactly as
       `GET /api/v1/approvals` lists it, so a client can take it out of a
