@@ -47,10 +47,11 @@ pub struct PushConfig {
     /// Set via `SELU__PUSH__RELAY_URL`.
     #[serde(default = "default_push_relay_url")]
     pub relay_url: String,
-    /// Which protocol the relay is spoken to in: `v1` (the relay as it runs
-    /// today, told title and body in the clear) or `v2` (signed requests,
-    /// encrypted notifications). Set via `SELU__PUSH__RELAY_PROTOCOL`.
-    /// `v1` until the relay's v2 endpoint is live.
+    /// Which protocol the relay is spoken to in: `v2` (signed requests,
+    /// notifications sealed for the one phone, sandbox or production named
+    /// per request) or `v1` (the relay as first released, told title and
+    /// text in the clear). Set via `SELU__PUSH__RELAY_PROTOCOL`.
+    /// `v2` unless `v1` is set explicitly.
     #[serde(default = "default_push_relay_protocol")]
     pub relay_protocol: String,
     /// How many silent "please sync" hints one phone is sent per hour at
@@ -95,7 +96,7 @@ fn default_push_relay_url() -> String {
 }
 
 fn default_push_relay_protocol() -> String {
-    "v1".to_string()
+    "v2".to_string()
 }
 
 fn default_sync_hints_per_hour() -> u32 {

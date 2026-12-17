@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { cleanAddress, localPort, onlyAtHome, phoneCanUse, verdict, type PhoneReach } from './reach'
 import { encodeMobilePairingPayload } from './mobilePairing'
+import { reachMessages } from './ReachSheet'
 
 const phone = (results: PhoneReach['results'], tested = true): PhoneReach => ({ id: 'd1', name: 'Phone', last_seen_at: null, tested_at: tested ? '2026-12-17 10:00:00' : null, results })
 
@@ -39,5 +40,11 @@ describe('reaching Selu away from home', () => {
     expect(encodeMobilePairingPayload('https://selu.example', 't')).toBe('{"url":"https://selu.example","token":"t"}')
     expect(encodeMobilePairingPayload('https://selu.example', 't', [])).toBe('{"url":"https://selu.example","token":"t"}')
     expect(JSON.parse(encodeMobilePairingPayload('http://192.168.1.20:3000', 't', ['http://my-mac.tail1234.ts.net:3000']))).toEqual({ url: 'http://192.168.1.20:3000', token: 't', urls: ['http://my-mac.tail1234.ts.net:3000'] })
+  })
+
+  it('says in both languages when the last notification did not get through, without naming a code', () => {
+    expect(reachMessages.en.routeStuck).toContain('did not get through')
+    expect(reachMessages.de.routeStuck).toContain('nicht bei deinem Handy angekommen')
+    for (const text of [reachMessages.en.routeStuck, reachMessages.de.routeStuck]) expect(text).not.toMatch(/relay\.|v1|v2|token/i)
   })
 })

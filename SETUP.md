@@ -93,9 +93,15 @@ further addresses there; phones pick them up by themselves.
 The phone app only uses `https://` addresses.
 
 Notifications do not need either: they travel through the relay
-(`SELU__PUSH__RELAY_URL`). With `SELU__PUSH__RELAY_PROTOCOL=v2` the relay only
-sees sealed envelopes; title and text are readable on the phone alone. Widgets,
-the Lock Screen and silent sync need v2.
+(`SELU__PUSH__RELAY_URL`). The relay only sees sealed envelopes; title and text
+are readable on the phone alone. That is `SELU__PUSH__RELAY_PROTOCOL=v2`, the
+default. `v1` — the relay as first released, which reads title and text — is
+only used when you set it; widgets, the Lock Screen and silent sync need v2.
+
+When a notification is given up because of the relay, the log says so (`A
+notification for a phone was given up`, with a code such as
+`relay.signature_rejected` or `relay.rejected`), and Your Selu → "Away from
+home" says that the last notification did not get through.
 
 If you build the phone app yourself, its notifications need a push key from
 your own developer account: set the four `SELU__PUSH__APNS_*` settings (see

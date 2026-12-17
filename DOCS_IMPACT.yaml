@@ -8082,3 +8082,99 @@ entries:
       "Personal agent" / "Your personal agent" ("Persönlicher Agent").
       Both now say "Your Selu" / "Dein Selu". An unused shared string
       "Agents" was removed.
+
+  - id: 2026-12-17-push-relay-v2-is-the-default
+    date: 2026-12-17
+    pr:
+    area: notifications
+    type: changed
+    audience: both
+    summary: "Notifications to phones are sealed by default: SELU__PUSH__RELAY_PROTOCOL is v2 unless v1 is set, and Selu says when a notification did not get through"
+    affected_files:
+      - crates/selu-orchestrator/src/config/mod.rs
+      - crates/selu-orchestrator/src/notifications/relay.rs
+      - crates/selu-orchestrator/src/notifications/outbox.rs
+      - crates/selu-orchestrator/src/api/reach.rs
+      - ui/src/features/settings/ReachSheet.tsx
+      - docker-compose.yml
+      - .env.example
+      - SETUP.md
+    docs_sections:
+      - user-guide/channels/ios
+      - user-guide/selu/notifications
+      - user-guide/self-hosting/environment-variables
+      - user-guide/self-hosting/updating
+      - reference/push-relay
+      - reference/api
+    details: |
+      Decided by Jan on 17 Dec 2026: the relay's v2 protocol is the default.
+
+      The setting
+      - `SELU__PUSH__RELAY_PROTOCOL` now defaults to `v2`. Before, it
+        defaulted to `v1`. A value that is neither `v1` nor `v2` is now
+        treated as `v2` (before: `v1`), with a warning in the log.
+      - `v1` still works exactly as before, but only when it is set:
+        `SELU__PUSH__RELAY_PROTOCOL=v1`. Its known limits stay until it is
+        removed: the relay can read title and text, cards meant to arrive
+        without a sound still ring, and reports of what the Selu did are not
+        sent as notifications.
+      - `docker-compose.yml` in the repository, `.env.example` and
+        `SETUP.md` say `v2`. The installer's template in selu-site
+        (`web/public/install.sh`, the line
+        `SELU__PUSH__RELAY_PROTOCOL=${SELU__PUSH__RELAY_PROTOCOL:-v1}`) has
+        to follow, see below.
+
+      What v2 means, for users
+      - A notification's title and text are sealed for the one phone. The
+        relay and Apple only see the Selu's name and a line that fits any
+        card ("Something new for you").
+      - Widgets, what the Lock Screen shows for something under way, the
+        silent "please sync" hints, quiet notifications and "I did … —
+        Undo" reports only exist with v2, so they now work without a
+        setting.
+      - Your Selu → "Away from home" → Notifications says "The Selu relay
+        passes them on sealed — only your phone can read them."
+
+      Updating an existing installation
+      - If `SELU__PUSH__RELAY_PROTOCOL` is set in `.env`, nothing changes.
+      - If it is not set, what happens depends on the compose file on the
+        machine, because the updater replaces the image and not that file:
+        - a compose file that has no line for the setting (installed
+          before the installer passed the push settings): Selu switches to
+          v2 with the update;
+        - a compose file written by the installer since then, or the
+          repository's file before this change, contains `:-v1` and stays
+          on v1 until the installer is run again (after its template says
+          `v2`), the line is changed by hand, or
+          `SELU__PUSH__RELAY_PROTOCOL=v2` is put into `.env`.
+      - Nothing has to be paired again. v2 uses the push token and the
+        sandbox/production mark each phone already gave this Selu, and the
+        key for sealed notifications that every phone received when it was
+        paired.
+      - The phone needs an app version with the notification extension
+        (the build that reads sealed notifications). An older app still
+        gets a notification, but it only shows the general line instead of
+        the card's text, and has no buttons.
+
+      When a notification does not get through (new)
+      - The log gets one line each time a notification for a phone is
+        given up because of the relay: `A notification for a phone was
+        given up: …` with the device id, the channel and a stable code:
+        `relay.signature_rejected` (the relay knows this installation
+        under another signing key, or the machine's clock is off by more
+        than a few minutes), `relay.rejected` (the relay did not accept
+        the request — for example a relay of your own that has no v2
+        endpoint; set `v1` for it), `relay.unreachable`, `relay.refused`
+        (this one notification cannot be delivered, for example because
+        Apple calls the phone's token bad for the app's build; the token
+        is kept). Never the token, never the card's text.
+      - `GET /api/v1/reach` has a new boolean `notifications_stuck`: true
+        when the last notification for one of the caller's phones that
+        came to an end was given up because of the relay, false again as
+        soon as one arrives. Always false while notifications are switched
+        off.
+      - Your Selu → "Away from home" → Notifications then also says: "The
+        last notification did not get through to your phone. Your Selu
+        tries again with the next one. If this stays, whoever looks after
+        this Selu can find the reason in its log." (German: "Die letzte
+        Mitteilung ist nicht bei deinem Handy angekommen. …")

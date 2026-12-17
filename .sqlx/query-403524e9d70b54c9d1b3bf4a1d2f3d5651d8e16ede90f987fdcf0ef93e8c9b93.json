@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT status as \"status!\" FROM notification_outbox\n           WHERE user_id = ? AND channel = ?\n             AND (status = 'sent' OR (status IN ('failed', 'dropped') AND last_error LIKE 'relay.%'))\n           ORDER BY created_at DESC, rowid DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "status!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "notification_outbox",
+            "name": "status"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "403524e9d70b54c9d1b3bf4a1d2f3d5651d8e16ede90f987fdcf0ef93e8c9b93"
+}

@@ -634,7 +634,10 @@ async fn drain_at(state: &AppState, now: DateTime<Utc>) -> Result<()> {
                     }
                 }
             }
-            Attempt::GiveUp(code) => finish(db, &queued.id, "dropped", Some(code)).await?,
+            Attempt::GiveUp(code) => {
+                finish(db, &queued.id, "dropped", Some(code)).await?;
+                say_the_relay_did_not_take_it(&queued, code);
+            }
             Attempt::Retry(code) => {
                 let attempts = queued.attempts + 1;
                 let status = if attempts >= MAX_ATTEMPTS {
@@ -651,6 +654,9 @@ async fn drain_at(state: &AppState, now: DateTime<Utc>) -> Result<()> {
                 )
                 .execute(db)
                 .await?;
+                if status == "failed" {
+                    say_the_relay_did_not_take_it(&queued, code);
+                }
                 if status == "failed" && code == NOT_DELIVERED {
                     forget_token_nothing_reaches(state, &queued).await?;
                 }
@@ -658,6 +664,50 @@ async fn drain_at(state: &AppState, now: DateTime<Utc>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// A notification that was given up because of the relay is said in the
+/// log, so pushes never stop without a word: which phone, and the stable
+/// code of the reason — never the token and never what the card says.
+fn say_the_relay_did_not_take_it(given_up: &Queued, code: &str) {
+    if !code.starts_with("relay.") {
+        return;
+    }
+    let device_id = given_up.device_id.as_deref().unwrap_or("-");
+    let hint = match code {
+        "relay.signature_rejected" => {
+            "the relay does not accept this Selu's signature; it knows this installation under another key, or this machine's clock is off"
+        }
+        "relay.rejected" => {
+            "the relay did not accept the request; a relay without v2 needs SELU__PUSH__RELAY_PROTOCOL=v1"
+        }
+        "relay.unreachable" => "the relay could not be reached",
+        "relay.refused" => "the relay or the push service will not deliver this one notification",
+        _ => "see SETUP.md, Notifications",
+    };
+    warn!(
+        device_id,
+        channel = %given_up.channel,
+        code,
+        "A notification for a phone was given up: {hint}"
+    );
+}
+
+/// Whether the last notification for one of this person's phones that came
+/// to an end was given up because of the relay. Shown where the web app
+/// says how notifications travel; one that arrives clears it.
+pub async fn last_push_not_taken(db: &SqlitePool, user_id: &str) -> Result<bool> {
+    let last = sqlx::query_scalar!(
+        r#"SELECT status as "status!" FROM notification_outbox
+           WHERE user_id = ? AND channel = ?
+             AND (status = 'sent' OR (status IN ('failed', 'dropped') AND last_error LIKE 'relay.%'))
+           ORDER BY created_at DESC, rowid DESC LIMIT 1"#,
+        user_id,
+        CHANNEL_APNS_ALERT
+    )
+    .fetch_optional(db)
+    .await?;
+    Ok(last.is_some_and(|status| status != "sent"))
 }
 
 /// A notification for a phone was given up because the relay kept saying
@@ -1877,6 +1927,61 @@ pub(crate) mod tests {
                 .await
                 .unwrap(),
             None
+        );
+    }
+
+    /// The relay answers 422 when Apple calls a token bad. That is about
+    /// this one push: it is given up at once, and the token is kept.
+    #[tokio::test]
+    async fn a_push_the_relay_calls_undeliverable_is_given_up_and_the_token_stays() {
+        let mut app = test_app().await;
+        let fake = with_relay_v2(&mut app).await;
+        let device_id = pair_phone(&app, "bad").await;
+        let card = new_card(&app, "Not this one").await;
+        assert!(
+            !last_push_not_taken(&app.state.db, &app.user_id)
+                .await
+                .unwrap()
+        );
+
+        announce(&app.state, &app.user_id, &card, Decision::Notify).await;
+        drain(&app.state).await;
+
+        assert!(fake.accepted.lock().await.is_empty());
+        let rows = outbox_rows(&app.state.db).await;
+        assert_eq!(
+            (rows[0].0.as_str(), rows[0].1, rows[0].2.as_deref()),
+            ("dropped", 0, Some("relay.refused")),
+            "given up without a second try"
+        );
+        let token: Option<String> =
+            sqlx::query_scalar("SELECT push_token FROM devices WHERE id = ?")
+                .bind(&device_id)
+                .fetch_one(&app.state.db)
+                .await
+                .unwrap();
+        assert_eq!(token.as_deref(), Some("bad"));
+        // The page that says how notifications travel says so …
+        assert!(
+            last_push_not_taken(&app.state.db, &app.user_id)
+                .await
+                .unwrap()
+        );
+
+        // … until one arrives: the phone registers a token Apple takes.
+        sqlx::query("UPDATE devices SET push_token = 'good' WHERE id = ?")
+            .bind(&device_id)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        let next = new_card(&app, "This one").await;
+        announce(&app.state, &app.user_id, &next, Decision::Notify).await;
+        drain(&app.state).await;
+        assert_eq!(fake.accepted.lock().await.len(), 1);
+        assert!(
+            !last_push_not_taken(&app.state.db, &app.user_id)
+                .await
+                .unwrap()
         );
     }
 

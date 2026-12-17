@@ -42,6 +42,9 @@ struct Overview {
     /// How notifications travel: `relay` (the relay sees title and text),
     /// `sealed_relay` (it does not), `own_key` (no relay at all), or `off`.
     notifications: &'static str,
+    /// The last notification for one of the caller's phones was given up
+    /// because of the relay, and none has arrived since.
+    notifications_stuck: bool,
 }
 
 fn notifications_mode(state: &AppState, enabled: bool) -> &'static str {
@@ -69,12 +72,17 @@ async fn overview(
         }
     };
     let enabled = crate::notifications::settings::push_enabled(&state.db).await;
+    let notifications_stuck = enabled
+        && crate::notifications::outbox::last_push_not_taken(&state.db, &principal.user_id)
+            .await
+            .unwrap_or(false);
     Json(Overview {
         main,
         addresses: addresses::extra(&state.db).await,
         may_change: principal.is_admin,
         phones,
         notifications: notifications_mode(&state, enabled),
+        notifications_stuck,
     })
     .into_response()
 }
@@ -210,10 +218,9 @@ mod tests {
         assert_eq!(body["addresses"], json!([]));
         assert_eq!(body["phones"][0]["id"], device_id.as_str());
         assert_eq!(body["phones"][0]["tested_at"], Value::Null);
-        assert!(matches!(
-            body["notifications"].as_str(),
-            Some("relay" | "sealed_relay")
-        ));
+        // Unless `v1` is set, the relay only passes on sealed notifications.
+        assert_eq!(body["notifications"], "sealed_relay");
+        assert_eq!(body["notifications_stuck"], false);
 
         // A phone is not the administrator's browser: it may not change the list.
         let (status, _) = call(

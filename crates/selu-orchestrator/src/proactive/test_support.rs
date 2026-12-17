@@ -210,7 +210,12 @@ pub async fn test_app() -> TestApp {
         updater_url: String::new(),
         updater_shared_secret: String::new(),
         updater_request_timeout_secs: 1,
-        push: Default::default(),
+        // No test talks to the real relay: one that does not swap in its
+        // own finds nobody at this address.
+        push: crate::config::PushConfig {
+            relay_url: "http://127.0.0.1:9".into(),
+            ..Default::default()
+        },
     };
     let docker_storage = DockerStorage::new(db.clone(), root.clone());
     let runner = CapabilityRunner::new(

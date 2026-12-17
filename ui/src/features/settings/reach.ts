@@ -3,7 +3,7 @@ import { apiRequest } from '../../api'
 export type Tried = { address: string; ok: boolean; ms?: number }
 export type PhoneReach = { id: string; name: string; last_seen_at: string | null; tested_at: string | null; results: Tried[] }
 export type NotificationRoute = 'relay' | 'sealed_relay' | 'own_key' | 'off'
-export type Reach = { main: string; addresses: string[]; may_change: boolean; phones: PhoneReach[]; notifications: NotificationRoute }
+export type Reach = { main: string; addresses: string[]; may_change: boolean; phones: PhoneReach[]; notifications: NotificationRoute; notifications_stuck?: boolean }
 
 export const reachApi = {
   get: () => apiRequest<Reach>('/api/v1/reach'),

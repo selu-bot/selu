@@ -30,7 +30,7 @@ services:
       - SELU__MARKETPLACE_URL=${SELU__MARKETPLACE_URL:-https://selu.bot/api/marketplace/agents}
       - SELU__RELEASE_METADATA_URL=${SELU__RELEASE_METADATA_URL:-https://selu.bot/api/releases/selu}
       - SELU__PUSH__RELAY_URL=${SELU__PUSH__RELAY_URL:-https://selu.bot/api/relay}
-      - SELU__PUSH__RELAY_PROTOCOL=${SELU__PUSH__RELAY_PROTOCOL:-v1}
+      - SELU__PUSH__RELAY_PROTOCOL=${SELU__PUSH__RELAY_PROTOCOL:-v2}
       - SELU__PUSH__SYNC_HINTS_PER_HOUR=${SELU__PUSH__SYNC_HINTS_PER_HOUR:-2}
     volumes:
       # Selu starts and stops the containers its skills run in.

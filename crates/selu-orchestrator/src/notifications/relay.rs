@@ -4,12 +4,13 @@
 //! Two protocols exist side by side, chosen by one setting
 //! (`SELU__PUSH__RELAY_PROTOCOL`):
 //!
-//! - `v1` — the relay as it runs today. It keeps a table of phones, is told
-//!   title and body in the clear and builds the notification itself.
-//! - `v2` — a stateless forwarder. Every request names the phone's token,
-//!   carries the finished notification as an opaque body, and is signed with
-//!   this instance's key ([`super::signing`]). The relay never sees what a
-//!   card says.
+//! - `v2` — the default: a stateless forwarder. Every request names the
+//!   phone's token, carries the finished notification as an opaque body, and
+//!   is signed with this instance's key ([`super::signing`]). The relay
+//!   never sees what a card says.
+//! - `v1` — the relay as first released, only when set explicitly. It keeps
+//!   a table of phones, is told title and body in the clear and builds the
+//!   notification itself.
 
 use std::sync::Arc;
 
@@ -198,8 +199,8 @@ pub fn from_config(
         ),
     }
     let protocol = Protocol::parse(&config.relay_protocol).unwrap_or_else(|| {
-        tracing::warn!("SELU__PUSH__RELAY_PROTOCOL must be v1 or v2; using v1");
-        Protocol::V1
+        tracing::warn!("SELU__PUSH__RELAY_PROTOCOL must be v1 or v2; using v2");
+        Protocol::V2
     });
     match protocol {
         Protocol::V1 => Arc::new(LegacyRelay::new(&config.relay_url)),
@@ -531,6 +532,17 @@ pub(crate) mod tests {
                     async move {
                         match relay.check(&headers, &body).await {
                             Ok(parsed) => {
+                                // A token Apple calls bad: this one push
+                                // cannot be delivered, as the real relay
+                                // answers it.
+                                if parsed["device_token"] == "bad" {
+                                    return (
+                                        StatusCode::UNPROCESSABLE_ENTITY,
+                                        axum::Json(
+                                            json!({ "ok": false, "error": "apns.bad_token" }),
+                                        ),
+                                    );
+                                }
                                 if parsed["device_token"] == "dead" {
                                     return (
                                         StatusCode::GONE,
@@ -886,7 +898,8 @@ pub(crate) mod tests {
         assert_eq!(Protocol::parse("v3"), None);
         assert_eq!(
             Protocol::parse(&crate::config::PushConfig::default().relay_protocol),
-            Some(Protocol::V1)
+            Some(Protocol::V2),
+            "unset means v2"
         );
     }
 }
