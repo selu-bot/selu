@@ -39,7 +39,10 @@ pub(crate) const PHONE: &str = "device:almanac";
 /// allowed, as the user would have set it.
 pub(crate) async fn app_with_phone() -> (TestApp, String) {
     let mut app = test_app().await;
-    app.state.commands = CommandHub::new(Arc::new(Recording::default()));
+    app.state.commands = CommandHub::new(
+        Arc::new(Recording::default()),
+        app.state.conversation_events.clone(),
+    );
     app.state.commands.wait = std::time::Duration::from_millis(200);
     registry::store_declaration(&app.state.db, Origin::Device, &connector())
         .await

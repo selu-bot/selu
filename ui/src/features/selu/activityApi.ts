@@ -1,10 +1,11 @@
 // What the web reads about what the Selu did (`/api/v1/activity`) and about
 // the person's paired phones (`/api/v1/devices`). The phones are read-only
 // here; something the Selu did can be taken back where the server says so.
-import { apiRequest } from '../../api'
-import type { ActivityEntry } from '../home/forYouApi'
+import { apiRequest, appPath } from '../../api'
+import { ACTIVITY_EVENTS, type ActivityEntry } from '../home/forYouApi'
 
-export type ActivityPage = { entries: ActivityEntry[]; next_before: string | null }
+/** `event_cursor`: where the events stream goes on after this page was read. */
+export type ActivityPage = { entries: ActivityEntry[]; next_before: string | null; event_cursor?: number }
 /** `done`: it is taken back. `queued`: it will be as soon as the phone that has to do it can be reached. */
 export type UndoResult = { status: 'done' | 'queued'; entry: ActivityEntry }
 
@@ -42,4 +43,31 @@ export const activityApi = {
   },
   undo: (id: string) => apiRequest<UndoResult>(`/api/v1/activity/${encodeURIComponent(id)}/undo`, { method: 'POST' }),
   devices: () => apiRequest<{ devices: PairedDevice[]; current_device_id: string | null }>('/api/v1/devices'),
+}
+
+/**
+ * Listen for what the Selu does on the events stream, starting after the
+ * cursor the list was read at: a new entry (`activity.created`) and one that
+ * reads differently now (`activity.updated` — taken back, being taken back).
+ */
+export function openActivityEvents(after: number, onEntry: (entry: ActivityEntry) => void, onGap: () => void): EventSource {
+  const source = new EventSource(appPath(`/api/v1/events?after=${after}`), { withCredentials: true })
+  source.onerror = () => onGap()
+  for (const type of ACTIVITY_EVENTS) {
+    source.addEventListener(type, (raw) => {
+      const entry = activityEntryFromEvent((raw as MessageEvent).data)
+      if (entry) onEntry(entry)
+    })
+  }
+  return source
+}
+
+export function activityEntryFromEvent(data: unknown): ActivityEntry | null {
+  try {
+    const event = (typeof data === 'string' ? JSON.parse(data) : data) as { payload?: { entry?: ActivityEntry } } | null
+    const entry = event?.payload?.entry
+    return entry && typeof entry.id === 'string' && typeof entry.summary === 'string' && typeof entry.created_at === 'string' ? entry : null
+  } catch {
+    return null
+  }
 }

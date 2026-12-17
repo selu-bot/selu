@@ -124,6 +124,8 @@ export function ForYou({ timezone, onReply }: { timezone: string; onReply: (card
       () => { void cache.invalidateQueries({ queryKey: HOME_KEY }); void cache.invalidateQueries({ queryKey: ['approvals'] }) },
       // Answered on the phone or in a messenger: it leaves this list at once.
       () => readApprovalsAgain(cache),
+      // What the Selu did last is part of what Today says.
+      () => void cache.invalidateQueries({ queryKey: HOME_KEY }),
     )
     return () => source.close()
   }, [cache, cursor])

@@ -86,6 +86,10 @@ struct ActivityResponse {
     entries: Vec<Entry>,
     /// Pass as `before` for the next older page; `null` when this was the last.
     next_before: Option<String>,
+    /// Where to continue on the events stream (`/api/v1/events?after=`):
+    /// `activity.created` and `activity.updated` after this are not in the
+    /// list yet.
+    event_cursor: i64,
 }
 
 /// `GET /api/v1/activity?before=&limit=` — newest first.
@@ -112,6 +116,21 @@ pub(crate) async fn list(
         .limit
         .unwrap_or(activity::DEFAULT_PAGE)
         .clamp(1, activity::MAX_PAGE);
+    // The cursor first: an entry written while the list is read is then
+    // also on the stream, never lost between the two.
+    let event_cursor = match sqlx::query_scalar!(
+        r#"SELECT MAX(id) as "cursor?: i64" FROM conversation_events WHERE user_id = ?"#,
+        principal.user_id
+    )
+    .fetch_one(&state.db)
+    .await
+    {
+        Ok(cursor) => cursor.unwrap_or(0),
+        Err(error) => {
+            tracing::error!("Could not read the events cursor: {error:#}");
+            return internal_error();
+        }
+    };
     // One more than asked for tells whether there is an older page.
     match activity::list(&state.db, &principal.user_id, before, limit + 1).await {
         Ok(mut entries) => {
@@ -123,6 +142,7 @@ pub(crate) async fn list(
             Json(ActivityResponse {
                 entries,
                 next_before,
+                event_cursor,
             })
             .into_response()
         }

@@ -144,6 +144,8 @@ pub async fn start(state: &AppState, user_id: &str, entry_id: &str) -> Result<Un
     if commands::dispatch(state, &new).await?.is_none() {
         return Err(UndoError::NothingToUndo);
     }
+    // The entry now says that it is being taken back, wherever it is shown.
+    activity::announce(state, user_id, entry_id, activity::EVENT_UPDATED).await;
 
     let entry = activity::get(db, user_id, entry_id)
         .await?
@@ -210,10 +212,11 @@ async fn take_back_with_tool(
         .await?;
         let language = crate::i18n::user_language(db, user_id).await;
         let what = undo_summary(&language, summary);
-        activity::acted(db, user_id, activity::FAILED, &what, None, about).await;
+        activity::acted(state, user_id, activity::FAILED, &what, None, about).await;
         return Err(UndoError::Failed);
     }
-    activity::acted(db, user_id, activity::UNDONE, summary, None, about).await;
+    activity::announce(state, user_id, entry_id, activity::EVENT_UPDATED).await;
+    activity::acted(state, user_id, activity::UNDONE, summary, None, about).await;
     let entry = activity::get(db, user_id, entry_id)
         .await?
         .ok_or(UndoError::NotFound)?;
@@ -227,7 +230,8 @@ async fn take_back_with_tool(
 /// log. Something it did is written down as done, with how to take it back
 /// when the device said how; a command that takes something back marks the
 /// entry it belongs to; what failed or ran out is written down as that.
-pub async fn command_reported(db: &SqlitePool, command: &DeviceCommand, now: DateTime<Utc>) {
+pub async fn command_reported(log: activity::Log<'_>, command: &DeviceCommand, now: DateTime<Utc>) {
+    let db = log.db;
     let language = crate::i18n::user_language(db, &command.user_id).await;
     let done = command.state == commands::DONE;
     let about = activity::About {
@@ -236,8 +240,12 @@ pub async fn command_reported(db: &SqlitePool, command: &DeviceCommand, now: Dat
         approval_id: command.approval_id.as_deref(),
         undo: None,
     };
-    if command.undo_of.is_some() {
-        match command_settled(db, command, now).await {
+    if let Some(entry_id) = command.undo_of.as_deref() {
+        let settled = command_settled(db, command, now).await;
+        // Taken back, or no longer being taken back: the entry reads
+        // differently now either way.
+        activity::announce(log, &command.user_id, entry_id, activity::EVENT_UPDATED).await;
+        match settled {
             // The command's own words are "Take back: …"; the entry says
             // what was taken back.
             Ok(Some(entry_id)) => {
@@ -246,11 +254,11 @@ pub async fn command_reported(db: &SqlitePool, command: &DeviceCommand, now: Dat
                     .ok()
                     .flatten()
                     .map_or_else(|| command.summary.clone(), |entry| entry.summary);
-                activity::acted(db, &command.user_id, activity::UNDONE, &what, None, about).await;
+                activity::acted(log, &command.user_id, activity::UNDONE, &what, None, about).await;
             }
             Ok(None) if !done => {
                 activity::acted(
-                    db,
+                    log,
                     &command.user_id,
                     activity::FAILED,
                     &command.summary,
@@ -296,7 +304,7 @@ pub async fn command_reported(db: &SqlitePool, command: &DeviceCommand, now: Dat
         .then(|| activity::because_allowed(&language));
     let undo = done.then(|| command_descriptor(command)).flatten();
     activity::acted(
-        db,
+        log,
         &command.user_id,
         if done {
             activity::DID
@@ -351,11 +359,15 @@ mod tests {
     async fn undo_queues_the_reverse_command_once_and_hands_it_to_an_open_app() {
         let app = test_app().await;
         let db = &app.state.db;
-        crate::devices::commands::tests::pair_phone(db, &app.user_id, json!({ "notes": "full" }))
-            .await;
+        let device_id = crate::devices::commands::tests::pair_phone(
+            db,
+            &app.user_id,
+            json!({ "notes": "full" }),
+        )
+        .await;
         let mut events = app.state.conversation_events.subscribe();
 
-        let plain = activity::record(
+        let plain = activity::write(
             db,
             &app.user_id,
             &NewEntry {
@@ -377,7 +389,7 @@ mod tests {
 
         let descriptor =
             json!({ "command": { "action": "notes.delete", "args": { "identifier": "n1" } } });
-        let entry_id = activity::record(
+        let entry_id = activity::write(
             db,
             &app.user_id,
             &NewEntry {
@@ -396,7 +408,13 @@ mod tests {
 
         let started = start(&app.state, &app.user_id, &entry_id).await.unwrap();
         assert_eq!(started.status, "queued");
-        assert!(started.entry.can_undo && started.entry.undone_at.is_none());
+        // The entry itself says that it is being taken back — also to a
+        // client that reads the list afresh — and offers no second Undo.
+        assert_eq!(started.entry.undo.as_deref(), Some("underway"));
+        assert!(!started.entry.can_undo && started.entry.undone_at.is_none());
+        let listed = activity::list(db, &app.user_id, None, 10).await.unwrap();
+        let listed = listed.iter().find(|entry| entry.id == entry_id).unwrap();
+        assert_eq!(listed, &started.entry);
         let (id, action, summary): (String, String, String) =
             sqlx::query_as("SELECT id, action, summary FROM device_commands WHERE undo_of = ?")
                 .bind(&entry_id)
@@ -417,32 +435,159 @@ mod tests {
             json!({ "identifier": "n1" })
         );
 
+        // Every open client is told that the entry reads differently now.
+        let event = events.recv().await.unwrap();
+        assert_eq!(event.event_type, activity::EVENT_UPDATED);
+        assert!(event.id > 0, "kept for a client that reconnects");
+        assert_eq!(event.entity_id.as_deref(), Some(entry_id.as_str()));
+        assert_eq!(
+            event.payload,
+            json!({ "entry": serde_json::to_value(&started.entry).unwrap() })
+        );
+
         // A second tap does not queue a second command.
         assert!(matches!(
             start(&app.state, &app.user_id, &entry_id).await,
             Err(UndoError::Underway)
         ));
 
-        // The device did it: the entry is taken back, and stays so.
-        let mut command = commands::get(db, &app.user_id, &id).await.unwrap().unwrap();
-        command.state = commands::DONE.to_string();
-        assert_eq!(
-            command_settled(db, &command, Utc::now()).await.unwrap(),
-            Some(entry_id.clone())
-        );
-        assert_eq!(
-            command_settled(db, &command, Utc::now()).await.unwrap(),
-            None
-        );
-        sqlx::query("UPDATE device_commands SET state = 'done' WHERE id = ?")
-            .bind(&id)
-            .execute(db)
+        // The device did it: the entry is taken back, and stays so. The
+        // stream says both: the entry changed, and a new one says what
+        // was taken back.
+        let done = json!({ "command_id": id, "state": "done", "result": {} });
+        for _ in 0..2 {
+            commands::results_arrived(
+                db,
+                &app.state.commands,
+                &app.user_id,
+                &device_id,
+                std::slice::from_ref(&done),
+                Utc::now(),
+            )
             .await
             .unwrap();
+        }
+        let event = events.recv().await.unwrap();
+        assert_eq!(event.event_type, activity::EVENT_UPDATED);
+        let entry = &event.payload["entry"];
+        assert_eq!(entry["id"], json!(entry_id));
+        assert_eq!(entry["undo"], Value::Null);
+        assert_eq!(entry["can_undo"], false);
+        assert!(entry["undone_at"].is_string());
+        let event = events.recv().await.unwrap();
+        assert_eq!(event.event_type, activity::EVENT_CREATED);
+        assert_eq!(event.payload["entry"]["kind"], "undone");
+        assert_eq!(
+            event.payload["entry"]["summary"],
+            "Taken back: Wrote down: Milk"
+        );
+        assert!(
+            events.try_recv().is_err(),
+            "a result that comes twice is one"
+        );
         assert!(matches!(
             start(&app.state, &app.user_id, &entry_id).await,
             Err(UndoError::AlreadyUndone)
         ));
+    }
+
+    #[tokio::test]
+    async fn an_undo_the_device_could_not_do_is_offered_again_and_every_client_hears_it() {
+        let app = test_app().await;
+        let db = &app.state.db;
+        let device_id = crate::devices::commands::tests::pair_phone(
+            db,
+            &app.user_id,
+            json!({ "notes": "full" }),
+        )
+        .await;
+        let descriptor =
+            json!({ "command": { "action": "notes.delete", "args": { "identifier": "n1" } } });
+        // Written the way everything is: the new entry is on the stream.
+        let mut events = app.state.conversation_events.subscribe();
+        let entry_id = activity::acted(
+            &app.state,
+            &app.user_id,
+            activity::DID,
+            "Wrote down: Milk",
+            None,
+            activity::About {
+                undo: Some(&descriptor),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let event = events.recv().await.unwrap();
+        assert_eq!(event.event_type, activity::EVENT_CREATED);
+        assert_eq!(
+            event.payload["entry"],
+            json!({
+                "id": entry_id, "kind": "did", "summary": "Done: Wrote down: Milk", "why": null,
+                "run_id": null, "card_id": null, "command_id": null, "approval_id": null,
+                "can_undo": true, "undo": null, "undone_at": null,
+                "created_at": event.payload["entry"]["created_at"],
+            })
+        );
+        let (_, main) = crate::notifications::outbox::main_thread(db, &app.user_id)
+            .await
+            .unwrap();
+        assert_eq!(event.conversation_id, main);
+
+        start(&app.state, &app.user_id, &entry_id).await.unwrap();
+        let command_id: String =
+            sqlx::query_scalar("SELECT id FROM device_commands WHERE undo_of = ?")
+                .bind(&entry_id)
+                .fetch_one(db)
+                .await
+                .unwrap();
+        commands::results_arrived(
+            db,
+            &app.state.commands,
+            &app.user_id,
+            &device_id,
+            &[json!({ "command_id": command_id, "state": "failed", "error_code": "not_found" })],
+            Utc::now(),
+        )
+        .await
+        .unwrap();
+
+        // It is no longer being taken back, and can be asked for again.
+        let entry = activity::get(db, &app.user_id, &entry_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(entry.can_undo && entry.undo.is_none() && entry.undone_at.is_none());
+        let mut seen = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if event.event_type.starts_with("activity.") {
+                seen.push((
+                    event.event_type.clone(),
+                    event.payload["entry"]["kind"].as_str().unwrap().to_string(),
+                    event.payload["entry"]["undo"].clone(),
+                ));
+            }
+        }
+        assert_eq!(
+            seen,
+            vec![
+                (
+                    "activity.updated".to_string(),
+                    "did".to_string(),
+                    json!("underway")
+                ),
+                (
+                    "activity.updated".to_string(),
+                    "did".to_string(),
+                    Value::Null
+                ),
+                (
+                    "activity.created".to_string(),
+                    "failed".to_string(),
+                    Value::Null
+                ),
+            ]
+        );
     }
 
     async fn entries(app: &crate::proactive::test_support::TestApp) -> Vec<Entry> {

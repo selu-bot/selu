@@ -206,6 +206,8 @@ function applyEvent(cache: QueryClient, event: ConversationEvent) {
     if (card) showCardEverywhere(cache, card)
     return
   }
+  // The Selu did something: the line about what it did last is read again.
+  if (event.type === 'activity.created' || event.type === 'activity.updated') { void cache.invalidateQueries({ queryKey: HOME_KEY }); return }
   // A question was asked or answered — here, on the phone or in a messenger:
   // it shows up, or goes away, everywhere at once.
   if (event.type === 'approval.requested' || event.type === 'approval.decided') readApprovalsAgain(cache)

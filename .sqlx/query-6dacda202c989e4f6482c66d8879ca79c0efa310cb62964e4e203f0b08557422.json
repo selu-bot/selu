@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id as \"id!\", kind, summary, why, run_id, card_id, command_id, approval_id,\n                  undo_json IS NOT NULL AND undone_at IS NULL as \"can_undo!: bool\",\n                  undone_at, created_at\n           FROM activity_log WHERE user_id = ? AND id = ?",
+  "query": "SELECT id as \"id!\", kind, summary, why, run_id, card_id, command_id, approval_id,\n                  undo_json IS NOT NULL AND undone_at IS NULL as \"undoable!: bool\",\n                  EXISTS (SELECT 1 FROM device_commands c\n                          WHERE c.undo_of = activity_log.id\n                            AND c.state IN ('pending', 'sent', 'needs_user')) as \"underway!: bool\",\n                  undone_at, created_at\n           FROM activity_log WHERE user_id = ? AND created_at < ?\n           ORDER BY created_at DESC, id LIMIT ?",
   "describe": {
     "columns": [
       {
@@ -92,14 +92,20 @@
         }
       },
       {
-        "name": "can_undo!: bool",
+        "name": "undoable!: bool",
         "ordinal": 8,
         "type_info": "Integer",
         "origin": "Expression"
       },
       {
-        "name": "undone_at",
+        "name": "underway!: bool",
         "ordinal": 9,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "undone_at",
+        "ordinal": 10,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -110,7 +116,7 @@
       },
       {
         "name": "created_at",
-        "ordinal": 10,
+        "ordinal": 11,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -121,7 +127,7 @@
       }
     ],
     "parameters": {
-      "Right": 2
+      "Right": 3
     },
     "nullable": [
       true,
@@ -133,9 +139,10 @@
       true,
       true,
       false,
+      false,
       true,
       false
     ]
   },
-  "hash": "b5e02d637a3f65652eee9e4073fee097c9378e660eda484a14c06d9d52a25924"
+  "hash": "6dacda202c989e4f6482c66d8879ca79c0efa310cb62964e4e203f0b08557422"
 }

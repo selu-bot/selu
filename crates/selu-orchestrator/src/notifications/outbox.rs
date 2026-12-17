@@ -1712,7 +1712,7 @@ pub(crate) mod tests {
         let undo =
             json!({ "tool": { "capability_id": "fixture-cap", "name": "unsend", "args": {} } });
         let entry_id = crate::activity::acted(
-            db,
+            &app.state,
             &app.user_id,
             crate::activity::DID,
             "Send the offer to Anna",

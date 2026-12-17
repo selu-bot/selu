@@ -637,7 +637,7 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
             .filter(|signal| !signal.kind.starts_with("time."))
             .map(|signal| signal.title.clone())
             .collect();
-        crate::activity::stayed_quiet(db, user_id, &run_id, &looked_at, Some(quiet)).await;
+        crate::activity::stayed_quiet(state, user_id, &run_id, &looked_at, Some(quiet)).await;
     }
     let reason: String = reason.chars().take(500).collect();
     sqlx::query!(
@@ -742,7 +742,7 @@ async fn accept_proposal_at(
     moment.user_request = !turn.signal_ids.is_empty() && asked_for == turn.signal_ids.len() as i64;
     match delivery::route(proposal, &moment, &policy) {
         Route::Drop { note } => {
-            crate::activity::not_worth_telling(db, user_id, &turn.run_id, &proposal.title).await;
+            crate::activity::not_worth_telling(state, user_id, &turn.run_id, &proposal.title).await;
             Ok(Accepted {
                 card_id: None,
                 decision: "drop".to_string(),
@@ -793,7 +793,7 @@ async fn accept_proposal_at(
                 .await?;
             }
             attention::note(db, user_id, &card.id, attention::Outcome::Delivered).await;
-            crate::activity::card_decided(db, user_id, &card, Some(&turn.run_id), note, passive)
+            crate::activity::card_decided(state, user_id, &card, Some(&turn.run_id), note, passive)
                 .await;
             if passive {
                 crate::notifications::outbox::announce_quietly(state, user_id, &card).await;

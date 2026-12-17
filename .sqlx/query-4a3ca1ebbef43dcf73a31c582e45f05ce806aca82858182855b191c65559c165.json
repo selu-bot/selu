@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id as \"id!\", kind, summary, why, run_id, card_id, command_id, approval_id,\n                  undo_json IS NOT NULL AND undone_at IS NULL as \"can_undo!: bool\",\n                  undone_at, created_at\n           FROM activity_log WHERE user_id = ? AND created_at < ?\n           ORDER BY created_at DESC, id LIMIT ?",
+  "query": "SELECT id as \"id!\", kind, summary, why, run_id, card_id, command_id, approval_id,\n                  undo_json IS NOT NULL AND undone_at IS NULL as \"undoable!: bool\",\n                  EXISTS (SELECT 1 FROM device_commands c\n                          WHERE c.undo_of = activity_log.id\n                            AND c.state IN ('pending', 'sent', 'needs_user')) as \"underway!: bool\",\n                  undone_at, created_at\n           FROM activity_log WHERE user_id = ? AND id = ?",
   "describe": {
     "columns": [
       {
@@ -92,14 +92,20 @@
         }
       },
       {
-        "name": "can_undo!: bool",
+        "name": "undoable!: bool",
         "ordinal": 8,
         "type_info": "Integer",
         "origin": "Expression"
       },
       {
-        "name": "undone_at",
+        "name": "underway!: bool",
         "ordinal": 9,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "undone_at",
+        "ordinal": 10,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -110,7 +116,7 @@
       },
       {
         "name": "created_at",
-        "ordinal": 10,
+        "ordinal": 11,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -121,7 +127,7 @@
       }
     ],
     "parameters": {
-      "Right": 3
+      "Right": 2
     },
     "nullable": [
       true,
@@ -133,9 +139,10 @@
       true,
       true,
       false,
+      false,
       true,
       false
     ]
   },
-  "hash": "6882fdf69938cd18d0def26ddfdf61c36c5e95a0b03c256c710f3d4d364c399f"
+  "hash": "4a3ca1ebbef43dcf73a31c582e45f05ce806aca82858182855b191c65559c165"
 }

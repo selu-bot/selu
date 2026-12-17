@@ -405,7 +405,7 @@ mod tests {
         // Something the user had done earlier, and the wish to take it back.
         let undo =
             json!({ "command": { "action": "notes.delete", "args": { "identifier": "n1" } } });
-        let entry_id = crate::activity::record(
+        let entry_id = crate::activity::write(
             &db,
             &user,
             &crate::activity::NewEntry {

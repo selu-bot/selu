@@ -43,8 +43,10 @@ export type ActivityEntry = {
   card_id: string | null
   command_id?: string | null
   approval_id?: string | null
-  /** What the entry says was done can be taken back. */
+  /** What the entry says was done can be taken back. False once that was asked for. */
   can_undo?: boolean
+  /** `underway`: taking it back was asked for and waits for the phone that has to do it. */
+  undo?: 'underway' | (string & {}) | null
   /** When it was taken back. */
   undone_at?: string | null
   created_at: string
@@ -99,6 +101,8 @@ export const forYouApi = {
 }
 
 const CARD_EVENTS = ['card.created', 'card.updated']
+/** The Selu did something, or something it did reads differently now. */
+export const ACTIVITY_EVENTS = ['activity.created', 'activity.updated']
 /** Something started or stopped waiting for a yes or no — here, on the phone or in a messenger. */
 const APPROVAL_EVENTS = ['approval.requested', 'approval.decided']
 
@@ -106,7 +110,7 @@ const APPROVAL_EVENTS = ['approval.requested', 'approval.decided']
  * Listen for cards on the events stream, starting after the cursor the cards
  * list was read at, so nothing is missed between the list and the stream.
  */
-export function openCardEvents(after: number, onCard: (card: Card) => void, onGap: () => void, onApprovalChanged?: () => void): EventSource {
+export function openCardEvents(after: number, onCard: (card: Card) => void, onGap: () => void, onApprovalChanged?: () => void, onActivity?: () => void): EventSource {
   const source = new EventSource(appPath(`/api/v1/events?after=${after}`), { withCredentials: true })
   source.onerror = () => onGap()
   for (const type of CARD_EVENTS) {
@@ -116,6 +120,7 @@ export function openCardEvents(after: number, onCard: (card: Card) => void, onGa
     })
   }
   if (onApprovalChanged) for (const type of APPROVAL_EVENTS) source.addEventListener(type, () => onApprovalChanged())
+  if (onActivity) for (const type of ACTIVITY_EVENTS) source.addEventListener(type, () => onActivity())
   return source
 }
 

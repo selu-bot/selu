@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { AlertTriangle, Bell, BellOff, Check, Clock3, Eye, ShieldQuestion, Sparkles, Undo2, type LucideIcon } from 'lucide-react'
@@ -9,7 +9,7 @@ import { dateKeyInTimeZone, formatInTimeZone } from '../../shared/dateTime'
 import { Button } from '../../shared/ui'
 import { HOME_KEY, type ActivityEntry } from '../home/forYouApi'
 import { ManagementSection } from '../management/Management'
-import { ACTIVITY_KEY, activityApi, type ActivityPage } from './activityApi'
+import { ACTIVITY_KEY, activityApi, openActivityEvents, type ActivityPage } from './activityApi'
 import './Activity.css'
 
 const messages = defineTranslations(
@@ -62,9 +62,9 @@ const ICONS: Record<string, LucideIcon> = { looked: Eye, stayed_quiet: BellOff, 
  * be, "being taken back" once asked and a phone still has to do it, "taken
  * back" afterwards, nothing for everything else.
  */
-export function undoState(entry: Pick<ActivityEntry, 'id' | 'can_undo' | 'undone_at'>, underway: ReadonlySet<string>): 'offered' | 'underway' | 'undone' | null {
+export function undoState(entry: Pick<ActivityEntry, 'can_undo' | 'undo' | 'undone_at'>): 'offered' | 'underway' | 'undone' | null {
   if (entry.undone_at) return 'undone'
-  if (underway.has(entry.id)) return 'underway'
+  if (entry.undo === 'underway') return 'underway'
   return entry.can_undo ? 'offered' : null
 }
 
@@ -72,6 +72,26 @@ export function undoState(entry: Pick<ActivityEntry, 'id' | 'can_undo' | 'undone
 export function withEntry(pages: InfiniteData<ActivityPage, string> | undefined, entry: ActivityEntry) {
   if (!pages) return pages
   return { ...pages, pages: pages.pages.map((page) => ({ ...page, entries: page.entries.map((current) => current.id === entry.id ? entry : current) })) }
+}
+
+/**
+ * The pages with an entry that arrived on the stream: a new one goes where
+ * its time puts it (the newest on top), one that is there already is replaced
+ * — and moves when its time changed. An entry older than everything loaded
+ * so far is left for "Show older".
+ */
+export function withLiveEntry(pages: InfiniteData<ActivityPage, string> | undefined, entry: ActivityEntry) {
+  if (!pages || pages.pages.length === 0) return pages
+  const without = pages.pages.map((page) => ({ ...page, entries: page.entries.filter((current) => current.id !== entry.id) }))
+  const index = without.findIndex((page, at) => {
+    const oldest = page.entries.at(-1)
+    return oldest ? entry.created_at >= oldest.created_at : at === without.length - 1 && !page.next_before
+  })
+  // It belongs after the last page that is loaded: unless that is the end of the list, it comes with the next one.
+  const target = index >= 0 ? index : without.at(-1)?.next_before ? -1 : without.length - 1
+  if (target < 0) return { ...pages, pages: without }
+  const entries = [...without[target].entries, entry].sort((left, right) => right.created_at.localeCompare(left.created_at))
+  return { ...pages, pages: without.map((page, at) => at === target ? { ...page, entries } : page) }
 }
 
 export type ActivityDay = { key: string; anchor: string; entries: ActivityEntry[] }
@@ -106,23 +126,31 @@ export function Activity({ name }: { name: string }) {
   })
   const cache = useQueryClient()
   const notices = useNotices()
-  // Asked to be taken back while the phone that has to do it could not be reached.
-  const [underway, setUnderway] = useState<ReadonlySet<string>>(new Set())
+  // What the Selu does while the list is open shows up by itself: a new
+  // entry on top, and one that was taken back — here or on the phone — says so.
+  const cursor = pages.data?.pages[0]?.event_cursor
+  useEffect(() => {
+    if (cursor === undefined) return
+    const source = openActivityEvents(
+      cursor,
+      (entry) => {
+        cache.setQueryData<InfiniteData<ActivityPage, string>>(ACTIVITY_KEY, (current) => withLiveEntry(current, entry))
+        void cache.invalidateQueries({ queryKey: HOME_KEY })
+      },
+      () => void cache.invalidateQueries({ queryKey: ACTIVITY_KEY }),
+    )
+    return () => source.close()
+  }, [cache, cursor])
   const undo = useMutation({
     mutationFn: (entry: ActivityEntry) => activityApi.undo(entry.id),
-    onSuccess: (result, entry) => {
+    onSuccess: (result) => {
+      // The entry itself says whether it is taken back or still being taken back.
       cache.setQueryData<InfiniteData<ActivityPage, string>>(ACTIVITY_KEY, (current) => withEntry(current, result.entry))
-      if (result.status === 'queued') {
-        setUnderway((current) => new Set(current).add(entry.id))
-        notices.info(copy.undoQueued)
-      }
-      // Taking something back is itself something the Selu did: it is on top of the list.
-      void cache.invalidateQueries({ queryKey: ACTIVITY_KEY })
+      if (result.status === 'queued') notices.info(copy.undoQueued)
       void cache.invalidateQueries({ queryKey: HOME_KEY })
     },
-    onError: (error, entry) => {
-      // "Already on its way" is the answer to a second try, not a failure.
-      if ((error as { code?: string } | null)?.code === 'activity.undo_underway') setUnderway((current) => new Set(current).add(entry.id))
+    onError: (error) => {
+      // Somebody may have been quicker, or it is on its way already: show what is true now.
       notices.error(error, copy.undoError)
       void cache.invalidateQueries({ queryKey: ACTIVITY_KEY })
     },
@@ -160,7 +188,7 @@ export function Activity({ name }: { name: string }) {
             <ol>
               {day.entries.map((entry) => {
                 const Icon = ICONS[entry.kind] ?? Sparkles
-                const taking = undoState(entry, underway)
+                const taking = undoState(entry)
                 const busy = undo.isPending && undo.variables?.id === entry.id
                 return <li key={entry.id} className={`activity-entry is-${ICONS[entry.kind] ? entry.kind.replace('_', '-') : 'other'}`}>
                   <span className="activity-icon" aria-hidden="true"><Icon /></span>

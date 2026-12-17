@@ -214,7 +214,7 @@ pub async fn tick(state: &AppState) {
     match triage::run_tier0(&state.db, now).await {
         // What came in and what became of it: today's entry is kept current.
         Ok(judged) if judged > 0 => {
-            if let Err(error) = crate::activity::note_looked_for_all(&state.db, now).await {
+            if let Err(error) = crate::activity::note_looked_for_all(state, now).await {
                 tracing::error!("Could not note what was looked through: {error:#}");
             }
         }
@@ -252,7 +252,7 @@ pub async fn tick(state: &AppState) {
                     if result.is_ok() {
                         let tz = user_time_zone(&state.db, &user_id).await;
                         if let Err(error) =
-                            crate::activity::note_looked(&state.db, &user_id, tz, Utc::now()).await
+                            crate::activity::note_looked(&state, &user_id, tz, Utc::now()).await
                         {
                             tracing::error!(
                                 user_id,

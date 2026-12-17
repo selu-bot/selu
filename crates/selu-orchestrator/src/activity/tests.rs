@@ -217,11 +217,14 @@ async fn judged_signal(
 #[tokio::test]
 async fn what_came_in_today_is_one_entry_that_is_kept_up_to_date() {
     let app = test_app().await;
-    let db = &app.state.db;
     let tz = chrono_tz::UTC;
     let now = Utc.with_ymd_and_hms(2030, 5, 6, 15, 0, 0).unwrap();
     // Nothing came in: nothing to say.
-    assert!(!note_looked(db, &app.user_id, tz, now).await.unwrap());
+    assert!(
+        !note_looked(&app.state, &app.user_id, tz, now)
+            .await
+            .unwrap()
+    );
 
     let today = "2030-05-06T09:00:00.000Z";
     judged_signal(&app, "a", "dropped", 0, today, "skill:ledger").await;
@@ -241,7 +244,11 @@ async fn what_came_in_today_is_one_entry_that_is_kept_up_to_date() {
     judged_signal(&app, "f", "handled", 2, today, "core:time").await;
     judged_signal(&app, "g", "new", 0, today, "skill:ledger").await;
 
-    assert!(note_looked(db, &app.user_id, tz, now).await.unwrap());
+    assert!(
+        note_looked(&app.state, &app.user_id, tz, now)
+            .await
+            .unwrap()
+    );
     let log = entries(&app).await;
     assert_eq!(log.len(), 1);
     assert_eq!(log[0].kind, "looked");
@@ -252,7 +259,7 @@ async fn what_came_in_today_is_one_entry_that_is_kept_up_to_date() {
     let first_at = log[0].created_at.clone();
 
     // Nothing changed: the entry is left alone.
-    note_looked(db, &app.user_id, tz, now + Duration::minutes(5))
+    note_looked(&app.state, &app.user_id, tz, now + Duration::minutes(5))
         .await
         .unwrap();
     assert_eq!(entries(&app).await[0].created_at, first_at);
@@ -266,7 +273,7 @@ async fn what_came_in_today_is_one_entry_that_is_kept_up_to_date() {
         "skill:ledger",
     )
     .await;
-    note_looked_for_all(db, now + Duration::minutes(20))
+    note_looked_for_all(&app.state, now + Duration::minutes(20))
         .await
         .unwrap();
     let log = entries(&app).await;
@@ -293,7 +300,7 @@ async fn the_log_is_read_in_pages_newest_first_and_only_by_its_owner() {
     let app = test_app().await;
     let db = &app.state.db;
     for n in 1..=5 {
-        let id = record(
+        let id = write(
             db,
             &app.user_id,
             &NewEntry {
@@ -368,11 +375,15 @@ async fn the_log_is_read_in_pages_newest_first_and_only_by_its_owner() {
             "kind",
             "run_id",
             "summary",
+            "undo",
             "undone_at",
             "why"
         ]
     );
     assert_eq!(first["entries"][0]["can_undo"], false);
+    assert!(first["entries"][0]["undo"].is_null());
+    // Where the stream goes on after this list.
+    assert!(first["event_cursor"].is_i64());
 
     let (_, second) = get(
         app.user_id.clone(),

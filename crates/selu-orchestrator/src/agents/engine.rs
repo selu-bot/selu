@@ -1948,8 +1948,14 @@ where
                 state.proactive.now(),
             )
             .await?;
+            // A run somebody watches waits for the answer, and listens from
+            // the moment the question exists: an answer that arrived before
+            // it listened would be carried out without it, and the run
+            // would wait for good.
+            let receiver = matches!(channel, ChannelKind::Interactive)
+                .then(|| state.approvals.wait_for(&approval.id));
             crate::activity::acted(
-                &state.db,
+                state,
                 user_id,
                 crate::activity::ASKED,
                 &summary,
@@ -1987,7 +1993,8 @@ where
                     .to_string(),
                 )),
                 ChannelKind::Interactive => {
-                    let receiver = state.approvals.wait_for(&approval.id);
+                    let receiver =
+                        receiver.unwrap_or_else(|| state.approvals.wait_for(&approval.id));
                     asking.waits_on(&approval.id);
                     Ok(ToolDispatchResult::Queued {
                         approval_id: approval.id,
@@ -2249,7 +2256,7 @@ impl Report<'_> {
             .ok()
             .and_then(|result| crate::activity::undo::tool_descriptor(self.capability_id, result));
         crate::activity::acted(
-            db,
+            self.state,
             self.user_id,
             if outcome.is_ok() {
                 crate::activity::DID

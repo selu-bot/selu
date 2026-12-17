@@ -41,6 +41,7 @@ use uuid::Uuid;
 use crate::devices::reach::{CommandOffer, PhoneReach};
 use crate::providers::contract::Origin;
 use crate::providers::ingest::{SignalEnvelope, write_core_signal};
+use crate::services::conversations::ConversationEventBus;
 use crate::services::timestamps::to_rfc3339_utc;
 use crate::state::AppState;
 
@@ -496,13 +497,19 @@ pub struct CommandHub {
     waiters: Arc<Mutex<HashMap<String, oneshot::Sender<DeviceCommand>>>>,
     listening: Arc<Mutex<HashMap<String, usize>>>,
     reach: Arc<dyn PhoneReach>,
+    /// The stream open clients listen on: what a device reports changes the
+    /// activity log, and they are told.
+    events: ConversationEventBus,
     /// How long [`deliver`] waits for a result.
     pub wait: std::time::Duration,
 }
 
 impl Default for CommandHub {
     fn default() -> Self {
-        Self::new(Arc::new(crate::devices::reach::NotConnected))
+        Self::new(
+            Arc::new(crate::devices::reach::NotConnected),
+            ConversationEventBus::new(),
+        )
     }
 }
 
@@ -525,11 +532,12 @@ impl Drop for Listening {
 }
 
 impl CommandHub {
-    pub fn new(reach: Arc<dyn PhoneReach>) -> Self {
+    pub fn new(reach: Arc<dyn PhoneReach>, events: ConversationEventBus) -> Self {
         Self {
             waiters: Arc::default(),
             listening: Arc::default(),
             reach,
+            events,
             wait: std::time::Duration::from_secs(WAIT_SECS),
         }
     }
@@ -576,7 +584,11 @@ impl CommandHub {
     /// waits for it is told. When nobody does, the Selu is: with a signal it
     /// looks at like at anything else that happens.
     pub async fn settled(&self, db: &SqlitePool, command: &DeviceCommand, now: DateTime<Utc>) {
-        crate::activity::undo::command_reported(db, command, now).await;
+        let log = crate::activity::Log {
+            db,
+            events: &self.events,
+        };
+        crate::activity::undo::command_reported(log, command, now).await;
         let waiter = self
             .waiters
             .lock()
@@ -1132,7 +1144,7 @@ pub(crate) mod tests {
     async fn app_with_phone() -> (TestApp, String, Arc<Recording>) {
         let mut app = test_app().await;
         let reach = Arc::new(Recording::default());
-        app.state.commands = CommandHub::new(reach.clone());
+        app.state.commands = CommandHub::new(reach.clone(), app.state.conversation_events.clone());
         app.state.commands.wait = std::time::Duration::from_millis(150);
         let device_id = pair_phone(&app.state.db, &app.user_id, json!({ "notes": "full" })).await;
         (app, device_id, reach)

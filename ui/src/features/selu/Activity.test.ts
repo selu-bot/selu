@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ActivityEntry } from '../home/forYouApi'
-import { groupActivityByDay, undoState, withEntry } from './Activity'
+import { groupActivityByDay, undoState, withEntry, withLiveEntry } from './Activity'
+import { activityEntryFromEvent } from './activityApi'
 import { shareState, sharedThings } from './OnYourPhone'
 
 const entry = (id: string, created_at: string, kind = 'looked'): ActivityEntry => ({ id, kind, summary: `Entry ${id}`, why: null, run_id: null, card_id: null, created_at })
@@ -9,14 +10,16 @@ describe('taking back what the Selu did', () => {
   const did = (extra: Partial<ActivityEntry> = {}): ActivityEntry => ({ ...entry('a', '2026-12-17T08:00:00.000Z', 'did'), can_undo: true, undone_at: null, ...extra })
 
   it('offers Undo only where the server says it can be taken back', () => {
-    expect(undoState(did(), new Set())).toBe('offered')
-    expect(undoState(did({ can_undo: false }), new Set())).toBeNull()
-    expect(undoState(entry('b', '2026-12-17T08:00:00.000Z', 'told'), new Set())).toBeNull()
+    expect(undoState(did())).toBe('offered')
+    expect(undoState(did({ can_undo: false }))).toBeNull()
+    expect(undoState(entry('b', '2026-12-17T08:00:00.000Z', 'told'))).toBeNull()
   })
 
-  it('says so while a phone still has to do it, and once it is taken back', () => {
-    expect(undoState(did(), new Set(['a']))).toBe('underway')
-    expect(undoState(did({ can_undo: false, undone_at: '2026-12-17T09:00:00.000Z' }), new Set(['a']))).toBe('undone')
+  it('reads from the entry itself that a phone still has to do it — also after a reload — and that it is taken back', () => {
+    expect(undoState(did({ can_undo: false, undo: 'underway' }))).toBe('underway')
+    expect(undoState(did({ can_undo: false, undo: null, undone_at: '2026-12-17T09:00:00.000Z' }))).toBe('undone')
+    // The phone could not do it: it is offered again.
+    expect(undoState(did({ can_undo: true, undo: null }))).toBe('offered')
   })
 
   it('puts the server’s answer in place of the entry it is about', () => {
@@ -24,6 +27,41 @@ describe('taking back what the Selu did', () => {
     const after = withEntry(pages, did({ can_undo: false, undone_at: '2026-12-17T09:00:00.000Z' }))
     expect(after?.pages[0].entries.map((item) => [item.id, item.undone_at ?? null])).toEqual([['a', '2026-12-17T09:00:00.000Z'], ['b', null]])
     expect(withEntry(undefined, did())).toBeUndefined()
+  })
+})
+
+describe('what arrives while the list is open', () => {
+  const page = (ids: [string, string][], next_before: string | null = null) => ({ entries: ids.map(([id, at]) => entry(id, at)), next_before })
+  const ids = (pages: ReturnType<typeof withLiveEntry>) => pages?.pages.map((item) => item.entries.map((current) => current.id))
+
+  it('puts a new entry on top and an older one where its time puts it', () => {
+    const pages = { pageParams: [''], pages: [page([['c', '2026-12-17T10:00:00.000Z'], ['a', '2026-12-17T08:00:00.000Z']])] }
+    expect(ids(withLiveEntry(pages, entry('d', '2026-12-17T11:00:00.000Z')))).toEqual([['d', 'c', 'a']])
+    expect(ids(withLiveEntry(pages, entry('b', '2026-12-17T09:00:00.000Z')))).toEqual([['c', 'b', 'a']])
+    // The very first entry of an empty list.
+    expect(ids(withLiveEntry({ pageParams: [''], pages: [page([])] }, entry('a', '2026-12-17T08:00:00.000Z')))).toEqual([['a']])
+    expect(withLiveEntry(undefined, entry('a', '2026-12-17T08:00:00.000Z'))).toBeUndefined()
+  })
+
+  it('replaces an entry that changed, and moves it when its time did', () => {
+    const pages = { pageParams: ['', 'x'], pages: [page([['c', '2026-12-17T10:00:00.000Z']], 'x'), page([['b', '2026-12-17T09:00:00.000Z'], ['a', '2026-12-17T08:00:00.000Z']])] }
+    const taken = withLiveEntry(pages, { ...entry('b', '2026-12-17T09:00:00.000Z', 'did'), undo: 'underway', can_undo: false })
+    expect(ids(taken)).toEqual([['c'], ['b', 'a']])
+    expect(taken?.pages[1].entries[0].undo).toBe('underway')
+    // Today's "looked through" line is brought up to date and moves to the top.
+    expect(ids(withLiveEntry(pages, entry('a', '2026-12-17T12:00:00.000Z')))).toEqual([['a', 'c'], ['b']])
+  })
+
+  it('leaves an entry older than everything loaded for “Show older”', () => {
+    const pages = { pageParams: [''], pages: [page([['c', '2026-12-17T10:00:00.000Z']], '2026-12-17T10:00:00.000Z')] }
+    expect(ids(withLiveEntry(pages, entry('a', '2026-12-16T08:00:00.000Z')))).toEqual([['c']])
+  })
+
+  it('reads the entry out of an event and ignores anything else', () => {
+    const found = activityEntryFromEvent(JSON.stringify({ id: 7, type: 'activity.created', payload: { entry: entry('a', '2026-12-17T08:00:00.000Z') } }))
+    expect(found?.id).toBe('a')
+    expect(activityEntryFromEvent('{"payload":{"card":{"id":"c"}}}')).toBeNull()
+    expect(activityEntryFromEvent('not json')).toBeNull()
   })
 })
 

@@ -100,6 +100,7 @@ impl AppState {
         let push_relay = crate::notifications::relay::from_config(&config.push, &db, &credentials);
         // Wrap each SkillDefinition in Arc for cheap cloning
         let skills: SkillMap = skills.into_iter().map(|(k, v)| (k, Arc::new(v))).collect();
+        let conversation_events = ConversationEventBus::new();
         Self {
             db,
             config: Arc::new(config),
@@ -112,7 +113,7 @@ impl AppState {
             capabilities,
             channel_registry,
             credentials,
-            conversation_events: ConversationEventBus::new(),
+            conversation_events: conversation_events.clone(),
             provider_cache: ProviderCache::new(),
             artifacts: crate::agents::artifacts::new_store(),
             proactive: crate::proactive::ProactiveRuntime::default(),
@@ -121,9 +122,10 @@ impl AppState {
             door_limiter: Default::default(),
             // A phone that is not listening is reached through the outbox:
             // a silent hint to sync, or a notification that carries the command.
-            commands: crate::devices::commands::CommandHub::new(Arc::new(
-                crate::notifications::reach::ThroughOutbox,
-            )),
+            commands: crate::devices::commands::CommandHub::new(
+                Arc::new(crate::notifications::reach::ThroughOutbox),
+                conversation_events,
+            ),
         }
     }
 

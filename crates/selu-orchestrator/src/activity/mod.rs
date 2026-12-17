@@ -16,7 +16,9 @@ use uuid::Uuid;
 
 use crate::proactive::cards::Card;
 use crate::proactive::planner::TIME_PROVIDER;
+use crate::services::conversations::ConversationEventBus;
 use crate::services::timestamps::to_rfc3339_utc;
+use crate::state::AppState;
 
 /// The Selu looked through what came in (one entry a day, kept up to date).
 pub const LOOKED: &str = "looked";
@@ -36,10 +38,35 @@ pub const UNDONE: &str = "undone";
 /// Something it set out to do did not happen.
 pub const FAILED: &str = "failed";
 
+/// On the events stream: a new entry, as `{ "entry": … }`.
+pub const EVENT_CREATED: &str = "activity.created";
+/// On the events stream: an entry that reads differently now — taken back,
+/// being taken back, or today's "looked through" line brought up to date.
+pub const EVENT_UPDATED: &str = "activity.updated";
+/// What [`Entry::undo`] says while a device still has to take it back.
+pub const UNDO_UNDERWAY: &str = "underway";
+
 const MAX_SUMMARY_CHARS: usize = 300;
 const MAX_WHY_CHARS: usize = 500;
 pub const DEFAULT_PAGE: i64 = 50;
 pub const MAX_PAGE: i64 = 200;
+
+/// What it takes to write the log and tell every open client about it: the
+/// database, and the events stream. `&AppState` is one.
+#[derive(Clone, Copy)]
+pub struct Log<'a> {
+    pub db: &'a SqlitePool,
+    pub events: &'a ConversationEventBus,
+}
+
+impl<'a> From<&'a AppState> for Log<'a> {
+    fn from(state: &'a AppState) -> Self {
+        Self {
+            db: &state.db,
+            events: &state.conversation_events,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct NewEntry<'a> {
@@ -67,8 +94,11 @@ pub struct Entry {
     pub command_id: Option<String>,
     pub approval_id: Option<String>,
     /// What the entry says was done can be taken back with
-    /// `POST /api/v1/activity/{id}/undo`.
+    /// `POST /api/v1/activity/{id}/undo`. `false` once that was asked for.
     pub can_undo: bool,
+    /// `underway`: taking it back was asked for and waits for the device
+    /// that has to do it. `null` otherwise.
+    pub undo: Option<String>,
     /// When it was taken back.
     pub undone_at: Option<String>,
     pub created_at: String,
@@ -88,9 +118,56 @@ fn german(language: &str) -> bool {
     language.starts_with("de")
 }
 
-/// Write one entry. Returns its id.
-pub async fn record(db: &SqlitePool, user_id: &str, entry: &NewEntry<'_>) -> Result<String> {
+/// Write one entry and tell every open client. Returns its id.
+pub async fn record<'a>(
+    log: impl Into<Log<'a>>,
+    user_id: &str,
+    entry: &NewEntry<'_>,
+) -> Result<String> {
+    let log = log.into();
+    let id = record_at(log.db, user_id, entry, Utc::now()).await?;
+    announce(log, user_id, &id, EVENT_CREATED).await;
+    Ok(id)
+}
+
+/// Write one entry without telling anyone, where no client is there to tell.
+#[cfg(test)]
+pub async fn write(db: &SqlitePool, user_id: &str, entry: &NewEntry<'_>) -> Result<String> {
     record_at(db, user_id, entry, Utc::now()).await
+}
+
+/// Tell every open client about an entry: `activity.created` or
+/// `activity.updated` on the events stream, on the Selu chat's thread, with
+/// the entry as the list shows it. The log is what lasts; a client that
+/// missed this reads the list again.
+pub async fn announce<'a>(
+    log: impl Into<Log<'a>>,
+    user_id: &str,
+    entry_id: &str,
+    event_type: &str,
+) {
+    let Log { db, events } = log.into();
+    let published = async {
+        let Some(entry) = get(db, user_id, entry_id).await? else {
+            return Ok(());
+        };
+        let (_, thread_id) = crate::notifications::outbox::main_thread(db, user_id).await?;
+        events
+            .publish(
+                db,
+                user_id,
+                &thread_id,
+                None,
+                event_type,
+                Some(entry_id),
+                serde_json::json!({ "entry": entry }),
+            )
+            .await?;
+        anyhow::Ok(())
+    };
+    if let Err(error) = published.await {
+        tracing::warn!(entry_id, "Could not publish {event_type}: {error:#}");
+    }
 }
 
 async fn record_at(
@@ -131,8 +208,8 @@ async fn record_at(
 
 /// Write an entry where a failure must not undo what was decided: the
 /// decision stands, the missing entry is logged.
-pub async fn record_or_log(db: &SqlitePool, user_id: &str, entry: &NewEntry<'_>) {
-    if let Err(error) = record(db, user_id, entry).await {
+pub async fn record_or_log<'a>(log: impl Into<Log<'a>>, user_id: &str, entry: &NewEntry<'_>) {
+    if let Err(error) = record(log, user_id, entry).await {
         tracing::error!(
             user_id,
             kind = entry.kind,
@@ -144,13 +221,14 @@ pub async fn record_or_log(db: &SqlitePool, user_id: &str, entry: &NewEntry<'_>)
 /// A card was made: the user was told, or it is kept for the briefing.
 /// `quietly` is a card that arrives without a sound.
 pub async fn card_decided(
-    db: &SqlitePool,
+    state: &AppState,
     user_id: &str,
     card: &Card,
     run_id: Option<&str>,
     note: Option<&str>,
     quietly: bool,
 ) {
+    let db = &state.db;
     let language = crate::i18n::user_language(db, user_id).await;
     let de = german(&language);
     let (kind, summary) = match card.decision.as_str() {
@@ -186,7 +264,7 @@ pub async fn card_decided(
         _ => card.why.trim().to_string(),
     };
     record_or_log(
-        db,
+        state,
         user_id,
         &NewEntry {
             kind,
@@ -322,18 +400,19 @@ pub fn because_it_changes_something(language: &str, read_in_a_source: bool) -> &
 
 /// Write down an action: done, asked for, taken back, or failed. `action`
 /// is what it was, in the words the user was shown. Returns the entry's id.
-pub async fn acted(
-    db: &SqlitePool,
+pub async fn acted<'a>(
+    log: impl Into<Log<'a>>,
     user_id: &str,
     kind: &str,
     action: &str,
     why: Option<&str>,
     about: About<'_>,
 ) -> Option<String> {
-    let language = crate::i18n::user_language(db, user_id).await;
+    let log = log.into();
+    let language = crate::i18n::user_language(log.db, user_id).await;
     let summary = format!("{}{}", opening(kind, german(&language)), action_of(action));
     match record(
-        db,
+        log,
         user_id,
         &NewEntry {
             kind,
@@ -362,13 +441,13 @@ pub async fn acted(
 
 /// A closer look ended without anything to say.
 pub async fn stayed_quiet(
-    db: &SqlitePool,
+    state: &AppState,
     user_id: &str,
     run_id: &str,
     looked_at: &[String],
     why: Option<&str>,
 ) {
-    let language = crate::i18n::user_language(db, user_id).await;
+    let language = crate::i18n::user_language(&state.db, user_id).await;
     let de = german(&language);
     let summary = match looked_at {
         [] => {
@@ -395,7 +474,7 @@ pub async fn stayed_quiet(
         }
     };
     record_or_log(
-        db,
+        state,
         user_id,
         &NewEntry {
             kind: STAYED_QUIET,
@@ -409,8 +488,8 @@ pub async fn stayed_quiet(
 }
 
 /// Something the Selu wanted to say was not worth a card.
-pub async fn not_worth_telling(db: &SqlitePool, user_id: &str, run_id: &str, title: &str) {
-    let language = crate::i18n::user_language(db, user_id).await;
+pub async fn not_worth_telling(state: &AppState, user_id: &str, run_id: &str, title: &str) {
+    let language = crate::i18n::user_language(&state.db, user_id).await;
     let (summary, why) = if german(&language) {
         (
             format!("Nicht gemeldet: {title}"),
@@ -423,7 +502,7 @@ pub async fn not_worth_telling(db: &SqlitePool, user_id: &str, run_id: &str, tit
         )
     };
     record_or_log(
-        db,
+        state,
         user_id,
         &NewEntry {
             kind: STAYED_QUIET,
@@ -454,11 +533,12 @@ fn local_day_start(tz: Tz, now: DateTime<Utc>) -> DateTime<Utc> {
 /// day that says how much came in and what became of it. Returns whether
 /// there was anything to say.
 pub async fn note_looked(
-    db: &SqlitePool,
+    state: &AppState,
     user_id: &str,
     tz: Tz,
     now: DateTime<Utc>,
 ) -> Result<bool> {
+    let db = &state.db;
     let since = to_rfc3339_utc(local_day_start(tz, now));
     let counts = sqlx::query!(
         r#"SELECT
@@ -507,9 +587,10 @@ pub async fn note_looked(
             )
             .execute(db)
             .await?;
+            announce(state, user_id, &row.id, EVENT_UPDATED).await;
         }
         None => {
-            record_at(
+            let id = record_at(
                 db,
                 user_id,
                 &NewEntry {
@@ -520,6 +601,7 @@ pub async fn note_looked(
                 now,
             )
             .await?;
+            announce(state, user_id, &id, EVENT_CREATED).await;
         }
     }
     Ok(true)
@@ -566,7 +648,8 @@ fn looked_summary(de: bool, total: i64, closer: i64, kept: i64, nothing: i64) ->
 }
 
 /// Bring today's entry up to date for everyone something came in for lately.
-pub async fn note_looked_for_all(db: &SqlitePool, now: DateTime<Utc>) -> Result<()> {
+pub async fn note_looked_for_all(state: &AppState, now: DateTime<Utc>) -> Result<()> {
+    let db = &state.db;
     let since = to_rfc3339_utc(now - Duration::hours(1));
     let users = sqlx::query_scalar!(
         r#"SELECT DISTINCT user_id as "user_id!" FROM signals
@@ -578,7 +661,7 @@ pub async fn note_looked_for_all(db: &SqlitePool, now: DateTime<Utc>) -> Result<
     .await?;
     for user_id in users {
         let tz = crate::proactive::user_time_zone(db, &user_id).await;
-        note_looked(db, &user_id, tz, now).await?;
+        note_looked(state, &user_id, tz, now).await?;
     }
     Ok(())
 }
@@ -595,7 +678,10 @@ pub async fn list(
     let before = before.unwrap_or("9999");
     let rows = sqlx::query!(
         r#"SELECT id as "id!", kind, summary, why, run_id, card_id, command_id, approval_id,
-                  undo_json IS NOT NULL AND undone_at IS NULL as "can_undo!: bool",
+                  undo_json IS NOT NULL AND undone_at IS NULL as "undoable!: bool",
+                  EXISTS (SELECT 1 FROM device_commands c
+                          WHERE c.undo_of = activity_log.id
+                            AND c.state IN ('pending', 'sent', 'needs_user')) as "underway!: bool",
                   undone_at, created_at
            FROM activity_log WHERE user_id = ? AND created_at < ?
            ORDER BY created_at DESC, id LIMIT ?"#,
@@ -616,7 +702,8 @@ pub async fn list(
             card_id: row.card_id,
             command_id: row.command_id,
             approval_id: row.approval_id,
-            can_undo: row.can_undo,
+            can_undo: row.undoable && !row.underway,
+            undo: (row.undoable && row.underway).then(|| UNDO_UNDERWAY.to_string()),
             undone_at: row.undone_at,
             created_at: row.created_at,
         })
@@ -627,7 +714,10 @@ pub async fn list(
 pub async fn get(db: &SqlitePool, user_id: &str, id: &str) -> Result<Option<Entry>> {
     let row = sqlx::query!(
         r#"SELECT id as "id!", kind, summary, why, run_id, card_id, command_id, approval_id,
-                  undo_json IS NOT NULL AND undone_at IS NULL as "can_undo!: bool",
+                  undo_json IS NOT NULL AND undone_at IS NULL as "undoable!: bool",
+                  EXISTS (SELECT 1 FROM device_commands c
+                          WHERE c.undo_of = activity_log.id
+                            AND c.state IN ('pending', 'sent', 'needs_user')) as "underway!: bool",
                   undone_at, created_at
            FROM activity_log WHERE user_id = ? AND id = ?"#,
         user_id,
@@ -644,7 +734,8 @@ pub async fn get(db: &SqlitePool, user_id: &str, id: &str) -> Result<Option<Entr
         card_id: row.card_id,
         command_id: row.command_id,
         approval_id: row.approval_id,
-        can_undo: row.can_undo,
+        can_undo: row.undoable && !row.underway,
+        undo: (row.undoable && row.underway).then(|| UNDO_UNDERWAY.to_string()),
         undone_at: row.undone_at,
         created_at: row.created_at,
     }))
