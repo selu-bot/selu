@@ -311,11 +311,12 @@ function CopyValue({ label, value, copyLabel, onCopy }: { label: string; value: 
 }
 
 /**
- * What still waits for a yes or no and was asked in a conversation, oldest
- * first. A question on a card is left out: its card is under "For you" already.
+ * What still waits for a yes or no and was asked in a conversation or in a
+ * messenger, oldest first. What the Selu asks on its own is left out: that is
+ * on a card, and the card is under "For you" already.
  */
 export function askedInConversations(approvals: WaitingApproval[] | undefined): WaitingApproval[] {
-  return (approvals ?? []).filter((approval) => approval.status === 'pending' && !approval.card_id)
+  return (approvals ?? []).filter((approval) => approval.status === 'pending' && approval.mode !== 'proactive' && !approval.card_id)
 }
 
 /** The server writes these times as UTC without a zone ("2026-12-14 09:30:00"). */

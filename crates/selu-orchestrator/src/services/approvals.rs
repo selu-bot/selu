@@ -166,6 +166,19 @@ pub fn event_payload(approval: &Approval) -> Value {
     })
 }
 
+/// Tell every open client that a question waits: `approval.requested` on
+/// the events stream. A run somebody watches announces its own question;
+/// this is for one asked where nobody watches — on a messaging channel —
+/// so that it shows up in the user's apps at once too. What the Selu asks
+/// on its own is not announced here: its card is.
+pub async fn publish_requested(state: &AppState, approval: &Approval) {
+    let mut payload = event_payload(approval);
+    payload["tool_name"] = json!(approval.tool_label);
+    payload["message"] = json!(approval.summary);
+    payload["arguments"] = approvals::public_args(&approval.args);
+    publish(state, approval, "approval.requested", payload).await;
+}
+
 /// Tell every open client that a question was answered: `approval.decided`
 /// on the events stream, on the conversation it was asked in. One that was
 /// asked in no conversation — on a card — is announced on the Selu chat, so

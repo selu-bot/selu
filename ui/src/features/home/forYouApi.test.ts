@@ -95,8 +95,17 @@ describe('what waits for the person’s okay', () => {
   })
 
   it('lists what a conversation waits for, and leaves what is on a card to its card', () => {
-    const list = [waiting({ id: 'chat' }), waiting({ id: 'on-card', mode: 'proactive', card_id: 'card-1' }), waiting({ id: 'answered', status: 'approved' })]
-    expect(askedInConversations(list).map((approval) => approval.id)).toEqual(['chat'])
+    const list = [
+      waiting({ id: 'chat' }),
+      // Asked in a messenger: no conversation to show, and it waits here all the same.
+      waiting({ id: 'messenger', conversation_id: null }),
+      waiting({ id: 'on-card', mode: 'proactive', card_id: 'card-1' }),
+      // The Selu asked on its own and the card is not made yet: the card will show it.
+      waiting({ id: 'card-to-come', mode: 'proactive', card_id: null }),
+      waiting({ id: 'answered', status: 'approved' }),
+    ]
+    expect(askedInConversations(list).map((approval) => approval.id)).toEqual(['chat', 'messenger'])
+    expect(EVENT_TYPES).toContain('approval.requested')
     expect(askedInConversations(undefined)).toEqual([])
   })
 

@@ -634,16 +634,22 @@ impl Run {
                 let _ = self
                     .set_status(state, RunStatus::WaitingForApproval, None)
                     .await;
-                (
-                    "approval.requested",
-                    run_id.to_owned(),
-                    serde_json::json!({
-                        "approval_id": approval_id,
-                        "tool_name": tool_display_name,
-                        "message": approval_message,
-                        "arguments": arguments,
-                    }),
+                // The question as the list of what waits shows it, so a
+                // client can add it without reading the list again.
+                let mut payload = match crate::permissions::approvals::get(
+                    &state.db,
+                    &self.user_id,
+                    &approval_id,
                 )
+                .await
+                {
+                    Ok(Some(approval)) => crate::services::approvals::event_payload(&approval),
+                    _ => serde_json::json!({ "approval_id": approval_id }),
+                };
+                payload["tool_name"] = serde_json::json!(tool_display_name);
+                payload["message"] = serde_json::json!(approval_message);
+                payload["arguments"] = arguments;
+                ("approval.requested", approval_id, payload)
             }
             LoopEvent::ToolMessage(_) => (
                 "conversation.changed",
@@ -996,6 +1002,70 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(stored, client_message_id);
+    }
+
+    #[tokio::test]
+    async fn a_watched_run_that_asks_puts_the_question_and_its_answer_on_the_stream() {
+        use crate::providers::tools::tests::{app_with_phone, open_phone};
+        let (app, device_id) = app_with_phone().await;
+        let (_phone, handed) = open_phone(&app, &device_id);
+        sqlx::query("DELETE FROM tool_policies")
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        let (pipe_id, thread_id) = thread_on_home_pipe(&app).await;
+        app.model
+            .push_tool_call(
+                "calendar_create_event",
+                serde_json::json!({ "title": "Dentist", "starts_at": "2031-03-04T09:30:00Z" }),
+            )
+            .await;
+        app.model
+            .push(LlmResponse::Text("It is in your calendar.".into()))
+            .await;
+        let request = RunRequest {
+            input: RunInput {
+                text: "Put the dentist in my calendar".into(),
+                client_message_id: Some(Uuid::new_v4().to_string()),
+                ..RunInput::default()
+            },
+            channel_kind: ChannelKind::Interactive,
+            watch: RunWatch::Live,
+            ..channel_request(&app, &pipe_id, &thread_id, "")
+        };
+        let run = open_run(&app.state, &request).await.unwrap();
+        let _user = crate::proactive::test_support::answering(&app, true);
+        run.drive(&app.state, request.input).await.unwrap();
+        assert_eq!(handed.lock().await.len(), 1);
+
+        // Both events carry the question as the list of what waits shows
+        // it, so a client can add it and take it away without reading the
+        // list again.
+        let events: Vec<(String, Option<String>, String)> = sqlx::query_as(
+            "SELECT event_type, entity_id, payload_json FROM conversation_events
+             WHERE thread_id = ? AND event_type LIKE 'approval.%' ORDER BY id",
+        )
+        .bind(&thread_id)
+        .fetch_all(&app.state.db)
+        .await
+        .unwrap();
+        let kinds: Vec<&str> = events.iter().map(|event| event.0.as_str()).collect();
+        assert_eq!(kinds, ["approval.requested", "approval.decided"]);
+        let asked: serde_json::Value = serde_json::from_str(&events[0].2).unwrap();
+        let answered: serde_json::Value = serde_json::from_str(&events[1].2).unwrap();
+        let approval_id = asked["approval_id"].as_str().unwrap();
+        assert_eq!(events[0].1.as_deref(), Some(approval_id));
+        assert_eq!(events[1].1.as_deref(), Some(approval_id));
+        assert_eq!(asked["status"], "pending");
+        assert_eq!(asked["approval"]["id"], approval_id);
+        assert_eq!(asked["approval"]["status"], "pending");
+        assert_eq!(asked["approval"]["mode"], "chat");
+        assert_eq!(asked["approval"]["conversation_id"], thread_id.as_str());
+        assert_eq!(asked["approval"]["card_id"], serde_json::Value::Null);
+        assert!(asked["tool_name"].is_string() && asked["arguments"].is_object());
+        assert_eq!(answered["approval"]["id"], approval_id);
+        assert_eq!(answered["approval"]["status"], "approved");
+        assert_eq!(answered["approval"]["decided_via"], "app");
     }
 
     #[tokio::test]

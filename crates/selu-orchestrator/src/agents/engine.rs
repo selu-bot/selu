@@ -2007,6 +2007,9 @@ where
                     pipe_id: chan_pipe,
                     thread_id: chan_thread,
                 } => {
+                    // Nobody watches this run: the question is put to the
+                    // user on the channel, and shows up in their apps too.
+                    crate::services::approvals::publish_requested(state, &approval).await;
                     let prompt_text = build_approval_prompt(
                         user_language,
                         &localized_tool_label,

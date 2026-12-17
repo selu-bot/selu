@@ -6939,3 +6939,97 @@ entries:
       message box, keep theirs in the chat; and the question an ordinary
       conversation asks ("May I …?") is answered inside that conversation
       as before.
+
+  - id: 2026-12-17-waiting-questions-for-every-client
+    date: 2026-12-17
+    pr:
+    area: api
+    type: changed
+    audience: developers
+    summary: "What waits for a yes or no, for every client: the list, the two events with the question in them, and the answer"
+    affected_files:
+      - crates/selu-orchestrator/src/api/approvals.rs
+      - crates/selu-orchestrator/src/api/conversations.rs
+      - crates/selu-orchestrator/src/services/approvals.rs
+      - crates/selu-orchestrator/src/services/runs.rs
+      - crates/selu-orchestrator/src/agents/engine.rs
+      - ui/src/features/home/ForYou.tsx
+    docs_sections:
+      - reference/api
+      - user-guide/security/tool-policies
+    details: |
+      A question a conversation asks ("May I …?") stays listed under
+      "For you" until it is answered — on the web today, on the iPhone
+      next. This is the whole API for it; the web UI uses exactly this.
+
+      The list — `GET /api/v1/approvals?status=pending` (session cookie or
+      device token), oldest first:
+
+          { "approvals": [ {
+              "id": "<approval id>",
+              "status": "pending",            // pending | approved | denied | expired
+              "mode": "chat",                 // chat: asked in a conversation or on a
+                                              // messaging channel. proactive: the Selu
+                                              // asks on its own; that one is on a card.
+              "tool_name": "Add to your calendar",   // in the user's language
+              "summary": "Add to your calendar: Dentist",  // one plain sentence
+              "risk": "write",                // read | write | external | destructive
+              "arguments": { "title": "Dentist" },
+              "conversation_id": "<thread id>",      // null when asked on a channel only
+              "run_id": "<run id>",                  // or null
+              "card_id": null,                       // set for mode proactive
+              "created_at": "2026-12-17T09:00:00.000Z",
+              "expires_at": "2026-12-20T09:00:00.000Z",
+              "decided_at": null, "decided_via": null,   // app | notification | web | channel
+              "outcome": null                 // done | failed once it was carried out
+          } ] }
+
+      Under "For you" a client shows the entries with `status ==
+      "pending"`, `mode != "proactive"` and `card_id == null`. What the
+      Selu asks on its own (`mode == "proactive"`) is on a card of kind
+      `approval` and is shown and answered as that card. `conversation_id`
+      says where it was asked; it equals the id of
+      `GET /api/v1/conversations/main` when that was the Selu chat.
+      `?status=decided` and `?status=all` list the answered ones as well.
+
+      The answer — `POST /api/v1/approvals/{id}/decision` with
+      `{"approved": true | false, "via": "app" | "notification" | "web"}`
+      (`via` defaults to `app`). 204 when this answer settled it; 404
+      `conversation.approval_expired` when it was answered elsewhere first
+      or ran out — read the list again then.
+
+      Live — on `GET /api/v1/events?after=<cursor>` (no `conversation_id`
+      filter, so that questions of every conversation arrive):
+
+      - `approval.requested` — a question waits. New: it is now also
+        published for a question put on a messaging channel, not only for
+        one a watched run asks; `entity_id` is now the approval id (it was
+        the run id); and the payload carries the question as the list
+        shows it:
+
+            { "approval_id": "<id>", "status": "pending", "card_id": null,
+              "tool_name": "Add to your calendar",
+              "message": "Add to your calendar: Dentist",   // may be null
+              "arguments": { "title": "Dentist" },
+              "approval": { …exactly one entry of the list above… } }
+
+        It is not published for what the Selu asks on its own: there
+        `card.created` announces the card.
+
+      - `approval.decided` — it was answered, here or anywhere else, or it
+        ran out (see 2026-12-17-approval-decided-for-every-approval):
+
+            { "approval_id": "<id>", "status": "approved" | "denied" | "expired",
+              "card_id": null, "approval": { …the entry as it is now… } }
+
+      A client can keep its list from the two payloads (add
+      `payload.approval` on `approval.requested`, remove by
+      `payload.approval_id` on `approval.decided`) or simply read the list
+      again on either event, as the web UI does. Both events are
+      journaled, so reconnecting with `?after=` misses nothing; the cursor
+      to start from is `event_cursor` of `GET /api/v1/home`.
+
+      The snapshot of a conversation (`GET /api/v1/conversations/{id}`)
+      still carries `pending_approval` for the question that conversation
+      itself waits for; that is what the in-conversation question is drawn
+      from, and it is unchanged.

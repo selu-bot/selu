@@ -445,6 +445,23 @@ async fn on_a_channel_a_plain_yes_allows_a_plain_no_denies_and_anything_else_is_
     let now = chrono::Utc::now();
     let first = asked_on_channel(&app, &fixture, &pipe_id, "Dentist", now).await;
 
+    // A question put on a channel shows up in the user's apps as well.
+    let mut events = app.state.conversation_events.subscribe();
+    publish_requested(&app.state, &first).await;
+    let event = events.try_recv().expect("approval.requested on the stream");
+    assert_eq!(event.event_type, "approval.requested");
+    assert!(event.id > 0, "kept for a client that reconnects");
+    assert_eq!(event.entity_id.as_deref(), Some(first.id.as_str()));
+    assert_eq!(
+        event.payload,
+        json!({
+            "approval_id": first.id, "status": "pending", "card_id": null,
+            "tool_name": "Add an entry", "message": "Put \"Dentist\" in the diary",
+            "arguments": first.view().arguments,
+            "approval": serde_json::to_value(first.view()).unwrap(),
+        })
+    );
+
     // "what?" is not an answer: the question stays open and nothing runs.
     for text in ["what?", "yes but not on Tuesday", "ok, and the weather?"] {
         assert!(
