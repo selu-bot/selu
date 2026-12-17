@@ -42,6 +42,7 @@ const messages = defineTranslations(
     answerError: 'Couldn’t pass on your answer',
     allowed: 'Thanks — I’m on it.',
     notAllowed: 'Okay — I’ll leave it.',
+    answerBelow: 'Waiting for your answer below.',
   },
   {
     why: 'Warum du das siehst',
@@ -74,6 +75,7 @@ const messages = defineTranslations(
     answerError: 'Deine Antwort konnte nicht weitergegeben werden',
     allowed: 'Danke – ich kümmere mich darum.',
     notAllowed: 'In Ordnung – ich lasse es.',
+    answerBelow: 'Wartet unten auf deine Antwort.',
   },
 )
 
@@ -188,13 +190,18 @@ export function useCardControls({ timezone, inChat, onReply, onStarted }: {
  * One card: what the Selu noticed, why, and what to do with it. The same card
  * is stacked under "For you" on Today and sits inline in the Selu chat.
  */
-export function CardView({ card, controls, time, highlighted = false }: { card: Card; controls: CardControls; time: string; highlighted?: boolean }) {
+export function CardView({ card, controls, time, highlighted = false, answeredBelow = false }: {
+  card: Card; controls: CardControls; time: string; highlighted?: boolean
+  /** The same question is kept above the composer with its yes and its no, so here it only says so. */
+  answeredBelow?: boolean
+}) {
   const { copy } = controls
   const isNew = card.status === 'pending' || card.status === 'delivered'
   const open = isOpenCard(card)
   const busy = controls.busyId === card.id
   const asks = isApprovalCard(card)
-  const actions = open ? cardActions(card) : []
+  const pinnedBelow = answeredBelow && open && asks
+  const actions = open && !pinnedBelow ? cardActions(card) : []
   // A card that asks is answered with its yes or its no, not by writing back.
   const offersReply = asks || actions.some((action) => action.kind === 'reply')
   const side = feedbackSide(card.feedback)
@@ -216,7 +223,8 @@ export function CardView({ card, controls, time, highlighted = false }: { card: 
         }}>{card.body_md}</ReactMarkdown>
       </div>
       {card.why && <details className="for-you-card-why"><summary>{copy.why}</summary><p>{card.why}</p></details>}
-      {open && <div className="for-you-card-actions">
+      {pinnedBelow && <footer><span className="for-you-card-closed">{copy.answerBelow}</span></footer>}
+      {open && !pinnedBelow && <div className="for-you-card-actions">
         {actions.map((action) => <Button key={action.id} size="sm" variant={action.id === leading ? 'primary' : 'secondary'}
           leadingIcon={action.kind === 'reply' ? <Reply /> : undefined} disabled={busy} onClick={() => controls.act(card, action)}>{action.label}</Button>)}
         {!offersReply && <Button size="sm" variant={leading === 'reply' ? 'primary' : 'secondary'} leadingIcon={<Reply />} disabled={busy} onClick={() => controls.reply(card.id)}>{copy.reply}</Button>}

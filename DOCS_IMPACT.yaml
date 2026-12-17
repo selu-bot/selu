@@ -6910,3 +6910,32 @@ entries:
         asks for it, `watch_add` with the address or the `id` starts it.
       - Built-in tool `watch_remove` in a chat on something that was only
         suggested counts as the user's "No thanks" too.
+
+  - id: 2026-12-17-pinned-approval-card-answered-above-the-composer
+    date: 2026-12-17
+    pr:
+    area: web
+    type: changed
+    audience: users
+    summary: "Web: while a question from your Selu is kept above the message box, the same card in the chat has no buttons"
+    affected_files:
+      - ui/src/features/home/CardView.tsx
+      - ui/src/features/seluchat/SeluChatPage.tsx
+    docs_sections:
+      - user-guide/channels/web-chat
+      - user-guide/security/tool-policies
+    details: |
+      In the Selu chat on the web, a card that asks for your okay stays
+      above the message box with "Allow" and "Not now" until you answer it
+      (the one that has waited longest, if there are several). While it is
+      kept there, the same card further up in the chat no longer has its
+      own "Allow" and "Not now": it reads "Waiting for your answer below."
+      / "Wartet unten auf deine Antwort." So there is one place to answer,
+      as on the iPhone. Once answered, the card in the chat says how
+      ("You allowed this" / "You said not now").
+
+      Unchanged: a card that asks keeps its buttons under "For you" on
+      Today; other cards that ask, which are not the one kept above the
+      message box, keep theirs in the chat; and the question an ordinary
+      conversation asks ("May I …?") is answered inside that conversation
+      as before.

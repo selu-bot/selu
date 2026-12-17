@@ -11,7 +11,7 @@ const asks: Card = {
 }
 const nothing = () => undefined
 const controls = {
-  copy: { why: 'Why you’re seeing this', okayNeeded: 'Your okay is needed', statusAllowed: 'You allowed this', statusNotAllowed: 'You said not now', statusAskedTooLong: 'Ran out', reply: 'Reply', gotIt: 'Got it', dismiss: 'Dismiss', later: 'Later', useful: 'Useful', lessLikeThis: 'Less like this', feedbackLabel: 'Worth it?' },
+  copy: { why: 'Why you’re seeing this', answerBelow: 'Waiting for your answer below.', okayNeeded: 'Your okay is needed', statusAllowed: 'You allowed this', statusNotAllowed: 'You said not now', statusAskedTooLong: 'Ran out', reply: 'Reply', gotIt: 'Got it', dismiss: 'Dismiss', later: 'Later', useful: 'Useful', lessLikeThis: 'Less like this', feedbackLabel: 'Worth it?' },
   locale: 'en-US', timezone: 'UTC', busyId: null, formatBackAt: String,
   seen: nothing, opened: nothing, dismiss: nothing, snooze: nothing, feedback: nothing, act: nothing, reply: nothing,
 } as unknown as CardControls
@@ -31,6 +31,20 @@ describe('a card that asks for the person’s okay', () => {
     expect(html).toContain('You allowed this')
     expect(html).not.toContain('>Allow<')
     expect(renderToStaticMarkup(createElement(CardView, { card: { ...asks, status: 'dismissed' }, controls, time: '09:00' }))).toContain('You said not now')
+  })
+
+  it('loses its yes and its no in the chat while the same question is kept above the composer', () => {
+    const html = renderToStaticMarkup(createElement(CardView, { card: asks, controls, time: '09:00', answeredBelow: true }))
+    expect(html).toContain('May I do this for you?')
+    expect(html).toContain('Waiting for your answer below.')
+    for (const absent of ['>Allow<', '>Not now<', 'Reply']) expect(html).not.toContain(absent)
+    // Once it is answered it says how, as everywhere.
+    const answered = renderToStaticMarkup(createElement(CardView, { card: { ...asks, status: 'acted' }, controls, time: '09:00', answeredBelow: true }))
+    expect(answered).toContain('You allowed this')
+    expect(answered).not.toContain('Waiting for your answer below.')
+    // A card that does not ask keeps its buttons whatever is pinned.
+    const plain = renderToStaticMarkup(createElement(CardView, { card: { ...asks, kind: 'heads_up', actions: [{ id: 't1', kind: 'tool', label: 'Move it' }] }, controls, time: '09:00', answeredBelow: true }))
+    expect(plain).toContain('>Move it<')
   })
 
   it('stays above the composer with the no first and the yes where the hand ends up', () => {

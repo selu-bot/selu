@@ -164,6 +164,8 @@ export function SeluChatPage({ cardId }: { cardId: string | null }) {
         controls={controls}
         time={formatInTimeZone(card.created_at, locale, timezone, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}
         highlighted={replyTo === card.id}
+        // While the question is kept above the composer, it is answered there and only there.
+        answeredBelow={!pendingApproval && waitingCard?.id === card.id}
       />
     </div>
   }
