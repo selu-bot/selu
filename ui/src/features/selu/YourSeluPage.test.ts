@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { resolveLook } from '../../components/seluCharacterModel'
-import { changeLook, wearAccessory } from './YourSeluPage'
+import { changeLook, dayStartShown, wearAccessory } from './YourSeluPage'
 
 describe('changing the look', () => {
   it('keeps everything else when one part changes', () => {
@@ -38,5 +38,12 @@ describe('accessories', () => {
   it('what is put on is what is drawn', () => {
     const look = wearAccessory(wearAccessory({}, 'neck', 'bowtie'), 'face', 'glasses')
     expect(resolveLook(look).accessories.map((part) => part.id)).toEqual(['bowtie', 'glasses'])
+  })
+})
+
+describe('the start of the day', () => {
+  it('is the end of quiet hours until a time is set or learned', () => {
+    expect(dayStartShown({ day_start_local: null, quiet_end_local: '07:00' })).toBe('07:00')
+    expect(dayStartShown({ day_start_local: '06:15', quiet_end_local: '07:00' })).toBe('06:15')
   })
 })

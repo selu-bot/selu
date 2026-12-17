@@ -74,6 +74,7 @@ const messages = defineTranslations(
     privateMode: 'Who reads what it watches', privateModeOff: 'Your AI service', privateModeOffBody: 'What comes in from the things it watches is read by the AI service you chose.', privateModeOn: 'Only your own machine', privateModeOnBody: 'Only a model running on your own machine reads what comes in. Without one, new things are kept unread and counted in your briefing. Conversations you start still use your AI service.', quietHours: 'Quiet hours',
     quietHoursHint: 'In this time it keeps things for later instead of notifying you.',
     quietFrom: 'From', quietTo: 'Until',
+    dayStart: 'Your day starts at', dayStartHint: 'That is when the morning summary comes. Until you set a time, I go by the end of quiet hours and by when you usually start.', dayStartReset: 'Go by quiet hours again',
     briefing: 'Morning summary',
     briefingAlways: 'Every day', briefingWhenUseful: 'When there is something to say', briefingNever: 'Never',
     reach: 'Also reach me on',
@@ -139,6 +140,7 @@ const messages = defineTranslations(
     privateMode: 'Wer liest, worauf es achtet', privateModeOff: 'Dein KI-Dienst', privateModeOffBody: 'Was bei den Dingen ankommt, auf die es achtet, liest der KI-Dienst, den du gewählt hast.', privateModeOn: 'Nur dein eigener Rechner', privateModeOnBody: 'Nur ein Modell auf deinem eigenen Rechner liest, was ankommt. Ohne ein solches Modell bleibt Neues ungelesen und wird in deiner Zusammenfassung gezählt. Gespräche, die du beginnst, nutzen weiterhin deinen KI-Dienst.', quietHours: 'Ruhezeit',
     quietHoursHint: 'In dieser Zeit hebt es Dinge für später auf, statt dich zu benachrichtigen.',
     quietFrom: 'Von', quietTo: 'Bis',
+    dayStart: 'Dein Tag beginnt um', dayStartHint: 'Dann kommt die Zusammenfassung am Morgen. Solange du keine Zeit festlegst, richte ich mich nach dem Ende der Ruhezeit und danach, wann du meistens anfängst.', dayStartReset: 'Wieder nach der Ruhezeit richten',
     briefing: 'Zusammenfassung am Morgen',
     briefingAlways: 'Jeden Tag', briefingWhenUseful: 'Wenn es etwas zu sagen gibt', briefingNever: 'Nie',
     reach: 'Erreiche mich auch über',
@@ -314,6 +316,14 @@ export function YourSeluPage() {
                 <TimeSetting label={copy.quietTo} value={data.quiet_end_local} onSave={(value) => change({ quiet_end_local: value })} />
               </div>
             </fieldset>
+            <fieldset className="your-selu-row">
+              <legend>{copy.dayStart}</legend>
+              <p className="your-selu-hint">{copy.dayStartHint}</p>
+              <div className="your-selu-times">
+                <TimeSetting label={copy.dayStart} hideLabel value={dayStartShown(data)} onSave={(value) => change({ day_start_local: value })} />
+                {data.day_start_local !== null && <button type="button" className="text-link" onClick={() => change({ day_start_local: null })}>{copy.dayStartReset}</button>}
+              </div>
+            </fieldset>
             <ChoiceRow label={copy.briefing} value={data.briefing_mode} onChange={(briefing_mode) => change({ briefing_mode })}
               options={[{ value: 'always', label: copy.briefingAlways }, { value: 'when_useful', label: copy.briefingWhenUseful }, { value: 'never', label: copy.briefingNever }]} />
             <ChoiceRow<'service' | 'own'> label={copy.privateMode} value={data.private_mode ? 'own' : 'service'} onChange={(value) => change({ private_mode: value === 'own' })} cards
@@ -446,12 +456,17 @@ function TextSetting({ label, hint, value, maxLength, multiline = false, require
   </Field>
 }
 
-function TimeSetting({ label, value, onSave }: { label: string; value: string; onSave: (value: string) => void }) {
+/** The time shown for the start of the day: the person's own or learned one, otherwise the end of quiet hours. */
+export function dayStartShown(persona: { day_start_local: string | null; quiet_end_local: string }): string {
+  return persona.day_start_local ?? persona.quiet_end_local
+}
+
+function TimeSetting({ label, value, onSave, hideLabel = false }: { label: string; value: string; onSave: (value: string) => void; hideLabel?: boolean }) {
   const [draft, setDraft] = useState(value)
   useEffect(() => setDraft(value), [value])
   return <label className="your-selu-time">
-    <span>{label}</span>
-    <input type="time" className="selu-ui-control" value={draft} onChange={(event) => setDraft(event.target.value)}
+    {!hideLabel && <span>{label}</span>}
+    <input type="time" className="selu-ui-control" aria-label={hideLabel ? label : undefined} value={draft} onChange={(event) => setDraft(event.target.value)}
       onBlur={() => { if (/^\d{2}:\d{2}$/.test(draft) && draft !== value) onSave(draft); else setDraft(value) }} />
   </label>
 }

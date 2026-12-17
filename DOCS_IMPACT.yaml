@@ -8053,3 +8053,32 @@ entries:
       gibt. Du kannst sie weiterhin lesen." Sending into one answers 409
       `conversation.connection_gone`. Before, such a conversation showed
       a composer whose message ran a turn nobody on the other side saw.
+
+  - id: 2026-12-17-day-start-on-the-web-and-your-selu-wording
+    date: 2026-12-17
+    pr:
+    area: persona
+    type: changed
+    audience: users
+    summary: "The start of the day can be set under Your Selu on the web, and the chat no longer says \"Personal agent\""
+    affected_files:
+      - ui/src/features/selu/YourSeluPage.tsx
+      - ui/src/features/chat/ChatPage.tsx
+      - ui/src/i18n.ts
+    docs_sections:
+      - user-guide/selu/your-selu
+      - user-guide/selu/notifications
+    details: |
+      Your Selu, below the quiet hours: "Your day starts at" ("Dein Tag
+      beginnt um") with a time. It is when the morning summary comes and
+      when things kept overnight are looked at. Until a time is set it
+      shows the end of quiet hours; the Selu also adjusts it to when the
+      person usually starts. Once a time is set it stays; "Go by quiet
+      hours again" ("Wieder nach der Ruhezeit richten") clears it. The
+      API is unchanged: `day_start_local` on `GET`/`PATCH /api/v1/selu`
+      ("HH:MM" or null).
+
+      Wording: above a conversation and on the empty chat the web said
+      "Personal agent" / "Your personal agent" ("Persönlicher Agent").
+      Both now say "Your Selu" / "Dein Selu". An unused shared string
+      "Agents" was removed.
