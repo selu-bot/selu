@@ -321,6 +321,31 @@ describe('SeluCharacter', () => {
     expect(render({ look: { ears: 'none' } })).not.toContain('class="selu-ear"')
   })
 
+  it('leaves no gap between a fitted band and the head, and describes it truthfully for a renderer that cannot trace', () => {
+    const bands = seluCatalogue.accessories.flatMap((part) => part.shapes.filter((shape) => shape.fit === 'outline'))
+    expect(bands.length).toBeGreaterThan(0)
+    const body = seluCatalogue.defaultBody
+    const left = body.anchors.side_left, right = body.anchors.side_right, top = body.anchors.head_top
+    const middle = { x: (left.x + right.x) / 2, y: (left.y + right.y) / 2, half: (right.x - left.x) / 2 }
+    for (const band of bands) {
+      // The inner edge of the stroke lies behind the body wherever the band is.
+      expect(band.strokeWidth / 2).toBeGreaterThan(band.grow)
+      // The fallback path is the default body's outline (a circle of radius
+      // 24 around 32,35) grown by 'grow', above the line through its sides.
+      const grown = 1 + band.grow / middle.half
+      const radius = 24 * grown
+      const centreY = middle.y + (35 - middle.y) * grown
+      const reach = Math.sqrt(radius ** 2 - (centreY - middle.y) ** 2)
+      const [, startX, startY, rx, ry, endX, endY] = band.d.match(/^M(-?[\d.]+) (-?[\d.]+) A([\d.]+) ([\d.]+) 0 0 1 (-?[\d.]+) (-?[\d.]+)$/)!.map(Number)
+      expect(rx).toBeCloseTo(radius, 1)
+      expect(ry).toBeCloseTo(radius, 1)
+      expect(startX).toBeCloseTo(-reach, 1)
+      expect(endX).toBeCloseTo(reach, 1)
+      expect(startY).toBeCloseTo(middle.y - top.y, 1)
+      expect(endY).toBeCloseTo(middle.y - top.y, 1)
+    }
+  })
+
   it('draws an unknown look exactly like the brand look', () => {
     const strip = (html: string) => html.replace(/selu-[\w-]+?-(fill|shadow|eye)/g, 'id-$1')
     expect(strip(render({ look: { body: 'cube', ears: 'antennae', palette: 'aurora', accessories: ['jetpack'] } }))).toBe(strip(render({})))

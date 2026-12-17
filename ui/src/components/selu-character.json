@@ -227,7 +227,7 @@
       "id": "floppy",
       "d": "M0.7 -2.6 A14 6.5 123.5 1 0 -14.7 20.6 A14 6.5 123.5 1 0 0.7 -2.6 Z",
       "pivot": [0, 0],
-      "offsets": { "crown": [0, 0] }
+      "offsets": { "crown": [0, 0], "side_left": [0, 4], "side_right": [0, 4] }
     },
     {
       "id": "none",
@@ -294,12 +294,12 @@
     },
     {
       "id": "headphones",
-      "_doc": "Worn behind the head (layer 'back'), so a hat or beanie always sits on top of the band and the band shows as a rim around the head. The cups sit one unit outside the side anchors so enough of them shows past the body.",
+      "_doc": "Worn behind the head (layer 'back'), so a hat or beanie always sits on top of the band and the band shows as a rim around the head. The cups sit one unit outside the side anchors so enough of them shows past the body. The band's stroke is wider than twice its 'grow', so its inner edge lies behind the body on every body and no gap can open between band and head; what shows is a rim of about 2.6. With floppy ears the side anchors sit lower (see the ears' 'offsets'), so the cups show below the ears.",
       "slot": "ear",
       "follows": "head",
       "layer": "back",
       "shapes": [
-        { "anchor": "head_top", "fit": "outline", "grow": 1.3, "d": "M-24.59 23 A24.61 24.61 0 0 1 24.59 23", "stroke": "ink", "stroke_width": 2.6 },
+        { "anchor": "head_top", "fit": "outline", "grow": 0.9, "d": "M-24.9 23 A24.92 24.92 0 0 1 24.9 23", "stroke": "ink", "stroke_width": 3.4 },
         { "anchor": "side_left", "d": "M-4.5 -7 H0.5 A3 3 0 0 1 3.5 -4 V4 A3 3 0 0 1 0.5 7 H-4.5 A3 3 0 0 1 -7.5 4 V-4 A3 3 0 0 1 -4.5 -7 Z", "fill": "ink" },
         { "anchor": "side_right", "d": "M4.5 -7 H-0.5 A3 3 0 0 0 -3.5 -4 V4 A3 3 0 0 0 -0.5 7 H4.5 A3 3 0 0 0 7.5 4 V-4 A3 3 0 0 0 4.5 -7 Z", "fill": "ink" }
       ]

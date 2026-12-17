@@ -5713,3 +5713,21 @@ entries:
       "What it can watch". Both show the server's sentences and keep their
       own only as a fallback. "On your phone" names what a phone shares
       with `shares[].label` from the server and has no word list of its own.
+  - id: 2026-12-17-character-headphones-fit
+    date: 2026-12-17
+    pr:
+    area: web
+    type: changed
+    audience: users
+    summary: "The Selu's headphones sit flush on every body and show below floppy ears"
+    affected_files:
+      - ui/src/components/selu-character.json
+    docs_sections:
+      - user-guide/personality
+    details: |
+      Look only, no behaviour: in the character catalogue the headphone band
+      now has `grow` 0.9 and `stroke_width` 3.4 (was 1.3 and 2.6), so no gap
+      shows between band and head on the tall, drop and square bodies; its
+      fallback path matches that `grow`. Floppy ears move the `side_left`
+      and `side_right` anchors 4 units down, so the cups show below the
+      ears. The iOS app copies this file byte for byte.
