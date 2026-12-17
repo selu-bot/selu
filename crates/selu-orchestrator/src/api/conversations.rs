@@ -598,13 +598,16 @@ async fn send_message(
 
     // A conversation in a messenger is answered in that messenger: what is
     // written here would not appear there, and neither would the reply.
-    match conversations::takes_place_in_a_messenger(&state.db, &pipe_id).await {
-        Ok(false) => {}
-        Ok(true) => {
+    match conversations::read_only(&state.db, &pipe_id).await {
+        Ok(None) => {}
+        Ok(Some(why)) => {
             return refused(
                 &user,
                 StatusCode::CONFLICT,
-                "conversation.answer_in_messenger",
+                match why {
+                    conversations::ReadOnly::Messenger => "conversation.answer_in_messenger",
+                    conversations::ReadOnly::Closed => "conversation.connection_gone",
+                },
             );
         }
         Err(error) => return internal_error(&user, error),
@@ -957,6 +960,10 @@ fn error_message(language: &str, code: &str) -> &'static str {
         "conversation.answer_in_messenger" => (
             "This conversation takes place in a messenger. Write there, and your Selu answers there.",
             "Diese Unterhaltung findet in einem Messenger statt. Schreib dort, dann antwortet dein Selu dort.",
+        ),
+        "conversation.connection_gone" => (
+            "This conversation was held over a connection that is no longer there. You can still read it.",
+            "Diese Unterhaltung lief über eine Verbindung, die es nicht mehr gibt. Du kannst sie weiterhin lesen.",
         ),
         "conversation.invalid_message" => (
             "The message was empty or could not be read. Try sending it again.",
@@ -1389,6 +1396,26 @@ mod main_conversation_tests {
             .unwrap();
         assert_eq!(runs, 0);
 
+        // The connection is removed (or was a kind that no longer exists):
+        // the conversation stays to be read, and says so.
+        sqlx::query("UPDATE pipes SET active = 0 WHERE id = ?")
+            .bind(&telegram)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        let (_, body) = call(&app, "GET", &path, Some(&session), None).await;
+        assert_eq!(body["conversation"]["channel_kind"], "closed");
+        let (status, body) = call(
+            &app,
+            "POST",
+            &format!("{path}/messages"),
+            Some(&session),
+            Some(json!({"text": "hi", "client_message_id": uuid::Uuid::new_v4().to_string()})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"]["code"], "conversation.connection_gone");
+
         // A new conversation is always one of the web chat, whatever is asked for.
         let (status, _) = call(
             &app,
@@ -1598,6 +1625,7 @@ mod main_conversation_tests {
             "conversation.cannot_be_deleted",
             "conversation.run_in_progress",
             "conversation.answer_in_messenger",
+            "conversation.connection_gone",
             "conversation.invalid_message",
             "conversation.too_many_photos",
             "conversation.photo_too_large",

@@ -2,7 +2,7 @@ export type Conversation = {
   id: string
   channel_id: string
   channel_name: string
-  /** Where it takes place: `web` (here and in the app), `telegram` or `imessage`. Only a `web` one can be written into here. */
+  /** Where it takes place: `web` (here and in the app), `telegram`, `imessage`, or `closed` when its connection is gone. Only a `web` one can be written into here. */
   channel_kind?: string
   title: string | null
   status: string

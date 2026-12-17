@@ -8025,3 +8025,31 @@ entries:
                            "since": "2026-12-17T09:00:00.000Z" } ] }   // newest first
         DELETE /api/v1/selu/choices/{id} -> 204; 404 `choice.not_found`
           when it was already taken back (or is somebody else's).
+
+  - id: 2026-12-17-conversations-of-removed-connections
+    date: 2026-12-17
+    pr:
+    area: channels
+    type: changed
+    audience: both
+    summary: "A conversation whose connection is gone can still be read, and says so instead of offering a composer"
+    affected_files:
+      - crates/selu-orchestrator/src/services/conversations.rs
+      - crates/selu-orchestrator/src/api/conversations.rs
+      - ui/src/features/chat/ChatPage.tsx
+    docs_sections:
+      - user-guide/channels/telegram
+      - user-guide/channels/imessage
+      - reference/api
+    details: |
+      Conversations held over a connection that was removed (Telegram,
+      iMessage) or over a kind that no longer exists (WhatsApp, the old
+      webhook pipe, switched off by migration 0113) stay in the list of
+      conversations on the web and on the phone and can be read, renamed,
+      saved and deleted. Their `channel_kind` is `closed`. Where the
+      composer would be there is one line: "This conversation was held
+      over a connection that is no longer there. You can still read it."
+      / "Diese Unterhaltung lief über eine Verbindung, die es nicht mehr
+      gibt. Du kannst sie weiterhin lesen." Sending into one answers 409
+      `conversation.connection_gone`. Before, such a conversation showed
+      a composer whose message ran a turn nobody on the other side saw.

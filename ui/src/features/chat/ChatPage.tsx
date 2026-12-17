@@ -19,10 +19,12 @@ const messages = defineTranslations({
   answerInTelegram: 'This conversation takes place in Telegram. Write there, and your Selu answers there.',
   answerInImessage: 'This conversation takes place in iMessage. Write there, and your Selu answers there.',
   answerInMessenger: 'This conversation takes place in a messenger. Write there, and your Selu answers there.',
+  connectionGone: 'This conversation was held over a connection that is no longer there. You can still read it.',
 }, {
   answerInTelegram: 'Diese Unterhaltung findet in Telegram statt. Schreib dort, dann antwortet dein Selu dort.',
   answerInImessage: 'Diese Unterhaltung findet in iMessage statt. Schreib dort, dann antwortet dein Selu dort.',
   answerInMessenger: 'Diese Unterhaltung findet in einem Messenger statt. Schreib dort, dann antwortet dein Selu dort.',
+  connectionGone: 'Diese Unterhaltung lief über eine Verbindung, die es nicht mehr gibt. Du kannst sie weiterhin lesen.',
 })
 
 /**
@@ -32,9 +34,10 @@ const messages = defineTranslations({
  */
 export function answerElsewhereLine(
   channelKind: string | null | undefined,
-  copy: { answerInTelegram: string; answerInImessage: string; answerInMessenger: string },
+  copy: { answerInTelegram: string; answerInImessage: string; answerInMessenger: string; connectionGone: string },
 ): string | null {
   if (!channelKind || channelKind === 'web') return null
+  if (channelKind === 'closed') return copy.connectionGone
   if (channelKind === 'telegram') return copy.answerInTelegram
   if (channelKind === 'imessage') return copy.answerInImessage
   return copy.answerInMessenger
@@ -114,7 +117,7 @@ export function ChatPage({ conversationId }: { conversationId: string | null }) 
       <header className="chat-header">
         <MobileBackButton onClick={() => void navigate({ to: '/app/conversations' })} />
         <button className="icon-button mobile-menu chat-menu" onClick={openMobileNavigation} aria-label={t('openNavigation')}><Menu /></button>
-        <div className="chat-heading"><span className="eyebrow">{conversation?.channel_name ?? t('personalAgent')}</span><h1>{title}</h1></div>
+        <div className="chat-heading"><span className="eyebrow">{conversation?.channel_name ?? t('yourSelu')}</span><h1>{title}</h1></div>
         <div className={`presence-pill${active ? ' is-active' : ''}`}><span>{active ? t('working') : t('ready')}</span><i /></div>
         {selected && <ConversationMenu onRename={() => setDialog({ kind: 'rename' })} onDelete={() => setDialog({ kind: 'delete' })} />}
       </header>
@@ -135,6 +138,6 @@ export function ChatPage({ conversationId }: { conversationId: string | null }) 
 }
 
 function WelcomeState({ onCreate }: { onCreate: () => void }) {
-  return <div className="welcome-state"><div className="welcome-mark"><BrandMark animated /></div><span className="eyebrow">{t('yourPersonalAgent')}</span><h1>{t('welcomeTitle')}</h1><p>{t('welcomeBody')}</p><button className="primary-button" onClick={onCreate}>{t('startConversation')}<Sparkles /></button></div>
+  return <div className="welcome-state"><div className="welcome-mark"><BrandMark animated /></div><span className="eyebrow">{t('yourSelu')}</span><h1>{t('welcomeTitle')}</h1><p>{t('welcomeBody')}</p><button className="primary-button" onClick={onCreate}>{t('startConversation')}<Sparkles /></button></div>
 }
 

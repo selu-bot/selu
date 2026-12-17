@@ -145,7 +145,8 @@ pub struct ConversationSummary {
     pub channel_id: String,
     pub channel_name: String,
     /// Where the conversation takes place: `web` (the browser and the app),
-    /// `telegram` or `imessage`. Only a `web` one can be written into here.
+    /// `telegram` or `imessage` — or `closed` when the connection it was
+    /// held over is no longer there. Only a `web` one can be written into here.
     pub channel_kind: String,
     pub title: Option<String>,
     pub status: String,
@@ -261,7 +262,7 @@ pub async fn list_conversations(
                        ORDER BY julianday(m.created_at) DESC, m.id DESC LIMIT 1) AS preview,
                       (SELECT COUNT(*) FROM messages m
                        WHERE m.thread_id = t.id AND m.role IN ('user','assistant') AND TRIM(m.content) <> '') AS message_count,
-                      p.transport
+                      CASE WHEN p.active = 1 THEN p.transport ELSE 'closed' END AS transport
                FROM threads t JOIN pipes p ON p.id = t.pipe_id
                WHERE t.user_id = ?
                  AND t.started_at IS NOT NULL
@@ -405,15 +406,29 @@ pub async fn conversation_owner(
         .context("load conversation owner")
 }
 
-/// Whether the conversation takes place in a messenger. What is written
-/// there is answered there; core cannot write into it from elsewhere.
-pub async fn takes_place_in_a_messenger(db: &SqlitePool, pipe_id: &str) -> Result<bool> {
-    let transport: Option<String> = sqlx::query_scalar("SELECT transport FROM pipes WHERE id = ?")
-        .bind(pipe_id)
-        .fetch_optional(db)
-        .await
-        .context("load the conversation's channel")?;
-    Ok(transport.is_some_and(|transport| transport != "web"))
+/// Why a conversation cannot be written into from the browser or the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadOnly {
+    /// It takes place in a messenger: what is written there is answered
+    /// there, and core cannot write into it from elsewhere.
+    Messenger,
+    /// The connection it was held over is no longer there.
+    Closed,
+}
+
+/// Whether the conversation on this channel can only be read here.
+pub async fn read_only(db: &SqlitePool, pipe_id: &str) -> Result<Option<ReadOnly>> {
+    let channel: Option<(String, bool)> =
+        sqlx::query_as("SELECT transport, active FROM pipes WHERE id = ?")
+            .bind(pipe_id)
+            .fetch_optional(db)
+            .await
+            .context("load the conversation's channel")?;
+    Ok(match channel {
+        Some((_, false)) | None => Some(ReadOnly::Closed),
+        Some((transport, true)) if transport != "web" => Some(ReadOnly::Messenger),
+        Some(_) => None,
+    })
 }
 
 pub async fn get_conversation(
@@ -434,7 +449,7 @@ pub async fn get_conversation(
                    ORDER BY julianday(m.created_at) DESC, m.id DESC LIMIT 1) AS preview,
                   (SELECT COUNT(*) FROM messages m
                    WHERE m.thread_id = t.id AND m.role IN ('user','assistant') AND TRIM(m.content) <> '') AS message_count,
-                  p.transport
+                  CASE WHEN p.active = 1 THEN p.transport ELSE 'closed' END
            FROM threads t JOIN pipes p ON p.id = t.pipe_id
            WHERE t.user_id = ? AND t.id = ?"#,
     )
