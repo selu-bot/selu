@@ -314,10 +314,21 @@ async fn enqueue(state: &AppState, user_id: &str, card: &Card, passive: bool) ->
         .await?
     };
     if let Some(pipe_id) = messenger {
-        // A messenger has room for the whole card.
+        // A messenger has room for the whole card. One that asks says how
+        // to answer there: with a plain yes or no.
+        let body = if card.kind == "approval" {
+            let language = crate::i18n::user_language(db, user_id).await;
+            format!(
+                "{}\n\n{}",
+                card.body_md,
+                crate::i18n::t(&language, "approval.reply_to_approve")
+            )
+        } else {
+            card.body_md.clone()
+        };
         let payload = Payload {
             title: card.title.clone(),
-            body: card.body_md.clone(),
+            body,
         };
         insert_row(
             state,

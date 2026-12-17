@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE device_commands\n                     SET state = ?, result_json = ?, error_code = ?, undo_json = ?,\n                         completed_at = ?, device_id = COALESCE(device_id, ?)\n                     WHERE id = ? AND user_id = ? AND state NOT IN ('done', 'failed')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "4c40c1e82565d31692db09594fd0ea6ccd2db9400345c24be96d55e1ed322c5d"
+}

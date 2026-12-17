@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM concept_destinations WHERE user_id = ? AND concept = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "5e6ab96fe3602764a3f7232fd2904d1bd7ccc2cb4796a4d5df83d67da8ae2004"
+}

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id as \"id!\" FROM approvals\n           WHERE user_id = ? AND run_id = ? AND capability_id = ? AND tool_name = ?\n             AND status = 'approved'\n           ORDER BY decided_at DESC, id LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approvals",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "9e8f091b61bfd799b467ebed987971b7e031c6441e9a789e5db76cfaee31c228"
+}

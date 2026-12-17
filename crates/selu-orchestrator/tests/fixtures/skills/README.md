@@ -8,6 +8,8 @@ read from these files, and a test fails if one of them appears under `src/`
 
 - `ledger/` — a ledger with one watcher, one kind, a detail tool, people,
   topic, reference and time fields and a per-item hint.
+- `diary/` — a diary that fills the shared concept `event` and serves two
+  of its verbs with its own tools.
 - `from-the-future/` — declares a contract newer than this core understands.
 - `half-right/` — one good watcher, one malformed one, two that name a tool
   which is not read-only and one that names a kind nobody declared.

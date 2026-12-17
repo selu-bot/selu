@@ -5,6 +5,7 @@
 //! entry is written where the decision is taken, never reconstructed later.
 
 pub mod retention;
+pub mod undo;
 
 use anyhow::Result;
 use chrono::{DateTime, Duration, TimeZone, Utc};
@@ -26,6 +27,15 @@ pub const TOLD: &str = "told";
 /// It kept something for the next briefing.
 pub const HELD: &str = "held";
 
+/// It did something that changes something.
+pub const DID: &str = "did";
+/// It asked the user before doing something.
+pub const ASKED: &str = "asked";
+/// Something it did was taken back.
+pub const UNDONE: &str = "undone";
+/// Something it set out to do did not happen.
+pub const FAILED: &str = "failed";
+
 const MAX_SUMMARY_CHARS: usize = 300;
 const MAX_WHY_CHARS: usize = 500;
 pub const DEFAULT_PAGE: i64 = 50;
@@ -38,6 +48,12 @@ pub struct NewEntry<'a> {
     pub why: Option<&'a str>,
     pub run_id: Option<&'a str>,
     pub card_id: Option<&'a str>,
+    /// The device command the entry is about.
+    pub command_id: Option<&'a str>,
+    /// The approval the entry is about.
+    pub approval_id: Option<&'a str>,
+    /// How to take back what the entry says was done (see `undo`).
+    pub undo: Option<&'a serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -48,6 +64,13 @@ pub struct Entry {
     pub why: Option<String>,
     pub run_id: Option<String>,
     pub card_id: Option<String>,
+    pub command_id: Option<String>,
+    pub approval_id: Option<String>,
+    /// What the entry says was done can be taken back with
+    /// `POST /api/v1/activity/{id}/undo`.
+    pub can_undo: bool,
+    /// When it was taken back.
+    pub undone_at: Option<String>,
     pub created_at: String,
 }
 
@@ -83,9 +106,12 @@ async fn record_at(
         .map(|why| clip(why, MAX_WHY_CHARS))
         .filter(|why| !why.is_empty());
     let created_at = to_rfc3339_utc(at);
+    let undo_json = entry.undo.map(serde_json::Value::to_string);
     sqlx::query!(
-        "INSERT INTO activity_log (id, user_id, kind, summary, why, run_id, card_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO activity_log
+            (id, user_id, kind, summary, why, run_id, card_id, command_id, approval_id,
+             undo_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id,
         user_id,
         entry.kind,
@@ -93,6 +119,9 @@ async fn record_at(
         why,
         entry.run_id,
         entry.card_id,
+        entry.command_id,
+        entry.approval_id,
+        undo_json,
         created_at
     )
     .execute(db)
@@ -165,6 +194,7 @@ pub async fn card_decided(
             why: Some(&why),
             run_id,
             card_id: Some(&card.id),
+            ..NewEntry::default()
         },
     )
     .await;
@@ -188,6 +218,108 @@ fn held_reason(note: &str, de: bool) -> Option<&'static str> {
         return None;
     };
     Some(reason)
+}
+
+// ── What the Selu did ────────────────────────────────────────────────────────
+
+/// What an entry about an action is tied to.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct About<'a> {
+    pub run_id: Option<&'a str>,
+    pub command_id: Option<&'a str>,
+    pub approval_id: Option<&'a str>,
+    /// How to take it back, when whoever did it said how.
+    pub undo: Option<&'a serde_json::Value>,
+}
+
+/// The beginning of an entry of each kind, in the user's language. What
+/// follows is the action in the words the user was shown for it.
+fn opening(kind: &str, de: bool) -> &'static str {
+    match (kind, de) {
+        (DID, false) => "Done: ",
+        (DID, true) => "Erledigt: ",
+        (ASKED, false) => "Asked you: ",
+        (ASKED, true) => "Dich gefragt: ",
+        (UNDONE, false) => "Taken back: ",
+        (UNDONE, true) => "Rückgängig gemacht: ",
+        (_, false) => "Didn't work: ",
+        (_, true) => "Hat nicht geklappt: ",
+    }
+}
+
+/// The action an entry is about, without the entry's own opening words.
+pub fn action_of(summary: &str) -> &str {
+    for kind in [DID, ASKED, UNDONE, FAILED] {
+        for de in [false, true] {
+            if let Some(action) = summary.strip_prefix(opening(kind, de)) {
+                return action;
+            }
+        }
+    }
+    summary
+}
+
+/// Why something was done without a question in between.
+pub fn because_allowed(language: &str) -> &'static str {
+    if german(language) {
+        "Du hast es erlaubt."
+    } else {
+        "You allowed it."
+    }
+}
+
+/// Why the user was asked.
+pub fn because_it_changes_something(language: &str, read_in_a_source: bool) -> &'static str {
+    match (read_in_a_source, german(language)) {
+        (true, false) => {
+            "I came across this in something I watch for you, so I don't act on it without your yes."
+        }
+        (true, true) => {
+            "Darauf bin ich in etwas gestoßen, das ich für dich im Blick habe – deshalb mache ich es nicht ohne dein Ja."
+        }
+        (false, false) => "This changes something, so I ask you first.",
+        (false, true) => "Das ändert etwas, deshalb frage ich dich vorher.",
+    }
+}
+
+/// Write down an action: done, asked for, taken back, or failed. `action`
+/// is what it was, in the words the user was shown. Returns the entry's id.
+pub async fn acted(
+    db: &SqlitePool,
+    user_id: &str,
+    kind: &str,
+    action: &str,
+    why: Option<&str>,
+    about: About<'_>,
+) -> Option<String> {
+    let language = crate::i18n::user_language(db, user_id).await;
+    let summary = format!("{}{}", opening(kind, german(&language)), action_of(action));
+    match record(
+        db,
+        user_id,
+        &NewEntry {
+            kind,
+            summary: &summary,
+            why,
+            run_id: about.run_id,
+            command_id: about.command_id,
+            approval_id: about.approval_id,
+            undo: about.undo,
+            ..NewEntry::default()
+        },
+    )
+    .await
+    {
+        Ok(id) => Some(id),
+        Err(error) => {
+            tracing::error!(
+                user_id,
+                kind,
+                "Could not write to the activity log: {error:#}"
+            );
+            None
+        }
+    }
 }
 
 /// A closer look ended without anything to say.
@@ -232,7 +364,7 @@ pub async fn stayed_quiet(
             summary: &summary,
             why,
             run_id: Some(run_id),
-            card_id: None,
+            ..NewEntry::default()
         },
     )
     .await;
@@ -260,7 +392,7 @@ pub async fn not_worth_telling(db: &SqlitePool, user_id: &str, run_id: &str, tit
             summary: &summary,
             why: Some(why),
             run_id: Some(run_id),
-            card_id: None,
+            ..NewEntry::default()
         },
     )
     .await;
@@ -424,7 +556,9 @@ pub async fn list(
     let limit = limit.clamp(1, MAX_PAGE);
     let before = before.unwrap_or("9999");
     let rows = sqlx::query!(
-        r#"SELECT id as "id!", kind, summary, why, run_id, card_id, created_at
+        r#"SELECT id as "id!", kind, summary, why, run_id, card_id, command_id, approval_id,
+                  undo_json IS NOT NULL AND undone_at IS NULL as "can_undo!: bool",
+                  undone_at, created_at
            FROM activity_log WHERE user_id = ? AND created_at < ?
            ORDER BY created_at DESC, id LIMIT ?"#,
         user_id,
@@ -442,9 +576,40 @@ pub async fn list(
             why: row.why,
             run_id: row.run_id,
             card_id: row.card_id,
+            command_id: row.command_id,
+            approval_id: row.approval_id,
+            can_undo: row.can_undo,
+            undone_at: row.undone_at,
             created_at: row.created_at,
         })
         .collect())
+}
+
+/// One entry of the user's log.
+pub async fn get(db: &SqlitePool, user_id: &str, id: &str) -> Result<Option<Entry>> {
+    let row = sqlx::query!(
+        r#"SELECT id as "id!", kind, summary, why, run_id, card_id, command_id, approval_id,
+                  undo_json IS NOT NULL AND undone_at IS NULL as "can_undo!: bool",
+                  undone_at, created_at
+           FROM activity_log WHERE user_id = ? AND id = ?"#,
+        user_id,
+        id
+    )
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|row| Entry {
+        id: row.id,
+        kind: row.kind,
+        summary: row.summary,
+        why: row.why,
+        run_id: row.run_id,
+        card_id: row.card_id,
+        command_id: row.command_id,
+        approval_id: row.approval_id,
+        can_undo: row.can_undo,
+        undone_at: row.undone_at,
+        created_at: row.created_at,
+    }))
 }
 
 #[cfg(test)]

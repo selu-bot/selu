@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS(\n             SELECT 1 FROM context_items c JOIN sources s ON s.id = c.source_id\n             WHERE c.user_id = ? AND c.concept = ? AND c.deleted = 0\n               AND s.enabled = 1 AND s.stopped_by_user = 0) as \"filled!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "filled!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "0a413de98d369e089bea957469406892dd25bf8076f7c98600ba95fb21be55c1"
+}

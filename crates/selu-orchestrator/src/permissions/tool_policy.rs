@@ -1,15 +1,19 @@
-/// Tool permission policies with global defaults and per-user overrides.
+/// Tool permission policies: what the user chose, what the admin chose for
+/// everyone, and — where nobody chose — what the tool's risk class and the
+/// user's "how independent" setting say.
 ///
 /// A tool is identified by its capability and its name — there is one
-/// assistant, so no further key. Every capability tool has a **global
-/// default** policy set by the admin during skill setup. Individual users
-/// can optionally override the default for themselves.
+/// assistant, so no further key.
 ///
-/// Policy resolution order:
-///   1. Per-user override (`tool_policies` table)
-///   2. Global default    (`global_tool_policies` table)
-///   3. Built-in tools that work out of the box (see `get_effective_policy`)
-///   4. Block             (secure fallback when nothing is configured)
+/// How a call is judged ([`judge`]):
+///   1. The user's own choice for the tool (`tool_policies`).
+///   2. What the admin chose for everyone (`global_tool_policies` with
+///      `chosen`), and any global Block.
+///   3. The tool's risk class, by the user's independence level and by
+///      whether somebody is there ([`preset`]).
+///   4. For a tool with no risk class: the policy stored when its skill was
+///      set up — so a skill that declares no classes behaves as installed.
+///   5. Block (secure fallback when nothing is known).
 ///
 /// The three policy levels:
 ///   - `Allow`  — invoke immediately, no prompt
@@ -75,13 +79,203 @@ pub struct GlobalToolPolicyRecord {
     pub policy: ToolPolicy,
 }
 
-// ── Effective policy (the main runtime entry point) ───────────────────────────
+// ── Risk classes ──────────────────────────────────────────────────────────────
 
-/// Resolve the effective policy for a tool call.
+/// How much is at stake when a tool runs. A skill declares the class of
+/// each tool in its manifest, a device connector in its descriptor; core
+/// classifies its own tools and sets floors a declaration cannot go below.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Risk {
+    /// The Selu's own notebook: what it remembers, stores and is called.
+    /// Nothing outside the Selu changes.
+    Own,
+    Read,
+    /// Reads, but moves another person's details off the phone.
+    PersonalDetail,
+    /// Changes something of the user's own that can be taken back.
+    Write,
+    /// Visible to others.
+    External,
+    /// Cannot be taken back, costs money, or lets someone in.
+    Destructive,
+}
+
+impl Risk {
+    /// The class a declaration names: `read`, `write`, `external` or
+    /// `destructive`.
+    pub fn from_declared(risk: &str) -> Option<Self> {
+        match risk {
+            "read" => Some(Self::Read),
+            "write" => Some(Self::Write),
+            "external" => Some(Self::External),
+            "destructive" => Some(Self::Destructive),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Own => "own",
+            Self::Read => "read",
+            Self::PersonalDetail => "personal_detail",
+            Self::Write => "write",
+            Self::External => "external",
+            Self::Destructive => "destructive",
+        }
+    }
+
+    /// The call changes nothing and reaches nobody.
+    pub fn only_reads(self) -> bool {
+        matches!(self, Self::Own | Self::Read | Self::PersonalDetail)
+    }
+
+    /// The class of a call: what was declared, never below core's floor.
+    pub fn with_floor(declared: Option<&str>, floor: Option<Risk>) -> Option<Risk> {
+        let declared = declared.and_then(Self::from_declared);
+        match (declared, floor) {
+            (Some(declared), Some(floor)) => Some(declared.max(floor)),
+            (declared, floor) => declared.or(floor),
+        }
+    }
+}
+
+/// The class of a built-in tool.
+pub fn builtin_risk(tool_name: &str) -> Option<Risk> {
+    match tool_name {
+        BUILTIN_STORE_GET
+        | BUILTIN_STORE_SET
+        | BUILTIN_STORE_DELETE
+        | BUILTIN_STORE_LIST
+        | BUILTIN_MEMORY_REMEMBER
+        | BUILTIN_MEMORY_FORGET
+        | BUILTIN_MEMORY_SEARCH
+        | BUILTIN_MEMORY_LIST
+        | BUILTIN_UPDATE_PERSONA
+        | BUILTIN_IMAGE_GENERATE
+        | BUILTIN_IMAGE_EDIT
+        | BUILTIN_SUPPRESS_REPLY => Some(Risk::Own),
+        // Posted where everybody can read it.
+        BUILTIN_SUBMIT_FEEDBACK => Some(Risk::External),
+        _ => None,
+    }
+}
+
+/// How often the user must have said yes to a kind of action before a run
+/// nobody watches may do it without asking.
+pub const EARNED_AFTER_APPROVALS: i64 = 3;
+
+/// What a risk class means at an independence level (`careful`, `balanced`
+/// or `trusted`; anything else is read as `careful`).
 ///
-/// Checks the per-user override first, then the global default, then the
-/// defaults of built-in tools. Returns `None` if none of them applies — the
-/// caller must treat this as **blocked** (secure default).
+/// `unattended` is a run nobody is watching: it is one step stricter for
+/// `write` until the user has approved that action often enough (`earned`),
+/// and asks before it moves a person's details under `careful`.
+pub fn preset(risk: Risk, independence: &str, unattended: bool, earned: bool) -> ToolPolicy {
+    use ToolPolicy::{Allow, Ask};
+    let level = match independence {
+        "trusted" => 2,
+        "balanced" => 1,
+        _ => 0,
+    };
+    match risk {
+        Risk::Own | Risk::Read => Allow,
+        Risk::PersonalDetail if level == 0 && unattended => Ask,
+        Risk::PersonalDetail => Allow,
+        Risk::Write if level == 0 => Ask,
+        Risk::Write if level == 1 && unattended && !earned => Ask,
+        Risk::Write => Allow,
+        Risk::External if level == 2 => Allow,
+        Risk::External => Ask,
+        Risk::Destructive => Ask,
+    }
+}
+
+/// Who decided how a call is treated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecidedBy {
+    /// The user, for this tool.
+    User,
+    /// The admin, for everyone.
+    Admin,
+    /// The tool's risk class at the user's independence level.
+    RiskClass,
+    /// The policy stored when the skill was set up.
+    Stored,
+    /// Nobody: the call is blocked.
+    Nobody,
+}
+
+/// How a call is treated, and why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Judgement {
+    /// `None`: nothing is known about the tool — blocked.
+    pub policy: Option<ToolPolicy>,
+    pub risk: Option<Risk>,
+    pub by: DecidedBy,
+}
+
+/// Judge one call. `risk` is the call's class as declared, with core's
+/// floors applied; `unattended` is a run nobody is watching.
+pub async fn judge(
+    db: &SqlitePool,
+    user_id: &str,
+    capability_id: &str,
+    tool_name: &str,
+    risk: Option<Risk>,
+    unattended: bool,
+) -> Result<Judgement> {
+    let judged = |policy, by| Judgement { policy, risk, by };
+    if let Some(policy) = get_user_override(db, user_id, capability_id, tool_name).await? {
+        return Ok(judged(Some(policy), DecidedBy::User));
+    }
+    let global = sqlx::query!(
+        r#"SELECT policy, chosen as "chosen: bool" FROM global_tool_policies
+           WHERE capability_id = ? AND tool_name = ?"#,
+        capability_id,
+        tool_name
+    )
+    .fetch_optional(db)
+    .await?;
+    let stored = match &global {
+        Some(row) => Some((ToolPolicy::from_str(&row.policy)?, row.chosen)),
+        None => None,
+    };
+    if let Some((policy, chosen)) = stored {
+        // What the admin chose stands, and so does any Block: a class can
+        // loosen a default, never lift a ban.
+        if chosen || policy == ToolPolicy::Block {
+            return Ok(judged(Some(policy), DecidedBy::Admin));
+        }
+    }
+    if let Some(risk) = risk {
+        let independence = crate::persona::load_or_default(db, user_id)
+            .await
+            .independence;
+        let earned = unattended
+            && risk == Risk::Write
+            && crate::permissions::approvals::times_approved(db, user_id, capability_id, tool_name)
+                .await?
+                >= EARNED_AFTER_APPROVALS;
+        return Ok(judged(
+            Some(preset(risk, &independence, unattended, earned)),
+            DecidedBy::RiskClass,
+        ));
+    }
+    Ok(match stored {
+        Some((policy, _)) => judged(Some(policy), DecidedBy::Stored),
+        None => judged(None, DecidedBy::Nobody),
+    })
+}
+
+// ── Stored policy ─────────────────────────────────────────────────────────────
+
+/// The policy somebody stored for a tool: the user's override first, then
+/// the global default, then the defaults of built-in tools. Returns `None`
+/// if none of them applies.
+///
+/// This is what was *set*, not how a call is treated — for that, see
+/// [`judge`]. Core uses it for what it calls on its own: a tool somebody
+/// set to Block is not called.
 pub async fn get_effective_policy(
     db: &SqlitePool,
     user_id: &str,
@@ -261,25 +455,45 @@ pub async fn get_global_policies(db: &SqlitePool) -> Result<Vec<GlobalToolPolicy
         .collect()
 }
 
-/// Batch-upsert global default policies (used by the install wizard).
+/// Batch-upsert global default policies as a skill's package recommends
+/// them. A default gives way to the tool's risk class; see [`judge`].
 ///
 /// Each entry in `policies` is `(capability_id, tool_name, policy)`.
 pub async fn set_global_policies(
     db: &SqlitePool,
     policies: &[(String, String, ToolPolicy)],
 ) -> Result<()> {
+    store_global_policies(db, policies, false).await
+}
+
+/// Batch-upsert global policies the admin chose: they stand for everyone
+/// who has not chosen for themselves, whatever the tool's risk class.
+pub async fn choose_global_policies(
+    db: &SqlitePool,
+    policies: &[(String, String, ToolPolicy)],
+) -> Result<()> {
+    store_global_policies(db, policies, true).await
+}
+
+async fn store_global_policies(
+    db: &SqlitePool,
+    policies: &[(String, String, ToolPolicy)],
+    chosen: bool,
+) -> Result<()> {
     for (capability_id, tool_name, policy) in policies {
         let id = Uuid::new_v4().to_string();
         let policy_str = policy.as_str();
         sqlx::query!(
-            "INSERT INTO global_tool_policies (id, capability_id, tool_name, policy)
-             VALUES (?, ?, ?, ?)
+            "INSERT INTO global_tool_policies (id, capability_id, tool_name, policy, chosen)
+             VALUES (?, ?, ?, ?, ?)
              ON CONFLICT(capability_id, tool_name)
-             DO UPDATE SET policy = excluded.policy, updated_at = datetime('now')",
+             DO UPDATE SET policy = excluded.policy, chosen = excluded.chosen,
+                           updated_at = datetime('now')",
             id,
             capability_id,
             tool_name,
-            policy_str
+            policy_str,
+            chosen
         )
         .execute(db)
         .await?;
@@ -461,5 +675,269 @@ mod tests {
             "without the override the global default applies again"
         );
         assert_eq!(get_global_policies(&db).await.unwrap().len(), 1);
+    }
+
+    // ── Risk classes ────────────────────────────────────────────────────────
+
+    use crate::proactive::test_support::{set_independence, test_app};
+
+    #[test]
+    fn each_class_means_what_its_row_of_the_table_says() {
+        use ToolPolicy::{Allow, Ask};
+        // (class, [careful, balanced, trusted]) with somebody there.
+        let attended = [
+            (Risk::Own, [Allow, Allow, Allow]),
+            (Risk::Read, [Allow, Allow, Allow]),
+            (Risk::PersonalDetail, [Allow, Allow, Allow]),
+            (Risk::Write, [Ask, Allow, Allow]),
+            (Risk::External, [Ask, Ask, Allow]),
+            (Risk::Destructive, [Ask, Ask, Ask]),
+        ];
+        // … and in a run nobody watches, before any trust was earned.
+        let unattended = [
+            (Risk::Own, [Allow, Allow, Allow]),
+            (Risk::Read, [Allow, Allow, Allow]),
+            (Risk::PersonalDetail, [Ask, Allow, Allow]),
+            (Risk::Write, [Ask, Ask, Allow]),
+            (Risk::External, [Ask, Ask, Allow]),
+            (Risk::Destructive, [Ask, Ask, Ask]),
+        ];
+        let levels = ["careful", "balanced", "trusted"];
+        for (rows, alone) in [(attended, false), (unattended, true)] {
+            for (risk, expected) in rows {
+                for (level, expected) in levels.iter().zip(expected) {
+                    assert_eq!(
+                        preset(risk, level, alone, false),
+                        expected,
+                        "{risk:?} at {level}, unattended: {alone}"
+                    );
+                }
+            }
+        }
+        // Earned trust lifts `write` under balanced, and nothing else.
+        assert_eq!(preset(Risk::Write, "balanced", true, true), Allow);
+        assert_eq!(preset(Risk::Write, "careful", true, true), Ask);
+        assert_eq!(preset(Risk::External, "balanced", true, true), Ask);
+        // A level nobody knows is the careful one.
+        assert_eq!(preset(Risk::Write, "reckless", false, false), Ask);
+    }
+
+    #[test]
+    fn a_declared_class_never_goes_below_cores_floor() {
+        let floor = Some(Risk::Destructive);
+        assert_eq!(Risk::with_floor(Some("write"), floor), floor);
+        assert_eq!(Risk::with_floor(None, floor), floor);
+        assert_eq!(
+            Risk::with_floor(Some("read"), Some(Risk::PersonalDetail)),
+            Some(Risk::PersonalDetail)
+        );
+        assert_eq!(
+            Risk::with_floor(Some("external"), Some(Risk::PersonalDetail)),
+            Some(Risk::External)
+        );
+        assert_eq!(Risk::with_floor(Some("write"), None), Some(Risk::Write));
+        // A class nobody knows is none.
+        assert_eq!(Risk::with_floor(Some("harmless"), None), None);
+        assert_eq!(Risk::with_floor(None, None), None);
+    }
+
+    #[test]
+    fn cores_own_tools_are_classified() {
+        for own in [
+            BUILTIN_STORE_GET,
+            BUILTIN_STORE_SET,
+            BUILTIN_STORE_DELETE,
+            BUILTIN_STORE_LIST,
+            BUILTIN_MEMORY_REMEMBER,
+            BUILTIN_MEMORY_FORGET,
+            BUILTIN_MEMORY_SEARCH,
+            BUILTIN_MEMORY_LIST,
+            BUILTIN_UPDATE_PERSONA,
+            BUILTIN_IMAGE_GENERATE,
+            BUILTIN_IMAGE_EDIT,
+            BUILTIN_SUPPRESS_REPLY,
+        ] {
+            assert_eq!(builtin_risk(own), Some(Risk::Own), "{own}");
+        }
+        assert_eq!(builtin_risk(BUILTIN_SUBMIT_FEEDBACK), Some(Risk::External));
+        assert_eq!(builtin_risk("made_up"), None);
+    }
+
+    #[tokio::test]
+    async fn a_call_is_judged_by_who_chose_then_by_its_class_then_by_what_was_stored() {
+        let app = test_app().await;
+        let db = &app.state.db;
+        let user = app.user_id.as_str();
+        let judged = |tool: &'static str, risk: Option<Risk>| async move {
+            let judgement = judge(db, user, "fixture-cap", tool, risk, false)
+                .await
+                .unwrap();
+            (judgement.policy, judgement.by)
+        };
+
+        // Nothing known: blocked.
+        assert_eq!(judged("a", None).await, (None, DecidedBy::Nobody));
+
+        // A class, and nobody chose: the user's level decides.
+        for (level, write, external) in [
+            ("careful", ToolPolicy::Ask, ToolPolicy::Ask),
+            ("balanced", ToolPolicy::Allow, ToolPolicy::Ask),
+            ("trusted", ToolPolicy::Allow, ToolPolicy::Allow),
+        ] {
+            set_independence(&app, level).await;
+            assert_eq!(
+                judged("a", Some(Risk::Write)).await,
+                (Some(write), DecidedBy::RiskClass)
+            );
+            assert_eq!(judged("a", Some(Risk::External)).await.0, Some(external));
+            assert_eq!(
+                judged("a", Some(Risk::Destructive)).await.0,
+                Some(ToolPolicy::Ask)
+            );
+            assert_eq!(
+                judged("a", Some(Risk::Read)).await.0,
+                Some(ToolPolicy::Allow)
+            );
+        }
+        set_independence(&app, "careful").await;
+
+        // A skill that declares no classes behaves as it was installed …
+        set_global_policies(db, &one("fixture-cap", "old", ToolPolicy::Allow))
+            .await
+            .unwrap();
+        assert_eq!(
+            judged("old", None).await,
+            (Some(ToolPolicy::Allow), DecidedBy::Stored)
+        );
+        // … and once it declares one, the class decides, not the default.
+        assert_eq!(
+            judged("old", Some(Risk::Write)).await,
+            (Some(ToolPolicy::Ask), DecidedBy::RiskClass)
+        );
+
+        // A Block is never loosened by a class.
+        set_global_policies(db, &one("fixture-cap", "banned", ToolPolicy::Block))
+            .await
+            .unwrap();
+        assert_eq!(
+            judged("banned", Some(Risk::Read)).await,
+            (Some(ToolPolicy::Block), DecidedBy::Admin)
+        );
+        // What the admin chose for everyone stands, whatever the class.
+        choose_global_policies(
+            db,
+            &one("fixture-cap", "trusted_by_admin", ToolPolicy::Allow),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            judged("trusted_by_admin", Some(Risk::Destructive)).await,
+            (Some(ToolPolicy::Allow), DecidedBy::Admin)
+        );
+        // The user's own choice beats all of it.
+        set_policies(
+            db,
+            user,
+            &one("fixture-cap", "trusted_by_admin", ToolPolicy::Block),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            judged("trusted_by_admin", Some(Risk::Destructive)).await,
+            (Some(ToolPolicy::Block), DecidedBy::User)
+        );
+        set_policies(db, user, &one("fixture-cap", "a", ToolPolicy::Allow))
+            .await
+            .unwrap();
+        assert_eq!(
+            judged("a", Some(Risk::Destructive)).await,
+            (Some(ToolPolicy::Allow), DecidedBy::User)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_run_nobody_watches_is_stricter_until_the_user_said_yes_three_times() {
+        let app = test_app().await;
+        let db = &app.state.db;
+        set_independence(&app, "balanced").await;
+        let user = app.user_id.as_str();
+        let judged = |unattended: bool| async move {
+            judge(
+                db,
+                user,
+                "fixture-cap",
+                "add",
+                Some(Risk::Write),
+                unattended,
+            )
+            .await
+            .unwrap()
+            .policy
+        };
+        assert_eq!(judged(false).await, Some(ToolPolicy::Allow));
+        assert_eq!(judged(true).await, Some(ToolPolicy::Ask));
+
+        let args = serde_json::json!({});
+        for round in 1..=EARNED_AFTER_APPROVALS {
+            let approval = crate::permissions::approvals::create(
+                db,
+                &crate::permissions::approvals::NewApproval {
+                    user_id: &app.user_id,
+                    run_id: None,
+                    thread_id: None,
+                    pipe_id: None,
+                    mode: crate::permissions::approvals::Mode::Proactive,
+                    capability_id: "fixture-cap",
+                    tool_name: "add",
+                    call_name: "fixture-cap__add",
+                    args: &args,
+                    tool_label: "Add",
+                    summary: "Add it",
+                    risk: "write",
+                },
+                chrono::Utc::now(),
+            )
+            .await
+            .unwrap();
+            crate::permissions::approvals::settle(
+                db,
+                &app.user_id,
+                &approval.id,
+                true,
+                "app",
+                chrono::Utc::now(),
+            )
+            .await
+            .unwrap();
+            let expected = if round < EARNED_AFTER_APPROVALS {
+                ToolPolicy::Ask
+            } else {
+                ToolPolicy::Allow
+            };
+            assert_eq!(
+                judged(true).await,
+                Some(expected),
+                "after {round} approvals"
+            );
+        }
+
+        // A person's details: a careful Selu asks before it fetches them on
+        // its own, and not when the user is there.
+        set_independence(&app, "careful").await;
+        let details = |unattended: bool| async move {
+            judge(
+                db,
+                user,
+                "device:book",
+                "look_up",
+                Some(Risk::PersonalDetail),
+                unattended,
+            )
+            .await
+            .unwrap()
+            .policy
+        };
+        assert_eq!(details(false).await, Some(ToolPolicy::Allow));
+        assert_eq!(details(true).await, Some(ToolPolicy::Ask));
     }
 }

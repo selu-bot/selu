@@ -85,6 +85,11 @@ impl RunTrail {
         self.proactive
     }
 
+    /// The run this is the trail of.
+    pub fn run_id(&self) -> Option<&str> {
+        self.run_id.as_deref()
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, TrailState> {
         self.state
             .lock()

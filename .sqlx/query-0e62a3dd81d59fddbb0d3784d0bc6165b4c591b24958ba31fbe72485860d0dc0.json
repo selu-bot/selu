@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE device_commands SET state = 'expired', completed_at = ?\n             WHERE id = ? AND state IN ('pending', 'sent', 'needs_user')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "0e62a3dd81d59fddbb0d3784d0bc6165b4c591b24958ba31fbe72485860d0dc0"
+}

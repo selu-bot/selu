@@ -1597,7 +1597,6 @@ pub async fn uninstall_agent(
         }
 
         for statement in [
-            "DELETE FROM pending_tool_approvals WHERE agent_id = ?",
             "DELETE FROM user_network_access_policies WHERE agent_id = ?",
             "DELETE FROM user_network_host_policies WHERE agent_id = ?",
             "DELETE FROM discovered_tools WHERE agent_id = ?",

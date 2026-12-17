@@ -30,7 +30,6 @@ use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
 
 use crate::agents::{engine::ChannelKind, thread as thread_mgr};
-use crate::permissions::approval_queue;
 use crate::services::runs::{RunInput, RunMode, RunRequest, RunTrigger, RunWatch, start_run};
 use crate::state::AppState;
 
@@ -938,31 +937,36 @@ async fn dispatch_message(
         "Thread resolved"
     );
 
-    // ── Approval interception ─────────────────────────────────────────────
-    // If this thread has a pending tool approval, the user's reply (inline
-    // reply to the approval prompt) resolves it instead of starting a new
-    // agent turn.
-    if approval_queue::try_resolve_pending(&state, &thread_id).await
-        || approval_queue::try_resolve_pending_for_user_pipe(&state, &user_id, &pipe_id).await
+    // ── An answer to an open question ─────────────────────────────────────
+    // A plain yes or no to a question that is open here is its answer;
+    // anything else is a message like any other.
+    match crate::services::approvals::answer_from_channel(
+        &state,
+        &user_id,
+        &pipe_id,
+        &inbound_envelope.text,
+    )
+    .await
     {
-        info!(thread_id = %thread_id, "Message consumed as tool approval response");
-        // Send a brief acknowledgment in the user's language
-        let lang = crate::i18n::user_language(&state.db, &user_id).await;
-        let ack_text = crate::i18n::t(&lang, "approval.approved_processing");
-        if let Err(e) = send_bb_reply(
-            &http,
-            &server_url,
-            &server_password,
-            &chat_guid,
-            ack_text,
-            message_guid.as_deref(),
-            &sent_guids,
-        )
-        .await
-        {
-            error!("Failed to send BlueBubbles approval ack: {e}");
+        Ok(Some(answer)) => {
+            info!(thread_id = %thread_id, "Message taken as the answer to an open question");
+            if let Err(e) = send_bb_reply(
+                &http,
+                &server_url,
+                &server_password,
+                &chat_guid,
+                &answer.reply,
+                message_guid.as_deref(),
+                &sent_guids,
+            )
+            .await
+            {
+                error!("Failed to send BlueBubbles approval ack: {e}");
+            }
+            return;
         }
-        return;
+        Ok(None) => {}
+        Err(e) => error!("Could not look for an open question: {e:#}"),
     }
 
     // Slash commands are answered directly, without an agent turn.

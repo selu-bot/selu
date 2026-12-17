@@ -283,6 +283,9 @@ pub struct SignalFacts {
     pub nothing_to_look_at: bool,
     /// A wake-up the Selu planned itself came due.
     pub planned_look: bool,
+    /// What became of something the Selu had asked a device to do, or of
+    /// something the user allowed.
+    pub own_result: bool,
     /// The kind was declared `may_interrupt`.
     pub may_interrupt: bool,
     /// The provider's own view: `low`, `normal` or `high`.
@@ -321,6 +324,9 @@ pub fn tier0(facts: &SignalFacts, now: DateTime<Utc>) -> Verdict {
     }
     if facts.planned_look {
         return Verdict::Escalated("a look that was planned came due");
+    }
+    if facts.own_result {
+        return Verdict::Escalated("something it had asked a device to do came back");
     }
     if facts.may_interrupt {
         return Verdict::Escalated("its source says this kind of thing should not wait");
@@ -535,6 +541,8 @@ pub async fn run_tier0(db: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
             nothing_to_look_at: payload.get("nothing_to_look_at").and_then(Value::as_bool)
                 == Some(true),
             planned_look: row.provider_id == TIME_PROVIDER,
+            own_result: crate::devices::commands::is_result_kind(&row.kind)
+                || crate::services::approvals::is_result_kind(&row.kind),
             may_interrupt: kinds.get(&row.kind).is_some_and(|kind| kind.may_interrupt),
             hint_importance: row.hint_importance,
             rule_effects,

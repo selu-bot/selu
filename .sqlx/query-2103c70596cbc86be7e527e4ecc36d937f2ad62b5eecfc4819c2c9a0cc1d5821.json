@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT provider_id FROM concept_destinations WHERE user_id = ? AND concept = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "provider_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "concept_destinations",
+            "name": "provider_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2103c70596cbc86be7e527e4ecc36d937f2ad62b5eecfc4819c2c9a0cc1d5821"
+}

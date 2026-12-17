@@ -267,6 +267,85 @@ pub async fn test_app() -> TestApp {
     }
 }
 
+/// One turn of a chat in the app, on a conversation of its own.
+pub async fn chat(app: &TestApp, message: &str) -> crate::agents::engine::TurnOutput {
+    let pipe_id = crate::proactive::deliberate::home_pipe(&app.state.db, &app.user_id)
+        .await
+        .unwrap();
+    let thread = crate::agents::thread::create_thread(&app.state.db, &pipe_id, &app.user_id, None)
+        .await
+        .unwrap();
+    crate::agents::engine::run_turn(
+        &app.state,
+        crate::agents::engine::TurnParams {
+            pipe_id,
+            user_id: app.user_id.clone(),
+            message: message.to_string(),
+            thread_id: thread.id.to_string(),
+            channel_kind: crate::agents::engine::ChannelKind::Interactive,
+            skip_user_persist: false,
+            client_message_id: None,
+            enable_streaming: false,
+            inbound_attachments: Vec::new(),
+            location_context: None,
+            proactive: None,
+            run_id: None,
+            trail: Default::default(),
+        },
+        crate::agents::engine::noop_sender(),
+    )
+    .await
+    .unwrap()
+}
+
+/// Somebody at the app who answers every question the Selu puts to them
+/// the same way, as soon as it is asked. Stops when dropped.
+pub struct Answering(tokio::task::JoinHandle<()>);
+
+impl Drop for Answering {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+pub fn answering(app: &TestApp, approved: bool) -> Answering {
+    let (state, user_id) = (app.state.clone(), app.user_id.clone());
+    Answering(tokio::spawn(async move {
+        loop {
+            let waiting = crate::permissions::approvals::list(
+                &state.db,
+                &user_id,
+                &[crate::permissions::approvals::PENDING],
+            )
+            .await
+            .unwrap_or_default();
+            for approval in waiting {
+                let _ = crate::services::approvals::decide(
+                    &state,
+                    &user_id,
+                    &approval.id,
+                    approved,
+                    "app",
+                )
+                .await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }))
+}
+
+/// Set how independent the user's Selu is: `careful`, `balanced` or `trusted`.
+pub async fn set_independence(app: &TestApp, level: &str) {
+    crate::persona::update(
+        &app.state.db,
+        &app.user_id,
+        &serde_json::json!({ "independence": level }),
+        crate::persona::Scope::Settings,
+    )
+    .await
+    .unwrap();
+}
+
 /// Let the debounce pass for everything that is waiting.
 pub async fn age_signals(app: &TestApp) {
     sqlx::query("UPDATE signals SET received_at = '2000-01-01T00:00:00.000Z'")

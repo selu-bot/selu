@@ -5854,3 +5854,329 @@ entries:
       the phone's start token and ends it with the activity's own token;
       what is sent contains nothing the user wrote. With the v1 relay the
       behaviour is as before.
+
+  - id: 2026-12-14-m5-hands-data-api
+    date: 2026-12-14
+    pr:
+    area: api
+    type: changed
+    audience: developers
+    summary: "Devices are handed commands in the sync call and report results there; approvals are stored; an activity entry can be taken back"
+    affected_files:
+      - crates/selu-orchestrator/migrations/0100_hands.sql
+      - crates/selu-orchestrator/src/devices/commands.rs
+      - crates/selu-orchestrator/src/api/devices.rs
+      - crates/selu-orchestrator/src/permissions/approvals.rs
+      - crates/selu-orchestrator/src/api/approvals.rs
+      - crates/selu-orchestrator/src/activity/undo.rs
+      - crates/selu-orchestrator/src/api/activity.rs
+    docs_sections:
+      - reference/api
+      - user-guide/security/tool-policies
+    details: |
+      Device sync (`POST /api/v1/devices/{id}/sync`): the response field
+      `commands` is now filled. Each command is
+      `{ "id", "action": "<connector>.<verb>", "args": {…}, "expires_at",
+      "needs_unlock" }`. The request field `results` is now read, before
+      anything else in the upload and also when `seq` is not new. Each result
+      is `{ "command_id", "state": "done" | "failed" | "needs_user",
+      "result"?: {…}, "error_code"?: "…", "undo"?: { "action", "args" } }`.
+      The same result sent twice counts once. `needs_user` keeps the command
+      open so it is handed out again. `undo` must name an action of the same
+      connector; it is what lets the user take the action back later.
+
+      Event stream (`GET /api/v1/events`): a new event `device.command` with
+      the payload `{ "command": <command as above>, "device_id": "…" | null }`
+      hands a command to an open app at once. It is not stored (`id` 0), so a
+      missed one arrives with the next sync.
+
+      `GET /api/v1/approvals?status=pending|decided|all` (default `pending`)
+      lists what waits for the user's yes or no:
+      `{ "approvals": [{ "id", "status", "mode": "chat" | "proactive",
+      "tool_name", "summary", "risk", "arguments", "conversation_id",
+      "run_id", "card_id", "created_at", "expires_at", "decided_at",
+      "decided_via", "outcome" }] }`. Approvals now live in a table and
+      survive a restart; the table `pending_tool_approvals` is gone.
+
+      `POST /api/v1/activity/{id}/undo` takes back what an entry of the
+      activity log did. It answers `{ "status": "queued" | "done", "entry" }`;
+      errors are `activity.not_found` (404), `activity.nothing_to_undo`,
+      `activity.already_undone` and `activity.undo_underway` (409). Entries of
+      `GET /api/v1/activity` gain `can_undo`, `undone_at`, `command_id` and
+      `approval_id`.
+
+  - id: 2026-12-14-m5-command-ladder
+    date: 2026-12-14
+    pr:
+    area: devices
+    type: added
+    audience: developers
+    summary: "Device commands are delivered step by step: open app, silent hint, queued, a notification to tap, expiry; a late result wakes the Selu"
+    affected_files:
+      - crates/selu-orchestrator/src/devices/commands.rs
+      - crates/selu-orchestrator/src/devices/reach.rs
+      - crates/selu-orchestrator/src/api/conversations.rs
+      - crates/selu-orchestrator/src/services/runs.rs
+      - crates/selu-orchestrator/src/proactive/triage.rs
+    docs_sections:
+      - reference/api
+    details: |
+      A command for a paired device is tried in this order: (1) an app that
+      is connected to `GET /api/v1/events` with its device token gets the
+      event `device.command` at once; (2) when no such app is connected, the
+      phone is sent a silent hint so that it syncs; (3) after 30 seconds
+      without a result the Selu goes on and says the action is queued — the
+      command is handed out with any later sync; (4) a command that matters
+      now or needs the phone unlocked is offered as a notification with the
+      command inside, so a tap does it without a connection to the server;
+      (5) a command that was not done by its `expires_at` becomes `expired`
+      and is not handed out any more.
+
+      Steps 2 and 4 need the push side and do nothing until it is connected
+      (`devices/reach.rs`).
+
+      A device connected to the event stream with a device token counts as
+      listening for as long as the stream is open.
+
+      When a result arrives after the Selu stopped waiting, or a command
+      expires, the Selu takes a look on its own: a signal of kind
+      `device.command_done`, `device.command_failed` or
+      `device.command_expired` starts a run whose `trigger` is
+      `device_result`. The same result reported twice starts one run.
+
+  - id: 2026-12-14-m5-concept-tools
+    date: 2026-12-14
+    pr:
+    area: capabilities
+    type: added
+    audience: both
+    summary: "A skill or a phone connector can declare what it can do with calendar events, reminders, people, the home and music; the Selu uses whoever declared it"
+    affected_files:
+      - crates/selu-orchestrator/src/providers/serve.rs
+      - crates/selu-orchestrator/src/providers/routing.rs
+      - crates/selu-orchestrator/src/providers/tools.rs
+      - crates/selu-orchestrator/src/providers/contract.rs
+      - crates/selu-orchestrator/src/api/destinations.rs
+      - crates/selu-orchestrator/src/agents/engine.rs
+    docs_sections:
+      - developer-guide/capabilities/manifests
+      - reference/manifest-yaml-schema
+      - reference/api
+      - user-guide/agents/subscriptions
+    details: |
+      For skill developers: the `proactivity` block of `manifest.yaml` now
+      acts on `serves`. Each entry names a verb of a shared concept and the
+      skill's tool that carries it out:
+
+        serves:
+          - verb: event.create
+            tool: create_calendar_event
+            args: { title: "{{title}}", start: "{{starts_at}}", end: "{{ends_at}}" }
+
+      Verbs: `event.find|create|update|delete`,
+      `task.find|create|complete|update|delete`,
+      `person.find|contact_details`, `thing.list|set|run_scene`,
+      `media.play|pause|queue|now_playing`. `args` is filled from the
+      concept's fields (times as UTC, RFC 3339); a field nobody gave is left
+      out. For a change to an existing item `{{id}}` is the skill's own id
+      of the item and `{{item.…}}` the item as stored. Without `args` the
+      tool gets the concept's fields as they are. The tool runs under the
+      user's permission for that tool, like any other call. New problem
+      codes listed under "Left out": `unknown_verb`, `command_missing`.
+
+      A phone connector's descriptor uses `command` in place of `tool`
+      (`{ "verb": "event.create", "command": "calendar.create_event",
+      "risk": "write" }`; the command must start with the connector's id)
+      and may list tools outside any concept under `tools` (`name`,
+      `description`, `input_schema`, `command`, `risk`). Those are offered
+      to the Selu as `<connector id>_<name>`. The permission for a command
+      is kept under the capability `device:<connector id>` and the tool name
+      after the dot of the command.
+
+      What the Selu sees are neutral tools — `calendar_find`,
+      `calendar_create_event`, `calendar_update_event`,
+      `calendar_delete_event`, `reminder_find`, `reminder_create`,
+      `reminder_complete`, `reminder_update`, `reminder_delete`,
+      `person_contact_details`, `home_list`, `home_set`, `home_run_scene`,
+      `music_now_playing`, `music_play`, `music_pause`, `music_queue` — and
+      only those somebody serves. Reading is answered from what the Selu
+      already holds, with where it came from and how old it is. A change
+      goes to whoever holds the item. Something new goes to the place the
+      user chose; with more than one place and no choice yet the Selu asks
+      once. When the chosen place is on a phone that cannot be reached and
+      a skill could take it, the Selu offers that instead. With the phone
+      unreachable and nothing else, it says the action is queued.
+
+      For users and clients: `GET /api/v1/destinations` lists, per kind of
+      thing (`concept`), who can take new ones (`options`: `provider_id`,
+      `name`, `on_device`) and who does (`chosen`, `null` until chosen
+      unless there is only one). `PUT /api/v1/destinations/{concept}` with
+      `{ "provider_id": "…" }` chooses; `null` makes the Selu ask again.
+      Errors: `destination.not_found` (404), `destination.option_invalid`
+      (422).
+
+  - id: 2026-12-14-m5-risk-classes
+    date: 2026-12-14
+    pr:
+    area: permissions
+    type: changed
+    audience: both
+    summary: "What the Selu may do on its own now follows each tool's risk class and how independent the user set their Selu"
+    affected_files:
+      - crates/selu-orchestrator/src/permissions/tool_policy.rs
+      - crates/selu-orchestrator/src/capabilities/discovery.rs
+      - crates/selu-orchestrator/src/agents/engine.rs
+      - crates/selu-orchestrator/src/services/agents.rs
+    docs_sections:
+      - user-guide/security/tool-policies
+      - developer-guide/capabilities/manifests
+      - reference/manifest-yaml-schema
+    details: |
+      For users: "How independent" under Your Selu now decides what the Selu
+      does without asking, by the kind of action:
+
+        kind of action                       careful   balanced   trusted
+        reading                              does it   does it    does it
+        changing something of yours          asks      does it    does it
+        something others can see             asks      asks       does it
+        deleting, buying, unlocking          asks      asks       asks
+
+      Anything that secures the home (a lock, a garage door) and every
+      delete always asks. Looking up a person's number or address is done
+      without asking when you are there; a careful Selu asks before it does
+      so on its own. When the Selu acts on its own (nobody wrote to it), a
+      balanced Selu asks before changing something of yours until you have
+      said yes to that same action three times.
+
+      What you chose for one tool under a skill's Permissions still wins
+      over all of this. So does what an administrator chose for everyone,
+      and a tool that is blocked stays blocked. A policy that only follows
+      the skill's recommendation gives way to the risk class.
+
+      For skill developers: declare `risk: read | write | external |
+      destructive` on every tool. A skill with `tool_source: dynamic` may
+      now return `risk` for each tool in its discovery result, next to
+      `recommended_policy`. A tool without `risk` keeps the policy stored
+      when the skill was set up, exactly as before; a tool with neither is
+      blocked. Core's own tools are classified by core.
+  - id: 2026-12-15-m5-durable-approvals
+    date: 2026-12-15
+    pr: null
+    area: permissions
+    type: changed
+    audience: both
+    summary: "Questions the Selu asks before acting are stored, survive a restart, and can be answered from the web, the phone or a messenger with a plain yes or no"
+    affected_files:
+      - crates/selu-orchestrator/src/services/approvals.rs
+      - crates/selu-orchestrator/src/permissions/approvals.rs
+      - crates/selu-orchestrator/src/agents/engine.rs
+      - crates/selu-orchestrator/src/llm/tool_loop.rs
+      - crates/selu-orchestrator/src/services/runs.rs
+      - crates/selu-orchestrator/src/services/cards.rs
+      - crates/selu-orchestrator/src/api/conversations.rs
+      - crates/selu-orchestrator/src/telegram/adapter.rs
+      - crates/selu-orchestrator/src/bluebubbles/adapter.rs
+      - crates/selu-orchestrator/src/pipes/inbound.rs
+      - crates/selu-orchestrator/src/proactive/deliberate.rs
+    docs_sections:
+      - user-guide/security/tool-policies
+      - user-guide/channels/telegram
+      - user-guide/channels/imessage
+      - reference/api
+    details: |
+      For users: when the Selu has to ask before it does something, the
+      question no longer gets lost. It is still there after the server was
+      restarted, and it can be answered wherever you are: in the chat, on
+      the card under "For you", or on Telegram, iMessage or WhatsApp.
+
+      On a messenger only a plain "yes" or "no" answers the question
+      (yes, ok, okay, ja, klar, 👍 … / no, nein, not now, 👎 …). Anything
+      else — "what?", or a yes with more words — is a normal message and
+      the question stays open. Before this change any reply counted as a
+      yes; that is gone, and so is the guess that a message like "send it"
+      was a yes to whatever came next. The Selu answers with what it will
+      now do, or leave. Once you have written something else on that
+      messenger, a later "yes" there no longer answers the old question;
+      answer it in the app instead.
+
+      When the Selu notices something on its own and wants to act on it
+      (move an event, set a reminder), it does not act: it puts the
+      question on one card with "Allow" and "Not now" — one card even
+      when it wants to do several things. After "Allow" it does exactly
+      what the card said and then tells you how it went. A look the Selu
+      takes on its own after reading something from one of your sources
+      never changes anything and never reaches other people without your
+      yes, however independent you set it and whatever you allowed that
+      tool in general. Reading stays possible. A question that nobody
+      answers closes after seven days.
+
+      For developers:
+      - `POST /api/v1/approvals/{id}/decision` with
+        `{"approved": true|false, "via": "app"|"notification"|"web"}`
+        (`via` optional) answers one question; 204, or 404
+        `conversation.approval_expired` when it was already answered or
+        has run out. It works with no run waiting: the stored call is then
+        carried out by the server.
+      - An approval card has `kind: "approval"` and two actions,
+        `{"id":"a1","kind":"approve"}` and `{"id":"a2","kind":"deny"}`;
+        `POST /api/v1/cards/{id}/actions/a1` answers every question on
+        the card. `GET /api/v1/approvals` lists the questions with their
+        `card_id`.
+      - The conversation snapshot's `pending_approval` is read from the
+        stored questions. Events: `approval.requested` as before (now for
+        every kind of tool), and the new `approval.decided` with
+        `{approval_id, status, card_id}`; `approval.queued` is gone.
+      - Runs have the new trigger `approval`: the short look that follows
+        up after something the user allowed was carried out.
+      - A look the Selu takes on its own is now offered every skill tool
+        that declares a `risk`, not only the `read` ones; what is not
+        `read` goes through the question above.
+  - id: 2026-12-15-m5-activity-undo
+    date: 2026-12-15
+    pr: null
+    area: activity
+    type: added
+    audience: both
+    summary: "The activity log shows what the Selu did, asked, took back and could not do, and Undo takes back what a phone or a skill said how to reverse"
+    affected_files:
+      - crates/selu-orchestrator/src/activity/mod.rs
+      - crates/selu-orchestrator/src/activity/undo.rs
+      - crates/selu-orchestrator/src/api/activity.rs
+      - crates/selu-orchestrator/src/agents/engine.rs
+      - crates/selu-orchestrator/src/devices/commands.rs
+    docs_sections:
+      - user-guide/security/tool-policies
+      - developer-guide/capabilities/manifests
+      - reference/api
+    details: |
+      For users: under Your Selu, the activity list now also says what your
+      Selu did ("Done: Add to your calendar: Dentist"), what it asked you
+      first ("Asked you: …", with the reason), what was taken back
+      ("Taken back: …") and what did not work ("Didn't work: …"). Where an
+      entry can be taken back it has Undo. Undo on something your phone
+      did is carried out by the phone, so it happens as soon as the phone
+      can be reached. If taking something back fails you are told, and
+      you can try again. Only actions that change something are listed;
+      plain reading is not, except looking up someone's contact details on
+      the phone.
+
+      For developers:
+      - `GET /api/v1/activity` entries have the new kinds `did`, `asked`,
+        `undone` and `failed`, with `command_id` / `approval_id` where
+        they apply, `can_undo` and `undone_at`.
+      - `POST /api/v1/activity/{id}/undo` answers
+        `{"status": "done" | "queued", "entry": …}`; `queued` when a phone
+        has to do it. Errors: 404 `activity.not_found`, 409
+        `activity.nothing_to_undo`, 409 `activity.already_undone`, 409
+        `activity.undo_underway`, and the new 502 `activity.undo_failed`
+        when the skill's tool failed (the entry can be taken back again).
+      - A skill's tool makes what it did undoable by returning, in its
+        JSON result, `"undo": { "tool": "<another tool of the same
+        capability>", "args": { … } }`. Selu calls that tool with those
+        arguments when the user taps Undo, without asking again. A tool
+        of another capability cannot be named. Only tools that declare
+        `risk: write`, `external` or `destructive` are listed in the
+        activity log.
+      - A phone makes a command undoable by returning `undo: { action,
+        args }` with its result, as before; the action must belong to the
+        same connector.

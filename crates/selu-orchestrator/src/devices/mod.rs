@@ -5,5 +5,7 @@
 //! handed to `providers::ingest` like any other provider's — there is no
 //! handler per connector here.
 
+pub mod commands;
+pub mod reach;
 pub mod registry;
 pub mod sync;

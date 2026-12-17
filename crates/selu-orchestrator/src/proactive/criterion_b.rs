@@ -194,13 +194,14 @@ async fn a_skill_core_has_never_heard_of_is_noticed_matched_acted_on_and_remembe
             "missing `{expected}` in:\n{shown}"
         );
     }
-    // Of the skill's tools it was offered the ones that only read.
+    // Of the skill's tools it was offered the ones whose kind it declared:
+    // what a tool of an unknown kind does cannot be judged with nobody there.
     let offered = &calls[0].tool_names;
     for tool in &skill.declared_tools {
         let name = format!("{}__{}", skill.capability_id, tool.0);
         assert_eq!(
             offered.contains(&name),
-            tool.1.as_deref() == Some("read"),
+            tool.1.is_some(),
             "{name} offered: {offered:?}"
         );
     }
@@ -482,8 +483,11 @@ async fn a_skill_with_no_proactivity_block_behaves_exactly_as_before() {
     )
     .await
     .unwrap();
+    // Whenever this runs, it is midday for the user: no quiet hours.
+    crate::proactive::test_support::set_local_hour(&app, 12).await;
+    let tz = crate::proactive::user_time_zone(db, &app.user_id).await;
     assert!(
-        wakeups::plan_look_around(db, &app.user_id, chrono_tz::UTC, Utc::now())
+        wakeups::plan_look_around(db, &app.user_id, tz, Utc::now())
             .await
             .unwrap()
     );

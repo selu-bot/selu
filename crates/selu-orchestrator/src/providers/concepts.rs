@@ -121,7 +121,7 @@ const CONCEPTS: &[Concept] = &[
         identity_field: None,
         time_field: Some("due_at"),
         store: Store::Context,
-        verbs: &["create", "complete", "update", "delete"],
+        verbs: &["find", "create", "complete", "update", "delete"],
         // Other edits and removals of a task are nobody's news.
         announces: Announces {
             added: Some("added"),
@@ -240,6 +240,13 @@ impl Concept {
 
     pub fn has_verb(&self, verb: &str) -> bool {
         self.verbs.contains(&verb)
+    }
+
+    /// How old what is stored of this concept may be before a provider on
+    /// the server is asked again when somebody reads it. What changes by
+    /// the minute is asked for sooner than what is planned in days.
+    pub fn fresh_for_s(&self) -> i64 {
+        if self.time_field.is_some() { 900 } else { 60 }
     }
 
     /// The signal kind for a change to an item of this concept, or `None`
@@ -518,7 +525,7 @@ mod tests {
         assert_eq!(verbs("event"), vec!["find", "create", "update", "delete"]);
         assert_eq!(
             verbs("task"),
-            vec!["create", "complete", "update", "delete"]
+            vec!["find", "create", "complete", "update", "delete"]
         );
         assert_eq!(verbs("person"), vec!["find", "contact_details"]);
         assert_eq!(verbs("thing"), vec!["list", "set", "run_scene"]);

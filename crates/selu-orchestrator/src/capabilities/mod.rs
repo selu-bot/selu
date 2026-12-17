@@ -926,15 +926,21 @@ pub fn build_tool_specs(
     specs
 }
 
-/// The tools of these capabilities that are declared `risk: read` — all a
-/// run may call that nobody is watching.
-pub fn build_read_only_tool_specs(
+/// The tools of these capabilities whose skill declared a risk class — what
+/// a run nobody is watching is offered. What a tool of an unknown kind does
+/// cannot be judged without the user there.
+pub fn build_classified_tool_specs(
     manifests: &HashMap<String, CapabilityManifest>,
 ) -> Vec<crate::llm::provider::ToolSpec> {
     let mut specs = Vec::new();
     for (cap_id, manifest) in manifests {
         for tool in &manifest.tools {
-            if tool.risk.as_deref() == Some(crate::providers::declared::RISK_READ) {
+            let classified = tool
+                .risk
+                .as_deref()
+                .and_then(crate::permissions::tool_policy::Risk::from_declared)
+                .is_some();
+            if classified {
                 specs.push(crate::llm::provider::ToolSpec {
                     name: format!("{}__{}", cap_id, tool.name),
                     description: tool.description.clone(),

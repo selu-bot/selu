@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE device_commands SET offered_at = ?\n         WHERE id = ? AND offered_at IS NULL AND state IN ('pending', 'sent', 'needs_user')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "14242e031362fe07691e5cfbc193caaf54e6dfde9f482f53c1b8a2e798447f1c"
+}

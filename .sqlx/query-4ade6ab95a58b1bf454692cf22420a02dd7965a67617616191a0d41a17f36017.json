@@ -1,0 +1,146 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.source_id, s.provider_id, c.device_id, c.external_id, c.match_key, c.title,\n                c.starts_at, c.ends_at, c.data_json, c.observed_at, s.name AS source_name\n         FROM context_items c JOIN sources s ON s.id = c.source_id\n         WHERE c.user_id = ?1 AND c.concept = ?2 AND c.deleted = 0\n           AND s.enabled = 1 AND s.stopped_by_user = 0\n           AND (?3 IS NULL OR (c.starts_at IS NOT NULL AND c.starts_at < ?3))\n           AND (?4 IS NULL OR (c.starts_at IS NOT NULL AND COALESCE(c.ends_at, c.starts_at) >= ?4))\n         ORDER BY c.starts_at IS NULL, c.starts_at, c.observed_at DESC\n         LIMIT 2000",
+  "describe": {
+    "columns": [
+      {
+        "name": "source_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "source_id"
+          }
+        }
+      },
+      {
+        "name": "provider_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "provider_id"
+          }
+        }
+      },
+      {
+        "name": "device_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "device_id"
+          }
+        }
+      },
+      {
+        "name": "external_id",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "external_id"
+          }
+        }
+      },
+      {
+        "name": "match_key",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "match_key"
+          }
+        }
+      },
+      {
+        "name": "title",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "starts_at",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "starts_at"
+          }
+        }
+      },
+      {
+        "name": "ends_at",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "ends_at"
+          }
+        }
+      },
+      {
+        "name": "data_json",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "data_json"
+          }
+        }
+      },
+      {
+        "name": "observed_at",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "context_items",
+            "name": "observed_at"
+          }
+        }
+      },
+      {
+        "name": "source_name",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "4ade6ab95a58b1bf454692cf22420a02dd7965a67617616191a0d41a17f36017"
+}

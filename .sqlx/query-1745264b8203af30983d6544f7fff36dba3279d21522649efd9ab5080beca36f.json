@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT summary, undo_json, undone_at FROM activity_log WHERE id = ? AND user_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "summary",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "activity_log",
+            "name": "summary"
+          }
+        }
+      },
+      {
+        "name": "undo_json",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "activity_log",
+            "name": "undo_json"
+          }
+        }
+      },
+      {
+        "name": "undone_at",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "activity_log",
+            "name": "undone_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "1745264b8203af30983d6544f7fff36dba3279d21522649efd9ab5080beca36f"
+}

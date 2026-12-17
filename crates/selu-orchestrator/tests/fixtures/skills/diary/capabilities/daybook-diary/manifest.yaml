@@ -1,0 +1,61 @@
+id: daybook-diary
+class: tool
+image: fixture/daybook-diary:1
+tools:
+  - name: list_entries
+    description: List what is planned in the diary.
+    risk: read
+    recommended_policy: allow
+    input_schema:
+      type: object
+      properties:
+        days: { type: integer }
+  - name: add_entry
+    description: Write a new entry into the diary.
+    risk: write
+    recommended_policy: allow
+    input_schema:
+      type: object
+      properties:
+        what: { type: string }
+        from: { type: string }
+        until: { type: string }
+        place: { type: string }
+      required: [what, from]
+  - name: change_entry
+    description: Change an entry of the diary.
+    risk: write
+    recommended_policy: ask
+    input_schema:
+      type: object
+      properties:
+        key: { type: string }
+        what: { type: string }
+        from: { type: string }
+        until: { type: string }
+      required: [key]
+proactivity:
+  contract: 1
+  label: { en: Daybook, de: Tagebuch }
+  context:
+    - id: entries
+      label: { en: Your diary, de: Dein Tagebuch }
+      concept: event
+      tool: list_entries
+      args: { days: 14 }
+      items: $.entries
+      map:
+        id: $.key
+        title: $.what
+        starts_at: $.from
+        ends_at: $.until
+        location: $.place
+      min_interval_s: 900
+      max_interval_s: 3600
+  serves:
+    - verb: event.create
+      tool: add_entry
+      args: { what: "{{title}}", from: "{{starts_at}}", until: "{{ends_at}}", place: "{{location}}" }
+    - verb: event.update
+      tool: change_entry
+      args: { key: "{{id}}", what: "{{title}}", from: "{{starts_at}}", until: "{{ends_at}}" }

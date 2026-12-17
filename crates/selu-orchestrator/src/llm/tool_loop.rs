@@ -28,18 +28,11 @@ pub enum ToolDispatchResult {
     /// The string is a denial message for the LLM.
     Blocked(String),
 
-    /// User's policy says "ask" and the caller is on an interactive channel
-    /// (web chat with an active SSE stream). The tool loop should prompt
-    /// the user via `LoopEvent::ConfirmationRequired`.
-    NeedsConfirmation {
-        tool_display_name: String,
-        approval_message: Option<String>,
-    },
-
-    /// User's policy says "ask" and the caller is on a non-interactive
-    /// threaded channel (iMessage, webhook). An approval prompt has already
-    /// been sent to the user. The tool loop should wait on the receiver
-    /// with the given timeout.
+    /// The user's policy says "ask". The call is stored as an approval and
+    /// the user has been asked — in the app through `LoopEvent::ApprovalQueued`,
+    /// on a messaging channel with a message. The loop waits on the receiver;
+    /// when nobody answers in time the question stays open and the stored
+    /// call is carried out whenever the user says yes.
     Queued {
         approval_id: String,
         receiver: oneshot::Receiver<bool>,
@@ -49,20 +42,6 @@ pub enum ToolDispatchResult {
 }
 
 // ── Loop events ───────────────────────────────────────────────────────────────
-
-/// A pending confirmation request sent to the caller for approval.
-#[derive(Debug)]
-pub struct ConfirmationRequest {
-    /// Localized tool label for user-facing approval UI.
-    pub tool_display_name: String,
-    /// The arguments the LLM passed to the tool
-    pub arguments: serde_json::Value,
-    /// Optional localized explanation from the agent for why approval is needed.
-    pub approval_message: Option<String>,
-    /// Send `true` to approve, `false` to deny. If the sender is dropped, the
-    /// call is treated as denied.
-    pub reply: oneshot::Sender<bool>,
-}
 
 /// Status updates sent back to the caller during the agentic loop
 #[derive(Debug)]
@@ -75,16 +54,14 @@ pub enum LoopEvent {
     AssistantPartFinished,
     /// The LLM is invoking a capability
     CapabilityStatus(String), // e.g. "Using google-calendar..."
-    /// A tool call requires explicit user confirmation before dispatch.
-    /// The receiver must send `true` (approve) or `false` (deny) on the
-    /// enclosed oneshot channel.
-    ConfirmationRequired(ConfirmationRequest),
-    /// A tool call has been queued for async approval on a non-interactive
-    /// channel. The caller can use this to update the UI.
+    /// A tool call waits for the user's yes or no. It is stored as an
+    /// approval; the caller shows the question.
     ApprovalQueued {
         tool_display_name: String,
         approval_message: Option<String>,
         approval_id: String,
+        /// What the call would be made with, without what is internal.
+        arguments: serde_json::Value,
     },
     /// A photo-bearing user message and its stable artifact references have
     /// been persisted and are ready for live clients to render.
@@ -105,9 +82,6 @@ pub enum LoopEvent {
     /// An error occurred
     Error(String),
 }
-
-// LoopEvent is no longer Clone because of the oneshot sender -- callers that
-// need to forward events should destructure and re-wrap as needed.
 
 pub type LoopSender = mpsc::Sender<LoopEvent>;
 
@@ -140,9 +114,9 @@ pub struct LoopOutput {
 ///   1. Checking the user's tool policy (unless `approved` is `true`)
 ///   2. If `Allow` (or `approved`): invoking the tool and returning `ToolDispatchResult::Done`
 ///   3. If `Block` / no policy: returning `ToolDispatchResult::Blocked`
-///   4. If `Ask` + interactive: returning `ToolDispatchResult::NeedsConfirmation`
-///   5. If `Ask` + threaded non-interactive: queuing an approval and returning
-///      `ToolDispatchResult::Queued`
+///   4. If `Ask`: storing the call as an approval and returning
+///      `ToolDispatchResult::Queued` (a run nobody watches does not wait and
+///      gets a plain result saying the question was put)
 ///
 /// The third parameter (`approved: bool`) is `true` when the user has already
 /// approved this specific call via the confirmation flow.  In that case the
@@ -660,7 +634,7 @@ pub async fn run_loop(
         }
 
         // Dispatch all valid tool calls in parallel. The dispatcher checks policy
-        // and invokes the tool (for Allow) or returns NeedsConfirmation/Queued
+        // and invokes the tool (for Allow) or returns Queued
         // immediately (for Ask) — so parallel dispatch is safe.
         //
         // No per-dispatch timeout: tools like coding agents or PDF generation
@@ -690,13 +664,8 @@ pub async fn run_loop(
         );
 
         // Process results: Done/Blocked are pushed immediately, while
-        // NeedsConfirmation/Queued are collected for sequential handling
-        // (they require user interaction which is inherently serial).
-        struct DeferredConfirmation<'a> {
-            call: &'a ToolCall,
-            tool_display_name: String,
-            approval_message: Option<String>,
-        }
+        // Queued calls are collected for sequential handling (they wait for
+        // the user, which is inherently serial).
         struct DeferredQueued<'a> {
             call: &'a ToolCall,
             approval_id: String,
@@ -704,7 +673,6 @@ pub async fn run_loop(
             tool_display_name: String,
             approval_message: Option<String>,
         }
-        let mut deferred_confirmations: Vec<DeferredConfirmation<'_>> = Vec::new();
         let mut deferred_queued: Vec<DeferredQueued<'_>> = Vec::new();
 
         let mut terminal_reply: Option<String> = None;
@@ -763,17 +731,6 @@ pub async fn run_loop(
                             .await;
                     }
 
-                    ToolDispatchResult::NeedsConfirmation {
-                        tool_display_name,
-                        approval_message,
-                    } => {
-                        deferred_confirmations.push(DeferredConfirmation {
-                            call,
-                            tool_display_name,
-                            approval_message,
-                        });
-                    }
-
                     ToolDispatchResult::Queued {
                         approval_id,
                         receiver,
@@ -792,90 +749,7 @@ pub async fn run_loop(
             } // Ok(dispatch_result)
         }
 
-        // Handle interactive confirmations sequentially (user approves one at a time)
-        for deferred in deferred_confirmations {
-            let call = deferred.call;
-            let (confirm_tx, confirm_rx) = oneshot::channel::<bool>();
-            let req = ConfirmationRequest {
-                tool_display_name: deferred.tool_display_name,
-                arguments: call.arguments.clone(),
-                approval_message: deferred.approval_message,
-                reply: confirm_tx,
-            };
-            let _ = tx.send(LoopEvent::ConfirmationRequired(req)).await;
-
-            let approved =
-                match timeout(Duration::from_secs(CONFIRMATION_TIMEOUT_SECS), confirm_rx).await {
-                    Ok(Ok(v)) => v,
-                    Ok(Err(_)) => false, // sender dropped
-                    Err(_) => {
-                        warn!(
-                            tool = %call.name,
-                            timeout_s = CONFIRMATION_TIMEOUT_SECS,
-                            "Interactive confirmation timed out"
-                        );
-                        false
-                    }
-                };
-            if !approved {
-                warn!(tool = %call.name, "Tool call denied by user (interactive)");
-                messages.push(ChatMessage::tool_error(
-                    &call.id,
-                    "The user denied this action. Do NOT retry it. \
-                     Acknowledge the denial and ask how they'd like to proceed."
-                        .to_string(),
-                ));
-                let _ = tx
-                    .send(LoopEvent::ToolMessage(messages.last().unwrap().clone()))
-                    .await;
-                continue;
-            }
-            info!(tool = %call.name, "Tool call approved by user (interactive)");
-
-            // Re-dispatch — the user already approved, so the
-            // dispatcher should skip the policy check and invoke directly.
-            let result = tool_dispatcher(call.name.clone(), call.arguments.clone(), true).await;
-
-            match result {
-                Err(e) => {
-                    warn!(tool = %call.name, "Tool dispatch failed after confirmation: {e}");
-                    messages.push(ChatMessage::tool_error(
-                        &call.id,
-                        format!("Tool error: {}", e),
-                    ));
-                    let _ = tx
-                        .send(LoopEvent::ToolMessage(messages.last().unwrap().clone()))
-                        .await;
-                }
-                Ok(ToolDispatchResult::Done(r)) => {
-                    info!(tool = %call.name, "Tool call completed after confirmation");
-                    messages.push(ChatMessage::tool_result(&call.id, r));
-                    let _ = tx
-                        .send(LoopEvent::ToolMessage(messages.last().unwrap().clone()))
-                        .await;
-                }
-                Ok(ToolDispatchResult::DoneAndReturn(r)) => {
-                    info!(
-                        tool = %call.name,
-                        "Tool call completed after confirmation (terminal)"
-                    );
-                    if terminal_reply.is_none() {
-                        terminal_reply = Some(r);
-                    }
-                }
-                _ => {
-                    messages.push(ChatMessage::tool_error(
-                        &call.id,
-                        "Internal error: tool dispatch failed after approval.".to_string(),
-                    ));
-                    let _ = tx
-                        .send(LoopEvent::ToolMessage(messages.last().unwrap().clone()))
-                        .await;
-                }
-            }
-        }
-
-        // Handle async approvals sequentially (non-interactive channels)
+        // Wait for the user's answers one after the other.
         for deferred in deferred_queued {
             let call = deferred.call;
             let _ = tx
@@ -883,46 +757,64 @@ pub async fn run_loop(
                     tool_display_name: deferred.tool_display_name,
                     approval_message: deferred.approval_message,
                     approval_id: deferred.approval_id.clone(),
+                    arguments: crate::permissions::approvals::public_args(&call.arguments),
                 })
                 .await;
 
             info!(
                 tool = %call.name,
                 approval_id = %deferred.approval_id,
-                "Waiting for async tool approval"
+                "Waiting for the user's answer"
             );
 
-            let approved = match timeout(
+            let answer = match timeout(
                 Duration::from_secs(CONFIRMATION_TIMEOUT_SECS),
                 deferred.receiver,
             )
             .await
             {
-                Ok(Ok(v)) => v,
-                Ok(Err(_)) => false, // sender dropped
+                Ok(Ok(approved)) => Some(approved),
+                // Nobody will answer this run any more.
+                Ok(Err(_)) => None,
                 Err(_) => {
-                    warn!(
+                    info!(
                         tool = %call.name,
                         approval_id = %deferred.approval_id,
                         timeout_s = CONFIRMATION_TIMEOUT_SECS,
-                        "Async approval timed out"
+                        "No answer yet; the question stays open"
                     );
-                    false
+                    None
                 }
             };
 
-            if !approved {
-                warn!(tool = %call.name, "Tool call denied (async approval)");
-                messages.push(ChatMessage::tool_error(
-                    &call.id,
-                    "The user did not approve this action. Do NOT retry it. \
-                     Acknowledge that the action was not approved and ask how they'd like to proceed."
-                        .to_string(),
-                ));
-                let _ = tx
-                    .send(LoopEvent::ToolMessage(messages.last().unwrap().clone()))
-                    .await;
-                continue;
+            match answer {
+                Some(true) => {}
+                Some(false) => {
+                    warn!(tool = %call.name, "Tool call denied by the user");
+                    messages.push(ChatMessage::tool_error(
+                        &call.id,
+                        "The user denied this action. Do NOT retry it. \
+                         Acknowledge the denial and ask how they'd like to proceed."
+                            .to_string(),
+                    ));
+                    let _ = tx
+                        .send(LoopEvent::ToolMessage(messages.last().unwrap().clone()))
+                        .await;
+                    continue;
+                }
+                None => {
+                    messages.push(ChatMessage::tool_result(
+                        &call.id,
+                        "The user has not answered yet, so this was not done. The question \
+                         stays open for them: if they say yes later, it is carried out then \
+                         and they are told. Do NOT retry it, and say that it waits for their yes."
+                            .to_string(),
+                    ));
+                    let _ = tx
+                        .send(LoopEvent::ToolMessage(messages.last().unwrap().clone()))
+                        .await;
+                    continue;
+                }
             }
 
             info!(tool = %call.name, "Tool call approved (async)");

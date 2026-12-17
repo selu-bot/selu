@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO concept_destinations (user_id, concept, provider_id, chosen_at)\n         VALUES (?, ?, ?, ?)\n         ON CONFLICT(user_id, concept) DO UPDATE SET\n            provider_id = excluded.provider_id, chosen_at = excluded.chosen_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "3d9a91a743a12980710d549291d99241c803d24f3a0e0cc48027d3cc2358f854"
+}

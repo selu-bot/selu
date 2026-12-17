@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) as \"n!: i64\" FROM device_commands\n           WHERE user_id = ? AND undo_of = ? AND state IN ('pending', 'sent', 'needs_user')",
+  "describe": {
+    "columns": [
+      {
+        "name": "n!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "47b749fe8ffcecf40a7fafcbbddf33fbe03e66cc9993ad3a52f597a0e4004b49"
+}

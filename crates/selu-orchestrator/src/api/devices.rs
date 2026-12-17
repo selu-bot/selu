@@ -17,6 +17,7 @@ use sqlx::SqlitePool;
 
 use crate::api::auth::{self, ApiPrincipal, Caller, internal_error, json_error};
 use crate::devices::{
+    commands::{self, DeviceCommand},
     registry::{self, Device, DeviceInputError, DeviceUpdate, NewDevice},
     sync::{self, SyncRequest},
 };
@@ -28,6 +29,7 @@ use crate::state::AppState;
 struct DevicesApiState {
     db: SqlitePool,
     credentials: CredentialStore,
+    commands: commands::CommandHub,
 }
 
 impl FromRef<AppState> for DevicesApiState {
@@ -35,6 +37,7 @@ impl FromRef<AppState> for DevicesApiState {
         Self {
             db: state.db.clone(),
             credentials: state.credentials.clone(),
+            commands: state.commands.clone(),
         }
     }
 }
@@ -252,15 +255,38 @@ async fn sync_device(
     principal: ApiPrincipal,
     State(state): State<DevicesApiState>,
     Path(device_id): Path<String>,
-    Json(request): Json<SyncRequest>,
+    Json(mut request): Json<SyncRequest>,
 ) -> Response {
     match registry::get(&state.db, &principal.user_id, &device_id).await {
         Ok(Some(_)) => {}
         Ok(None) => return not_found(),
         Err(error) => return failed("Could not load a device", error),
     }
+    // What the device did with its commands is taken first, and whatever
+    // else the upload holds: a result is never lost to a stale sequence.
+    let now = chrono::Utc::now();
+    let results = std::mem::take(&mut request.results);
+    if let Err(error) = commands::results_arrived(
+        &state.db,
+        &state.commands,
+        &principal.user_id,
+        &device_id,
+        &results,
+        now,
+    )
+    .await
+    {
+        return failed("Could not take a device's results", error);
+    }
     match sync::handle(&state.db, &principal.user_id, &device_id, request).await {
         Ok(mut response) => {
+            // What still waits for this device goes back with the answer.
+            match commands::take_for_device(&state.db, &principal.user_id, &device_id, now).await {
+                Ok(waiting) => {
+                    response.commands = waiting.iter().map(DeviceCommand::wire).collect();
+                }
+                Err(error) => tracing::error!("Could not read a device's commands: {error:#}"),
+            }
             // What the widgets show, as it is after this upload. The upload
             // was taken either way, so a problem here does not fail it.
             match home::compact(&state.db, &principal.user_id, chrono::Utc::now()).await {
@@ -295,6 +321,7 @@ mod tests {
         let state = DevicesApiState {
             db: db.clone(),
             credentials: test_credentials(&db),
+            commands: Default::default(),
         };
         (routes::<DevicesApiState>().with_state(state), db)
     }
@@ -364,6 +391,93 @@ mod tests {
             .await
             .unwrap()
             .token
+    }
+
+    #[tokio::test]
+    async fn a_sync_hands_out_commands_and_takes_their_results_even_with_a_stale_sequence() {
+        let (app, db) = test_app().await;
+        let user = seed_user(&db).await;
+        let cookie = session(&db, &user).await;
+        let (id, token) = register_phone(&app, &cookie).await;
+        let uri = format!("/api/v1/devices/{id}/sync");
+        let sync = |seq: i64, results: Value| json!({ "seq": seq, "capabilities": { "notes": "full" }, "context": {}, "results": results });
+
+        // Something the user had done earlier, and the wish to take it back.
+        let undo =
+            json!({ "command": { "action": "notes.delete", "args": { "identifier": "n1" } } });
+        let entry_id = crate::activity::record(
+            &db,
+            &user,
+            &crate::activity::NewEntry {
+                kind: "did",
+                summary: "Wrote down: Milk",
+                undo: Some(&undo),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let args = json!({ "identifier": "n1" });
+        let mut new = commands::NewCommand::new(&user, "notes.delete", &args, "Take back: Milk");
+        new.undo_of = Some(&entry_id);
+        let command = commands::enqueue(&db, &new, chrono::Utc::now())
+            .await
+            .unwrap();
+
+        // The first sync reports what the phone offers; the next one is
+        // handed the command.
+        call(
+            &app,
+            "POST",
+            &uri,
+            As::Token(&token),
+            Some(sync(1, json!([]))),
+        )
+        .await;
+        let (status, handed) = call(
+            &app,
+            "POST",
+            &uri,
+            As::Token(&token),
+            Some(sync(2, json!([]))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            handed["commands"],
+            json!([{
+                "id": command.id, "action": "notes.delete", "args": { "identifier": "n1" },
+                "expires_at": command.expires_at, "needs_unlock": false
+            }])
+        );
+
+        // The phone reports back in the same session: the sequence is not
+        // new, the result is taken all the same — twice, as one.
+        let done = json!([{ "command_id": command.id, "state": "done", "result": {} }]);
+        for _ in 0..2 {
+            let (status, answer) = call(
+                &app,
+                "POST",
+                &uri,
+                As::Token(&token),
+                Some(sync(2, done.clone())),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(answer["ack_seq"], 2);
+            assert_eq!(answer["commands"], json!([]));
+        }
+        let stored = commands::get(&db, &user, &command.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.state, commands::DONE);
+        let entry = crate::activity::get(&db, &user, &entry_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(entry.undone_at.is_some(), "what was taken back says so");
+        assert!(!entry.can_undo);
     }
 
     #[tokio::test]

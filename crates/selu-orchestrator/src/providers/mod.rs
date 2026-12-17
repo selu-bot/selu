@@ -16,5 +16,8 @@ pub mod ingest;
 pub mod paths;
 pub mod people;
 pub mod registry;
+pub mod routing;
+pub mod serve;
 pub mod skills;
+pub mod tools;
 pub mod watch;

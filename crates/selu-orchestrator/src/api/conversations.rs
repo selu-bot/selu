@@ -21,6 +21,7 @@ use crate::{
     },
     api::auth::{ApiPrincipal, json_error},
     commands,
+    permissions::approvals,
     services::conversations::{self, ConversationRun},
     services::runs::{self, Run, RunInput, RunMode, RunRequest, RunStatus, RunTrigger, RunWatch},
     state::AppState,
@@ -419,41 +420,29 @@ async fn snapshot(
     });
     match (messages, runs) {
         (Ok(messages), Ok(runs)) => {
-            let pending_approval = if let Some(run) =
-                runs.iter().find(|run| run.status == "waiting_for_approval")
-            {
-                let candidate = sqlx::query_scalar::<_, String>(
-                    "SELECT payload_json FROM conversation_events WHERE user_id = ? AND thread_id = ? AND run_id = ? AND event_type = 'approval.requested' ORDER BY id DESC LIMIT 1",
-                )
-                .bind(&user.user_id)
-                .bind(&conversation_id)
-                .bind(&run.id)
-                .fetch_optional(&state.db)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|payload| serde_json::from_str::<serde_json::Value>(&payload).ok());
-                if let Some(approval_id) = candidate
-                    .as_ref()
-                    .and_then(|approval| approval.get("approval_id"))
-                    .and_then(|id| id.as_str())
-                {
-                    if state
-                        .pending_confirmations
-                        .lock()
-                        .await
-                        .contains_key(approval_id)
-                    {
-                        candidate
-                    } else {
+            // The oldest question a run of this conversation still waits
+            // on — read from the table, so it is there after a restart too.
+            let pending_approval =
+                match approvals::list(&state.db, &user.user_id, &[approvals::PENDING]).await {
+                    Ok(pending) => pending
+                        .into_iter()
+                        .find(|approval| {
+                            approval.card_id.is_none()
+                                && approval.thread_id.as_deref() == Some(conversation_id.as_str())
+                        })
+                        .map(|approval| {
+                            serde_json::json!({
+                                "approval_id": approval.id,
+                                "tool_name": approval.tool_label,
+                                "message": approval.summary,
+                                "arguments": approvals::public_args(&approval.args),
+                            })
+                        }),
+                    Err(error) => {
+                        tracing::warn!(conversation_id, "Could not load what waits: {error:#}");
                         None
                     }
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
+                };
             Json(SnapshotResponse {
                 conversation,
                 messages,
@@ -787,8 +776,17 @@ struct EventQuery {
 async fn events(
     user: ApiPrincipal,
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Query(query): Query<EventQuery>,
 ) -> Response {
+    // A paired device that listens here can be handed commands at once; it
+    // counts as listening for as long as the stream is open.
+    let listening = match crate::api::auth::authenticate(&headers, &state.db).await {
+        Ok(crate::api::auth::Caller::Device(device)) => {
+            Some(state.commands.listen(&device.device_id))
+        }
+        _ => None,
+    };
     if let Some(ref conversation_id) = query.conversation_id {
         if !owns_conversation(&state, &user, conversation_id).await {
             return not_found(&user);
@@ -818,6 +816,8 @@ async fn events(
     let event_stream = stream::unfold(
         (VecDeque::from(historical), receiver, replay_cursor),
         move |(mut queued, mut receiver, mut cursor)| {
+            // Held by the stream: dropped when the connection goes away.
+            let _listening = &listening;
             let user_id = user_id.clone();
             let filter_conversation_id = filter_conversation_id.clone();
             async move {
@@ -873,6 +873,9 @@ async fn events(
 #[derive(Deserialize)]
 struct ApprovalDecision {
     approved: bool,
+    /// Where the answer was given: `app` (the default), `notification` or
+    /// `web`.
+    via: Option<String>,
 }
 
 async fn decide_approval(
@@ -881,51 +884,25 @@ async fn decide_approval(
     Path(approval_id): Path<String>,
     Json(decision): Json<ApprovalDecision>,
 ) -> Response {
-    // A confirmation sender is only created for an authenticated v1 run. The
-    // pending map is process-local, so an expired/restarted approval is safely
-    // rejected and clients rehydrate from the run snapshot.
-    let context = {
-        let mut owners = state.conversation_confirmation_owners.lock().await;
-        if owners
-            .get(&approval_id)
-            .is_some_and(|context| context.0 == user.user_id)
-        {
-            owners.remove(&approval_id)
-        } else {
-            None
-        }
-    };
-    let Some((_owner, conversation_id, run_id)) = context else {
-        return refused(
-            &user,
-            StatusCode::NOT_FOUND,
-            "conversation.approval_expired",
-        );
-    };
-    match state
-        .pending_confirmations
-        .lock()
-        .await
-        .remove(&approval_id)
+    // The question is a row: it can be answered after a restart, and by
+    // whichever of the user's clients gets there first.
+    let via = decision.via.as_deref().unwrap_or("app");
+    match crate::services::approvals::decide(
+        &state,
+        &user.user_id,
+        &approval_id,
+        decision.approved,
+        via,
+    )
+    .await
     {
-        Some(sender) => {
-            let _ = sender.send(decision.approved);
-            let _ = runs::set_run_status(
-                &state,
-                &user.user_id,
-                &conversation_id,
-                &run_id,
-                RunStatus::Running,
-                None,
-            )
-            .await;
-            StatusCode::NO_CONTENT.into_response()
-        }
-        None => refused(
+        Ok(decided) if decided.is_settled() => StatusCode::NO_CONTENT.into_response(),
+        Ok(_) => refused(
             &user,
             StatusCode::NOT_FOUND,
             "conversation.approval_expired",
         ),
+        Err(error) => internal_error(&user, error),
     }
 }
 

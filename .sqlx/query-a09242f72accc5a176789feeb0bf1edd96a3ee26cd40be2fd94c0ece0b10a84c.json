@@ -1,0 +1,254 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id as \"id!\", user_id, device_id, action, args_json, summary, state,\n                  needs_unlock, offer_tap, run_id, approval_id, card_id, undo_of, result_json,\n                  error_code, undo_json, attempts, created_at, completed_at, expires_at\n           FROM device_commands\n           WHERE user_id = ? AND state IN ('pending', 'sent', 'needs_user') AND expires_at > ?\n             AND (device_id = ? OR device_id IS NULL)\n           ORDER BY created_at, id LIMIT 100",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_commands",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "user_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_commands",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "name": "device_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_commands",
+            "name": "device_id"
+          }
+        }
+      },
+      {
+        "name": "action",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_commands",
+            "name": "action"
+          }
+        }
+      },
+      {
+        "name": "args_json",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_commands",
+            "name": "args_json"
+          }
+        }
+      },
+      {
+        "name": "summary",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_commands",
+            "name": "summary"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_commands",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "needs_unlock",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "device_commands",
+            "name": "needs_unlock"
+          }
+        }
+      },
+      {
+        "name": "offer_tap",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "device_commands",
+            "name": "offer_tap"
+          }
+        }
+      },
+      {
+        "name": "run_id",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_commands",
+            "name": "run_id"
+          }
+        }
+      },
+      {
+        "name": "approval_id",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_commands",
+            "name": "approval_id"
+          }
+        }
+      },
+      {
+        "name": "card_id",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_commands",
+            "name": "card_id"
+          }
+        }
+      },
+      {
+        "name": "undo_of",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_commands",
+            "name": "undo_of"
+          }
+        }
+      },
+      {
+        "name": "result_json",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_commands",
+            "name": "result_json"
+          }
+        }
+      },
+      {
+        "name": "error_code",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_commands",
+            "name": "error_code"
+          }
+        }
+      },
+      {
+        "name": "undo_json",
+        "ordinal": 15,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_commands",
+            "name": "undo_json"
+          }
+        }
+      },
+      {
+        "name": "attempts",
+        "ordinal": 16,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "device_commands",
+            "name": "attempts"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 17,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_commands",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "completed_at",
+        "ordinal": 18,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_commands",
+            "name": "completed_at"
+          }
+        }
+      },
+      {
+        "name": "expires_at",
+        "ordinal": 19,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_commands",
+            "name": "expires_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "a09242f72accc5a176789feeb0bf1edd96a3ee26cd40be2fd94c0ece0b10a84c"
+}

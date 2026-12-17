@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE approvals SET executed_at = ?\n         WHERE id = ? AND status = 'approved' AND executed_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "62174f51f6ace7b37a0fcc7c8b099dd5b0a918b21a2a66d59b101010e9163e02"
+}

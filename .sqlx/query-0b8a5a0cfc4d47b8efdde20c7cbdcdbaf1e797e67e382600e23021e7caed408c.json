@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT policy, chosen as \"chosen: bool\" FROM global_tool_policies\n           WHERE capability_id = ? AND tool_name = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "policy",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "global_tool_policies",
+            "name": "policy"
+          }
+        }
+      },
+      {
+        "name": "chosen: bool",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "global_tool_policies",
+            "name": "chosen"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "0b8a5a0cfc4d47b8efdde20c7cbdcdbaf1e797e67e382600e23021e7caed408c"
+}

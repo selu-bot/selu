@@ -359,15 +359,20 @@ async fn the_log_is_read_in_pages_newest_first_and_only_by_its_owner() {
     assert_eq!(
         keys,
         [
+            "approval_id",
+            "can_undo",
             "card_id",
+            "command_id",
             "created_at",
             "id",
             "kind",
             "run_id",
             "summary",
+            "undone_at",
             "why"
         ]
     );
+    assert_eq!(first["entries"][0]["can_undo"], false);
 
     let (_, second) = get(
         app.user_id.clone(),
