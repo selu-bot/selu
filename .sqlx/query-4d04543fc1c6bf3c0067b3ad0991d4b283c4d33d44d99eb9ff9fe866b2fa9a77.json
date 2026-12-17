@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id as \"id!\", provider_id, name, target, created_by,\n                  enabled as \"enabled: bool\", stopped_by_user as \"stopped: bool\"\n           FROM sources WHERE id = ? AND user_id = ? AND mode = 'watch'",
+  "query": "SELECT id as \"id!\", provider_id, name, target, created_by,\n                  enabled as \"enabled: bool\", stopped_by_user as \"stopped: bool\",\n                  declined_at IS NOT NULL as \"declined!: bool\"\n           FROM sources WHERE id = ? AND user_id = ? AND mode = 'watch'",
   "describe": {
     "columns": [
       {
@@ -79,6 +79,12 @@
             "name": "stopped_by_user"
           }
         }
+      },
+      {
+        "name": "declined!: bool",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -91,8 +97,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "82d624489abd70b5dda3c73881cfb9e49a9c722e6fe39368b1ad3d060f0bab7b"
+  "hash": "4d04543fc1c6bf3c0067b3ad0991d4b283c4d33d44d99eb9ff9fe866b2fa9a77"
 }

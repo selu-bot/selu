@@ -236,17 +236,46 @@ async fn list(principal: ApiPrincipal, State(state): State<AppState>) -> Respons
 }
 
 /// `DELETE /api/v1/sources/{id}` — close a door, or take away a page or a
-/// feed, for good. What a skill or a device lets the Selu watch cannot be
-/// removed, only stopped.
+/// feed, for good. On something the Selu only suggested this is the user's
+/// "No thanks": it leaves the list and is kept as declined, so the Selu does
+/// not suggest that address again. What a skill or a device lets the Selu
+/// watch cannot be removed, only stopped.
 async fn remove(
     principal: ApiPrincipal,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Response {
-    match crate::providers::core::watches::remove(&state.db, &principal.user_id, &id, false).await {
-        Ok(true) => return StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => {}
-        Err(e) => return failed("Could not remove what was watched", e),
+    use crate::providers::core::watches;
+    let gone = || {
+        json_error_in(
+            &principal.language,
+            StatusCode::NOT_FOUND,
+            "source.not_found",
+            "This is no longer there.",
+            "Das gibt es nicht mehr.",
+        )
+    };
+    match watches::get(&state.db, &principal.user_id, &id).await {
+        // Already said no to: for the user it is gone.
+        Ok(Some(watch)) if watch.declined => return gone(),
+        Ok(Some(watch)) if watch.is_suggestion() => {
+            return match watches::decline(&state.db, &principal.user_id, &id, chrono::Utc::now())
+                .await
+            {
+                Ok(true) => StatusCode::NO_CONTENT.into_response(),
+                Ok(false) => gone(),
+                Err(e) => failed("Could not put a suggestion aside", e),
+            };
+        }
+        Ok(Some(_)) => {
+            return match watches::remove(&state.db, &principal.user_id, &id, false).await {
+                Ok(true) => StatusCode::NO_CONTENT.into_response(),
+                Ok(false) => gone(),
+                Err(e) => failed("Could not remove what was watched", e),
+            };
+        }
+        Ok(None) => {}
+        Err(e) => return failed("Could not read what is watched", e),
     }
     match inbound::delete_door(&state.db, &state.credentials, &principal.user_id, &id).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
@@ -257,13 +286,7 @@ async fn remove(
             "This comes with something you connected, so it can't be removed here. You can stop it instead.",
             "Das gehört zu etwas, das du verbunden hast, und lässt sich hier nicht entfernen. Du kannst es stattdessen anhalten.",
         ),
-        Ok(false) => json_error_in(
-            &principal.language,
-            StatusCode::NOT_FOUND,
-            "source.not_found",
-            "This is no longer there.",
-            "Das gibt es nicht mehr.",
-        ),
+        Ok(false) => gone(),
         Err(e) => failed("Could not close the inbound door", e),
     }
 }
@@ -768,6 +791,52 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
         let (status, _) = delete(&mine, &door_id).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
+
+        // "No thanks" to something the Selu suggested: it leaves the list
+        // but is kept, so the Selu does not come up with it again.
+        site.serve(
+            "/later",
+            Page::html("<title>Later</title><p>Not yet on sale</p>"),
+        )
+        .await;
+        let suggested = crate::providers::core::watches::add(
+            db,
+            &app.user_id,
+            &crate::providers::core::watches::NewWatch {
+                url: &site.url("/later"),
+                name: Some("Tickets"),
+                kind: None,
+                created_by: "selu",
+                start: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let suggested_id = suggested.watch.id.clone();
+        let (status, _) = delete(&mine, &suggested_id).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let declined_at: Option<String> =
+            sqlx::query_scalar("SELECT declined_at FROM sources WHERE id = ?")
+                .bind(&suggested_id)
+                .fetch_one(db)
+                .await
+                .unwrap();
+        assert!(declined_at.is_some(), "kept as declined, not deleted");
+        let (_, list) = call("GET", "/api/v1/watching".into(), mine.clone(), None).await;
+        assert!(!list.to_string().contains(&suggested_id));
+        // For the user it is gone.
+        let (status, _) = delete(&mine, &suggested_id).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        // Asked for by hand after all, it is an ordinary watch of the user's.
+        let (status, body) = post(&mine, json!({ "url": site.url("/later") })).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["already_watched"], false);
+        assert_eq!(body["item"]["id"], suggested_id.as_str());
+        assert_eq!(body["item"]["state"], "watching");
+        assert_eq!(body["item"]["added_by"], "user");
+        let (_, list) = call("GET", "/api/v1/watching".into(), mine.clone(), None).await;
+        assert!(list.to_string().contains(&suggested_id));
 
         let fixture = install_fixture(&app, "ledger").await;
         fixture.set_up(&app).await;

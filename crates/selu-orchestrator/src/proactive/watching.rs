@@ -190,7 +190,7 @@ pub async fn add_need(db: &SqlitePool, user_id: &str, need: &NewNeed<'_>) -> Res
     }
     let watchable = sqlx::query_scalar!(
         r#"SELECT COUNT(*) FROM sources
-           WHERE id = ? AND user_id = ? AND stopped_by_user = 0
+           WHERE id = ? AND user_id = ? AND stopped_by_user = 0 AND declined_at IS NULL
              AND (mode = 'watch'
                   OR (mode = 'listen' AND json_extract(config_json, '$.instead_of') IS NULL))"#,
         need.source_id,
@@ -247,7 +247,7 @@ pub async fn watchable(db: &SqlitePool, user_id: &str, language: &str) -> Result
     let rows = sqlx::query!(
         r#"SELECT s.id as "id!", s.provider_id, s.decl_id, s.name
            FROM sources s
-           WHERE s.user_id = ? AND s.stopped_by_user = 0
+           WHERE s.user_id = ? AND s.stopped_by_user = 0 AND s.declined_at IS NULL
              -- A stream that stands in for a watcher is the same thing
              -- arriving sooner: only the watcher is offered.
              AND (s.mode = 'watch'
@@ -960,6 +960,8 @@ pub async fn list(db: &SqlitePool, user_id: &str, now: DateTime<Utc>) -> Result<
             .any(|problem| problem.get("code").and_then(Value::as_str) == Some("contract_too_new"));
         let source_ids = sqlx::query_scalar!(
             r#"SELECT id as "id!" FROM sources WHERE provider_id = ? AND user_id = ?
+                 -- What the user said no thanks to is kept, not shown.
+                 AND declined_at IS NULL
                  -- A stream that stands in for a watcher is not a second
                  -- thing to watch: it shows on the watcher's row.
                  AND NOT (mode = 'listen' AND json_extract(config_json, '$.instead_of') IS NOT NULL)

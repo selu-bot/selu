@@ -5,6 +5,11 @@
 //! `sources` row of a `core:` provider, paced and polled like everything
 //! else that is watched. Whoever adds it gives an address and nothing more:
 //! core looks once and sees for itself whether it is a feed or a page.
+//!
+//! A watch the Selu only suggested waits for the user's yes. Their "No
+//! thanks" does not delete it: it is kept as declined, out of sight and never
+//! looked at, so the Selu does not come up with the same address again. The
+//! user asking for that address themselves makes it an ordinary watch.
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, Utc};
@@ -116,6 +121,16 @@ pub struct OwnWatch {
     pub started: bool,
     pub added_by_selu: bool,
     pub stopped_by_user: bool,
+    /// The Selu suggested it and the user said no thanks. It is not shown,
+    /// nothing is looked at, and the Selu must not suggest it again.
+    pub declined: bool,
+}
+
+impl OwnWatch {
+    /// The Selu's idea, still waiting for the user's yes or no.
+    pub fn is_suggestion(&self) -> bool {
+        !self.started && !self.stopped_by_user && !self.declined
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,7 +187,8 @@ async fn find_by_target(db: &SqlitePool, user_id: &str, target: &str) -> Result<
 pub async fn get(db: &SqlitePool, user_id: &str, source_id: &str) -> Result<Option<OwnWatch>> {
     let row = sqlx::query!(
         r#"SELECT id as "id!", provider_id, name, target, created_by,
-                  enabled as "enabled: bool", stopped_by_user as "stopped: bool"
+                  enabled as "enabled: bool", stopped_by_user as "stopped: bool",
+                  declined_at IS NOT NULL as "declined!: bool"
            FROM sources WHERE id = ? AND user_id = ? AND mode = 'watch'"#,
         source_id,
         user_id
@@ -188,11 +204,13 @@ pub async fn get(db: &SqlitePool, user_id: &str, source_id: &str) -> Result<Opti
             started: row.enabled,
             added_by_selu: row.created_by == "selu",
             stopped_by_user: row.stopped,
+            declined: row.declined,
         })
     }))
 }
 
-/// Every feed and page this user's Selu watches or has suggested.
+/// Every feed and page this user's Selu watches or has suggested —
+/// including what the user said no thanks to, so that the Selu knows.
 pub async fn list(db: &SqlitePool, user_id: &str) -> Result<Vec<OwnWatch>> {
     let (feeds, pages) = (feed_provider_id(), page_provider_id());
     let ids = sqlx::query_scalar!(
@@ -215,8 +233,9 @@ pub async fn list(db: &SqlitePool, user_id: &str) -> Result<Vec<OwnWatch>> {
 }
 
 /// Start watching something that was only suggested: look at it once, see
-/// what it is, and let core pace it from now on. `None` when it is not one
-/// of the user's own watches.
+/// what it is, and let core pace it from now on. This is the user's yes —
+/// also to something they had said no thanks to before. `None` when it is
+/// not one of the user's own watches.
 pub async fn start(db: &SqlitePool, user_id: &str, source_id: &str) -> Result<Option<OwnWatch>> {
     let Some(watch) = get(db, user_id, source_id).await? else {
         return Ok(None);
@@ -231,8 +250,9 @@ pub async fn start(db: &SqlitePool, user_id: &str, source_id: &str) -> Result<Op
         .map_or(watch.kind, |(kind, _)| kind);
     let (provider_id, decl_id) = (kind.provider_id(), kind.decl_id());
     sqlx::query!(
-        "UPDATE sources SET enabled = 1, provider_id = ?, decl_id = ?, cursor_json = NULL,
-                next_poll_at = NULL, poll_every_s = NULL, failures = 0, last_error = NULL
+        "UPDATE sources SET enabled = 1, declined_at = NULL, provider_id = ?, decl_id = ?,
+                cursor_json = NULL, next_poll_at = NULL, poll_every_s = NULL, failures = 0,
+                last_error = NULL
          WHERE id = ? AND user_id = ?",
         provider_id,
         decl_id,
@@ -245,7 +265,9 @@ pub async fn start(db: &SqlitePool, user_id: &str, source_id: &str) -> Result<Op
 }
 
 /// Add a feed or a page for a user. Adding the same address twice changes
-/// nothing; adding one that was only suggested starts it.
+/// nothing; adding one that was only suggested starts it, and so does
+/// adding one the user had said no thanks to — but only suggesting that one
+/// again changes nothing: it stays declined.
 pub async fn add(
     db: &SqlitePool,
     user_id: &str,
@@ -264,6 +286,18 @@ pub async fn add(
                 existed: true,
             }));
         }
+        if existing.declined {
+            // Asked for after all: it is whoever asks now who added it.
+            let created_by = created_by_of(new);
+            sqlx::query!(
+                "UPDATE sources SET created_by = ? WHERE id = ? AND user_id = ?",
+                created_by,
+                existing.id,
+                user_id
+            )
+            .execute(db)
+            .await?;
+        }
         let watch = start(db, user_id, &existing.id)
             .await?
             .context("the watch that was just started")?;
@@ -275,7 +309,8 @@ pub async fn add(
     }
     let (feeds, pages) = (feed_provider_id(), page_provider_id());
     let have = sqlx::query_scalar!(
-        "SELECT COUNT(*) FROM sources WHERE user_id = ? AND mode = 'watch' AND provider_id IN (?, ?)",
+        "SELECT COUNT(*) FROM sources
+         WHERE user_id = ? AND mode = 'watch' AND provider_id IN (?, ?) AND declined_at IS NULL",
         user_id,
         feeds,
         pages
@@ -309,11 +344,7 @@ pub async fn add(
     let id = Uuid::new_v4().to_string();
     let (provider_id, decl_id) = (kind.provider_id(), kind.decl_id());
     let config = json!({ "url": url }).to_string();
-    let created_by = if new.created_by == "selu" {
-        "selu"
-    } else {
-        "user"
-    };
+    let created_by = created_by_of(new);
     sqlx::query!(
         "INSERT INTO sources (id, user_id, provider_id, decl_id, mode, name, target, config_json, enabled, created_by)
          VALUES (?, ?, ?, ?, 'watch', ?, ?, ?, ?, ?)",
@@ -337,6 +368,41 @@ pub async fn add(
         existed: false,
         already_watched: false,
     }))
+}
+
+fn created_by_of(new: &NewWatch<'_>) -> &'static str {
+    if new.created_by == "selu" {
+        "selu"
+    } else {
+        "user"
+    }
+}
+
+/// The user's "No thanks" to something the Selu suggested: it is kept as
+/// declined, so the Selu does not suggest that address again. Returns
+/// whether it was a suggestion that is now declined.
+pub async fn decline(
+    db: &SqlitePool,
+    user_id: &str,
+    source_id: &str,
+    now: DateTime<Utc>,
+) -> Result<bool> {
+    let declined_at = crate::services::timestamps::to_rfc3339_utc(now);
+    let (feeds, pages) = (feed_provider_id(), page_provider_id());
+    let declined = sqlx::query!(
+        "UPDATE sources SET declined_at = ?
+         WHERE id = ? AND user_id = ? AND mode = 'watch' AND provider_id IN (?, ?)
+           AND enabled = 0 AND stopped_by_user = 0 AND declined_at IS NULL",
+        declined_at,
+        source_id,
+        user_id,
+        feeds,
+        pages
+    )
+    .execute(db)
+    .await?
+    .rows_affected();
+    Ok(declined > 0)
 }
 
 /// Remove one of the user's own watches for good. With `only_selus`, only
@@ -373,7 +439,8 @@ pub async fn remove(
     Ok(removed > 0)
 }
 
-/// Forget what the Selu suggested and nobody said yes to.
+/// Forget what the Selu suggested and nobody answered. What the user said
+/// no thanks to is kept: that is how the Selu knows not to suggest it again.
 pub async fn forget_old_suggestions(db: &SqlitePool, now: DateTime<Utc>) -> Result<u64> {
     let (feeds, pages) = (feed_provider_id(), page_provider_id());
     // `created_at` is written by SQLite as `YYYY-MM-DD HH:MM:SS`.
@@ -383,7 +450,7 @@ pub async fn forget_old_suggestions(db: &SqlitePool, now: DateTime<Utc>) -> Resu
     let removed = sqlx::query!(
         "DELETE FROM sources
          WHERE mode = 'watch' AND provider_id IN (?, ?) AND enabled = 0 AND stopped_by_user = 0
-           AND created_at < ?",
+           AND declined_at IS NULL AND created_at < ?",
         feeds,
         pages,
         before

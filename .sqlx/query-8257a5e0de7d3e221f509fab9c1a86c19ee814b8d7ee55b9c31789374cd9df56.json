@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM sources\n         WHERE mode = 'watch' AND provider_id IN (?, ?) AND enabled = 0 AND stopped_by_user = 0\n           AND declined_at IS NULL AND created_at < ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "8257a5e0de7d3e221f509fab9c1a86c19ee814b8d7ee55b9c31789374cd9df56"
+}

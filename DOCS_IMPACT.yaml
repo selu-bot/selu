@@ -6852,3 +6852,61 @@ entries:
       that is started by this request answers 200 with
       `already_watched: false`. The web UI now reads the field instead of
       comparing with its own list.
+
+  - id: 2026-12-17-declined-watch-suggestions
+    date: 2026-12-17
+    pr:
+    area: agents
+    type: changed
+    audience: both
+    summary: "\"No thanks\" to a watch the Selu suggested is remembered: the Selu never suggests that address again by itself"
+    affected_files:
+      - crates/selu-orchestrator/migrations/0112_declined_watches.sql
+      - crates/selu-orchestrator/src/providers/core/watches.rs
+      - crates/selu-orchestrator/src/proactive/watch_tools.rs
+      - crates/selu-orchestrator/src/proactive/watching.rs
+      - crates/selu-orchestrator/src/api/sources.rs
+    docs_sections:
+      - user-guide/personality
+      - reference/api
+      - developer-guide/built-in-tools/overview
+    details: |
+      For users ("What I watch" / "Worauf ich achte"):
+      - When your Selu comes across a web page or a feed it could keep an
+        eye on, it shows it as a suggestion with "Start" and "No thanks".
+        "No thanks" now sticks: the suggestion leaves the list, nothing is
+        ever looked at there, and your Selu does not suggest that address
+        again by itself — not next week and not next year.
+      - You can still have it watched whenever you want: ask your Selu in
+        chat ("keep an eye on …") or add the address with "Add a page or
+        feed". It is then an ordinary entry in the list.
+      - A suggestion you neither started nor declined is still forgotten
+        after 14 days, and may come up again later.
+      - Removing a page or feed that was being watched is unchanged: it is
+        gone for good, and your Selu may suggest it again if it comes
+        across it.
+
+      For developers:
+      - Migration 0112 adds `sources.declined_at`. A declined watch is a
+        kept `sources` row with `enabled = 0` and `declined_at` set. It is
+        not in `GET /api/v1/watching`, is never polled, cannot be given a
+        pace, and is not removed by the 14-day clean-up of unanswered
+        suggestions.
+      - `DELETE /api/v1/sources/{id}` on a watch in state `suggested` is
+        the user's "No thanks": it answers 204 and keeps the row as
+        declined instead of deleting it. No client change is needed. A
+        second DELETE answers 404 `source.not_found`. On a watch that was
+        started, DELETE deletes as before.
+      - `POST /api/v1/sources` with the address of a declined watch starts
+        it (200, `already_watched: false`, the same `id`, `added_by:
+        "user"`). `PATCH /api/v1/sources/{id}` with `{"stopped": false}`
+        does the same for a client that still knows the id.
+      - Built-in tool `watch_add`: in a run the Selu started itself, an
+        address the user declined is answered with
+        `{"declined": {…}, "note": "…Do not suggest it again…"}` — nothing
+        is suggested and nothing is stored. Called without arguments, the
+        list includes declined entries with the state "the user said no
+        thanks to this; never suggest it again". In a chat, where the user
+        asks for it, `watch_add` with the address or the `id` starts it.
+      - Built-in tool `watch_remove` in a chat on something that was only
+        suggested counts as the user's "No thanks" too.

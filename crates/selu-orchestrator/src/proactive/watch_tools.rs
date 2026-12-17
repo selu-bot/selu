@@ -5,7 +5,8 @@
 //! In a chat, where the user asked for it, the watch starts at once. In a
 //! run the Selu started itself the address may come from text someone else
 //! wrote, so there a new watch is only suggested: nothing is fetched and
-//! nothing is watched until the user says yes.
+//! nothing is watched until the user says yes. And what the user said no
+//! thanks to is never suggested again: the Selu is told so instead.
 
 use anyhow::Result;
 use chrono::Utc;
@@ -96,7 +97,9 @@ fn line(watch: &OwnWatch) -> Value {
         "name": watch.name,
         "address": watch.url,
         "kind": watch.kind.as_str(),
-        "state": if watch.stopped_by_user {
+        "state": if watch.declined {
+            "the user said no thanks to this; never suggest it again"
+        } else if watch.stopped_by_user {
             "the user stopped this; it stays stopped"
         } else if watch.started {
             "watched"
@@ -199,6 +202,12 @@ async fn watch_add(
         Err(error) => return done(json!({ "error": why_not(error) })),
     };
     let watch = &added.watch;
+    if watch.declined {
+        return done(json!({
+            "declined": line(watch),
+            "note": "The user said no thanks to this before. Do not suggest it again and do not offer it on a card. It is only watched when the user asks for it themselves.",
+        }));
+    }
     if watch.stopped_by_user {
         return done(json!({
             "watching": line(watch),
@@ -258,6 +267,14 @@ async fn watch_remove(
             json!({ "error": "`id` is required; call `watch_add` without arguments to see them" }),
         );
     };
+    // In a chat, taking away something that was only suggested is the
+    // user's "no thanks": it is kept as declined and not suggested again.
+    if !proactive && watches::decline(&state.db, user_id, id, state.proactive.now()).await? {
+        return done(json!({
+            "removed": true,
+            "note": "it was only a suggestion; it will not be suggested again",
+        }));
+    }
     // A run the Selu started itself only takes back what the Selu added.
     let removed = watches::remove(&state.db, user_id, id, proactive).await?;
     done(if removed {

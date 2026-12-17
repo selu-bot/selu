@@ -303,7 +303,8 @@ export function WhatIWatch() {
     onError: (error) => notices.error(error, copy.saveError),
   })
 
-  // A page or a feed goes for good; "No thanks" to a suggestion is the same, without asking twice.
+  // A page or a feed goes for good. "No thanks" to a suggestion takes it out of the list without
+  // asking twice; the server keeps it as declined, so the Selu does not suggest it again.
   const remove = useMutation({
     mutationFn: ({ item }: { item: WatchItem; declined: boolean }) => watchingApi.remove(item.id),
     onSuccess: (_result, { item, declined }) => {

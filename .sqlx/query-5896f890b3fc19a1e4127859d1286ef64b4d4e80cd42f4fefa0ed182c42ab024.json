@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE sources SET declined_at = ?\n         WHERE id = ? AND user_id = ? AND mode = 'watch' AND provider_id IN (?, ?)\n           AND enabled = 0 AND stopped_by_user = 0 AND declined_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "5896f890b3fc19a1e4127859d1286ef64b4d4e80cd42f4fefa0ed182c42ab024"
+}

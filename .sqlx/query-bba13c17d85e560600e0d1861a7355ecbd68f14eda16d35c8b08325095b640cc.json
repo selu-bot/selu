@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT COUNT(*) FROM sources WHERE user_id = ? AND mode = 'watch' AND provider_id IN (?, ?)",
+  "query": "SELECT COUNT(*) FROM sources\n         WHERE user_id = ? AND mode = 'watch' AND provider_id IN (?, ?) AND declined_at IS NULL",
   "describe": {
     "columns": [
       {
@@ -17,5 +17,5 @@
       false
     ]
   },
-  "hash": "156f51630dc2fc14baa25aa66923205af29b3f1fd6ae2f941e56865a7dc0ef33"
+  "hash": "bba13c17d85e560600e0d1861a7355ecbd68f14eda16d35c8b08325095b640cc"
 }

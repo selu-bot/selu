@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT s.id as \"id!\", s.provider_id, s.decl_id, s.name\n           FROM sources s\n           WHERE s.user_id = ? AND s.stopped_by_user = 0\n             -- A stream that stands in for a watcher is the same thing\n             -- arriving sooner: only the watcher is offered.\n             AND (s.mode = 'watch'\n                  OR (s.mode = 'listen' AND json_extract(s.config_json, '$.instead_of') IS NULL))\n           ORDER BY s.created_at, s.id LIMIT 40",
+  "query": "SELECT s.id as \"id!\", s.provider_id, s.decl_id, s.name\n           FROM sources s\n           WHERE s.user_id = ? AND s.stopped_by_user = 0 AND s.declined_at IS NULL\n             -- A stream that stands in for a watcher is the same thing\n             -- arriving sooner: only the watcher is offered.\n             AND (s.mode = 'watch'\n                  OR (s.mode = 'listen' AND json_extract(s.config_json, '$.instead_of') IS NULL))\n           ORDER BY s.created_at, s.id LIMIT 40",
   "describe": {
     "columns": [
       {
@@ -58,5 +58,5 @@
       false
     ]
   },
-  "hash": "7b0120fa227039a45ea69e4619ddce3570d7e162a72b0efe6524d29289543684"
+  "hash": "22d41a184a95581efaccdfe3c8c3a2c57299f2d28b64e3a701d63d38625df793"
 }

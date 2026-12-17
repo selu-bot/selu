@@ -313,3 +313,150 @@ async fn what_the_user_stopped_is_not_started_again_by_adding_it() {
         0
     );
 }
+
+async fn source_rows(app: &TestApp) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM sources")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn no_thanks_is_remembered_so_the_selu_never_suggests_that_address_again_by_itself() {
+    let app = test_app().await;
+    let site = StandInSite::start().await;
+    site.serve(
+        "/tickets",
+        Page::html("<title>Tickets</title><p>Not on sale yet</p>"),
+    )
+    .await;
+    let url = site.url("/tickets");
+
+    let suggested = call(&app, true, WATCH_ADD, json!({ "url": url })).await;
+    let id = suggested["suggested"]["id"].as_str().unwrap().to_string();
+    assert_eq!(listed(&app, &id).await.unwrap()["state"], "suggested");
+
+    // "No thanks": it leaves "What I watch" but is kept.
+    assert!(
+        core::watches::decline(&app.state.db, &app.user_id, &id, Utc::now())
+            .await
+            .unwrap()
+    );
+    assert!(listed(&app, &id).await.is_none());
+    assert_eq!(source_rows(&app).await, 1);
+
+    // The Selu comes across the address again, now and much later: it is
+    // told the user said no, nothing is suggested, nothing new is stored,
+    // and the old row is not forgotten like an unanswered suggestion.
+    for days in [0, 30, 400] {
+        let later = Utc::now() + Duration::days(days);
+        assert_eq!(
+            core::watches::forget_old_suggestions(&app.state.db, later)
+                .await
+                .unwrap(),
+            0
+        );
+        let again = call(
+            &app,
+            true,
+            WATCH_ADD,
+            json!({ "url": url, "name": "Tickets again", "reason": "because it might matter" }),
+        )
+        .await;
+        assert!(again.get("suggested").is_none() && again.get("watching").is_none());
+        assert_eq!(again["declined"]["id"], id.as_str());
+        assert!(
+            again["note"]
+                .as_str()
+                .unwrap()
+                .contains("Do not suggest it again")
+        );
+        assert_eq!(source_rows(&app).await, 1);
+        assert!(listed(&app, &id).await.is_none());
+    }
+    // It knows when it looks at what it has, and cannot say yes for the user.
+    let own = call(&app, true, WATCH_ADD, json!({})).await;
+    assert_eq!(
+        own["pages_and_feeds"][0]["state"],
+        "the user said no thanks to this; never suggest it again"
+    );
+    let refused = call(&app, true, WATCH_ADD, json!({ "id": id })).await;
+    assert!(refused["error"].as_str().is_some());
+    // A reason to look more often does not bring it back either.
+    assert!(
+        !watching::add_need(
+            &app.state.db,
+            &app.user_id,
+            &NewNeed {
+                source_id: &id,
+                pace: Pace::Fast,
+                reason: "because it might matter",
+                reference: None,
+                until: None,
+            },
+        )
+        .await
+        .unwrap()
+    );
+    // Nothing was ever fetched, and nothing is looked at.
+    tick(&app).await;
+    assert_eq!(
+        watch::poll_due(&app.state, Utc::now() + Duration::days(2))
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(site.requests().await.is_empty());
+
+    // The user asks for it themselves, in a chat: it works, and is an
+    // ordinary watch from then on.
+    let asked = call(
+        &app,
+        false,
+        WATCH_ADD,
+        json!({ "url": url, "reason": "because you want to know when the tickets go on sale" }),
+    )
+    .await;
+    assert_eq!(asked["watching"]["id"], id.as_str());
+    assert_eq!(asked["watching"]["state"], "watched");
+    assert_eq!(site.requests().await.len(), 1);
+    tick(&app).await;
+    let row = listed(&app, &id).await.unwrap();
+    assert_eq!(row["state"], "watching");
+    assert_eq!(watch::poll_due(&app.state, Utc::now()).await.unwrap(), 1);
+    assert_eq!(source_rows(&app).await, 1);
+}
+
+#[tokio::test]
+async fn in_a_chat_taking_a_suggestion_away_is_a_no_thanks_and_a_removed_watch_may_be_suggested_again()
+ {
+    let app = test_app().await;
+    let site = StandInSite::start().await;
+    site.serve("/a", Page::html("<title>A</title><p>Some words here</p>"))
+        .await;
+
+    // "No, don't" in a chat about something only suggested: kept as declined.
+    let suggested = call(&app, true, WATCH_ADD, json!({ "url": site.url("/a") })).await;
+    let id = suggested["suggested"]["id"].as_str().unwrap().to_string();
+    let removed = call(&app, false, WATCH_REMOVE, json!({ "id": id })).await;
+    assert_eq!(removed["removed"], true);
+    assert!(listed(&app, &id).await.is_none());
+    let again = call(&app, true, WATCH_ADD, json!({ "url": site.url("/a") })).await;
+    assert_eq!(again["declined"]["id"], id.as_str());
+
+    // Asked for by its id in a chat, it starts all the same.
+    let started = call(&app, false, WATCH_ADD, json!({ "id": id })).await;
+    assert_eq!(started["watching"]["state"], "watched");
+
+    // A watch that ran and was then removed is gone for good — nothing is
+    // remembered about it, so the Selu may come up with the address again.
+    let removed = call(&app, false, WATCH_REMOVE, json!({ "id": id })).await;
+    assert_eq!(removed["removed"], true);
+    assert_eq!(source_rows(&app).await, 0);
+    let fresh = call(&app, true, WATCH_ADD, json!({ "url": site.url("/a") })).await;
+    assert!(
+        fresh["suggested"]["id"]
+            .as_str()
+            .is_some_and(|new| new != id)
+    );
+}

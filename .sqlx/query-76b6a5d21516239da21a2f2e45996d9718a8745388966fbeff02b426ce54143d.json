@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id as \"id!\" FROM sources WHERE provider_id = ? AND user_id = ?\n                 -- What the user said no thanks to is kept, not shown.\n                 AND declined_at IS NULL\n                 -- A stream that stands in for a watcher is not a second\n                 -- thing to watch: it shows on the watcher's row.\n                 AND NOT (mode = 'listen' AND json_extract(config_json, '$.instead_of') IS NOT NULL)\n               ORDER BY created_at, id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "76b6a5d21516239da21a2f2e45996d9718a8745388966fbeff02b426ce54143d"
+}
