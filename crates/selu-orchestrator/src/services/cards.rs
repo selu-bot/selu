@@ -186,8 +186,8 @@ pub async fn perform_action(
     perform_action_via(state, user_id, card_id, action_id, "app").await
 }
 
-/// As `perform_action`, saying where the button was pressed: `app`, or
-/// `notification` for one on a notification. An answer to a question is
+/// As `perform_action`, saying where the button was pressed: `app`,
+/// `notification` for one on a notification, or `web` for the browser. An answer to a question is
 /// written down with it.
 pub async fn perform_action_via(
     state: &AppState,

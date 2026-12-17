@@ -237,7 +237,8 @@ async fn give_feedback(
 /// carries the action out, the run to follow on the events stream.
 ///
 /// The body is optional. `{"via": "notification"}` says the button was
-/// pressed on a notification; anything else counts as pressed in the app.
+/// pressed on a notification, `{"via": "web"}` in the browser; anything
+/// else counts as pressed in the app.
 async fn perform_action(
     principal: ApiPrincipal,
     State(state): State<AppState>,
@@ -246,6 +247,7 @@ async fn perform_action(
 ) -> Response {
     let via = match input.and_then(|Json(input)| input.via).as_deref() {
         Some("notification") => "notification",
+        Some("web") => "web",
         _ => "app",
     };
     match card_service::perform_action_via(&state, &principal.user_id, &card_id, &action_id, via)
@@ -381,6 +383,64 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(body["error"]["code"], "card.snooze_invalid");
+    }
+
+    /// The browser says so when one of a card's two answers is pressed
+    /// there, and that is what is written down.
+    #[tokio::test]
+    async fn an_answer_given_in_the_browser_is_written_down_as_given_there() {
+        use crate::permissions::approvals::{self, Mode, NewApproval};
+        let app = test_app().await;
+        let db = &app.state.db;
+        let args = json!({ "to": "anna@example.test" });
+        let approval = approvals::create(
+            db,
+            &NewApproval {
+                user_id: &app.user_id,
+                run_id: Some("run-1"),
+                thread_id: None,
+                pipe_id: None,
+                mode: Mode::Proactive,
+                capability_id: "fixture-cap",
+                tool_name: "send_it",
+                call_name: "fixture-cap__send_it",
+                args: &args,
+                tool_label: "Send it",
+                summary: "Send the offer to Anna",
+                risk: "external",
+            },
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+        let asks = crate::services::approvals::card_for_run(&app.state, &app.user_id, "run-1", &[])
+            .await
+            .unwrap()
+            .unwrap();
+        let principal = ApiPrincipal(crate::services::auth::SessionUser {
+            user_id: app.user_id.clone(),
+            username: "test".into(),
+            display_name: "Test".into(),
+            is_admin: false,
+            language: "en".into(),
+            timezone: "UTC".into(),
+        });
+        let response = perform_action(
+            principal,
+            State(app.state.clone()),
+            Path((asks.id.clone(), "a2".to_string())),
+            Some(Json(ActionInput {
+                via: Some("web".into()),
+            })),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let answered = approvals::get(db, &app.user_id, &approval.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(answered.status, "denied");
+        assert_eq!(answered.decided_via.as_deref(), Some("web"));
     }
 
     /// A card that asks for a yes or no is read like any other, and the
