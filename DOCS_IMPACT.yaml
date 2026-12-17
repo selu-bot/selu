@@ -5812,3 +5812,45 @@ entries:
       (the same object as in `GET /api/v1/cards`), 404 `card.not_found`
       otherwise. `POST /api/v1/cards/{id}/state` with `"state": "snoozed"`
       accepts `"for_minutes": <positive integer>` instead of `"until"`.
+  - id: 2026-12-17-m4-s3-sync-hints-live-activity-tokens
+    date: 2026-12-17
+    pr:
+    area: notifications
+    type: added
+    audience: developers
+    summary: "Silent sync hints with a per-phone limit, and Live Activities started and ended through tokens the phone gives the server"
+    affected_files:
+      - crates/selu-orchestrator/src/notifications/sync_hint.rs
+      - crates/selu-orchestrator/src/notifications/activity.rs
+      - crates/selu-orchestrator/src/notifications/outbox.rs
+      - crates/selu-orchestrator/src/notifications/relay.rs
+      - crates/selu-orchestrator/src/devices/registry.rs
+      - crates/selu-orchestrator/src/config/mod.rs
+      - crates/selu-orchestrator/migrations/0094_live_activities.sql
+      - .env.example
+    docs_sections:
+      - reference/environment-variables
+      - reference/api
+      - user-guide/self-hosting/environment-variables
+    details: |
+      New setting `SELU__PUSH__SYNC_HINTS_PER_HOUR` (default 2, 0 = none):
+      how many silent hints one phone is sent per hour at most. A hint asks
+      the phone to sync and carries nothing else
+      (`{"aps":{"content-available":1},"selu":{"sync":true}}`). Hints are
+      only sent with `SELU__PUSH__RELAY_PROTOCOL=v2`; nothing depends on one
+      arriving. The server sends one shortly before the user's day starts
+      to a phone that has not synced for six hours.
+
+      `PATCH /api/v1/devices/{id}` accepts two new fields:
+      `la_start_token` (the token the phone's system gives an app to have
+      Live Activities started for it) and
+      `live_activity: {"run_id": "...", "token": "..." | null}` (the token
+      of one running Live Activity; `null` when it is over on the phone).
+      The device object gains `has_la_start_token`; tokens are never
+      returned.
+
+      Starting and ending the "working on it" Live Activity now goes through
+      the notification outbox. With the v2 relay the server starts it with
+      the phone's start token and ends it with the activity's own token;
+      what is sent contains nothing the user wrote. With the v1 relay the
+      behaviour is as before.

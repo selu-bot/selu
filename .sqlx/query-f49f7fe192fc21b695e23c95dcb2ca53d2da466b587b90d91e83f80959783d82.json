@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO live_activities (device_id, run_id, push_token) VALUES (?, ?, ?)\n                     ON CONFLICT(device_id, run_id) DO UPDATE SET push_token = excluded.push_token",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "f49f7fe192fc21b695e23c95dcb2ca53d2da466b587b90d91e83f80959783d82"
+}

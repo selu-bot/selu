@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM live_activities WHERE device_id = ? AND run_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "fb106eece394a497f3bbca236f03a256759708712ccfc4aa5a74d8c8ef3d3968"
+}

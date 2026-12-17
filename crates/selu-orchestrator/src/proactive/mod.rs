@@ -176,6 +176,13 @@ pub async fn tick(state: &AppState) {
         if let Err(error) = wakeups::plan_look_around(&state.db, user_id, tz, now).await {
             tracing::error!(user_id, "Planning a look around failed: {error:#}");
         }
+        // A phone that has been quiet is asked what it sees before the day
+        // starts. Only a hint: the day starts with what is known either way.
+        if let Err(error) =
+            crate::notifications::sync_hint::before_day_start(state, user_id, tz, now).await
+        {
+            tracing::error!(user_id, "Could not ask the phone to sync: {error:#}");
+        }
     }
     // Cards that were put away come back at the time the user chose.
     if let Err(error) = crate::services::cards::wake_snoozed(state, now).await {

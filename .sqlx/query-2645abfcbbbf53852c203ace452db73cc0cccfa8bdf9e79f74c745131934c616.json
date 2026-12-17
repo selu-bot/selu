@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE devices SET la_start_token = NULL WHERE id = ? AND la_start_token = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "2645abfcbbbf53852c203ace452db73cc0cccfa8bdf9e79f74c745131934c616"
+}

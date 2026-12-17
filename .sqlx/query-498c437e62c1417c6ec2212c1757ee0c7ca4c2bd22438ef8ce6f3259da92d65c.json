@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) as \"n!: i64\" FROM notification_outbox\n           WHERE device_id = ? AND channel = 'apns_background' AND status <> 'dropped' AND created_at >= ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "n!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "498c437e62c1417c6ec2212c1757ee0c7ca4c2bd22438ef8ce6f3259da92d65c"
+}

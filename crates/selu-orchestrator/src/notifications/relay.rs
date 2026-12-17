@@ -76,20 +76,29 @@ pub enum Legacy {
 /// The kind of push the phone's push service is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PushType {
+    /// A notification the user sees.
     Alert,
+    /// Nothing to see: a hint that wakes the app, if the phone feels like it.
+    Background,
+    /// Start, update or end what the Lock Screen shows for something under way.
+    LiveActivity,
 }
 
 impl PushType {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Alert => "alert",
+            Self::Background => "background",
+            Self::LiveActivity => "liveactivity",
         }
     }
 
     /// The push service's priority: 10 is "now", 5 is "when convenient".
     fn priority(self) -> u8 {
         match self {
-            Self::Alert => 10,
+            Self::Alert | Self::LiveActivity => 10,
+            // The push service refuses a silent push sent as urgent.
+            Self::Background => 5,
         }
     }
 }

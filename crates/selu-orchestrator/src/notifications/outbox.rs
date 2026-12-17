@@ -37,6 +37,8 @@ const MAX_BODY_CHARS: usize = 240;
 
 const CHANNEL_APNS_ALERT: &str = "apns_alert";
 const CHANNEL_MESSAGING: &str = "messaging";
+pub(crate) const CHANNEL_APNS_BACKGROUND: &str = "apns_background";
+pub(crate) const CHANNEL_APNS_LIVE_ACTIVITY: &str = "apns_live_activity";
 
 /// What a notification says. Stored encrypted.
 #[derive(Debug, Serialize, Deserialize)]
@@ -403,7 +405,7 @@ fn due_at(created_at: DateTime<Utc>, attempts: i64) -> DateTime<Utc> {
 }
 
 /// What became of one attempt.
-enum Attempt {
+pub(crate) enum Attempt {
     Sent,
     /// Try again later; a stable code says why.
     Retry(&'static str),
@@ -411,26 +413,82 @@ enum Attempt {
     GiveUp(&'static str),
 }
 
-struct Queued {
-    id: String,
-    user_id: String,
-    device_id: Option<String>,
+pub(crate) struct Queued {
+    pub(crate) id: String,
+    pub(crate) user_id: String,
+    pub(crate) device_id: Option<String>,
     channel: String,
-    pipe_id: Option<String>,
+    pub(crate) pipe_id: Option<String>,
     card_id: Option<String>,
     category: Option<String>,
     interruption: Option<String>,
-    collapse_id: Option<String>,
+    pub(crate) collapse_id: Option<String>,
     thread_key: Option<String>,
     payload_enc: String,
     attempts: i64,
     created_at: String,
 }
 
+/// Something for a phone that is not a card: a hint to sync, or what the
+/// Lock Screen shows for a run. Queued like everything else, so it is sent
+/// by the one sender, retried, and never sent twice.
+pub(crate) struct Other<'a> {
+    pub user_id: &'a str,
+    pub device_id: Option<&'a str>,
+    pub channel: &'a str,
+    pub pipe_id: Option<&'a str>,
+    /// What rows that belong together share: a run's id, or `sync`.
+    pub collapse_id: &'a str,
+    /// What the sender needs at send time. Stored encrypted.
+    pub details: &'a serde_json::Value,
+}
+
+pub(crate) async fn enqueue_other(state: &AppState, row: &Other<'_>) -> Result<()> {
+    let id = Uuid::new_v4().to_string();
+    let payload_enc = state
+        .credentials
+        .encrypt_raw(&serde_json::to_vec(row.details)?)?;
+    sqlx::query!(
+        "INSERT INTO notification_outbox (id, user_id, device_id, channel, pipe_id, collapse_id, payload_enc)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+        id,
+        row.user_id,
+        row.device_id,
+        row.channel,
+        row.pipe_id,
+        row.collapse_id,
+        payload_enc
+    )
+    .execute(&state.db)
+    .await?;
+    Ok(())
+}
+
+/// Send what was just queued without waiting for the next pass.
+pub(crate) fn send_soon(state: &AppState) {
+    let state = state.clone();
+    tokio::spawn(async move { drain(&state).await });
+}
+
+impl Queued {
+    /// What was stored with a row that is not a card.
+    pub(crate) fn details(&self, state: &AppState) -> Option<serde_json::Value> {
+        state
+            .credentials
+            .decrypt_raw(&self.payload_enc)
+            .ok()
+            .and_then(|plain| serde_json::from_slice(&plain).ok())
+    }
+}
+
 /// Send what is due. Called right after a card is queued and every 30
 /// seconds from `main.rs`; one pass at a time.
 pub async fn drain(state: &AppState) {
     let _guard = state.outbox_lock.lock().await;
+    // A run that is over must not stay on a Lock Screen.
+    if let Err(e) = crate::notifications::activity::end_finished(state).await {
+        warn!("Could not queue the end of finished activities: {e:#}");
+    }
     if let Err(e) = drain_at(state, Utc::now()).await {
         warn!("Notification outbox pass failed: {e:#}");
     }
@@ -507,6 +565,15 @@ async fn finish(db: &SqlitePool, id: &str, status: &str, code: Option<&str>) -> 
 }
 
 async fn send(state: &AppState, queued: &Queued) -> Attempt {
+    match queued.channel.as_str() {
+        CHANNEL_APNS_BACKGROUND => {
+            return crate::notifications::sync_hint::send(state, queued).await;
+        }
+        CHANNEL_APNS_LIVE_ACTIVITY => {
+            return crate::notifications::activity::send(state, queued).await;
+        }
+        _ => {}
+    }
     // The card may have been dealt with while the row waited.
     if let Some(card_id) = &queued.card_id {
         match cards::get(&state.db, &queued.user_id, card_id).await {
@@ -1284,7 +1351,7 @@ pub(crate) mod tests {
     }
 
     /// Speak v2 to a stand-in relay that checks signatures.
-    async fn with_relay_v2(
+    pub(crate) async fn with_relay_v2(
         app: &mut TestApp,
     ) -> Arc<crate::notifications::relay::tests::FakeRelayV2> {
         let (fake, url) = crate::notifications::relay::tests::FakeRelayV2::start().await;

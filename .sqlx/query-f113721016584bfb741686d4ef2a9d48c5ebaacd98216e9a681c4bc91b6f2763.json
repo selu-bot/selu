@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id as \"id!\", name, platform, model, os_version, app_version, push_env, push_token,\n                  capabilities_json, audio_route, last_seen_at, last_context_at, created_at\n           FROM devices WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC, id",
+  "query": "SELECT id as \"id!\", name, platform, model, os_version, app_version, push_env, push_token,\n                  la_start_token, capabilities_json, audio_route, last_seen_at, last_context_at, created_at\n           FROM devices WHERE id = ? AND user_id = ? AND revoked_at IS NULL",
   "describe": {
     "columns": [
       {
@@ -92,8 +92,19 @@
         }
       },
       {
-        "name": "capabilities_json",
+        "name": "la_start_token",
         "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "devices",
+            "name": "la_start_token"
+          }
+        }
+      },
+      {
+        "name": "capabilities_json",
+        "ordinal": 9,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -104,7 +115,7 @@
       },
       {
         "name": "audio_route",
-        "ordinal": 9,
+        "ordinal": 10,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -115,7 +126,7 @@
       },
       {
         "name": "last_seen_at",
-        "ordinal": 10,
+        "ordinal": 11,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -126,7 +137,7 @@
       },
       {
         "name": "last_context_at",
-        "ordinal": 11,
+        "ordinal": 12,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -137,7 +148,7 @@
       },
       {
         "name": "created_at",
-        "ordinal": 12,
+        "ordinal": 13,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -148,12 +159,13 @@
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 2
     },
     "nullable": [
       true,
       false,
       false,
+      true,
       true,
       true,
       true,
@@ -166,5 +178,5 @@
       false
     ]
   },
-  "hash": "983f1aa1b85535d59c7f9dbc9e58fdc81468e91b5e1cbf41d41a16bb48d2a267"
+  "hash": "f113721016584bfb741686d4ef2a9d48c5ebaacd98216e9a681c4bc91b6f2763"
 }

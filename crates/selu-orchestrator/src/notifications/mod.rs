@@ -11,3 +11,4 @@ pub mod payload;
 pub mod relay;
 pub mod settings;
 pub mod signing;
+pub mod sync_hint;

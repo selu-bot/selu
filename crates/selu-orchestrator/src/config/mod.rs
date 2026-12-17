@@ -53,6 +53,12 @@ pub struct PushConfig {
     /// `v1` until the relay's v2 endpoint is live.
     #[serde(default = "default_push_relay_protocol")]
     pub relay_protocol: String,
+    /// How many silent "please sync" hints one phone is sent per hour at
+    /// most. A phone's system only lets a few through, so more are wasted
+    /// and can make it ignore all of them. `0` sends none.
+    /// Set via `SELU__PUSH__SYNC_HINTS_PER_HOUR`.
+    #[serde(default = "default_sync_hints_per_hour")]
+    pub sync_hints_per_hour: u32,
 }
 
 impl Default for PushConfig {
@@ -60,6 +66,7 @@ impl Default for PushConfig {
         Self {
             relay_url: default_push_relay_url(),
             relay_protocol: default_push_relay_protocol(),
+            sync_hints_per_hour: default_sync_hints_per_hour(),
         }
     }
 }
@@ -70,6 +77,10 @@ fn default_push_relay_url() -> String {
 
 fn default_push_relay_protocol() -> String {
     "v1".to_string()
+}
+
+fn default_sync_hints_per_hour() -> u32 {
+    2
 }
 
 impl AppConfig {

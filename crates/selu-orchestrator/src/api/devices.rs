@@ -911,9 +911,64 @@ mod tests {
                 ])
             );
             // Nothing that lets someone act as the device.
-            for secret in ["token_hash", "payload_key", "payload_key_enc", "push_token"] {
+            for secret in [
+                "token_hash",
+                "payload_key",
+                "payload_key_enc",
+                "push_token",
+                "la_start_token",
+            ] {
                 assert!(listed.get(secret).is_none(), "{secret}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_phone_hands_over_the_tokens_for_what_it_shows_while_selu_works() {
+        let (app, db) = test_app().await;
+        let user = seed_user(&db).await;
+        let session = session(&db, &user).await;
+        let (device_id, token) = register_phone(&app, &session).await;
+        let path = format!("/api/v1/devices/{device_id}");
+
+        let (status, body) = call(
+            &app,
+            "PATCH",
+            &path,
+            As::Token(&token),
+            Some(json!({
+                "la_start_token": "start-token-1",
+                "live_activity": { "run_id": "run-1", "token": "activity-token-1" }
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["has_la_start_token"], true);
+        // Known to the server, never handed back.
+        assert!(!body.to_string().contains("start-token-1"));
+        assert!(!body.to_string().contains("activity-token-1"));
+        let kept: Vec<(String, String)> =
+            sqlx::query_as("SELECT run_id, push_token FROM live_activities WHERE device_id = ?")
+                .bind(&device_id)
+                .fetch_all(&db)
+                .await
+                .unwrap();
+        assert_eq!(kept, vec![("run-1".into(), "activity-token-1".into())]);
+
+        // The activity is over on the phone: its token goes.
+        let (status, _) = call(
+            &app,
+            "PATCH",
+            &path,
+            As::Token(&token),
+            Some(json!({ "live_activity": { "run_id": "run-1", "token": null } })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM live_activities")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
     }
 }
