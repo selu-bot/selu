@@ -8496,3 +8496,63 @@ entries:
       Docs to correct: how-i-decide "Rules it keeps every time" and
       notifications (quiet hours) currently say the card "is in the
       morning summary"; add what happens when no summary goes out.
+
+  - id: 2026-12-17-plain-card-kinds-skip-the-look
+    date: 2026-12-17
+    pr:
+    area: proactive
+    type: added
+    audience: both
+    summary: "A kind can say that a plain card says all there is; a rule that asks for it is then told with no model involved (arriving at and leaving a place do)"
+    affected_files:
+      - crates/selu-orchestrator/src/proactive/matching.rs
+      - crates/selu-orchestrator/src/proactive/deliberate.rs
+      - crates/selu-orchestrator/src/providers/declared.rs
+    docs_sections:
+      - user-guide/selu/how-i-decide
+      - developer-guide/capabilities/proactivity
+      - reference/manifest-yaml-schema
+    details: |
+      Until now every signal a stated rule ("tell me every time ...")
+      passed on got one full look by the model to word the card, with a
+      plain card made by core as the fallback when the look failed or
+      said nothing.
+
+      Now a kind can declare that the plain card is all there is to say.
+      For such a kind a matching "always tell" rule makes the plain card
+      directly: no model is called, so it costs nothing, is told within
+      the same pass, and reads the same every time.
+
+      Which kinds
+      - Core's own `place.arrived` and `place.left` say so. Their card:
+        title "Arrived: Home" / "Left: Home" ("Angekommen: Home" /
+        "Verlassen: Home"), body = the local time and "You asked me to
+        tell you about this: “<the person's words>”", why = "You asked to
+        be told about this."
+      - Core's appointment and task kinds do not: they keep the look, with
+        the plain card as the fallback.
+      - A skill says so per kind in its declaration: `plain_card: true`
+        on an entry under `signals` (boolean, default `false`). The plain
+        card of a skill's kind has the signal's own title as its headline,
+        so set it only when the title the skill writes is a complete
+        sentence for the person in their language.
+
+          signals:
+            - kind: door.opened
+              label: { en: "Door opened", de: "Tür geöffnet" }
+              plain_card: true
+              item: { id: "$.id", title: "$.title" }
+
+      - `plain_card` only matters for signals a stated rule with a match
+        passes on. Without such a rule the kind is judged as before.
+      - Quiet hours, "even at night", "every time" and the 120-second
+        floor apply to the plain card exactly as to a worded one.
+      - Core stays kind-agnostic: the property is read from core's table
+        of kinds and from the skill's declaration; there is no special
+        case for places.
+
+      For users (how-i-decide, "Rules it keeps every time"): for simple
+      things such as arriving at or leaving a place your Selu tells you in
+      a fixed, short form without thinking about it; for things that need
+      words (a new appointment, a message) it writes the card itself and
+      falls back to the short form if that fails.

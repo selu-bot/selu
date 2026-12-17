@@ -106,6 +106,11 @@ pub struct SignalKind {
     pub item: ItemSpec,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<Detail>,
+    /// The title and the time say all there is to say about one of these.
+    /// When a rule of the user asks to be told about them, the card is
+    /// made from the signal as it is and no model is asked for words.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plain_card: bool,
 }
 
 /// A tool core calls on a timer; its result holds items of one kind.
@@ -388,6 +393,7 @@ const KIND_KEYS: &[&str] = &[
     "coalesce_s",
     "item",
     "detail",
+    "plain_card",
 ];
 const WATCHER_KEYS: &[&str] = &[
     "id",
@@ -503,6 +509,7 @@ pub fn validate_kind(
             .clamp(0, 24 * 3600),
         item: validate_item(object.get("item"), &format!("{at}.item"))?,
         detail,
+        plain_card: object.get("plain_card").and_then(Value::as_bool) == Some(true),
     })
 }
 
@@ -629,6 +636,29 @@ pub fn validate_listener(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_kind_can_say_that_a_plain_card_is_all_there_is_to_say() {
+        let label = json!({ "en": "A", "de": "A" });
+        let read = |extra: Value| {
+            let mut entry = json!({ "kind": "door.opened", "label": label, "item": { "id": "$.id", "title": "$.t" } });
+            if !extra.is_null() {
+                entry["plain_card"] = extra;
+            }
+            let mut notes = Vec::new();
+            let kind = validate_kind(&entry, None, "signals[0]", &mut notes).unwrap();
+            assert!(notes.is_empty(), "`plain_card` is a known key");
+            kind
+        };
+        assert!(read(json!(true)).plain_card);
+        assert!(!read(json!(false)).plain_card);
+        assert!(!read(Value::Null).plain_card);
+        // Kept when the declaration is stored, left out when it is not set.
+        let stored = serde_json::to_value(read(json!(true))).unwrap();
+        assert_eq!(stored["plain_card"], true);
+        let stored = serde_json::to_value(read(Value::Null)).unwrap();
+        assert!(stored.get("plain_card").is_none());
+    }
 
     #[test]
     fn a_listener_names_a_read_tool_a_declared_kind_and_a_watcher_of_that_kind() {

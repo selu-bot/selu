@@ -504,6 +504,14 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
     let unread = signals.iter().any(|signal| signal.private)
         && signals.iter().any(|signal| signal.rule_id.is_some())
         && !crate::proactive::triage::private_readable(db).await;
+    // The kind says a plain card is all there is to say: what the user
+    // asked for is told from the signal alone, and no model is asked.
+    let says_all = match (&stated, signals.as_slice()) {
+        (Some(_), [only]) => {
+            crate::proactive::matching::plain_card_says_all(db, &only.kind).await?
+        }
+        _ => false,
+    };
     if unread && stated.is_none() {
         let ids = serde_json::to_string(&signal_ids)?;
         sqlx::query!(
@@ -628,7 +636,8 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
             rule.text.replace('"', "'")
         ));
     }
-    let mut result = if unread {
+    let no_look = unread || says_all;
+    let mut result = if no_look {
         Ok(())
     } else {
         one_turn(state, &run, prompt.clone()).await
@@ -652,7 +661,7 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
     let asked = asked_by_run(db, user_id, &run_id).await?;
     // The run must end with a card or with `stay_quiet`: ask once more, then
     // record the silence ourselves.
-    if !unread && result.is_ok() && asked.is_empty() && !turn.outcome.lock().await.decided() {
+    if !no_look && result.is_ok() && asked.is_empty() && !turn.outcome.lock().await.decided() {
         result = one_turn(state, &run, REPROMPT.to_string()).await;
     }
     let asked = match asked.is_empty() {

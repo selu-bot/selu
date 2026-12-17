@@ -137,6 +137,41 @@ fn dull_card(title: &str) -> Value {
     })
 }
 
+/// A new appointment, as core raises it: a kind that is worth a look for
+/// the words.
+async fn appointment(app: &TestApp, title: &str, at: DateTime<Utc>) -> String {
+    ingest::write_core_signal(
+        &app.state.db,
+        &app.user_id,
+        SURROUNDINGS_PROVIDER,
+        &SignalEnvelope {
+            kind: "event.added".to_string(),
+            dedup_key: format!("event:{title}:{}", to_rfc3339_utc(at)),
+            title: title.to_string(),
+            people: json!([]),
+            refs: json!([]),
+            topic: None,
+            hint_importance: Some("low".to_string()),
+            hint_urgency: None,
+            payload: json!({}),
+            occurred_at: at,
+            expires_at: None,
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap()
+}
+
+const APPOINTMENT_WORDS: &str = "tell me about every new appointment";
+
+fn appointments() -> Value {
+    json!({
+        "rule": APPOINTMENT_WORDS, "effect": "always_tell", "each_time": true,
+        "match": { "kinds": ["event.added"] },
+    })
+}
+
 #[tokio::test]
 async fn every_arrival_and_departure_is_told_each_time_and_another_place_is_not() {
     let (app, relay) = with_phone().await;
@@ -149,7 +184,8 @@ async fn every_arrival_and_departure_is_told_each_time_and_another_place_is_not(
     let rule_id = said["written_down"]["id"].as_str().unwrap().to_string();
 
     let now = Utc::now();
-    // Arriving: the model finds it trivial and for whenever. It is told.
+    // Arriving. Where and when is all there is to say: the card is made
+    // from the signal, and no model is asked for anything.
     let arrived = place(
         &app,
         KIND_PLACE_ARRIVED,
@@ -157,37 +193,27 @@ async fn every_arrival_and_departure_is_told_each_time_and_another_place_is_not(
         now - Duration::minutes(50),
     )
     .await;
-    app.model
-        .push_tool_call(PROPOSE_CARD, dull_card("Home again"))
-        .await;
     pass(&app).await;
     assert_eq!(
         signal(&app, &arrived).await,
         (
             "handled".to_string(),
-            "told you: Home again".to_string(),
+            "told you: Arrived: Home".to_string(),
             Some(rule_id.clone())
         )
     );
     assert_eq!(relay.sent.lock().await.len(), 1);
-    // The look was told that the user asked, in their words.
-    let shown = app.model.calls().await.last().unwrap().text();
-    assert!(shown.contains(WORDS), "{shown}");
-    assert!(shown.contains("They are told in any case"));
 
-    // Leaving half an hour later: the same topic, the same day — and its
-    // own card and its own notification all the same.
+    // Leaving half an hour later: the same day — and its own card and its
+    // own notification all the same.
     let left = place(&app, KIND_PLACE_LEFT, "Home", now - Duration::minutes(20)).await;
-    app.model
-        .push_tool_call(PROPOSE_CARD, dull_card("Off you go"))
-        .await;
     pass(&app).await;
     assert_eq!(signal(&app, &left).await.0, "handled");
     assert_eq!(
         cards(&app).await,
         vec![
             (
-                "Home again".into(),
+                "Arrived: Home".into(),
                 "notify".into(),
                 None,
                 "now".into(),
@@ -195,7 +221,7 @@ async fn every_arrival_and_departure_is_told_each_time_and_another_place_is_not(
                 true
             ),
             (
-                "Off you go".into(),
+                "Left: Home".into(),
                 "notify".into(),
                 None,
                 "now".into(),
@@ -206,10 +232,16 @@ async fn every_arrival_and_departure_is_told_each_time_and_another_place_is_not(
     );
     assert_eq!(relay.sent.lock().await.len(), 2);
     assert_eq!(interruptions(&app).await, vec!["active", "active"]);
+    let made: (String, String) =
+        sqlx::query_as("SELECT body_md, why FROM cards ORDER BY created_at, rowid LIMIT 1")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert!(made.0.contains(&format!("“{WORDS}”")), "{}", made.0);
+    assert_eq!(made.1, "You asked to be told about this.");
 
     // Another place is nobody's rule: dropped unread, as before.
     let work = place(&app, KIND_PLACE_ARRIVED, "Work", now - Duration::minutes(5)).await;
-    let calls = app.model.calls().await.len();
     pass(&app).await;
     assert_eq!(
         signal(&app, &work).await,
@@ -219,33 +251,86 @@ async fn every_arrival_and_departure_is_told_each_time_and_another_place_is_not(
             None
         )
     );
-    assert_eq!(app.model.calls().await.len(), calls);
     assert_eq!(cards(&app).await.len(), 2);
+    // Not one model call in all of this.
+    assert!(app.model.calls().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_kind_that_needs_words_gets_a_look_and_a_plain_kind_gets_none() {
+    assert!(
+        crate::proactive::matching::plain_card_says_all(
+            &test_app().await.state.db,
+            KIND_PLACE_LEFT
+        )
+        .await
+        .unwrap()
+    );
+    let (app, relay) = with_phone().await;
+    assert!(
+        !crate::proactive::matching::plain_card_says_all(&app.state.db, "event.added")
+            .await
+            .unwrap()
+    );
+    let said = tool(&app, appointments()).await;
+    let rule_id = said["written_down"]["id"].as_str().unwrap().to_string();
+    // The model finds it trivial and for whenever. It is told, in the
+    // model's words.
+    let added = appointment(&app, "Dentist", Utc::now() - Duration::minutes(3)).await;
+    app.model
+        .push_tool_call(PROPOSE_CARD, dull_card("Dentist on Friday at nine"))
+        .await;
+    pass(&app).await;
+    assert_eq!(
+        signal(&app, &added).await,
+        (
+            "handled".to_string(),
+            "told you: Dentist on Friday at nine".to_string(),
+            Some(rule_id)
+        )
+    );
+    assert_eq!(
+        cards(&app).await,
+        vec![(
+            "Dentist on Friday at nine".into(),
+            "notify".into(),
+            None,
+            "now".into(),
+            65,
+            true
+        )]
+    );
+    assert_eq!(relay.sent.lock().await.len(), 1);
+    // The look was told that the user asked, in their words.
+    let shown = app.model.calls().await.last().unwrap().text();
+    assert!(shown.contains(APPOINTMENT_WORDS), "{shown}");
+    assert!(shown.contains("They are told in any case"));
 }
 
 #[tokio::test]
 async fn a_look_that_fails_or_says_nothing_still_tells_from_the_signal_alone() {
     // The AI service is down for the look and its one retry.
     let (app, relay) = with_phone().await;
-    tool(&app, home(json!({}))).await;
-    let arrived = place(
-        &app,
-        KIND_PLACE_ARRIVED,
-        "Home",
-        Utc::now() - Duration::minutes(3),
-    )
-    .await;
+    tool(&app, appointments()).await;
+    let added = appointment(&app, "Dentist", Utc::now() - Duration::minutes(3)).await;
     app.model.fail_next(5).await;
     pass(&app).await;
-    assert_eq!(signal(&app, &arrived).await.0, "handled");
-    assert_eq!(signal(&app, &arrived).await.1, "told you: Arrived: Home");
+    assert_eq!(signal(&app, &added).await.0, "handled");
+    assert_eq!(
+        signal(&app, &added).await.1,
+        "told you: New appointment: Dentist"
+    );
     let made: (String, String, String, String) =
         sqlx::query_as("SELECT title, body_md, why, decision FROM cards")
             .fetch_one(&app.state.db)
             .await
             .unwrap();
-    assert_eq!(made.0, "Arrived: Home");
-    assert!(made.1.contains(&format!("“{WORDS}”")), "{}", made.1);
+    assert_eq!(made.0, "New appointment: Dentist");
+    assert!(
+        made.1.contains(&format!("“{APPOINTMENT_WORDS}”")),
+        "{}",
+        made.1
+    );
     assert_eq!(made.2, "You asked to be told about this.");
     assert_eq!(made.3, "notify");
     assert_eq!(relay.sent.lock().await.len(), 1);
@@ -266,14 +351,8 @@ async fn a_look_that_fails_or_says_nothing_still_tells_from_the_signal_alone() {
         .execute(&app.state.db)
         .await
         .unwrap();
-    tool(&app, home(json!({}))).await;
-    place(
-        &app,
-        KIND_PLACE_LEFT,
-        "Home",
-        Utc::now() - Duration::minutes(3),
-    )
-    .await;
+    tool(&app, appointments()).await;
+    appointment(&app, "Zahnarzt", Utc::now() - Duration::minutes(3)).await;
     app.model
         .push_tool_call(STAY_QUIET, json!({ "reason": "Routine." }))
         .await;
@@ -282,9 +361,21 @@ async fn a_look_that_fails_or_says_nothing_still_tells_from_the_signal_alone() {
     assert_eq!(made.len(), 1);
     assert_eq!(
         (made[0].0.as_str(), made[0].1.as_str(), made[0].5),
-        ("Verlassen: Home", "notify", true)
+        ("Neuer Termin: Zahnarzt", "notify", true)
     );
     assert_eq!(relay.sent.lock().await.len(), 1);
+
+    // A plain kind in German: the headline is core's, in their language.
+    tool(&app, home(json!({}))).await;
+    place(
+        &app,
+        KIND_PLACE_LEFT,
+        "Home",
+        Utc::now() - Duration::minutes(2),
+    )
+    .await;
+    pass(&app).await;
+    assert_eq!(cards(&app).await[1].0, "Verlassen: Home");
 }
 
 #[tokio::test]
