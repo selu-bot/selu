@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE notification_outbox SET last_error = ?\n         WHERE device_id = ? AND channel = ? AND status = 'failed' AND last_error = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "6c3790eedc8a5a7ffc078fad9a64fbb26bc625e8b1740283e3b9b0bc77531058"
+}

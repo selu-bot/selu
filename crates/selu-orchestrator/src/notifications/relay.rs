@@ -146,6 +146,11 @@ pub trait PushRelay: Send + Sync {
     async fn send(&self, push: &Push) -> RelayOutcome;
 }
 
+/// The code of a v1 answer that says the push service took nothing. That
+/// relay answers this for every failure, a token nobody holds any more
+/// among them, so the outbox counts these to find a phone that is gone.
+pub const NOT_DELIVERED: &str = "relay.not_delivered";
+
 /// The value sent as `thread_id` for a card on v1. That relay hands
 /// `thread_id` to the app unchanged, so this is how a tap finds its card.
 pub fn card_thread_ref(card_id: &str) -> String {
@@ -280,7 +285,7 @@ impl PushRelay for LegacyRelay {
         // refused the notification.
         match response.json::<Value>().await {
             Ok(body) if body.get("delivered").and_then(|n| n.as_u64()) == Some(0) => {
-                RelayOutcome::Failed("relay.not_delivered")
+                RelayOutcome::Failed(NOT_DELIVERED)
             }
             Ok(_) => RelayOutcome::Delivered,
             Err(_) => RelayOutcome::Failed("relay.unreadable_answer"),
@@ -416,6 +421,9 @@ pub(crate) mod tests {
         pub failures_left: Mutex<u32>,
         /// Tokens the push service no longer knows.
         pub gone: Mutex<Vec<String>>,
+        /// Tokens the v1 relay answers `delivered: 0` for, whatever the
+        /// reason — it does not say.
+        pub undelivered: Mutex<Vec<String>>,
     }
 
     impl RecordingRelay {
@@ -430,6 +438,7 @@ pub(crate) mod tests {
                 all: Mutex::new(Vec::new()),
                 failures_left: Mutex::new(failures),
                 gone: Mutex::new(Vec::new()),
+                undelivered: Mutex::new(Vec::new()),
             })
         }
     }
@@ -452,6 +461,9 @@ pub(crate) mod tests {
                 }
             }
             if let Push::V1(Legacy::Card(card)) = push {
+                if self.undelivered.lock().await.contains(&card.device_token) {
+                    return RelayOutcome::Failed(NOT_DELIVERED);
+                }
                 self.sent.lock().await.push(card.clone());
             }
             self.all.lock().await.push(push.clone());

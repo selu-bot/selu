@@ -10,7 +10,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::SqlitePool;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::agents::thread as thread_mgr;
@@ -20,7 +20,7 @@ use crate::devices::reach::CommandOffer;
 use crate::devices::registry as devices;
 use crate::notifications::payload;
 use crate::notifications::relay::{
-    DevicePush, Legacy, Protocol, Push, PushType, RelayOutcome, SignedPush,
+    DevicePush, Legacy, NOT_DELIVERED, Protocol, Push, PushType, RelayOutcome, SignedPush,
 };
 use crate::proactive::cards::{self, Card};
 use crate::proactive::deliberate::home_pipe;
@@ -34,6 +34,18 @@ pub const MAX_ATTEMPTS: i64 = 5;
 const RETRY_BASE_SECONDS: i64 = 30;
 /// A notification that could not be sent for this long is no longer news.
 const MAX_AGE_MINUTES: i64 = 60;
+/// The relay's v1 protocol never says that a phone's token is dead: it
+/// answers "nothing delivered" for every failure. So a token is taken for
+/// dead when this many notifications in a row were each given up after
+/// their last attempt with that answer, nothing reached the phone in
+/// between, …
+pub const DEAD_AFTER_UNDELIVERED: i64 = 3;
+/// … and the first of them is at least this much older than the last, so a
+/// push service that is down for an evening costs nobody their token.
+pub const DEAD_AFTER_HOURS: i64 = 24;
+/// What the given-up rows say once their token was forgotten, so they are
+/// not counted against the token the phone registers next.
+const TOKEN_FORGOTTEN: &str = "device.token_forgotten";
 /// The longest text a notification carries; the card itself has the rest.
 const MAX_BODY_CHARS: usize = 240;
 
@@ -637,9 +649,68 @@ async fn drain_at(state: &AppState, now: DateTime<Utc>) -> Result<()> {
                 )
                 .execute(db)
                 .await?;
+                if status == "failed" && code == NOT_DELIVERED {
+                    forget_token_nothing_reaches(state, &queued).await?;
+                }
             }
         }
     }
+    Ok(())
+}
+
+/// A notification for a phone was given up because the relay kept saying
+/// nothing was delivered. When that has gone on for long enough (see
+/// `DEAD_AFTER_UNDELIVERED` and `DEAD_AFTER_HOURS`) the phone's token is
+/// forgotten: the device stays paired, later cards stop trying it, and the
+/// app registers a token again the next time it is opened.
+async fn forget_token_nothing_reaches(state: &AppState, given_up: &Queued) -> Result<()> {
+    let db = &state.db;
+    let Some(device_id) = &given_up.device_id else {
+        return Ok(());
+    };
+    let row = sqlx::query!(
+        r#"SELECT COUNT(*) as "given_up!: i64", MIN(created_at) as "first: String"
+           FROM notification_outbox
+           WHERE device_id = ?1 AND channel = ?2 AND status = 'failed' AND last_error = ?3
+             AND created_at > COALESCE(
+                 (SELECT MAX(created_at) FROM notification_outbox
+                  WHERE device_id = ?1 AND channel = ?2 AND status = 'sent'), '')"#,
+        device_id,
+        CHANNEL_APNS_ALERT,
+        NOT_DELIVERED
+    )
+    .fetch_one(db)
+    .await?;
+    let at = |text: &str| {
+        DateTime::parse_from_rfc3339(text)
+            .ok()
+            .map(|at| at.with_timezone(&Utc))
+    };
+    let (Some(first), Some(last)) = (row.first.as_deref().and_then(at), at(&given_up.created_at))
+    else {
+        return Ok(());
+    };
+    if row.given_up < DEAD_AFTER_UNDELIVERED || last - first < Duration::hours(DEAD_AFTER_HOURS) {
+        return Ok(());
+    }
+    if let Some(target) = devices::wake_target(db, device_id).await? {
+        devices::forget_push_token(db, device_id, &target.push_token).await?;
+        // Never the token itself: only which device.
+        info!(
+            device_id,
+            "Nothing has reached this phone for a while; its push token was forgotten"
+        );
+    }
+    sqlx::query!(
+        "UPDATE notification_outbox SET last_error = ?
+         WHERE device_id = ? AND channel = ? AND status = 'failed' AND last_error = ?",
+        TOKEN_FORGOTTEN,
+        device_id,
+        CHANNEL_APNS_ALERT,
+        NOT_DELIVERED
+    )
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -1839,6 +1910,147 @@ pub(crate) mod tests {
         announce(&app.state, &app.user_id, &next, Decision::Notify).await;
         drain(&app.state).await;
         assert_eq!(outbox_rows(&app.state.db).await.len(), 1);
+    }
+
+    /// The relay's v1 protocol answers "nothing delivered" for a token that
+    /// is dead and for a push service that is having a bad hour alike.
+    #[tokio::test]
+    async fn a_phone_nothing_reaches_for_a_day_and_three_cards_loses_its_token() {
+        let mut app = test_app().await;
+        let relay: Arc<RecordingRelay> = RecordingRelay::failing(0);
+        app.state.push_relay = relay.clone();
+        let device_id = pair_phone(&app, "dead").await;
+        relay.undelivered.lock().await.push("dead".into());
+        let db = app.state.db.clone();
+        let token = || async {
+            sqlx::query_scalar::<_, Option<String>>("SELECT push_token FROM devices WHERE id = ?")
+                .bind(&device_id)
+                .fetch_one(&db)
+                .await
+                .unwrap()
+        };
+        // One card, written `hours_ago`, tried until it is given up.
+        let give_up_on = |title: &'static str, hours_ago: i64| {
+            let app = &app;
+            async move {
+                let card = new_card(app, title).await;
+                enqueue(&app.state, &app.user_id, &card, false)
+                    .await
+                    .unwrap();
+                let written = Utc::now() - Duration::hours(hours_ago);
+                sqlx::query("UPDATE notification_outbox SET created_at = ? WHERE card_id = ?")
+                    .bind(crate::services::timestamps::to_rfc3339_utc(written))
+                    .bind(&card.id)
+                    .execute(&app.state.db)
+                    .await
+                    .unwrap();
+                for minutes in [0, 1, 2, 4, 8] {
+                    drain_at(&app.state, written + Duration::minutes(minutes))
+                        .await
+                        .unwrap();
+                }
+            }
+        };
+        let errors = || async {
+            sqlx::query_scalar::<_, String>(
+                "SELECT status || ':' || attempts || ':' || last_error FROM notification_outbox ORDER BY created_at",
+            )
+            .fetch_all(&db)
+            .await
+            .unwrap()
+        };
+
+        // Each notification is tried five times and then given up: no
+        // notification is retried for ever.
+        give_up_on("Two days ago", 48).await;
+        assert_eq!(errors().await, vec!["failed:5:relay.not_delivered"]);
+        // Three in a row, but all within an hour: a bad hour, not a dead
+        // phone.
+        give_up_on("Two days ago, again", 48).await;
+        give_up_on("Still two days ago", 47).await;
+        assert_eq!(token().await.as_deref(), Some("dead"));
+        // The fourth, a day later: the token is forgotten, the device stays.
+        give_up_on("Yesterday", 23).await;
+        assert_eq!(token().await, None);
+        assert!(
+            devices::get(&db, &app.user_id, &device_id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            errors().await,
+            vec!["failed:5:device.token_forgotten"; 4],
+            "what was counted is not counted again"
+        );
+        // The next card does not try the phone.
+        let next = new_card(&app, "Nobody to push to").await;
+        assert_eq!(
+            enqueue(&app.state, &app.user_id, &next, false)
+                .await
+                .unwrap(),
+            0
+        );
+
+        // The app registers again. One notification that is not delivered
+        // does not cost the new token: the count starts over.
+        sqlx::query("UPDATE devices SET push_token = 'fresh' WHERE id = ?")
+            .bind(&device_id)
+            .execute(&db)
+            .await
+            .unwrap();
+        relay.undelivered.lock().await.push("fresh".into());
+        give_up_on("A bad moment", 1).await;
+        assert_eq!(token().await.as_deref(), Some("fresh"));
+    }
+
+    /// A notification that arrives in between proves the phone is there.
+    #[tokio::test]
+    async fn a_notification_that_arrives_starts_the_count_of_undelivered_ones_again() {
+        let mut app = test_app().await;
+        let relay: Arc<RecordingRelay> = RecordingRelay::failing(0);
+        app.state.push_relay = relay.clone();
+        let device_id = pair_phone(&app, "alive").await;
+        let db = app.state.db.clone();
+        let send = |title: &'static str, hours_ago: i64, delivered: bool| {
+            let app = &app;
+            let relay = relay.clone();
+            async move {
+                *relay.undelivered.lock().await = if delivered {
+                    Vec::new()
+                } else {
+                    vec!["alive".to_string()]
+                };
+                let card = new_card(app, title).await;
+                enqueue(&app.state, &app.user_id, &card, false)
+                    .await
+                    .unwrap();
+                let written = Utc::now() - Duration::hours(hours_ago);
+                sqlx::query("UPDATE notification_outbox SET created_at = ? WHERE card_id = ?")
+                    .bind(crate::services::timestamps::to_rfc3339_utc(written))
+                    .bind(&card.id)
+                    .execute(&app.state.db)
+                    .await
+                    .unwrap();
+                for minutes in [0, 1, 2, 4, 8] {
+                    drain_at(&app.state, written + Duration::minutes(minutes))
+                        .await
+                        .unwrap();
+                }
+            }
+        };
+        send("Lost", 72, false).await;
+        send("Lost too", 60, false).await;
+        send("Arrived", 40, true).await;
+        send("Lost again", 30, false).await;
+        send("And again", 2, false).await;
+        let token: Option<String> =
+            sqlx::query_scalar("SELECT push_token FROM devices WHERE id = ?")
+                .bind(&device_id)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(token.as_deref(), Some("alive"));
     }
 
     #[test]
