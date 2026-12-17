@@ -21,25 +21,28 @@ async fn call(app: &TestApp, name: &str, args: Value) -> Value {
 }
 
 #[tokio::test]
-async fn every_run_has_the_same_notebook_tools_and_nothing_else_is_one_of_them() {
+async fn every_run_has_the_notebook_tools_and_only_a_conversation_can_set_a_rule() {
     for proactive in [false, true] {
         let names: Vec<String> = tool_specs(proactive)
             .into_iter()
             .map(|spec| spec.name)
             .collect();
-        assert_eq!(
-            names,
-            vec![
-                SCHEDULE_WAKEUP,
-                OPEN_LOOP_ADD,
-                OPEN_LOOP_CLOSE,
-                OPEN_LOOP_LIST,
-                WATCH_SET,
-                CARDS_RECENT,
-                crate::proactive::watch_tools::WATCH_ADD,
-                crate::proactive::watch_tools::WATCH_REMOVE
-            ]
-        );
+        let mut expected = vec![
+            SCHEDULE_WAKEUP,
+            OPEN_LOOP_ADD,
+            OPEN_LOOP_CLOSE,
+            OPEN_LOOP_LIST,
+            WATCH_SET,
+            CARDS_RECENT,
+            crate::proactive::watch_tools::WATCH_ADD,
+            crate::proactive::watch_tools::WATCH_REMOVE,
+        ];
+        // What the user wants to be told is theirs to say: only a
+        // conversation can write it down.
+        if !proactive {
+            expected.push(crate::proactive::rule_tools::ATTENTION_RULE_SET);
+        }
+        assert_eq!(names, expected);
         assert!(names.iter().all(|name| is_loop_tool(name)));
     }
     assert!(!is_loop_tool("memory_remember"));

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT fact_text as \"fact_text!\" FROM user_profile\n           WHERE user_id = ? AND category = 'interests' ORDER BY created_at",
+  "describe": {
+    "columns": [
+      {
+        "name": "fact_text!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "user_profile",
+            "name": "fact_text"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "cf9867b7dbb8b1596ee71ffd0fe28e19911863cc5e5e6353cbc7d3a3f9167eb5"
+}

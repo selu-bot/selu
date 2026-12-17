@@ -364,6 +364,7 @@ pub async fn refresh(db: &SqlitePool, user_id: &str, tz: Tz, now: DateTime<Utc>)
             &source.provider_id,
             floor,
             &language,
+            now,
         )
         .await?;
 
@@ -424,7 +425,7 @@ pub async fn refresh(db: &SqlitePool, user_id: &str, tz: Tz, now: DateTime<Utc>)
             .await?;
         }
     }
-    refresh_listeners(db, user_id, floor, &language).await
+    refresh_listeners(db, user_id, floor, &language, now).await
 }
 
 /// How eagerly one thing should be watched, and why: how eager the Selu
@@ -437,9 +438,21 @@ async fn wanted_pace(
     provider_id: &str,
     floor: Pace,
     language: &str,
+    now: DateTime<Utc>,
 ) -> Result<(Pace, String)> {
     let mut pace = floor;
     let mut reason = plain_reason(floor, false, language).to_string();
+    // What it has learned: plenty came in from here and none of it was
+    // worth opening, so it rests until a rule or a need says otherwise.
+    if pace > Pace::Rest && led_nowhere(db, source_id, now).await? {
+        pace = Pace::Rest;
+        reason = if german(language) {
+            "Von hier war zuletzt nichts dabei, das du dir angesehen hast. Ich schaue nur noch einmal am Tag nach."
+        } else {
+            "Nothing from here was worth a look to you lately, so I only check once a day."
+        }
+        .to_string();
+    }
 
     // Something the user asked to be told about: a rule whose topic is a
     // kind of this provider.
@@ -474,6 +487,41 @@ async fn wanted_pace(
     Ok((pace, reason))
 }
 
+/// For this long back the Selu looks at what came of a watched thing.
+const LEARNING_WINDOW_DAYS: i64 = 14;
+/// With fewer things than this from one place it has not seen enough to judge.
+const ENOUGH_TO_JUDGE: i64 = 20;
+
+/// Whether a watched thing brought plenty in the last two weeks — over at
+/// least a week — and none of it led to a card the user opened, acted on or
+/// called useful.
+async fn led_nowhere(db: &SqlitePool, source_id: &str, now: DateTime<Utc>) -> Result<bool> {
+    let since = to_rfc3339_utc(now - Duration::days(LEARNING_WINDOW_DAYS));
+    let seen = sqlx::query!(
+        r#"SELECT COUNT(*) as "count!: i64", MIN(received_at) as "first: String"
+           FROM signals WHERE source_id = ? AND received_at >= ?"#,
+        source_id,
+        since
+    )
+    .fetch_one(db)
+    .await?;
+    let week_ago = to_rfc3339_utc(now - Duration::days(LEARNING_WINDOW_DAYS / 2));
+    if seen.count < ENOUGH_TO_JUDGE || seen.first.is_none_or(|first| first > week_ago) {
+        return Ok(false);
+    }
+    let wanted = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) as "count!: i64" FROM cards c, json_each(c.signal_ids) used
+           JOIN signals s ON s.id = used.value
+           WHERE s.source_id = ? AND s.received_at >= ?
+             AND (c.status IN ('opened', 'acted') OR c.feedback = 'useful')"#,
+        source_id,
+        since
+    )
+    .fetch_one(db)
+    .await?;
+    Ok(wanted == 0)
+}
+
 /// Decide which of the user's listeners core wants open; `providers::listen`
 /// opens and closes them accordingly.
 ///
@@ -487,6 +535,7 @@ async fn refresh_listeners(
     user_id: &str,
     floor: Pace,
     language: &str,
+    now: DateTime<Utc>,
 ) -> Result<()> {
     let listeners = sqlx::query!(
         r#"SELECT id as "id!", provider_id, pace, pace_reason,
@@ -524,6 +573,7 @@ async fn refresh_listeners(
                     &listener.provider_id,
                     floor,
                     language,
+                    now,
                 )
                 .await?;
                 (pace, Some(reason))
@@ -1169,5 +1219,88 @@ mod tests {
             watchable_lines(&list),
             "- W1 · Ledger — Movements · A booking.\n- W2 · Letters — Inbox"
         );
+    }
+
+    #[tokio::test]
+    async fn a_watched_thing_that_led_nowhere_rests_until_something_is_wanted_from_it() {
+        let app = crate::proactive::test_support::test_app().await;
+        let db = &app.state.db;
+        let now = Utc::now();
+        let user: &str = &app.user_id;
+        sqlx::query(
+            "INSERT INTO providers (id, origin, contract, declaration_json, declaration_hash)
+             VALUES ('skill:news', 'skill', 1, '{}', 'h')",
+        )
+        .execute(db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO sources (id, user_id, provider_id, decl_id, mode, name)
+             VALUES ('src', ?, 'skill:news', 'items', 'watch', 'News')",
+        )
+        .bind(user)
+        .execute(db)
+        .await
+        .unwrap();
+        let pace = || async {
+            wanted_pace(db, user, "src", "skill:news", Pace::Slow, "en", now)
+                .await
+                .unwrap()
+        };
+        let add_signals = |from: i64, count: i64, days_ago: i64| async move {
+            for index in from..from + count {
+                let at = to_rfc3339_utc(now - Duration::days(days_ago) + Duration::seconds(index));
+                sqlx::query(
+                    "INSERT INTO signals (id, user_id, source_id, provider_id, kind, dedup_key, title,
+                                          payload_json, occurred_at, received_at)
+                     VALUES (?, ?, 'src', 'skill:news', 'skill:news.item', ?, 'An item', '{}', ?, ?)",
+                )
+                .bind(format!("s{index}"))
+                .bind(user)
+                .bind(format!("s{index}"))
+                .bind(&at)
+                .bind(&at)
+                .execute(db)
+                .await
+                .unwrap();
+            }
+        };
+
+        // Plenty, but all of it from the last days: too early to judge.
+        add_signals(0, 25, 2).await;
+        assert_eq!(pace().await.0, Pace::Slow);
+
+        // Plenty over more than a week and nothing opened: it rests, and says why.
+        add_signals(100, 3, 10).await;
+        let (rested, why) = pace().await;
+        assert_eq!(rested, Pace::Rest);
+        assert!(why.contains("once a day"), "{why}");
+
+        // Something the user asked to hear about wins over the habit.
+        sqlx::query(
+            "INSERT INTO attention_rules (id, user_id, effect, rule_text, topic_key, origin)
+             VALUES ('r1', ?, 'always_tell', 'news', 'skill:news.item', 'stated')",
+        )
+        .bind(user)
+        .execute(db)
+        .await
+        .unwrap();
+        assert_eq!(pace().await.0, Pace::Normal);
+        sqlx::query("DELETE FROM attention_rules")
+            .execute(db)
+            .await
+            .unwrap();
+
+        // One card from here that was opened: it is worth watching after all.
+        sqlx::query(
+            "INSERT INTO cards (id, user_id, kind, title, body_md, why, topic_key, importance, urgency,
+                                decision, status, signal_ids)
+             VALUES ('c1', ?, 'heads_up', 'T', '', '', 't', 70, 'today', 'notify', 'opened', '[\"s3\"]')",
+        )
+        .bind(user)
+        .execute(db)
+        .await
+        .unwrap();
+        assert_eq!(pace().await.0, Pace::Slow);
     }
 }

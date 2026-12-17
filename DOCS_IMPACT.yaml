@@ -7234,3 +7234,186 @@ entries:
       connecting Telegram." (German: "… unter System → Einstellungen.").
       Docs that tell people where to save the public web address should say
       System → Settings as well.
+
+  - id: 2026-12-17-learned-habits-and-rules
+    date: 2026-12-17
+    pr:
+    area: proactive
+    type: added
+    audience: both
+    summary: "The Selu learns what its user wants to hear about: it asks before it stops telling, and the rules it follows can be read and changed (web, API, and in a conversation)"
+    affected_files:
+      - crates/selu-orchestrator/src/proactive/learning.rs
+      - crates/selu-orchestrator/src/proactive/rules.rs
+      - crates/selu-orchestrator/src/proactive/rule_tools.rs
+      - crates/selu-orchestrator/src/api/rules.rs
+      - crates/selu-orchestrator/src/services/cards.rs
+      - crates/selu-orchestrator/migrations/0114_learning.sql
+      - ui/src/features/selu/HowIDecide.tsx
+    docs_sections:
+      - user-guide/personality
+      - reference/api
+    details: |
+      Once a night the Selu looks at what became of what it told its user.
+
+      Unwanted: when "less like this" was said three times on one kind of
+      thing, or a kind was shown at least six times, never opened and put
+      aside at least 80 % of the time, it does not go quiet by itself. It
+      asks once, on a card of kind `question` in Today and the Selu chat:
+      "Should I stop telling you about …?" with three answers: stop, only
+      in the daily summary, keep telling. One such question at a time.
+      Wanted: a kind the user keeps opening becomes a "more of this" rule
+      at once, and "What my Selu did" gets an entry of the new kind
+      `learned`.
+
+      Card actions have a new kind, `answer`: `{id, kind: "answer", label,
+      value}`. A client posts it like any other action
+      (`POST /api/v1/cards/{id}/actions/{action_id}`); the card is then
+      `acted`. Clients need no special handling beyond showing the buttons.
+
+      Rules API (signed-in user, their own rules only):
+      - `GET /api/v1/rules` → `{rules: [{id, effect, text, origin, state,
+        card_id, created_at}], week: {told, opened, acted, put_aside,
+        not_looked_at, useful, less_like_this}}`. `effect` is `always_tell`,
+        `never_tell`, `digest_only`, `boost` (more of this) or `damp` (less
+        of this). `origin` is `stated` (the user said so), `feedback` (from
+        "less / more like this" on a card) or `learned`. `state` is
+        `active`, `off` or `proposed` (asked, waiting for the answer on
+        card `card_id`). `week` is the last seven days.
+      - `POST /api/v1/rules {effect, text}` → 201 with the rule.
+      - `PATCH /api/v1/rules/{id} {on?, effect?, text?}` → the rule.
+      - `DELETE /api/v1/rules/{id}` → 204. A learned rule that is removed
+        is not suggested again.
+      Errors: `rule.invalid` (422), `rule.too_many` (409),
+      `rule.not_found` (404).
+
+      In a conversation the user can simply say it ("always tell me when
+      school writes", "stop telling me about football"): the Selu writes
+      the rule down with its built-in tool `attention_rule_set`, and it
+      applies to the next thing that comes in. The tool is not available
+      when the Selu acts on its own.
+
+      Web: Your Selu has a new section "How I decide" with the rules
+      (switch off / on, remove, add), the last seven days in numbers, and
+      the lessons (see `2026-12-17-lessons-one-scope`).
+
+      Something watched that brought at least 20 things in two weeks, over
+      at least a week, none of which the user opened, rests: the Selu looks
+      once a day, and "What I watch" says why. A rule or something pending
+      that needs it wakes it again.
+
+  - id: 2026-12-17-routines-and-people-learned
+    date: 2026-12-17
+    pr:
+    area: proactive
+    type: added
+    audience: users
+    summary: "The Selu learns when its user's day starts and which people matter, from how they use it"
+    affected_files:
+      - crates/selu-orchestrator/src/proactive/learning.rs
+      - crates/selu-orchestrator/src/persona/mod.rs
+    docs_sections:
+      - user-guide/personality
+    details: |
+      Day start: from the first message of each day (mornings between 04:00
+      and 12:00, at least five days), the Selu takes the usual time, rounded
+      to a quarter of an hour, as the start of the day — the morning
+      briefing follows it. A time the user set themselves under Your Selu
+      always stands and is never overwritten.
+
+      People: someone whose things the user keeps opening becomes a little
+      more important, someone whose things are always put aside a little
+      less. A person the user marked as most important is never moved, and
+      nobody is moved to most important by learning. Each change appears
+      under "What my Selu did" as kind `learned`.
+
+  - id: 2026-12-17-trust-is-asked-not-assumed
+    date: 2026-12-17
+    pr:
+    area: permissions
+    type: changed
+    audience: both
+    summary: "After three approvals of the same action the Selu asks once whether it may just do it from now on; nothing loosens silently. A weekly 'How did I do?' card sums up the week"
+    affected_files:
+      - crates/selu-orchestrator/src/proactive/learning.rs
+      - crates/selu-orchestrator/src/permissions/tool_policy.rs
+      - crates/selu-orchestrator/src/services/approvals.rs
+    docs_sections:
+      - user-guide/security/tool-policies
+      - user-guide/personality
+    details: |
+      Before: an action that changes something only for the user, approved
+      three times, was done without asking from then on — silently.
+
+      Now: after the third approval the Selu asks once, on a `question`
+      card: "You've said yes to this three times. Shall I just do it from
+      now on?" Yes sets that one action to "do it and tell me" (a per-user
+      Allow for that tool, visible and changeable under the skill's
+      permissions); no keeps it asking. It asks once per action and never
+      again. It is only offered for actions of risk `write`; things other
+      people see, and things that cannot be taken back, are never offered.
+
+      Weekly card: once a week (first after a week of use) a quiet card
+      "How did I do?" says how many things the Selu told, how many were
+      opened, acted on, put aside or not looked at, with a reply field. It
+      does not notify. The same numbers are `week` in `GET /api/v1/rules`.
+
+  - id: 2026-12-17-lessons-one-scope
+    date: 2026-12-17
+    pr:
+    area: api
+    type: changed
+    audience: both
+    summary: "Lessons belong to the user's Selu, not to one skill: new /api/v1/lessons, and the per-skill improvement endpoint is gone"
+    affected_files:
+      - crates/selu-orchestrator/src/agents/improvement.rs
+      - crates/selu-orchestrator/src/api/lessons.rs
+      - crates/selu-orchestrator/src/api/agents.rs
+      - crates/selu-orchestrator/migrations/0115_lessons_one_scope.sql
+    docs_sections:
+      - user-guide/personality
+      - reference/api
+    details: |
+      What the Selu learns about working with its user ("give the short
+      answer first") was kept per skill. It is one list per user now and
+      applies everywhere.
+
+      Removed: `POST /api/v1/agents/{agent_id}/improvement/{action}` and the
+      `improvement` object in the skill detail response.
+
+      New (signed-in user):
+      - `GET /api/v1/lessons` → `{lessons: [{id, text, kind, status,
+        confidence_percent, created_at}], turns_looked_at}`. `status` is
+        `active` (followed), `candidate` (noticed, not sure yet) or `paused`.
+      - `POST /api/v1/lessons/{id} {action}` with `pause`, `activate` or
+        `reject` ("that's wrong": it is dropped) → 204. Errors
+        `lesson.invalid_action` (422), `lesson.not_found` (404).
+      - `DELETE /api/v1/lessons` → 204, forgets all lessons.
+
+      Web: the lessons are listed under Your Selu → "How I decide".
+
+  - id: 2026-12-17-record-real-days-for-replay
+    date: 2026-12-17
+    pr:
+    area: proactive
+    type: added
+    audience: developers
+    summary: "`selu-orchestrator proactive record` writes the signals of the last days as a replay fixture, labelled by what the user did"
+    affected_files:
+      - crates/selu-orchestrator/src/proactive/record.rs
+      - crates/selu-orchestrator/src/admin.rs
+    docs_sections:
+      - user-guide/self-hosting/updating
+      - reference/api
+    details: |
+      `selu-orchestrator proactive record <out.json> [--days 14] [--user
+      <username>]` reads the database (it is never written to) and writes a
+      fixture `proactive replay` can play: the signals of the last days,
+      what the cheap model made of each, and the picture of the user now
+      (open loops, people, interests, rules). Where the user opened, acted
+      on or marked useful the card a signal led to, the signal is labelled
+      "telling was right"; put aside or "less like this" labels it "should
+      not have been told". `proactive replay <out.json> --no-closer-look`
+      then shows how a changed threshold or prompt would have judged the
+      same days. The file contains what the signals said — it is personal
+      data and should stay on the machine.

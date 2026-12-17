@@ -319,7 +319,7 @@ pub async fn build(
     }
 
     // ── Behavioral lessons (self-improvement) ─────────────────────────────────
-    match super::improvement::build_context_block(db, &selu.id, user_id).await {
+    match super::improvement::build_context_block(db, user_id).await {
         Ok(Some(ctx)) => {
             messages.push(ChatMessage::system(ctx));
         }

@@ -237,7 +237,7 @@ pub async fn load_or_default(db: &SqlitePool, user_id: &str) -> Persona {
     }
 }
 
-async fn store(db: &SqlitePool, user_id: &str, persona: &Persona) -> Result<()> {
+pub(crate) async fn store(db: &SqlitePool, user_id: &str, persona: &Persona) -> Result<()> {
     let private_mode = i64::from(persona.private_mode);
     sqlx::query!(
         "INSERT INTO selu_persona
@@ -255,6 +255,9 @@ async fn store(db: &SqlitePool, user_id: &str, persona: &Persona) -> Result<()> 
              quiet_start_local = excluded.quiet_start_local,
              quiet_end_local = excluded.quiet_end_local,
              day_start_local = excluded.day_start_local,
+             -- A start of the day the user set themselves is no longer a learned one.
+             routine_learned_at = CASE WHEN excluded.day_start_local IS selu_persona.day_start_local
+                                       THEN selu_persona.routine_learned_at END,
              briefing_mode = excluded.briefing_mode, private_mode = excluded.private_mode,
              updated_at = datetime('now')",
         user_id,

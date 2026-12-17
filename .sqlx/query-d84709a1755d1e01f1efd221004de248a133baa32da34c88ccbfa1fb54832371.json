@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO trust_offers (id, user_id, capability_id, tool_name) VALUES (?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "d84709a1755d1e01f1efd221004de248a133baa32da34c88ccbfa1fb54832371"
+}

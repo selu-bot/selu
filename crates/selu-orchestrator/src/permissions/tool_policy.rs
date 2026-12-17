@@ -160,17 +160,18 @@ pub fn builtin_risk(tool_name: &str) -> Option<Risk> {
     }
 }
 
-/// How often the user must have said yes to a kind of action before a run
-/// nobody watches may do it without asking.
+/// How often the user must have said yes to a kind of action before the
+/// Selu asks whether to just do it from now on.
 pub const EARNED_AFTER_APPROVALS: i64 = 3;
 
 /// What a risk class means at an independence level (`careful`, `balanced`
 /// or `trusted`; anything else is read as `careful`).
 ///
 /// `unattended` is a run nobody is watching: it is one step stricter for
-/// `write` until the user has approved that action often enough (`earned`),
-/// and asks before it moves a person's details under `careful`.
-pub fn preset(risk: Risk, independence: &str, unattended: bool, earned: bool) -> ToolPolicy {
+/// `write`, and asks before it moves a person's details under `careful`.
+/// What lifts that for one action is the user's own answer to "shall I just
+/// do it from now on?", stored as their policy for that tool.
+pub fn preset(risk: Risk, independence: &str, unattended: bool) -> ToolPolicy {
     use ToolPolicy::{Allow, Ask};
     let level = match independence {
         "trusted" => 2,
@@ -182,7 +183,7 @@ pub fn preset(risk: Risk, independence: &str, unattended: bool, earned: bool) ->
         Risk::PersonalDetail if level == 0 && unattended => Ask,
         Risk::PersonalDetail => Allow,
         Risk::Write if level == 0 => Ask,
-        Risk::Write if level == 1 && unattended && !earned => Ask,
+        Risk::Write if level == 1 && unattended => Ask,
         Risk::Write => Allow,
         Risk::External if level == 2 => Allow,
         Risk::External => Ask,
@@ -251,13 +252,8 @@ pub async fn judge(
         let independence = crate::persona::load_or_default(db, user_id)
             .await
             .independence;
-        let earned = unattended
-            && risk == Risk::Write
-            && crate::permissions::approvals::times_approved(db, user_id, capability_id, tool_name)
-                .await?
-                >= EARNED_AFTER_APPROVALS;
         return Ok(judged(
-            Some(preset(risk, &independence, unattended, earned)),
+            Some(preset(risk, &independence, unattended)),
             DecidedBy::RiskClass,
         ));
     }
@@ -707,19 +703,15 @@ mod tests {
             for (risk, expected) in rows {
                 for (level, expected) in levels.iter().zip(expected) {
                     assert_eq!(
-                        preset(risk, level, alone, false),
+                        preset(risk, level, alone),
                         expected,
                         "{risk:?} at {level}, unattended: {alone}"
                     );
                 }
             }
         }
-        // Earned trust lifts `write` under balanced, and nothing else.
-        assert_eq!(preset(Risk::Write, "balanced", true, true), Allow);
-        assert_eq!(preset(Risk::Write, "careful", true, true), Ask);
-        assert_eq!(preset(Risk::External, "balanced", true, true), Ask);
         // A level nobody knows is the careful one.
-        assert_eq!(preset(Risk::Write, "reckless", false, false), Ask);
+        assert_eq!(preset(Risk::Write, "reckless", false), Ask);
     }
 
     #[test]
@@ -909,17 +901,22 @@ mod tests {
             )
             .await
             .unwrap();
-            let expected = if round < EARNED_AFTER_APPROVALS {
-                ToolPolicy::Ask
-            } else {
-                ToolPolicy::Allow
-            };
+            // Saying yes often does not loosen anything by itself: after
+            // the third yes the user is asked once, and their answer is
+            // what counts (see `proactive::learning`).
             assert_eq!(
                 judged(true).await,
-                Some(expected),
+                Some(ToolPolicy::Ask),
                 "after {round} approvals"
             );
         }
+        set_policies(db, user, &one("fixture-cap", "add", ToolPolicy::Allow))
+            .await
+            .unwrap();
+        assert_eq!(judged(true).await, Some(ToolPolicy::Allow));
+        delete_user_policy(db, user, "fixture-cap", "add")
+            .await
+            .unwrap();
 
         // A person's details: a careful Selu asks before it fetches them on
         // its own, and not when the user is there.

@@ -16,11 +16,15 @@ mod criterion_b;
 pub mod deliberate;
 pub mod delivery;
 pub mod digest;
+pub mod learning;
 pub mod loop_tools;
 pub mod open_loops;
 pub mod planner;
 pub mod recall;
+pub mod record;
 pub mod replay;
+pub mod rule_tools;
+pub mod rules;
 pub mod rules_cel;
 #[cfg(test)]
 pub(crate) mod test_support;

@@ -74,10 +74,6 @@ pub fn router() -> Router<AppState> {
             "/api/v1/agents/{agent_id}/capabilities/{capability_id}/image",
             post(download_image),
         )
-        .route(
-            "/api/v1/agents/{agent_id}/improvement/{action}",
-            post(improvement_action),
-        )
         .route("/api/v1/agents/{agent_id}/rating", put(rate))
         .route("/api/v1/agents/updates", post(start_update))
         .route("/api/v1/agents/updates/{job_id}", get(update_status))
@@ -150,7 +146,6 @@ struct AgentDetailResponse {
     storage: Vec<StorageResponse>,
     memory: Vec<MemoryResponse>,
     network_log: Vec<NetworkLogResponse>,
-    improvement: ImprovementResponse,
 }
 
 #[derive(Debug, Serialize)]
@@ -237,23 +232,6 @@ struct NetworkLogResponse {
     host: String,
     port: i32,
     allowed: bool,
-    created_at: String,
-}
-
-#[derive(Debug, Serialize)]
-struct ImprovementResponse {
-    signal_count: i64,
-    insights: Vec<InsightResponse>,
-}
-
-#[derive(Debug, Serialize)]
-struct InsightResponse {
-    id: String,
-    lesson_text: String,
-    insight_type: String,
-    status: String,
-    confidence_percent: u8,
-    supporting_signals: i64,
     created_at: String,
 }
 
@@ -362,11 +340,6 @@ struct CredentialRequest {
     credential_name: String,
     scope: String,
     value: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct ImprovementRequest {
-    insight_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -819,24 +792,6 @@ async fn detail(
             .collect::<Vec<_>>(),
     )
     .await;
-    let insights = crate::agents::improvement::list_insights(&state.db, &agent_id, &admin.user_id)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|insight| InsightResponse {
-            id: insight.id,
-            lesson_text: insight.lesson_text,
-            insight_type: insight.insight_type,
-            status: insight.status,
-            confidence_percent: (insight.confidence * 100.0).round() as u8,
-            supporting_signals: insight.supporting_signals,
-            created_at: insight.created_at,
-        })
-        .collect::<Vec<_>>();
-    let signal_count =
-        crate::agents::improvement::count_signals(&state.db, &agent_id, &admin.user_id)
-            .await
-            .unwrap_or(0);
 
     let mut allow = 0;
     let mut ask = 0;
@@ -888,10 +843,6 @@ async fn detail(
         storage,
         memory,
         network_log,
-        improvement: ImprovementResponse {
-            signal_count,
-            insights,
-        },
     })
     .into_response()
 }
@@ -1336,24 +1287,6 @@ async fn download_image(
     }
 }
 
-async fn improvement_action(
-    admin: ApiAdmin,
-    Path((agent_id, action)): Path<(String, String)>,
-    State(state): State<AppState>,
-    Json(request): Json<ImprovementRequest>,
-) -> Response {
-    operation_response(
-        agent_service::update_improvement(
-            &state.db,
-            &admin.user_id,
-            &agent_id,
-            &action,
-            request.insight_id.as_deref(),
-        )
-        .await,
-    )
-}
-
 async fn rate(
     _admin: ApiAdmin,
     Path(agent_id): Path<String>,
@@ -1659,11 +1592,6 @@ impl IntoResponse for ApiError {
                 StatusCode::NOT_FOUND,
                 "agent_setup_not_found",
                 "Setup details for that skill could not be loaded.",
-            ),
-            ServiceError::InsightNotFound => (
-                StatusCode::NOT_FOUND,
-                "insight_not_found",
-                "That learned improvement does not exist.",
             ),
             ServiceError::UpdateJobNotFound => (
                 StatusCode::NOT_FOUND,

@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT day_start_local, routine_learned_at FROM selu_persona WHERE user_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "day_start_local",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "selu_persona",
+            "name": "day_start_local"
+          }
+        }
+      },
+      {
+        "name": "routine_learned_at",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "selu_persona",
+            "name": "routine_learned_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "5bb8748ed1a95fc070a30717a4b7fedcb17c59faacfe0d79fada5fc294e54434"
+}

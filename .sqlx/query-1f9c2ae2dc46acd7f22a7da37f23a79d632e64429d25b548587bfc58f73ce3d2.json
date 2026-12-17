@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE attention_rules SET effect = ?, state = ?, active = ?, updated_at = ?\n         WHERE id = ? AND user_id = ? AND state = 'proposed'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "1f9c2ae2dc46acd7f22a7da37f23a79d632e64429d25b548587bfc58f73ce3d2"
+}

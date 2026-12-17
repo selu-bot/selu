@@ -150,7 +150,7 @@ pub async fn feedback_given(
     }
     // A rule made by this card's earlier feedback no longer holds.
     sqlx::query!(
-        "UPDATE attention_rules SET active = 0
+        "UPDATE attention_rules SET active = 0, state = 'replaced'
          WHERE user_id = ? AND origin = 'feedback' AND card_id = ?",
         user_id,
         card_id
@@ -167,13 +167,16 @@ pub async fn feedback_given(
             format!("The user wants to hear more of things like \"{title}\" (about: {about})")
         };
         let id = Uuid::new_v4().to_string();
+        // What the user reads under "How I decide": the card's own title.
+        let shown = format!("\u{201c}{title}\u{201d}");
         sqlx::query!(
-            "INSERT INTO attention_rules (id, user_id, effect, rule_text, origin, card_id)
-             VALUES (?, ?, ?, ?, 'feedback', ?)",
+            "INSERT INTO attention_rules (id, user_id, effect, rule_text, shown_text, origin, card_id)
+             VALUES (?, ?, ?, ?, ?, 'feedback', ?)",
             id,
             user_id,
             effect,
             rule_text,
+            shown,
             card_id
         )
         .execute(db)

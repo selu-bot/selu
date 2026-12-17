@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE attention_rules SET active = 0, state = 'replaced'\n         WHERE user_id = ? AND origin = 'feedback' AND card_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "e5dcc3364b428d0ee5427d6a1241f09be3c4b262d875bd1bbe5a010aac380449"
+}

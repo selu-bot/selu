@@ -30,8 +30,6 @@ pub enum ServiceError {
     CapabilityNotFound,
     #[error("agent setup not found")]
     SetupNotFound,
-    #[error("improvement insight not found")]
-    InsightNotFound,
     #[error("agent update job not found")]
     UpdateJobNotFound,
     #[error("agent update job belongs to another user")]
@@ -581,37 +579,6 @@ pub async fn download_capability_image(
         Ok(false) => Ok(ImageDownloadOutcome::AlreadyAvailable),
         Err(error) => Err(ServiceError::operation(error)),
     }
-}
-
-pub async fn update_improvement(
-    db: &SqlitePool,
-    user_id: &str,
-    agent_id: &str,
-    action: &str,
-    insight_id: Option<&str>,
-) -> Result<(), ServiceError> {
-    ensure_safe_agent_id(agent_id)?;
-    if action == "reset" {
-        return crate::agents::improvement::reset_all(db, agent_id, user_id)
-            .await
-            .map_err(ServiceError::operation);
-    }
-    let status = match action {
-        "pause" => "paused",
-        "activate" => "active",
-        "reject" => "rejected",
-        _ => return Err(ServiceError::Validation("invalid improvement action")),
-    };
-    let insight_id = insight_id.ok_or(ServiceError::Validation("insight id is required"))?;
-    let changed = crate::agents::improvement::update_insight_status(
-        db, insight_id, agent_id, user_id, status,
-    )
-    .await
-    .map_err(ServiceError::operation)?;
-    if !changed {
-        return Err(ServiceError::InsightNotFound);
-    }
-    Ok(())
 }
 
 pub async fn submit_rating(

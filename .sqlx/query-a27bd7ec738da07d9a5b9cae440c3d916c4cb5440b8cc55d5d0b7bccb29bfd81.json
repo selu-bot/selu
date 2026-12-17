@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO attention_rules (id, user_id, effect, rule_text, shown_text, origin, card_id)\n             VALUES (?, ?, ?, ?, ?, 'feedback', ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "a27bd7ec738da07d9a5b9cae440c3d916c4cb5440b8cc55d5d0b7bccb29bfd81"
+}

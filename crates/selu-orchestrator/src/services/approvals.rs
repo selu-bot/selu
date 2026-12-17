@@ -117,6 +117,14 @@ async fn decide_all(
             stored.push(approval.clone());
         }
         publish_decided(state, &approval).await;
+        // The third yes to the same reversible thing: ask once whether to
+        // just do it from now on.
+        if approved
+            && let Err(error) =
+                crate::proactive::learning::offer_trust(state, user_id, &approval).await
+        {
+            tracing::warn!("Could not ask whether to do this unasked from now on: {error:#}");
+        }
         settled.push(approval);
     }
 

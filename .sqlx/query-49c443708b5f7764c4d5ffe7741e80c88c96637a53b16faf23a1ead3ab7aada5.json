@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT topic_key FROM attention_rules WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "topic_key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attention_rules",
+            "name": "topic_key"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "49c443708b5f7764c4d5ffe7741e80c88c96637a53b16faf23a1ead3ab7aada5"
+}

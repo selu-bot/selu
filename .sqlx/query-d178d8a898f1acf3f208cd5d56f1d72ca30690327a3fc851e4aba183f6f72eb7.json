@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE people SET importance = ?, importance_learned_at = ? WHERE id = ? AND user_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "d178d8a898f1acf3f208cd5d56f1d72ca30690327a3fc851e4aba183f6f72eb7"
+}

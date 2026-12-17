@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE trust_offers SET card_id = ? WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "054bc7c3db900c05dc1f3df41738176efc1c4f089ea11a3f01912765f606f01e"
+}

@@ -455,14 +455,20 @@ async fn main() -> Result<()> {
 
     // Behavioral lesson maintenance: prune expired raw signals and suggestions daily.
     // Reflection and activation happen directly after each five-turn batch.
-    let improvement_db = state.db.clone();
+    // The same daily pass looks back at what became of what the Selu said
+    // and learns from it (habits, the user's day, who matters).
+    let improvement_state = state.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(60 * 60 * 24));
         loop {
             interval.tick().await;
-            if let Err(e) = crate::agents::improvement::run_maintenance(&improvement_db).await {
+            if let Err(e) = crate::agents::improvement::run_maintenance(&improvement_state.db).await
+            {
                 tracing::debug!("Behavioral lesson maintenance failed (non-fatal): {e}");
             }
+            let learned =
+                crate::proactive::learning::run(&improvement_state, chrono::Utc::now()).await;
+            tracing::debug!(?learned, "Learned from the day");
         }
     });
 

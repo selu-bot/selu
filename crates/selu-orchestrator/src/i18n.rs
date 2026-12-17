@@ -53,6 +53,69 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
         );
         en.insert("approval.channel_allowed", "Okay, I'll do that:");
         en.insert("approval.channel_denied", "Okay, I won't do that:");
+        en.insert(
+            "learning.rule_title",
+            "Shall I stop telling you about {what}?",
+        );
+        en.insert(
+            "learning.rule_body_less",
+            "You said \"less like this\" {times} times about {what}.",
+        );
+        en.insert("learning.rule_body_aside", "I told you about {what} {shown} times, and you put it aside {aside} times without opening it.");
+        en.insert(
+            "learning.rule_why",
+            "I noticed a habit and would rather ask than guess.",
+        );
+        en.insert("learning.rule_yes", "Yes, stop");
+        en.insert("learning.rule_digest", "Only in briefings");
+        en.insert("learning.rule_no", "No, keep telling me");
+        en.insert("learning.shown_stop", "Nothing about {what}");
+        en.insert("learning.shown_digest", "{what}: only in briefings");
+        en.insert("learning.shown_boost", "More about {what}");
+        en.insert(
+            "learning.activity_stop",
+            "Learned: I no longer tell you about {what}.",
+        );
+        en.insert(
+            "learning.activity_digest",
+            "Learned: I tell you about {what} only in briefings.",
+        );
+        en.insert(
+            "learning.activity_boost",
+            "Learned: you usually take up what I tell you about {what}, so I keep it coming.",
+        );
+        en.insert("learning.week_title", "How did I do this week?");
+        en.insert("learning.week_told", "This week I told you {told} things.");
+        en.insert("learning.week_told_one", "This week I told you one thing.");
+        en.insert("learning.week_opened", "You opened {n}");
+        en.insert("learning.week_acted", "acted on {n}");
+        en.insert("learning.week_put_aside", "put {n} aside");
+        en.insert("learning.week_not_looked_at", "{n} went by unseen");
+        en.insert(
+            "learning.week_less",
+            "You said \"less like this\" {n} times.",
+        );
+        en.insert(
+            "learning.week_ask",
+            "Was that about right? Tell me what I should do differently.",
+        );
+        en.insert(
+            "learning.week_why",
+            "Once a week I look back, so you can steer me.",
+        );
+        en.insert("learning.week_reply", "Tell me what to change");
+        en.insert("trust.offer_title", "Shall I just do this from now on?");
+        en.insert("trust.offer_body", "You have said yes to \"{what}\" {times} times. If you like, I do it without asking from now on and tell you afterwards — you can always take it back.");
+        en.insert(
+            "trust.offer_why",
+            "You keep saying yes to this, so I ask once.",
+        );
+        en.insert("trust.offer_yes", "Yes, just do it");
+        en.insert("trust.offer_no", "No, keep asking");
+        en.insert(
+            "trust.activity_yes",
+            "Learned: I do this without asking from now on.",
+        );
         en.insert("approval.card_title", "May I do this?");
         en.insert("approval.card_title_several", "May I do these?");
         en.insert(
@@ -148,6 +211,78 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
         );
         de.insert("approval.channel_allowed", "Alles klar, das mache ich:");
         de.insert("approval.channel_denied", "Alles klar, das lasse ich:");
+        de.insert(
+            "learning.rule_title",
+            "Soll ich dir nichts mehr zu „{what}“ sagen?",
+        );
+        de.insert(
+            "learning.rule_body_less",
+            "Du hast {times}-mal „Weniger davon“ zu „{what}“ gesagt.",
+        );
+        de.insert("learning.rule_body_aside", "Ich habe dir {shown}-mal etwas zu „{what}“ gesagt, und {aside}-mal hast du es weggelegt, ohne es zu öffnen.");
+        de.insert(
+            "learning.rule_why",
+            "Mir ist eine Gewohnheit aufgefallen, und ich frage lieber, als zu raten.",
+        );
+        de.insert("learning.rule_yes", "Ja, lass es");
+        de.insert("learning.rule_digest", "Nur in Zusammenfassungen");
+        de.insert("learning.rule_no", "Nein, sag es mir weiter");
+        de.insert("learning.shown_stop", "Nichts zu „{what}“");
+        de.insert(
+            "learning.shown_digest",
+            "„{what}“: nur in Zusammenfassungen",
+        );
+        de.insert("learning.shown_boost", "Mehr zu „{what}“");
+        de.insert(
+            "learning.activity_stop",
+            "Gelernt: Ich sage dir nichts mehr zu „{what}“.",
+        );
+        de.insert(
+            "learning.activity_digest",
+            "Gelernt: Zu „{what}“ sage ich dir nur noch in Zusammenfassungen etwas.",
+        );
+        de.insert(
+            "learning.activity_boost",
+            "Gelernt: Was ich dir zu „{what}“ sage, greifst du meist auf – das bleibt so.",
+        );
+        de.insert("learning.week_title", "Wie war ich diese Woche?");
+        de.insert(
+            "learning.week_told",
+            "Diese Woche habe ich dir {told} Dinge gesagt.",
+        );
+        de.insert(
+            "learning.week_told_one",
+            "Diese Woche habe ich dir eine Sache gesagt.",
+        );
+        de.insert("learning.week_opened", "{n} hast du geöffnet");
+        de.insert("learning.week_acted", "bei {n} hast du etwas getan");
+        de.insert("learning.week_put_aside", "{n} hast du weggelegt");
+        de.insert("learning.week_not_looked_at", "{n} blieben ungesehen");
+        de.insert(
+            "learning.week_less",
+            "{n}-mal hast du „Weniger davon“ gesagt.",
+        );
+        de.insert(
+            "learning.week_ask",
+            "Hat das so gepasst? Sag mir, was ich anders machen soll.",
+        );
+        de.insert(
+            "learning.week_why",
+            "Einmal pro Woche schaue ich zurück, damit du mich lenken kannst.",
+        );
+        de.insert("learning.week_reply", "Sag mir, was anders sein soll");
+        de.insert("trust.offer_title", "Soll ich das ab jetzt einfach machen?");
+        de.insert("trust.offer_body", "Du hast {times}-mal Ja zu „{what}“ gesagt. Wenn du magst, mache ich das ab jetzt ohne Nachfrage und sage dir danach Bescheid – du kannst es immer zurücknehmen.");
+        de.insert(
+            "trust.offer_why",
+            "Du sagst dazu immer wieder Ja, darum frage ich einmal.",
+        );
+        de.insert("trust.offer_yes", "Ja, mach einfach");
+        de.insert("trust.offer_no", "Nein, frag weiter");
+        de.insert(
+            "trust.activity_yes",
+            "Gelernt: Das mache ich ab jetzt ohne Nachfrage.",
+        );
         de.insert("approval.card_title", "Darf ich das machen?");
         de.insert("approval.card_title_several", "Darf ich das alles machen?");
         de.insert(

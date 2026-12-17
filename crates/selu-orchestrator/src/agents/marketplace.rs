@@ -1602,8 +1602,6 @@ pub async fn uninstall_agent(
             "DELETE FROM discovered_tools WHERE agent_id = ?",
             "DELETE FROM tool_discovery_state WHERE agent_id = ?",
             "DELETE FROM agent_storage WHERE agent_id = ?",
-            "DELETE FROM turn_signals WHERE agent_id = ?",
-            "DELETE FROM agent_insights WHERE agent_id = ?",
         ] {
             sqlx::query(statement)
                 .bind(agent_id)

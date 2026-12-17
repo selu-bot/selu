@@ -1582,7 +1582,6 @@ async fn start_post_turn_steps(
         let iters = iterations_used as i64;
         tokio::spawn(async move {
             let data = crate::agents::improvement::TurnSignalData {
-                agent_id: SELU_ID.to_string(),
                 user_id: uid,
                 thread_id: Some(tid),
                 user_message_preview: Some(preview),

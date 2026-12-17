@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT body_md FROM cards WHERE user_id = ? AND topic_key = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "body_md",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "body_md"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a9da9860e3a02d3c4d3a33811e0513b32d638319f91f732f09cfb910a8535d71"
+}

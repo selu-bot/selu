@@ -155,7 +155,7 @@ fn declared_kind(declaration_json: &str, declared: &str, language: &str) -> Opti
 }
 
 /// Everything declared about the kinds of a set of signals, keyed by kind.
-async fn load_kinds(
+pub(crate) async fn load_kinds(
     db: &SqlitePool,
     kinds: impl IntoIterator<Item = String>,
     language: &str,

@@ -1,0 +1,170 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id as \"id!\", kind as \"kind!\", title as \"title!\", people_json as \"people_json!\",\n                  refs_json as \"refs_json!\", hint_importance, hint_urgency, recall_json,\n                  payload_json as \"payload_json!\", status as \"status!\", tier, score, reason\n           FROM signals WHERE user_id = ? AND received_at >= ? ORDER BY received_at, id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "kind!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "title!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "people_json!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "people_json"
+          }
+        }
+      },
+      {
+        "name": "refs_json!",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "refs_json"
+          }
+        }
+      },
+      {
+        "name": "hint_importance",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "hint_importance"
+          }
+        }
+      },
+      {
+        "name": "hint_urgency",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "hint_urgency"
+          }
+        }
+      },
+      {
+        "name": "recall_json",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "recall_json"
+          }
+        }
+      },
+      {
+        "name": "payload_json!",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "payload_json"
+          }
+        }
+      },
+      {
+        "name": "status!",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "name": "tier",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "tier"
+          }
+        }
+      },
+      {
+        "name": "score",
+        "ordinal": 11,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "score"
+          }
+        }
+      },
+      {
+        "name": "reason",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "reason"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "1aa6feb0edb450c96e4259a806336faa3e14e0b9821eaaba79a43514e250408f"
+}

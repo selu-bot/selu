@@ -246,6 +246,33 @@ pub async fn perform_action_via(
             run: None,
         });
     }
+    // A question core itself asked — about a habit it noticed, or whether to
+    // just do something from now on: the button is the answer.
+    if kind == crate::proactive::learning::ACTION_ANSWER {
+        let answer = action
+            .get("value")
+            .and_then(|value| value.as_str())
+            .ok_or(CardError::UnknownAction)?;
+        let topic = cards::topic_key(db, card_id).await?.unwrap_or_default();
+        if !cards::mark_acted(db, user_id, card_id).await? {
+            return Err(CardError::NotOpen);
+        }
+        let known = crate::proactive::learning::rule_answered(state, user_id, &topic, answer)
+            .await?
+            || crate::proactive::learning::trust_answered(state, user_id, &topic, answer).await?;
+        if !known {
+            return Err(CardError::UnknownAction);
+        }
+        let card = cards::get(db, user_id, card_id)
+            .await?
+            .ok_or(CardError::NotFound)?;
+        outbox::publish_card(state, user_id, "card.updated", &card).await;
+        return Ok(ActionDone {
+            card,
+            conversation_id: thread_id,
+            run: None,
+        });
+    }
     let label = action
         .get("label")
         .and_then(|label| label.as_str())

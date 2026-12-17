@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) as \"count!: i64\" FROM cards c, json_each(c.signal_ids) used\n           JOIN signals s ON s.id = used.value\n           WHERE s.source_id = ? AND s.received_at >= ?\n             AND (c.status IN ('opened', 'acted') OR c.feedback = 'useful')",
+  "describe": {
+    "columns": [
+      {
+        "name": "count!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "994520bc4578db1ef0cc236c5855ad2dbd1095a3512390cc6d71f9bdbdb130d7"
+}

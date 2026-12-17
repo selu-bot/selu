@@ -1,0 +1,110 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT topic_key as \"key!\", delivered, opened, acted, dismissed, ignored, useful, not_useful\n           FROM attention_stats\n           WHERE user_id = ?1\n             AND topic_key IN (SELECT DISTINCT kind FROM signals WHERE user_id = ?1)\n             AND topic_key NOT IN (SELECT topic_key FROM attention_rules\n                                   WHERE user_id = ?1 AND topic_key IS NOT NULL\n                                     AND state IN ('active', 'off', 'proposed', 'declined'))\n           ORDER BY not_useful DESC, delivered DESC",
+  "describe": {
+    "columns": [
+      {
+        "name": "key!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attention_stats",
+            "name": "topic_key"
+          }
+        }
+      },
+      {
+        "name": "delivered",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "attention_stats",
+            "name": "delivered"
+          }
+        }
+      },
+      {
+        "name": "opened",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "attention_stats",
+            "name": "opened"
+          }
+        }
+      },
+      {
+        "name": "acted",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "attention_stats",
+            "name": "acted"
+          }
+        }
+      },
+      {
+        "name": "dismissed",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "attention_stats",
+            "name": "dismissed"
+          }
+        }
+      },
+      {
+        "name": "ignored",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "attention_stats",
+            "name": "ignored"
+          }
+        }
+      },
+      {
+        "name": "useful",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "attention_stats",
+            "name": "useful"
+          }
+        }
+      },
+      {
+        "name": "not_useful",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "attention_stats",
+            "name": "not_useful"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "d13675499c77a7b2159a5fe4256abf15d1dd9794de1f45ba807a72b20d37cefe"
+}

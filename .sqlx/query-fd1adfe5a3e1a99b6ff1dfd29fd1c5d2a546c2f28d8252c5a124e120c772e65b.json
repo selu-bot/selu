@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE trust_offers SET answer = ?, answered_at = ?\n         WHERE id = ? AND user_id = ? AND answer IS NULL\n         RETURNING capability_id, tool_name",
+  "describe": {
+    "columns": [
+      {
+        "name": "capability_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "trust_offers",
+            "name": "capability_id"
+          }
+        }
+      },
+      {
+        "name": "tool_name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "trust_offers",
+            "name": "tool_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "fd1adfe5a3e1a99b6ff1dfd29fd1c5d2a546c2f28d8252c5a124e120c772e65b"
+}

@@ -1,0 +1,52 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT p.id as \"id!\", p.importance,\n                  COALESCE(SUM(c.status IN ('opened', 'acted') OR c.feedback IN ('useful', 'more_like_this')), 0) as \"engaged!: i64\",\n                  COALESCE(SUM(c.status IN ('dismissed', 'expired') OR c.feedback IN ('not_useful', 'less_like_this')), 0) as \"put_aside!: i64\"\n           FROM people p\n           JOIN cards c ON c.user_id = p.user_id AND c.created_at >= ?1\n            AND EXISTS (SELECT 1 FROM json_each(c.people_json) j\n                        WHERE json_extract(j.value, '$.person_id') = p.id)\n           WHERE p.user_id = ?2\n             AND (p.importance_learned_at IS NULL OR p.importance_learned_at < ?1)\n           GROUP BY p.id, p.importance",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "people",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "importance",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "people",
+            "name": "importance"
+          }
+        }
+      },
+      {
+        "name": "engaged!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "put_aside!: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "281dbc8240915e5b204e7272e28df7faeb603002c42ef95476e2eca1c6c48529"
+}

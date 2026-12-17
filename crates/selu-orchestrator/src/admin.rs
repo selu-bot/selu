@@ -11,6 +11,8 @@ pub enum AdminCommand {
     },
     /// Play a recorded day through the proactive funnel in a scratch database.
     Replay(crate::proactive::replay::Options),
+    /// Write the signals of the last days out as a fixture a replay can play.
+    Record(crate::proactive::record::Options),
 }
 
 pub fn parse(args: &[String]) -> Result<Option<AdminCommand>> {
@@ -26,6 +28,10 @@ pub async fn run(cmd: AdminCommand, db: &SqlitePool) -> Result<()> {
         AdminCommand::Help => Ok(()),
         AdminCommand::ResetPassword { username } => reset_password(db, &username).await,
         AdminCommand::Replay(_) => bail!("a replay runs on its own scratch database"),
+        AdminCommand::Record(options) => {
+            println!("{}", crate::proactive::record::run(db, &options).await?);
+            Ok(())
+        }
     }
 }
 
@@ -83,7 +89,48 @@ fn parse_args(args: &[String]) -> Result<AdminCommand> {
     Ok(AdminCommand::ResetPassword { username })
 }
 
+fn parse_record(args: &[String]) -> Result<AdminCommand> {
+    let mut options = crate::proactive::record::Options::default();
+    let mut out: Option<String> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--days" => {
+                i += 1;
+                let days = args
+                    .get(i)
+                    .and_then(|days| days.parse::<i64>().ok())
+                    .filter(|days| (1..=90).contains(days));
+                let Some(days) = days else {
+                    bail!("--days needs a number from 1 to 90\n\n{}", usage());
+                };
+                options.days = days;
+            }
+            "--user" => {
+                i += 1;
+                let Some(user) = args.get(i) else {
+                    bail!("Missing value for --user\n\n{}", usage());
+                };
+                options.user = Some(user.trim().to_string());
+            }
+            "--help" | "-h" => return Ok(AdminCommand::Help),
+            other if other.starts_with("--") => bail!("Unknown option: {other}\n\n{}", usage()),
+            path if out.is_none() => out = Some(path.to_string()),
+            other => bail!("Unexpected argument: {other}\n\n{}", usage()),
+        }
+        i += 1;
+    }
+    let Some(out) = out else {
+        bail!("Missing the file to write\n\n{}", usage());
+    };
+    options.out = out.into();
+    Ok(AdminCommand::Record(options))
+}
+
 fn parse_proactive(args: &[String]) -> Result<AdminCommand> {
+    if args.first().map(String::as_str) == Some("record") {
+        return parse_record(&args[1..]);
+    }
     if args.first().map(String::as_str) != Some("replay") {
         bail!(usage());
     }
@@ -133,6 +180,7 @@ fn usage() -> &'static str {
   selu-orchestrator reset-password --username <username> --password-stdin
   selu-orchestrator proactive replay <fixture.json> [--live] [--no-closer-look]
                                      [--user <name>] [--limit <n>] [--all] [--keep]
+  selu-orchestrator proactive record <out.json> [--days <1-90>] [--user <username>]
 
 Examples:
   echo 'new-very-long-password' | selu-orchestrator reset-password --username alice --password-stdin
@@ -140,7 +188,11 @@ Examples:
   # Play recorded signals through triage and the closer look. Nothing is sent
   # and the real database is not changed. Without --live no AI service is asked.
   selu-orchestrator proactive replay tests/fixtures/replay/s5-triage.json
-  selu-orchestrator proactive replay day.json --live --user maya --limit 30"
+  selu-orchestrator proactive replay day.json --live --user maya --limit 30
+
+  # Write what really came in during the last two weeks, with what was done
+  # with it, as a file a replay can play. The database is only read.
+  selu-orchestrator proactive record two-weeks.json --days 14"
 }
 
 async fn reset_password(db: &SqlitePool, username: &str) -> Result<()> {
@@ -248,6 +300,22 @@ mod tests {
             panic!("a replay command");
         };
         assert!(!plain.live && !plain.no_closer_look && plain.limit.is_none());
+
+        let Ok(super::AdminCommand::Record(record)) = parse_args(&args(&[
+            "proactive",
+            "record",
+            "out.json",
+            "--days",
+            "7",
+            "--user",
+            "maya",
+        ])) else {
+            panic!("a record command");
+        };
+        assert_eq!(record.out, std::path::PathBuf::from("out.json"));
+        assert_eq!((record.days, record.user.as_deref()), (7, Some("maya")));
+        assert!(parse_args(&args(&["proactive", "record"])).is_err());
+        assert!(parse_args(&args(&["proactive", "record", "o.json", "--days", "0"])).is_err());
 
         for bad in [
             &["proactive"][..],

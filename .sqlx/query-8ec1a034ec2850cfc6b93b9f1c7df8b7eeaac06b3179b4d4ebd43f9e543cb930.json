@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM attention_rules WHERE id = ? AND user_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "8ec1a034ec2850cfc6b93b9f1c7df8b7eeaac06b3179b4d4ebd43f9e543cb930"
+}

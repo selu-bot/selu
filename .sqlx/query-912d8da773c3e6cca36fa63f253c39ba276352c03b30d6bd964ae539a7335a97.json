@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE attention_rules SET rule_text = ?, shown_text = NULL, topic_key = NULL, cel_filter = NULL\n             WHERE id = ? AND user_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "912d8da773c3e6cca36fa63f253c39ba276352c03b30d6bd964ae539a7335a97"
+}

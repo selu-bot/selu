@@ -1,4 +1,4 @@
-/// Per-agent behavioral lessons learned from interaction patterns.
+/// Behavioral lessons the Selu learns about working with one user.
 ///
 /// Selu records compact quality signals, reflects on each batch of five turns,
 /// and stores actionable lessons for the specific agent and user. Confident,
@@ -22,7 +22,6 @@ const MAX_ACTIVE_INSIGHTS: i64 = 10;
 #[allow(dead_code)]
 pub struct TurnSignal {
     pub id: String,
-    pub agent_id: String,
     pub user_id: String,
     pub thread_id: Option<String>,
     pub turn_index: i64,
@@ -37,7 +36,6 @@ pub struct TurnSignal {
 
 #[derive(Debug, Clone)]
 pub struct TurnSignalData {
-    pub agent_id: String,
     pub user_id: String,
     pub thread_id: Option<String>,
     pub user_message_preview: Option<String>,
@@ -51,7 +49,6 @@ pub struct TurnSignalData {
 #[allow(dead_code)]
 pub struct Insight {
     pub id: String,
-    pub agent_id: String,
     pub user_id: String,
     pub lesson_text: String,
     pub insight_type: String,
@@ -81,24 +78,21 @@ fn default_supporting_signals() -> i64 {
 
 pub async fn record_turn_signal(db: &SqlitePool, data: &TurnSignalData) -> Result<String> {
     let id = Uuid::new_v4().to_string();
-    let turn_index: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM turn_signals WHERE agent_id = ? AND user_id = ?")
-            .bind(&data.agent_id)
-            .bind(&data.user_id)
-            .fetch_one(db)
-            .await
-            .unwrap_or(0);
+    let turn_index: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM turn_signals WHERE user_id = ?")
+        .bind(&data.user_id)
+        .fetch_one(db)
+        .await
+        .unwrap_or(0);
     let tools_json = serde_json::to_string(&data.agent_tools_used).unwrap_or_default();
 
     sqlx::query(
         "INSERT INTO turn_signals \
-         (id, agent_id, user_id, thread_id, turn_index, \
+         (id, user_id, thread_id, turn_index, \
           tool_calls_count, tool_failures_count, tool_loop_iterations, \
           user_message_preview, agent_tools_used) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
-    .bind(&data.agent_id)
     .bind(&data.user_id)
     .bind(&data.thread_id)
     .bind(turn_index)
@@ -112,7 +106,6 @@ pub async fn record_turn_signal(db: &SqlitePool, data: &TurnSignalData) -> Resul
     .context("Failed to record turn signal")?;
 
     debug!(
-        agent_id = %data.agent_id,
         user_id = %data.user_id,
         turn_index,
         "Recorded turn signal"
@@ -164,25 +157,18 @@ pub async fn latest_turn_rating(
     Ok(rating.flatten())
 }
 
-pub async fn count_signals(db: &SqlitePool, agent_id: &str, user_id: &str) -> Result<i64> {
-    sqlx::query_scalar("SELECT COUNT(*) FROM turn_signals WHERE agent_id = ? AND user_id = ?")
-        .bind(agent_id)
+pub async fn count_signals(db: &SqlitePool, user_id: &str) -> Result<i64> {
+    sqlx::query_scalar("SELECT COUNT(*) FROM turn_signals WHERE user_id = ?")
         .bind(user_id)
         .fetch_one(db)
         .await
         .context("Failed to count turn signals")
 }
 
-pub async fn recent_signals(
-    db: &SqlitePool,
-    agent_id: &str,
-    user_id: &str,
-    limit: i64,
-) -> Result<Vec<TurnSignal>> {
+pub async fn recent_signals(db: &SqlitePool, user_id: &str, limit: i64) -> Result<Vec<TurnSignal>> {
     let rows = sqlx::query_as::<
         _,
         (
-            String,
             String,
             String,
             Option<String>,
@@ -196,15 +182,14 @@ pub async fn recent_signals(
             String,
         ),
     >(
-        "SELECT id, agent_id, user_id, thread_id, turn_index, \
+        "SELECT id, user_id, thread_id, turn_index, \
                 user_rating, tool_calls_count, tool_failures_count, tool_loop_iterations, \
                 user_message_preview, agent_tools_used, created_at \
          FROM turn_signals \
-         WHERE agent_id = ? AND user_id = ? \
+         WHERE user_id = ? \
          ORDER BY created_at DESC \
          LIMIT ?",
     )
-    .bind(agent_id)
     .bind(user_id)
     .bind(limit)
     .fetch_all(db)
@@ -216,7 +201,6 @@ pub async fn recent_signals(
         .map(
             |(
                 id,
-                agent_id,
                 user_id,
                 thread_id,
                 turn_index,
@@ -229,7 +213,6 @@ pub async fn recent_signals(
                 created_at,
             )| TurnSignal {
                 id,
-                agent_id,
                 user_id,
                 thread_id,
                 turn_index,
@@ -258,12 +241,11 @@ fn qualifies_for_auto_activation(confidence: f64, supporting_signals: i64) -> bo
     confidence >= AUTO_ACTIVATE_CONFIDENCE && supporting_signals >= MIN_AUTO_ACTIVATE_SIGNALS
 }
 
-async fn has_active_slot(db: &SqlitePool, agent_id: &str, user_id: &str) -> Result<bool> {
+async fn has_active_slot(db: &SqlitePool, user_id: &str) -> Result<bool> {
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM agent_insights \
-         WHERE agent_id = ? AND user_id = ? AND status = 'active'",
+         WHERE user_id = ? AND status = 'active'",
     )
-    .bind(agent_id)
     .bind(user_id)
     .fetch_one(db)
     .await
@@ -277,7 +259,6 @@ async fn has_active_slot(db: &SqlitePool, agent_id: &str, user_id: &str) -> Resu
 /// other lessons remain candidates for the user to review.
 pub async fn add_insight(
     db: &SqlitePool,
-    agent_id: &str,
     user_id: &str,
     lesson_text: &str,
     insight_type: &str,
@@ -296,12 +277,11 @@ pub async fn add_insight(
     let existing = sqlx::query_as::<_, (String, String, f64, i64)>(
         "SELECT id, status, confidence, supporting_signals \
          FROM agent_insights \
-         WHERE agent_id = ? AND user_id = ? \
+         WHERE user_id = ? \
            AND status IN ('candidate', 'active', 'paused') \
            AND lower(trim(lesson_text)) = lower(trim(?)) \
          LIMIT 1",
     )
-    .bind(agent_id)
     .bind(user_id)
     .bind(lesson)
     .fetch_optional(db)
@@ -313,7 +293,7 @@ pub async fn add_insight(
         let supporting_signals = current_signals.saturating_add(supporting_signals);
         let should_activate = current_status == "candidate"
             && qualifies_for_auto_activation(confidence, supporting_signals)
-            && has_active_slot(db, agent_id, user_id).await?;
+            && has_active_slot(db, user_id).await?;
         let status = if should_activate {
             "active"
         } else {
@@ -329,7 +309,7 @@ pub async fn add_insight(
                      ELSE activated_at \
                  END, \
                  updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now') \
-             WHERE id = ? AND agent_id = ? AND user_id = ?",
+             WHERE id = ? AND user_id = ?",
         )
         .bind(insight_type)
         .bind(confidence)
@@ -337,7 +317,6 @@ pub async fn add_insight(
         .bind(status)
         .bind(status)
         .bind(&id)
-        .bind(agent_id)
         .bind(user_id)
         .execute(db)
         .await
@@ -347,7 +326,7 @@ pub async fn add_insight(
     }
 
     let active = qualifies_for_auto_activation(confidence, supporting_signals)
-        && has_active_slot(db, agent_id, user_id).await?;
+        && has_active_slot(db, user_id).await?;
     let status = if active { "active" } else { "candidate" };
     let activated_at = active.then(|| {
         chrono::Utc::now()
@@ -358,12 +337,11 @@ pub async fn add_insight(
 
     sqlx::query(
         "INSERT INTO agent_insights \
-         (id, agent_id, user_id, lesson_text, insight_type, status, \
+         (id, user_id, lesson_text, insight_type, status, \
           confidence, supporting_signals, activated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
-    .bind(agent_id)
     .bind(user_id)
     .bind(lesson)
     .bind(insight_type)
@@ -375,19 +353,14 @@ pub async fn add_insight(
     .await
     .context("Failed to add insight")?;
 
-    debug!(agent_id = %agent_id, user_id = %user_id, status, "Stored behavioral lesson");
+    debug!(user_id = %user_id, status, "Stored behavioral lesson");
     Ok(id)
 }
 
-pub async fn get_active_insights(
-    db: &SqlitePool,
-    agent_id: &str,
-    user_id: &str,
-) -> Result<Vec<Insight>> {
+pub async fn get_active_insights(db: &SqlitePool, user_id: &str) -> Result<Vec<Insight>> {
     let rows = sqlx::query_as::<
         _,
         (
-            String,
             String,
             String,
             String,
@@ -400,14 +373,13 @@ pub async fn get_active_insights(
             String,
         ),
     >(
-        "SELECT id, agent_id, user_id, lesson_text, insight_type, status, \
+        "SELECT id, user_id, lesson_text, insight_type, status, \
                 confidence, supporting_signals, created_at, activated_at, updated_at \
          FROM agent_insights \
-         WHERE agent_id = ? AND user_id = ? AND status = 'active' \
+         WHERE user_id = ? AND status = 'active' \
          ORDER BY confidence DESC, updated_at DESC \
          LIMIT 10",
     )
-    .bind(agent_id)
     .bind(user_id)
     .fetch_all(db)
     .await
@@ -416,11 +388,10 @@ pub async fn get_active_insights(
     Ok(rows.into_iter().map(row_to_insight).collect())
 }
 
-pub async fn list_insights(db: &SqlitePool, agent_id: &str, user_id: &str) -> Result<Vec<Insight>> {
+pub async fn list_insights(db: &SqlitePool, user_id: &str) -> Result<Vec<Insight>> {
     let rows = sqlx::query_as::<
         _,
         (
-            String,
             String,
             String,
             String,
@@ -433,15 +404,14 @@ pub async fn list_insights(db: &SqlitePool, agent_id: &str, user_id: &str) -> Re
             String,
         ),
     >(
-        "SELECT id, agent_id, user_id, lesson_text, insight_type, status, \
+        "SELECT id, user_id, lesson_text, insight_type, status, \
                 confidence, supporting_signals, created_at, activated_at, updated_at \
          FROM agent_insights \
-         WHERE agent_id = ? AND user_id = ? AND status IN ('active', 'candidate', 'paused') \
+         WHERE user_id = ? AND status IN ('active', 'candidate', 'paused') \
          ORDER BY \
              CASE status WHEN 'active' THEN 0 WHEN 'candidate' THEN 1 ELSE 2 END, \
              confidence DESC, updated_at DESC",
     )
-    .bind(agent_id)
     .bind(user_id)
     .fetch_all(db)
     .await
@@ -450,11 +420,10 @@ pub async fn list_insights(db: &SqlitePool, agent_id: &str, user_id: &str) -> Re
     Ok(rows.into_iter().map(row_to_insight).collect())
 }
 
-/// Change one lesson belonging to this exact agent/user pair.
+/// Change one lesson of this user.
 pub async fn update_insight_status(
     db: &SqlitePool,
     insight_id: &str,
-    agent_id: &str,
     user_id: &str,
     new_status: &str,
 ) -> Result<bool> {
@@ -471,12 +440,11 @@ pub async fn update_insight_status(
                  ELSE activated_at \
              END, \
              updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now') \
-         WHERE id = ? AND agent_id = ? AND user_id = ?",
+         WHERE id = ? AND user_id = ?",
     )
     .bind(new_status)
     .bind(new_status)
     .bind(insight_id)
-    .bind(agent_id)
     .bind(user_id)
     .execute(db)
     .await
@@ -485,19 +453,17 @@ pub async fn update_insight_status(
     Ok(result.rows_affected() > 0)
 }
 
-pub async fn reset_all(db: &SqlitePool, agent_id: &str, user_id: &str) -> Result<()> {
-    sqlx::query("DELETE FROM turn_signals WHERE agent_id = ? AND user_id = ?")
-        .bind(agent_id)
+pub async fn reset_all(db: &SqlitePool, user_id: &str) -> Result<()> {
+    sqlx::query("DELETE FROM turn_signals WHERE user_id = ?")
         .bind(user_id)
         .execute(db)
         .await?;
-    sqlx::query("DELETE FROM agent_insights WHERE agent_id = ? AND user_id = ?")
-        .bind(agent_id)
+    sqlx::query("DELETE FROM agent_insights WHERE user_id = ?")
         .bind(user_id)
         .execute(db)
         .await?;
 
-    debug!(agent_id = %agent_id, user_id = %user_id, "Reset behavioral lessons");
+    debug!(user_id = %user_id, "Reset behavioral lessons");
     Ok(())
 }
 
@@ -508,11 +474,11 @@ pub async fn process_turn_signal(
     data: TurnSignalData,
 ) -> Result<()> {
     record_turn_signal(db, &data).await?;
-    let total = count_signals(db, &data.agent_id, &data.user_id).await?;
+    let total = count_signals(db, &data.user_id).await?;
 
     if total > 0
         && total % REFLECTION_INTERVAL == 0
-        && let Err(error) = extract_insights(db, creds, &data.agent_id, &data.user_id).await
+        && let Err(error) = extract_insights(db, creds, &data.user_id).await
     {
         warn!("Lesson extraction failed (non-fatal): {error}");
     }
@@ -520,20 +486,13 @@ pub async fn process_turn_signal(
     Ok(())
 }
 
-async fn extract_insights(
-    db: &SqlitePool,
-    creds: &CredentialStore,
-    agent_id: &str,
-    user_id: &str,
-) -> Result<()> {
-    let signals = recent_signals(db, agent_id, user_id, REFLECTION_INTERVAL).await?;
+async fn extract_insights(db: &SqlitePool, creds: &CredentialStore, user_id: &str) -> Result<()> {
+    let signals = recent_signals(db, user_id, REFLECTION_INTERVAL).await?;
     if signals.is_empty() {
         return Ok(());
     }
 
-    let existing = list_insights(db, agent_id, user_id)
-        .await
-        .unwrap_or_default();
+    let existing = list_insights(db, user_id).await.unwrap_or_default();
     let existing_lessons = existing
         .iter()
         .map(|insight| format!("- [{}] {}", insight.status, insight.lesson_text))
@@ -642,7 +601,6 @@ Respond ONLY with the JSON array."#,
         }
         if let Err(error) = add_insight(
             db,
-            agent_id,
             user_id,
             insight.lesson.trim(),
             &insight.insight_type,
@@ -658,12 +616,8 @@ Respond ONLY with the JSON array."#,
     Ok(())
 }
 
-pub async fn build_context_block(
-    db: &SqlitePool,
-    agent_id: &str,
-    user_id: &str,
-) -> Result<Option<String>> {
-    let insights = get_active_insights(db, agent_id, user_id).await?;
+pub async fn build_context_block(db: &SqlitePool, user_id: &str) -> Result<Option<String>> {
+    let insights = get_active_insights(db, user_id).await?;
     if insights.is_empty() {
         return Ok(None);
     }
@@ -710,7 +664,6 @@ pub async fn run_maintenance(db: &SqlitePool) -> Result<()> {
 fn row_to_insight(
     (
         id,
-        agent_id,
         user_id,
         lesson_text,
         insight_type,
@@ -726,7 +679,6 @@ fn row_to_insight(
         String,
         String,
         String,
-        String,
         f64,
         i64,
         String,
@@ -736,7 +688,6 @@ fn row_to_insight(
 ) -> Insight {
     Insight {
         id,
-        agent_id,
         user_id,
         lesson_text,
         insight_type,
@@ -758,7 +709,6 @@ mod tests {
         sqlx::query(
             "CREATE TABLE turn_signals (
                 id TEXT PRIMARY KEY NOT NULL,
-                agent_id TEXT NOT NULL,
                 user_id TEXT NOT NULL,
                 thread_id TEXT,
                 turn_index INTEGER NOT NULL DEFAULT 0,
@@ -777,7 +727,6 @@ mod tests {
         sqlx::query(
             "CREATE TABLE agent_insights (
                 id TEXT PRIMARY KEY NOT NULL,
-                agent_id TEXT NOT NULL,
                 user_id TEXT NOT NULL,
                 lesson_text TEXT NOT NULL,
                 insight_type TEXT NOT NULL DEFAULT 'workflow_pattern',
@@ -797,7 +746,6 @@ mod tests {
 
     fn sample_signal_data() -> TurnSignalData {
         TurnSignalData {
-            agent_id: "agent-1".into(),
             user_id: "user-1".into(),
             thread_id: Some("thread-1".into()),
             user_message_preview: Some("What's the weather?".into()),
@@ -814,7 +762,7 @@ mod tests {
         let data = sample_signal_data();
         record_turn_signal(&db, &data).await.unwrap();
         record_turn_signal(&db, &data).await.unwrap();
-        assert_eq!(count_signals(&db, "agent-1", "user-1").await.unwrap(), 2);
+        assert_eq!(count_signals(&db, "user-1").await.unwrap(), 2);
     }
 
     #[tokio::test]
@@ -829,9 +777,7 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
-        let mut other = data.clone();
-        other.agent_id = "agent-2".into();
-        record_turn_signal(&db, &other).await.unwrap();
+        record_turn_signal(&db, &data).await.unwrap();
 
         assert!(rate_turn(&db, "user-1", "thread-1", 5).await.unwrap());
         assert_eq!(
@@ -842,14 +788,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn recent_signals_are_agent_scoped() {
+    async fn recent_signals_are_the_users_own() {
         let db = test_db().await;
         let mut data = sample_signal_data();
         record_turn_signal(&db, &data).await.unwrap();
-        data.agent_id = "agent-2".into();
+        data.user_id = "user-2".into();
         record_turn_signal(&db, &data).await.unwrap();
 
-        let signals = recent_signals(&db, "agent-1", "user-1", 5).await.unwrap();
+        let signals = recent_signals(&db, "user-1", 5).await.unwrap();
         assert_eq!(signals.len(), 1);
         assert_eq!(signals[0].tool_calls_count, 2);
     }
@@ -857,25 +803,12 @@ mod tests {
     #[tokio::test]
     async fn uncertain_lesson_stays_suggested() {
         let db = test_db().await;
-        add_insight(
-            &db,
-            "agent-1",
-            "user-1",
-            "Use ISO dates",
-            "tool_usage",
-            0.8,
-            2,
-        )
-        .await
-        .unwrap();
+        add_insight(&db, "user-1", "Use ISO dates", "tool_usage", 0.8, 2)
+            .await
+            .unwrap();
 
-        assert!(
-            get_active_insights(&db, "agent-1", "user-1")
-                .await
-                .unwrap()
-                .is_empty()
-        );
-        let all = list_insights(&db, "agent-1", "user-1").await.unwrap();
+        assert!(get_active_insights(&db, "user-1").await.unwrap().is_empty());
+        let all = list_insights(&db, "user-1").await.unwrap();
         assert_eq!(all[0].status, "candidate");
     }
 
@@ -884,7 +817,6 @@ mod tests {
         let db = test_db().await;
         add_insight(
             &db,
-            "agent-1",
             "user-1",
             "Always include timezone",
             "workflow_pattern",
@@ -894,7 +826,7 @@ mod tests {
         .await
         .unwrap();
 
-        let active = get_active_insights(&db, "agent-1", "user-1").await.unwrap();
+        let active = get_active_insights(&db, "user-1").await.unwrap();
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].lesson_text, "Always include timezone");
         assert!(active[0].activated_at.is_some());
@@ -903,31 +835,15 @@ mod tests {
     #[tokio::test]
     async fn exact_duplicate_reinforces_instead_of_duplicating() {
         let db = test_db().await;
-        let first = add_insight(
-            &db,
-            "agent-1",
-            "user-1",
-            "Use ISO dates",
-            "tool_usage",
-            0.7,
-            1,
-        )
-        .await
-        .unwrap();
-        let second = add_insight(
-            &db,
-            "agent-1",
-            "user-1",
-            "  use iso dates  ",
-            "tool_usage",
-            0.9,
-            2,
-        )
-        .await
-        .unwrap();
+        let first = add_insight(&db, "user-1", "Use ISO dates", "tool_usage", 0.7, 1)
+            .await
+            .unwrap();
+        let second = add_insight(&db, "user-1", "  use iso dates  ", "tool_usage", 0.9, 2)
+            .await
+            .unwrap();
 
         assert_eq!(first, second);
-        let all = list_insights(&db, "agent-1", "user-1").await.unwrap();
+        let all = list_insights(&db, "user-1").await.unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].supporting_signals, 3);
         assert_eq!(all[0].status, "active");
@@ -936,30 +852,17 @@ mod tests {
     #[tokio::test]
     async fn status_changes_require_matching_agent_and_user() {
         let db = test_db().await;
-        let id = add_insight(
-            &db,
-            "agent-1",
-            "user-1",
-            "Use ISO dates",
-            "tool_usage",
-            0.8,
-            2,
-        )
-        .await
-        .unwrap();
+        let id = add_insight(&db, "user-1", "Use ISO dates", "tool_usage", 0.8, 2)
+            .await
+            .unwrap();
 
         assert!(
-            !update_insight_status(&db, &id, "agent-2", "user-1", "active")
+            !update_insight_status(&db, &id, "user-2", "active")
                 .await
                 .unwrap()
         );
         assert!(
-            !update_insight_status(&db, &id, "agent-1", "user-2", "active")
-                .await
-                .unwrap()
-        );
-        assert!(
-            update_insight_status(&db, &id, "agent-1", "user-1", "active")
+            update_insight_status(&db, &id, "user-1", "active")
                 .await
                 .unwrap()
         );
@@ -970,26 +873,13 @@ mod tests {
         let db = test_db().await;
         let data = sample_signal_data();
         record_turn_signal(&db, &data).await.unwrap();
-        add_insight(
-            &db,
-            "agent-1",
-            "user-1",
-            "Use ISO dates",
-            "tool_usage",
-            0.8,
-            2,
-        )
-        .await
-        .unwrap();
+        add_insight(&db, "user-1", "Use ISO dates", "tool_usage", 0.8, 2)
+            .await
+            .unwrap();
 
-        reset_all(&db, "agent-1", "user-1").await.unwrap();
-        assert_eq!(count_signals(&db, "agent-1", "user-1").await.unwrap(), 0);
-        assert!(
-            list_insights(&db, "agent-1", "user-1")
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        reset_all(&db, "user-1").await.unwrap();
+        assert_eq!(count_signals(&db, "user-1").await.unwrap(), 0);
+        assert!(list_insights(&db, "user-1").await.unwrap().is_empty());
     }
 
     #[test]
@@ -1006,7 +896,6 @@ mod tests {
         let db = test_db().await;
         add_insight(
             &db,
-            "agent-1",
             "user-1",
             "Always include timezone",
             "workflow_pattern",
@@ -1016,10 +905,7 @@ mod tests {
         .await
         .unwrap();
 
-        let context = build_context_block(&db, "agent-1", "user-1")
-            .await
-            .unwrap()
-            .unwrap();
+        let context = build_context_block(&db, "user-1").await.unwrap().unwrap();
         assert!(context.contains("Always include timezone"));
         assert!(context.contains("supported by 2 observations"));
     }

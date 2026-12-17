@@ -7,3 +7,6 @@
 replay.db
 # Error codes of the inbound door.
 signal.*
+# Keys of the words the nightly learning says (`src/i18n.rs`).
+learning.*
+trust.*

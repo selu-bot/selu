@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT m.created_at as \"at!\" FROM messages m JOIN threads t ON t.id = m.thread_id\n           WHERE t.user_id = ? AND m.role = 'user' AND m.created_at >= ?\n           ORDER BY m.created_at",
+  "describe": {
+    "columns": [
+      {
+        "name": "at!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3afcf55f24cac6bbe043c789825009cecf76aac550f401fc8373e698a89e7493"
+}

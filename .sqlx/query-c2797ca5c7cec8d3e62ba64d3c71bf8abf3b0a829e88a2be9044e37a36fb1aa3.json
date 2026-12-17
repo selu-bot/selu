@@ -1,0 +1,63 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) as \"told!: i64\",\n                  COALESCE(SUM(status = 'opened'), 0) as \"opened!: i64\",\n                  COALESCE(SUM(status = 'acted'), 0) as \"acted!: i64\",\n                  COALESCE(SUM(status = 'dismissed'), 0) as \"put_aside!: i64\",\n                  COALESCE(SUM(status = 'expired' AND seen_at IS NULL), 0) as \"not_looked_at!: i64\",\n                  COALESCE(SUM(feedback IN ('useful', 'more_like_this')), 0) as \"useful!: i64\",\n                  COALESCE(SUM(feedback IN ('not_useful', 'less_like_this')), 0) as \"less_like_this!: i64\"\n           FROM cards\n           WHERE user_id = ? AND created_at >= ? AND created_at < ?\n             AND topic_key NOT LIKE 'rule:%' AND topic_key NOT LIKE 'trust:%'\n             AND topic_key NOT LIKE 'week:%' AND kind <> 'approval'",
+  "describe": {
+    "columns": [
+      {
+        "name": "told!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "opened!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "acted!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "put_aside!: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "not_looked_at!: i64",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "useful!: i64",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "less_like_this!: i64",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "c2797ca5c7cec8d3e62ba64d3c71bf8abf3b0a829e88a2be9044e37a36fb1aa3"
+}

@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT MIN(created_at) FROM cards WHERE user_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "MIN(created_at)",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "d06c9e6ec0c381a3e2a30fed02c2f47d83e880df51be42025faac10b7b0ee028"
+}

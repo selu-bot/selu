@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO selu_persona (user_id, day_start_local, routine_learned_at) VALUES (?, ?, ?)\n         ON CONFLICT(user_id) DO UPDATE SET day_start_local = excluded.day_start_local,\n                                            routine_learned_at = excluded.routine_learned_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "6f6d37e88ed5d36eb10052752de670e06f1b71ca968de5939e78a5957b909459"
+}
