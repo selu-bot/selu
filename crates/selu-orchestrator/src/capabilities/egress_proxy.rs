@@ -192,7 +192,14 @@ pub async fn run_proxy(
 ) -> Result<()> {
     let listener = TcpListener::bind(listen_addr).await?;
     info!(addr = %listen_addr, "Egress proxy listening");
+    serve(listener, registry, log_tx).await
+}
 
+async fn serve(
+    listener: TcpListener,
+    registry: EgressRegistry,
+    log_tx: EgressLogSender,
+) -> Result<()> {
     loop {
         let (stream, peer_addr) = listener.accept().await?;
         let registry = registry.clone();
@@ -236,7 +243,7 @@ async fn proxy_request(
     req: Request<Incoming>,
     registry: EgressRegistry,
     log_tx: EgressLogSender,
-) -> Result<Response<Full<Bytes>>, hyper::Error> {
+) -> Result<Response<ProxyBody>, hyper::Error> {
     // Extract the auth token from Proxy-Authorization header
     let token = extract_proxy_auth_token_from_headers(req.headers());
 
@@ -257,7 +264,7 @@ async fn proxy_request(
             .status(StatusCode::PROXY_AUTHENTICATION_REQUIRED)
             .header("Proxy-Authenticate", "Basic realm=\"selu-egress\"")
             .header("Content-Length", "0")
-            .body(Full::new(Bytes::new()))
+            .body(empty())
             .unwrap();
         return Ok(resp);
     }
@@ -290,7 +297,7 @@ async fn handle_connect_hyper(
     ident: &str,
     policy: Option<ContainerEgressPolicy>,
     log_tx: &EgressLogSender,
-) -> Result<Response<Full<Bytes>>, hyper::Error> {
+) -> Result<Response<ProxyBody>, hyper::Error> {
     let target = req
         .uri()
         .authority()
@@ -322,7 +329,7 @@ async fn handle_connect_hyper(
         );
         let resp = Response::builder()
             .status(StatusCode::FORBIDDEN)
-            .body(Full::new(Bytes::new()))
+            .body(empty())
             .unwrap();
         return Ok(resp);
     }
@@ -380,15 +387,12 @@ async fn handle_connect_hyper(
     // the raw connection to the upgrade future above.
     let resp = Response::builder()
         .status(StatusCode::OK)
-        .body(Full::new(Bytes::new()))
+        .body(empty())
         .unwrap();
     Ok(resp)
 }
 
-/// Handle plain HTTP proxy requests.
-///
-/// Reads the full request body, connects to upstream, forwards the
-/// request, and streams the response back.
+/// Handle plain HTTP proxy requests: check the policy, then forward.
 async fn handle_http_hyper(
     req: Request<Incoming>,
     ident: &str,
@@ -396,7 +400,7 @@ async fn handle_http_hyper(
     has_token: bool,
     registry: &EgressRegistry,
     log_tx: &EgressLogSender,
-) -> Result<Response<Full<Bytes>>, hyper::Error> {
+) -> Result<Response<ProxyBody>, hyper::Error> {
     // Extract host from the request URI or Host header
     let host_str = req
         .uri()
@@ -463,75 +467,118 @@ async fn handle_http_hyper(
         let resp = Response::builder()
             .status(StatusCode::FORBIDDEN)
             .header("Content-Length", "0")
-            .body(Full::new(Bytes::new()))
+            .body(empty())
             .unwrap();
         return Ok(resp);
     }
 
     debug!(ident = %ident, host = %host_str, method = %method, "EGRESS ALLOWED (HTTP)");
 
-    // Reconstruct the request to forward to upstream.
-    // For proxy requests the URI is absolute (http://host/path), so we
-    // need to extract just the path+query for the origin request.
-    let path = req
-        .uri()
-        .path_and_query()
-        .map(|pq| pq.to_string())
-        .unwrap_or_else(|| "/".to_string());
+    forward_http(req, &hostname, port).await
+}
 
-    // Build the outbound request line + headers BEFORE consuming the body
-    let mut raw_req = format!("{} {} HTTP/1.1\r\n", method, path);
-    for (name, value) in req.headers() {
-        let name_lower = name.as_str().to_lowercase();
-        if name_lower.starts_with("proxy-") {
-            continue; // Don't forward Proxy-Authorization etc. to origin
+/// Send an allowed plain-HTTP request to its origin and hand the answer
+/// back as it arrives.
+///
+/// The origin is spoken to as HTTP, not as a byte pipe: the answer ends where
+/// its own framing says it ends (`Content-Length`, chunks), so a server that
+/// keeps the connection open — as nearly all do — cannot hold the request up,
+/// and its status and headers reach the client as status and headers.
+async fn forward_http(
+    req: Request<Incoming>,
+    hostname: &str,
+    port: u16,
+) -> Result<Response<ProxyBody>, hyper::Error> {
+    let bad_gateway = || {
+        Response::builder()
+            .status(StatusCode::BAD_GATEWAY)
+            .header("Content-Length", "0")
+            .body(empty())
+            .unwrap()
+    };
+    let upstream = match tokio::time::timeout(
+        UPSTREAM_CONNECT_TIMEOUT,
+        TcpStream::connect((hostname, port)),
+    )
+    .await
+    {
+        Ok(Ok(upstream)) => upstream,
+        Ok(Err(e)) => {
+            warn!(host = %hostname, port, "Failed to connect upstream: {e}");
+            return Ok(bad_gateway());
         }
-        if let Ok(v) = value.to_str() {
-            raw_req.push_str(&format!("{}: {}\r\n", name, v));
-        }
-    }
-    raw_req.push_str("\r\n");
-
-    // Now collect the request body (consumes `req`)
-    let body_bytes = match req.collect().await {
-        Ok(collected) => collected.to_bytes(),
-        Err(e) => {
-            warn!("Failed to read request body: {e}");
-            let resp = Response::builder()
-                .status(StatusCode::BAD_GATEWAY)
-                .body(Full::new(Bytes::new()))
-                .unwrap();
-            return Ok(resp);
+        Err(_) => {
+            warn!(host = %hostname, port, "Upstream did not answer the connection in time");
+            return Ok(bad_gateway());
         }
     };
-
-    // Connect to upstream and forward
-    match TcpStream::connect(format!("{}:{}", hostname, port)).await {
-        Ok(mut upstream) => {
-            let _ = upstream.write_all(raw_req.as_bytes()).await;
-            if !body_bytes.is_empty() {
-                let _ = upstream.write_all(&body_bytes).await;
+    let (mut sender, connection) =
+        match hyper::client::conn::http1::handshake(TokioIo::new(upstream)).await {
+            Ok(parts) => parts,
+            Err(e) => {
+                warn!(host = %hostname, port, "Upstream handshake failed: {e}");
+                return Ok(bad_gateway());
             }
-
-            // Read the entire response from upstream
-            let mut response_buf = Vec::new();
-            let _ = tokio::io::AsyncReadExt::read_to_end(&mut upstream, &mut response_buf).await;
-
-            let resp = Response::builder()
-                .status(StatusCode::OK)
-                .body(Full::new(Bytes::from(response_buf)))
-                .unwrap();
-            Ok(resp)
+        };
+    // Drives the connection until the answer's body has been read through.
+    tokio::spawn(async move {
+        if let Err(e) = connection.await {
+            debug!("Upstream connection ended: {e}");
         }
-        Err(e) => {
-            warn!(host = %host_str, "Failed to connect upstream: {e}");
-            let resp = Response::builder()
-                .status(StatusCode::BAD_GATEWAY)
-                .body(Full::new(Bytes::new()))
-                .unwrap();
-            Ok(resp)
+    });
+
+    // A proxy request names its target in full (http://host/path); the
+    // origin gets the path alone. Nothing meant for this proxy travels on.
+    let (mut parts, body) = req.into_parts();
+    let path = parts
+        .uri
+        .path_and_query()
+        .map(|path| path.as_str())
+        .filter(|path| !path.is_empty())
+        .unwrap_or("/");
+    parts.uri = match path.parse() {
+        Ok(uri) => uri,
+        Err(_) => return Ok(bad_gateway()),
+    };
+    let proxy_headers: Vec<_> = parts
+        .headers
+        .keys()
+        .filter(|name| name.as_str().starts_with("proxy-"))
+        .cloned()
+        .collect();
+    for name in proxy_headers {
+        parts.headers.remove(name);
+    }
+    if !parts.headers.contains_key(hyper::header::HOST) {
+        let host = if port == 80 {
+            hostname.to_string()
+        } else {
+            format!("{hostname}:{port}")
+        };
+        if let Ok(value) = host.parse() {
+            parts.headers.insert(hyper::header::HOST, value);
         }
     }
+
+    match sender.send_request(Request::from_parts(parts, body)).await {
+        Ok(response) => Ok(response.map(|body| body.boxed())),
+        Err(e) => {
+            warn!(host = %hostname, port, "Upstream did not answer: {e}");
+            Ok(bad_gateway())
+        }
+    }
+}
+
+/// How long the origin of a plain-HTTP request has to accept the connection.
+const UPSTREAM_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// What the proxy answers with: nothing, or the origin's answer as it arrives.
+type ProxyBody = http_body_util::combinators::BoxBody<Bytes, hyper::Error>;
+
+fn empty() -> ProxyBody {
+    Full::new(Bytes::new())
+        .map_err(|never| match never {})
+        .boxed()
 }
 
 /// Extract the token from a `Proxy-Authorization: Basic <base64>` header.
@@ -721,6 +768,135 @@ mod tests {
         ));
         // A token nobody registered has no policy and is refused.
         assert!(!is_allowed("api.example.test", 80, "stale", &None));
+    }
+
+    /// An origin that answers once and then keeps the connection open, as
+    /// servers do. It records the request it was sent.
+    async fn lingering_origin(answer: &'static str) -> (u16, Arc<tokio::sync::Mutex<String>>) {
+        use tokio::io::AsyncReadExt;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(tokio::sync::Mutex::new(String::new()));
+        let record = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let record = record.clone();
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    let mut chunk = [0u8; 1024];
+                    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        match socket.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(read) => request.extend_from_slice(&chunk[..read]),
+                        }
+                    }
+                    *record.lock().await = String::from_utf8_lossy(&request).to_string();
+                    socket.write_all(answer.as_bytes()).await.unwrap();
+                    // Never closes: the answer's own length says where it ends.
+                    tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+                });
+            }
+        });
+        (port, seen)
+    }
+
+    async fn proxy_with(token: &str, allowed: ContainerEgressPolicy) -> SocketAddr {
+        let registry = new_registry();
+        register(&registry, token.to_string(), allowed).await;
+        let (log_tx, _log_rx) = new_log_channel(16);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            // The receiver is kept alive with the proxy.
+            let _log_rx = _log_rx;
+            let _ = serve(listener, registry, log_tx).await;
+        });
+        address
+    }
+
+    fn client_through(proxy: SocketAddr, token: &str) -> reqwest::Client {
+        reqwest::Client::builder()
+            .proxy(
+                reqwest::Proxy::http(format!("http://{proxy}"))
+                    .unwrap()
+                    .basic_auth("selu", token),
+            )
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_allowed_plain_http_request_is_answered_while_the_origin_keeps_the_connection_open()
+    {
+        let (port, seen) = lingering_origin(
+            "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nX-Origin: yes\r\nContent-Length: 9\r\n\r\nnot there",
+        )
+        .await;
+        let proxy = proxy_with("token-1", policy(NetworkMode::Allowlist, &["127.0.0.1"])).await;
+
+        // Without the fix this waits for the origin to hang up and times out.
+        let response = client_through(proxy, "token-1")
+            .get(format!("http://127.0.0.1:{port}/letters?unread=1"))
+            .send()
+            .await
+            .expect("the proxy answers although the origin keeps the connection open");
+        // The origin's status and headers arrive as status and headers.
+        assert_eq!(response.status(), 404);
+        assert_eq!(response.headers()["x-origin"], "yes");
+        assert_eq!(response.text().await.unwrap(), "not there");
+
+        let seen = seen.lock().await.to_lowercase();
+        assert!(
+            seen.starts_with("get /letters?unread=1 http/1.1\r\n"),
+            "{seen}"
+        );
+        // What was meant for the proxy stays with the proxy.
+        assert!(!seen.contains("proxy-authorization"), "{seen}");
+        assert!(!seen.contains("token-1"), "{seen}");
+    }
+
+    #[tokio::test]
+    async fn a_chunked_answer_and_a_request_body_pass_through() {
+        let (port, seen) = lingering_origin(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n",
+        )
+        .await;
+        let proxy = proxy_with("token-1", policy(NetworkMode::Allowlist, &["127.0.0.1"])).await;
+        let response = client_through(proxy, "token-1")
+            .post(format!("http://127.0.0.1:{port}/submit"))
+            .body("a=1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.text().await.unwrap(), "hello world");
+        let seen = seen.lock().await.to_lowercase();
+        assert!(seen.starts_with("post /submit http/1.1\r\n"), "{seen}");
+        assert!(seen.contains("content-length: 3"), "{seen}");
+    }
+
+    #[tokio::test]
+    async fn a_plain_http_request_the_policy_does_not_allow_never_reaches_the_origin() {
+        let (port, seen) = lingering_origin("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await;
+        let proxy = proxy_with("token-1", policy(NetworkMode::Allowlist, &["example.org"])).await;
+        let response = client_through(proxy, "token-1")
+            .get(format!("http://127.0.0.1:{port}/"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 403);
+        assert!(seen.lock().await.is_empty());
+
+        // An origin that is not there is a plain 502, not a hang.
+        let proxy = proxy_with("token-2", policy(NetworkMode::Any, &[])).await;
+        let response = client_through(proxy, "token-2")
+            .get("http://127.0.0.1:1/")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 502);
     }
 
     #[test]

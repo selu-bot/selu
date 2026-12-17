@@ -42,7 +42,7 @@ ring = "0.17"
 base64 = "0.23"
 
 # HTTP (low-level server, used by egress proxy)
-hyper = { version = "1", features = ["http1", "server"] }
+hyper = { version = "1", features = ["http1", "server", "client"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 
