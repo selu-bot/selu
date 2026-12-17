@@ -29,6 +29,9 @@ const LINGER_MINUTES: i64 = 20;
 const MOST_AT_ONCE: i64 = 2;
 /// This close to its moment (and after it), a change is told at once.
 const CLOSE_MINUTES: i64 = 15;
+/// "Time to go" is only said aloud this soon after the moment: a phone that
+/// hears of it later is shown it, without being lit up for old news.
+const SAID_WITHIN_MINUTES: i64 = 5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Activity {
@@ -121,6 +124,57 @@ pub fn state_payload(activity: &Activity, now: i64) -> Value {
         aps["dismissal-date"] = json!(now + 5 * 60);
     }
     json!({ "aps": aps })
+}
+
+/// What lights the screen when the moment to leave has come: an `alert` on
+/// the update, in the user's language. With a sound only when `aloud`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimeToGo {
+    pub title: String,
+    pub body: String,
+    pub aloud: bool,
+}
+
+/// The update that says the moment has come, with the alert on it.
+pub fn time_to_go_payload(activity: &Activity, said: &TimeToGo, now: i64) -> Value {
+    let mut payload = state_payload(activity, now);
+    let mut alert = json!({ "title": said.title, "body": said.body });
+    if said.aloud {
+        alert["sound"] = json!("default");
+    }
+    payload["aps"]["alert"] = alert;
+    payload
+}
+
+/// Whether "time to go" may make a sound. The same policy as for a card:
+/// during quiet hours and while a phone says not to disturb it arrives
+/// without one, unless the card it is about is one that gets through then.
+fn aloud(in_quiet_hours: bool, focus_on: bool, card_is_critical: bool) -> bool {
+    card_is_critical || !(in_quiet_hours || focus_on)
+}
+
+async fn time_to_go(
+    state: &AppState,
+    user_id: &str,
+    activity: &Activity,
+    card_importance: Option<i64>,
+    now: DateTime<Utc>,
+) -> Result<TimeToGo> {
+    use crate::proactive::delivery;
+    let db = &state.db;
+    let policy = delivery::Policy::for_user(db, user_id).await;
+    let tz = crate::proactive::user_time_zone(db, user_id).await;
+    let moment = delivery::load_state(db, user_id, "", tz, now, &policy).await?;
+    let language = crate::i18n::user_language(db, user_id).await;
+    Ok(TimeToGo {
+        title: crate::i18n::t(&language, "lock_screen.time_to_go").to_string(),
+        body: activity.title.clone(),
+        aloud: aloud(
+            policy.in_quiet_hours(moment.local_minute),
+            moment.focus_on,
+            card_importance.is_some_and(|importance| importance >= policy.critical_from),
+        ),
+    })
 }
 
 /// Whether an update has to reach the phone at once. Most do not: they keep
@@ -369,14 +423,19 @@ async fn tell_phones(state: &AppState, now: DateTime<Utc>) -> Result<()> {
     if state.push_relay.protocol() != Protocol::V2 {
         return Ok(());
     }
+    let said_since = to_rfc3339_utc(now - Duration::minutes(SAID_WITHIN_MINUTES));
     // The start carried how things stood when the activity was made.
     let behind = sqlx::query!(
         r#"SELECT l.device_id as "device_id!", l.push_token as "token!", d.push_env,
-                  s.id as "id!", s.user_id as "user_id!"
+                  s.id as "id!", s.user_id as "user_id!",
+                  (s.kind = 'leave_by' AND s.ended_at IS NULL AND s.reached_at IS NOT NULL
+                   AND COALESCE(l.told_at, s.created_at) < s.reached_at
+                   AND s.reached_at >= ?) as "moment_has_come!: bool"
            FROM live_activities l
            JOIN selu_activities s ON s.id = l.run_id
            JOIN devices d ON d.id = l.device_id
-           WHERE d.revoked_at IS NULL AND COALESCE(l.told_at, s.created_at) < s.updated_at"#
+           WHERE d.revoked_at IS NULL AND COALESCE(l.told_at, s.created_at) < s.updated_at"#,
+        said_since
     )
     .fetch_all(&state.db)
     .await?;
@@ -386,14 +445,19 @@ async fn tell_phones(state: &AppState, now: DateTime<Utc>) -> Result<()> {
             continue;
         };
         let environment = devices::push_environment(row.push_env.as_deref());
-        let card_urgency = match &activity.card_id {
-            Some(card_id) => crate::proactive::cards::get(&state.db, &row.user_id, card_id)
-                .await?
-                .map(|card| card.urgency),
+        let card = match &activity.card_id {
+            Some(card_id) => crate::proactive::cards::get(&state.db, &row.user_id, card_id).await?,
             None => None,
         };
-        let urgent = cannot_wait(&activity, card_urgency.as_deref(), now);
-        let payload = state_payload(&activity, now.timestamp());
+        let card_urgency = card.as_ref().map(|card| card.urgency.as_str());
+        let urgent = cannot_wait(&activity, card_urgency, now);
+        let payload = if row.moment_has_come {
+            let importance = card.as_ref().map(|card| card.importance);
+            let said = time_to_go(state, &row.user_id, &activity, importance, now).await?;
+            time_to_go_payload(&activity, &said, now.timestamp())
+        } else {
+            state_payload(&activity, now.timestamp())
+        };
         match push(state, &row.token, environment, urgent, payload).await {
             RelayOutcome::Delivered if activity.ended_at.is_some() => {
                 devices::forget_activity(&state.db, &row.device_id, &row.id).await?;
@@ -588,8 +652,13 @@ mod tests {
         let accepted = fake.accepted.lock().await.clone();
         assert_eq!(accepted.len(), 3);
         assert_eq!(accepted[2].body["payload"]["aps"]["event"], "update");
-        // "Time to go" cannot wait.
+        // "Time to go" cannot wait, and it lights the screen.
         assert_eq!(accepted[2].body["priority"], 10);
+        let alert = &accepted[2].body["payload"]["aps"]["alert"];
+        assert_eq!(alert["title"], "Time to go");
+        assert_eq!(alert["body"], "Leave for the dentist");
+        // The update before it carried none.
+        assert!(accepted[1].body["payload"]["aps"]["alert"].is_null());
 
         // Its moment has passed: ended, the token forgotten.
         upkeep(&app.state, until + Duration::minutes(LINGER_MINUTES + 1))
@@ -618,6 +687,182 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(again.unwrap_err(), Refused::NotFound);
+    }
+
+    #[test]
+    fn time_to_go_sounds_unless_the_user_is_not_to_be_disturbed() {
+        // (quiet hours, a Focus, the card gets through) → a sound.
+        assert!(aloud(false, false, false));
+        assert!(!aloud(true, false, false));
+        assert!(!aloud(false, true, false));
+        assert!(aloud(true, true, true));
+
+        let now = Utc::now();
+        let activity = Activity {
+            id: "a".into(),
+            kind: "leave_by".into(),
+            title: "Leave for the dentist".into(),
+            detail: None,
+            until: Some(now),
+            card_id: None,
+            ended_at: None,
+            created_at: now,
+        };
+        let said = |aloud| TimeToGo {
+            title: "Zeit zu gehen".into(),
+            body: activity.title.clone(),
+            aloud,
+        };
+        let loud = time_to_go_payload(&activity, &said(true), 5);
+        assert_eq!(loud["aps"]["event"], "update");
+        assert_eq!(
+            loud["aps"]["alert"],
+            json!({ "title": "Zeit zu gehen", "body": "Leave for the dentist", "sound": "default" })
+        );
+        assert!(loud["aps"]["content-state"]["until"].is_number());
+        let quiet = time_to_go_payload(&activity, &said(false), 5);
+        assert_eq!(
+            quiet["aps"]["alert"],
+            json!({ "title": "Zeit zu gehen", "body": "Leave for the dentist" })
+        );
+    }
+
+    /// Start a countdown on a paired phone that has handed over the
+    /// activity's token, with a card behind it of the given importance.
+    async fn counting_down(
+        app: &crate::proactive::test_support::TestApp,
+        device_id: &str,
+        importance: i64,
+        now: DateTime<Utc>,
+    ) -> Activity {
+        let give = |update: devices::DeviceUpdate| {
+            devices::update(&app.state.db, &app.user_id, device_id, update)
+        };
+        give(devices::DeviceUpdate {
+            selu_activity_start_token: Some("start-1".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT OR REPLACE INTO cards (id, user_id, kind, title, body_md, why, topic_key, importance,
+                                urgency, decision, status, signal_ids)
+             VALUES ('card-1', ?, 'heads_up', 'T', '', '', 't', ?, 'today', 'notify', 'new', '[]')",
+        )
+        .bind(&app.user_id)
+        .bind(importance)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+        let new = New {
+            card_id: Some("card-1"),
+            ..leave_by(now + Duration::minutes(30))
+        };
+        let (activity, _) = start(&app.state, &app.user_id, &new, now)
+            .await
+            .unwrap()
+            .unwrap();
+        give(devices::DeviceUpdate {
+            live_activity: Some(devices::LiveActivityToken {
+                run_id: activity.id.clone(),
+                token: Some("activity-1".into()),
+            }),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        activity
+    }
+
+    #[tokio::test]
+    async fn time_to_go_is_in_the_users_language_and_silent_in_quiet_hours_unless_the_card_gets_through()
+     {
+        let mut app = test_app().await;
+        let fake = with_relay_v2(&mut app).await;
+        let device_id = pair_phone(&app, "push-token-1").await;
+        let db = &app.state.db;
+        sqlx::query("UPDATE users SET language = 'de' WHERE id = ?")
+            .bind(&app.user_id)
+            .execute(db)
+            .await
+            .unwrap();
+        let now = Utc::now();
+        // The middle of the night where the user is.
+        crate::proactive::test_support::set_local_hour(&app, 2).await;
+
+        let last_alert = || async {
+            let accepted = fake.accepted.lock().await;
+            let body = &accepted.last().unwrap().body;
+            assert_eq!(body["priority"], 10);
+            assert_eq!(body["payload"]["aps"]["event"], "update");
+            body["payload"]["aps"]["alert"].clone()
+        };
+
+        // An ordinary card behind it: shown, no sound.
+        let activity = counting_down(&app, &device_id, 70, now).await;
+        let moment = now + Duration::minutes(30) + Duration::seconds(5);
+        upkeep(&app.state, moment).await.unwrap();
+        assert_eq!(
+            last_alert().await,
+            json!({ "title": "Zeit zu gehen", "body": "Leave for the dentist" })
+        );
+        let end = Change {
+            end: true,
+            ..Default::default()
+        };
+        change(&app.state, &app.user_id, &activity.id, &end, moment)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // A card that gets through quiet hours: with a sound.
+        counting_down(&app, &device_id, 95, now).await;
+        upkeep(&app.state, moment).await.unwrap();
+        assert_eq!(last_alert().await["sound"], "default");
+    }
+
+    #[tokio::test]
+    async fn a_phone_that_hears_of_the_moment_late_is_shown_it_without_an_alert() {
+        let mut app = test_app().await;
+        let fake = with_relay_v2(&mut app).await;
+        let device_id = pair_phone(&app, "push-token-1").await;
+        let now = Utc::now();
+        let activity = counting_down(&app, &device_id, 70, now).await;
+        // The phone lost the activity's token over the moment to leave.
+        sqlx::query("DELETE FROM live_activities")
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        let moment = now + Duration::minutes(30);
+        upkeep(&app.state, moment + Duration::seconds(5))
+            .await
+            .unwrap();
+        devices::update(
+            &app.state.db,
+            &app.user_id,
+            &device_id,
+            devices::DeviceUpdate {
+                live_activity: Some(devices::LiveActivityToken {
+                    run_id: activity.id.clone(),
+                    token: Some("activity-2".into()),
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        upkeep(
+            &app.state,
+            moment + Duration::minutes(SAID_WITHIN_MINUTES + 1),
+        )
+        .await
+        .unwrap();
+        let accepted = fake.accepted.lock().await;
+        let body = &accepted.last().unwrap().body;
+        assert_eq!(body["device_token"], "activity-2");
+        assert_eq!(body["payload"]["aps"]["event"], "update");
+        assert_eq!(body["priority"], 10);
+        assert!(body["payload"]["aps"]["alert"].is_null());
     }
 
     #[test]

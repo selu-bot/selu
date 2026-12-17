@@ -6062,7 +6062,7 @@ entries:
       blocked. Core's own tools are classified by core.
   - id: 2026-12-15-m5-durable-approvals
     date: 2026-12-15
-    pr: null
+    pr:
     area: permissions
     type: changed
     audience: both
@@ -6134,7 +6134,7 @@ entries:
         `read` goes through the question above.
   - id: 2026-12-15-m5-activity-undo
     date: 2026-12-15
-    pr: null
+    pr:
     area: activity
     type: added
     audience: both
@@ -8391,3 +8391,55 @@ entries:
 
       Schema: migration 0120 adds `attention_rules.match_json`,
       `signals.rule_id`, `cards.rule_id`.
+
+  - id: 2026-12-17-time-to-go-alert
+    date: 2026-12-17
+    pr:
+    area: notifications
+    type: changed
+    audience: both
+    summary: "When a leave-by countdown on the Lock Screen reaches its moment, the update lights the screen and sounds"
+    affected_files:
+      - crates/selu-orchestrator/src/notifications/lock_screen.rs
+      - crates/selu-orchestrator/src/i18n.rs
+    docs_sections:
+      - user-guide/channels/ios
+      - user-guide/selu/notifications
+      - reference/push-relay
+    details: |
+      A `leave_by` Live Activity counts down to the moment to leave. When
+      that moment comes, the server sends one update. That update now
+      carries an alert, so the phone lights up, shows the expanded Dynamic
+      Island (or a banner on phones without one) and plays a sound.
+
+      What is sent
+      - `aps.event: "update"`, the usual `content-state`, plus
+        `aps.alert: { "title": "Time to go" | "Zeit zu gehen", "body":
+        <the activity's title, e.g. "Leave for the dentist">, "sound":
+        "default" }`. The title is in the person's language; the body is
+        what the Selu wrote on the countdown.
+      - APNs priority 10 (an update with an alert is never sent as
+        "when convenient"; the moment to leave was already inside the
+        15-minute rule).
+      - Only for kind `leave_by`, only once per phone, and only when the
+        phone is told within 5 minutes of the moment. A phone that hears
+        of it later (its token arrived late, the push service was down)
+        gets the plain update without an alert. `watching` activities
+        never alert.
+
+      Sound follows the policy for cards
+      - Outside quiet hours and with no Focus reported: with a sound.
+      - During the person's quiet hours, or while one of their phones
+        reports a Focus: the alert is sent without the `sound` key, so the
+        screen lights up but nothing is played.
+      - Exception: the card the countdown belongs to is one that gets
+        through quiet hours (its importance is at or above the "critical"
+        threshold of the person's level). Then it sounds in both cases.
+        A countdown without a card never sounds in quiet hours.
+      - The phone's own Focus and silent switch still apply on top.
+
+      The phone app needs no change: Apple's ActivityKit push
+      documentation lists `alert` with `title`, `body` and an optional
+      `sound` as the way to "light up their device and display the
+      expanded presentation"; the system shows it, and on Apple Watch
+      shows title and body. No new strings in the app.
