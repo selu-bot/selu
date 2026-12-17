@@ -5,5 +5,5 @@
 .decide-off p { color: var(--muted); }
 .about-fact p.decide-holds-to { margin-top: 2px; color: var(--ink-soft); font-size: 13px; }
 .decide-fieldset { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.decide-fieldset .management-inline-error { margin: 0; }
 .decide-fieldset legend { margin-bottom: 8px; padding: 0; color: var(--ink-soft); font-size: 12px; font-weight: 720; }
-.decide-kinds { max-height: 260px; overflow-y: auto; }

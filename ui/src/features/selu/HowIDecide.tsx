@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Pause, Play, Plus, Trash2, Undo2, X } from 'lucide-react'
 import { defineTranslations, useLanguage, useTranslations } from '../../i18n'
@@ -132,11 +132,14 @@ export function newRule(form: RuleForm, offered: Offered | undefined): { rule: N
   const kinds = offered.kinds.map((kind) => kind.kind).filter((kind) => form.kinds.includes(kind))
   if (kinds.length === 0) return { missing: 'kinds' }
   const shared = sharedChoices(offered.kinds, kinds)
-  const where = Object.fromEntries(shared.fields.map((field) => [field.field, (form.where[field.field] ?? '').trim()] as const).filter(([, value]) => value))
+  // A value, a person or something watched that is no longer offered is not sent: the sheet shows it as not chosen.
+  const where = Object.fromEntries(shared.fields.map((field) => [field.field, (form.where[field.field] ?? '').trim(), field.values] as const).filter(([, value, values]) => value && (!values || values.includes(value))).map(([field, value]) => [field, value] as const))
+  const person = shared.person && offered.people.some((person) => person.id === form.person) ? form.person : ''
+  const watch = shared.watch && offered.watches.some((watch) => watch.id === form.watch) ? form.watch : ''
   const tell = form.effect === 'always_tell'
   return { rule: {
     effect: form.effect, ...(text ? { text } : {}),
-    match: { kinds, ...(Object.keys(where).length > 0 ? { where } : {}), ...(shared.person && form.person ? { person: form.person } : {}), ...(shared.watch && form.watch ? { watch: form.watch } : {}) },
+    match: { kinds, ...(Object.keys(where).length > 0 ? { where } : {}), ...(person ? { person } : {}), ...(watch ? { watch } : {}) },
     ...(tell ? { each_time: form.eachTime, even_in_quiet_hours: form.evenAtNight } : {}),
   } }
 }
@@ -167,6 +170,7 @@ export function HowIDecide() {
   const lessons = useQuery({ queryKey: LESSONS_KEY, queryFn: rulesApi.lessons })
   const choices = useQuery({ queryKey: CHOICES_KEY, queryFn: rulesApi.choices })
   const [adding, setAdding] = useState(false)
+  const [addFailure, setAddFailure] = useState('')
   const [removing, setRemoving] = useState<string | null>(null)
   const [forgetting, setForgetting] = useState(false)
 
@@ -176,8 +180,12 @@ export function HowIDecide() {
   const add = useMutation({
     mutationFn: rulesApi.add,
     onSuccess: () => { setAdding(false); void refreshRules(); notices.success(copy.added) },
-    // Something picked is gone in the meantime: the sheet reads again what there is.
-    onError: (error) => { if (error instanceof ApiError && error.code === 'rule.match_invalid') void cache.invalidateQueries({ queryKey: MATCHABLE_KEY }); failed(error) },
+    // Said in the sheet, where the person is looking: a notice would be behind it. When something picked is gone in
+    // the meantime, the sheet reads again what there is.
+    onError: (error) => {
+      if (error instanceof ApiError && error.code === 'rule.match_invalid') void cache.invalidateQueries({ queryKey: MATCHABLE_KEY })
+      setAddFailure((error instanceof ApiError && error.explanation) || copy.saveError)
+    },
   })
   const flip = useMutation({ mutationFn: (input: { id: string; on: boolean }) => rulesApi.switch(input.id, input.on), onSuccess: () => void refreshRules(), onError: failed })
   const remove = useMutation({ mutationFn: rulesApi.remove, onSuccess: () => { setRemoving(null); void refreshRules(); notices.success(copy.removed) }, onError: failed })
@@ -205,7 +213,7 @@ export function HowIDecide() {
   </p>
 
   return <>
-    <ManagementSection title={copy.title} description={copy.description} actions={<Button size="sm" leadingIcon={<Plus />} onClick={() => setAdding(true)}>{copy.add}</Button>}>
+    <ManagementSection title={copy.title} description={copy.description} actions={<Button size="sm" leadingIcon={<Plus />} onClick={() => { setAddFailure(''); setAdding(true) }}>{copy.add}</Button>}>
       <div className="know-groups">
         <section className="know-group" aria-labelledby="decide-rules" aria-busy={rules.isPending || undefined}>
           <h3 id="decide-rules">{copy.rules}</h3>
@@ -275,7 +283,7 @@ export function HowIDecide() {
         </section>
       </div>
     </ManagementSection>
-    <RuleSheet open={adding} copy={copy} busy={add.isPending} onClose={() => setAdding(false)} onSave={(input) => add.mutate(input)} />
+    <RuleSheet open={adding} copy={copy} busy={add.isPending} failure={addFailure} onClose={() => setAdding(false)} onSave={(input) => { setAddFailure(''); add.mutate(input) }} />
     <ConfirmDialog open={removing !== null} title={copy.removeTitle} message={copy.removeBody} confirmLabel={copy.remove} cancelLabel={copy.cancel} destructive busy={remove.isPending} onCancel={() => setRemoving(null)} onConfirm={() => removing && remove.mutate(removing)} />
     <ConfirmDialog open={forgetting} title={copy.forgetTitle} message={copy.forgetBody} confirmLabel={copy.forgetAll} cancelLabel={copy.cancel} destructive busy={forget.isPending} onCancel={() => setForgetting(false)} onConfirm={() => forget.mutate()} />
   </>
@@ -283,10 +291,14 @@ export function HowIDecide() {
 
 function lessonStatus(copy: Copy, lesson: Lesson) { return lesson.status === 'active' ? copy.following : lesson.status === 'paused' ? copy.paused : copy.notSure }
 
-function RuleSheet({ open, copy, busy, onClose, onSave }: { open: boolean; copy: Copy; busy: boolean; onClose: () => void; onSave: (input: NewRule) => void }) {
+function RuleSheet({ open, copy, busy, failure, onClose, onSave }: { open: boolean; copy: Copy; busy: boolean; failure: string; onClose: () => void; onSave: (input: NewRule) => void }) {
+  const problem = useRef<HTMLDivElement>(null), kindsProblem = useRef<HTMLParagraphElement>(null)
   const [form, setForm] = useState<RuleForm>(EMPTY_RULE_FORM), [error, setError] = useState<'text' | 'kinds' | null>(null)
   const offered = useQuery({ queryKey: MATCHABLE_KEY, queryFn: rulesApi.matchable, enabled: open })
   useEffect(() => { if (open) { setForm(EMPTY_RULE_FORM); setError(null) } }, [open])
+  // What went wrong is brought into view: the sheet is longer than a phone's screen.
+  useEffect(() => { if (failure && !busy) problem.current?.scrollIntoView({ block: 'nearest' }) }, [failure, busy])
+  useEffect(() => { if (error === 'kinds') kindsProblem.current?.scrollIntoView({ block: 'nearest' }) }, [error])
   const change = (changes: Partial<RuleForm>) => { setForm((current) => ({ ...current, ...changes })); setError(null) }
   const promise = isPromise(form.effect), picking = promise && form.picking
   const shared = sharedChoices(offered.data?.kinds ?? [], form.kinds)
@@ -300,6 +312,7 @@ function RuleSheet({ open, copy, busy, onClose, onSave }: { open: boolean; copy:
   }
   return <ManagementSheet open={open} title={copy.addTitle} closeLabel={copy.close} onClose={onClose} busy={busy} actions={<><Button onClick={onClose} disabled={busy}>{copy.cancel}</Button><Button variant="primary" loading={busy} disabled={picking && !offered.data} type="submit" form="decide-rule-form">{copy.save}</Button></>}>
     <form id="decide-rule-form" className="management-form" onSubmit={submit}>
+      {failure && !busy && <div ref={problem} className="management-inline-error" role="alert">{failure}</div>}
       <Field label={copy.effect}>
         <select className="selu-ui-control selu-ui-select" autoFocus value={form.effect} onChange={(event) => change({ effect: event.target.value as RuleEffect })}>
           {EFFECTS.map((value) => <option key={value} value={value}>{copy[value]}</option>)}
@@ -316,17 +329,17 @@ function RuleSheet({ open, copy, busy, onClose, onSave }: { open: boolean; copy:
       {picking && offered.data && <>
         <fieldset className="decide-fieldset" aria-describedby={error === 'kinds' ? 'decide-kinds-error' : undefined}>
           <legend>{copy.what}</legend>
-          <div className="management-choice-list decide-kinds">
+          <div className="management-choice-list">
             {offered.data.kinds.map((kind) => <label className="management-choice" key={kind.kind}>
               <input type="checkbox" checked={form.kinds.includes(kind.kind)} onChange={(event) => change({ kinds: event.target.checked ? [...form.kinds, kind.kind] : form.kinds.filter((other) => other !== kind.kind) })} />
               <span>{kind.label}{kind.from && <small>{copy.fromSkill.replace('{skill}', kind.from)}</small>}</span>
             </label>)}
           </div>
-          {error === 'kinds' && <p id="decide-kinds-error" className="management-inline-error" role="alert">{copy.whatRequired}</p>}
+          {error === 'kinds' && <p ref={kindsProblem} id="decide-kinds-error" className="management-inline-error" role="alert">{copy.whatRequired}</p>}
         </fieldset>
         {shared.fields.map((field) => <Field key={field.field} label={field.label} hint={field.values ? (field.values.length === 0 ? copy.nothingToChoose : undefined) : copy.typeOne}>
           {field.values
-            ? <select className="selu-ui-control selu-ui-select" value={form.where[field.field] ?? ''} onChange={(event) => change({ where: { ...form.where, [field.field]: event.target.value } })}>
+            ? <select className="selu-ui-control selu-ui-select" value={field.values.includes(form.where[field.field] ?? '') ? form.where[field.field] : ''} onChange={(event) => change({ where: { ...form.where, [field.field]: event.target.value } })}>
               <option value="">{copy.any}</option>
               {field.values.map((value) => <option key={value} value={value}>{value}</option>)}
             </select>

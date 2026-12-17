@@ -8743,12 +8743,16 @@ entries:
         - Answers `201` with the rule, as before, including `match`.
         - Errors: `422 rule.invalid` (unknown effect, or no words and no
           match), `422 rule.match_invalid` ("Something you picked is no
-          longer there. Close this and try again." / "Etwas, das du
-          ausgewählt hast, gibt es nicht mehr. Schließ das hier und
-          versuch es noch einmal.": a kind that is not offered, a field a
+          longer there. Pick again and save." / "Etwas, das du
+          ausgewählt hast, gibt es nicht mehr. Wähle noch einmal aus und
+          speichere.": a kind that is not offered, a field a
           kind does not have, a value that is not among `values`, an
           unknown person or watch, no kinds or more than 8), `409
           rule.too_many`.
+      - On the web a failed save is said at the top of the sheet, in the
+        server's words. After `rule.match_invalid` the sheet reads again
+        what can be picked; a place, person or watched thing that is gone
+        shows as not chosen and is not sent.
       - The chat tool `attention_rule_set` and this endpoint write the
         rule through the same function; a rule made either way is the
         same row and is decided by the rule tier.

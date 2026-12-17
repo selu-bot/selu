@@ -144,8 +144,8 @@ async fn state_rule(
                 &principal.language,
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "rule.match_invalid",
-                "Something you picked is no longer there. Close this and try again.",
-                "Etwas, das du ausgewählt hast, gibt es nicht mehr. Schließ das hier und versuch es noch einmal.",
+                "Something you picked is no longer there. Pick again and save.",
+                "Etwas, das du ausgewählt hast, gibt es nicht mehr. Wähle noch einmal aus und speichere.",
             )
         }
         Err(error) => {

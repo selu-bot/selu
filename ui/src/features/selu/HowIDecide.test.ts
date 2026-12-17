@@ -40,6 +40,15 @@ describe('adding a rule', () => {
     expect(newRule(form({ kinds: ['place.arrived'], where: { place: '  ' } }), offered)).toEqual({ rule: { effect: 'always_tell', match: { kinds: ['place.arrived'] }, each_time: true, even_in_quiet_hours: false } })
   })
 
+  it('does not send a place, a person or something watched that is no longer offered', () => {
+    const stale = form({ kinds: ['place.arrived'], where: { place: 'Office' } })
+    expect(newRule(stale, offered)).toEqual({ rule: { effect: 'always_tell', match: { kinds: ['place.arrived'] }, each_time: true, even_in_quiet_hours: false } })
+    expect(newRule(form({ effect: 'never_tell', kinds: ['event.added'], person: 'p-gone', watch: 'w-gone' }), offered)).toEqual({ rule: { effect: 'never_tell', match: { kinds: ['event.added'] } } })
+    // A detail that takes any text is sent as typed.
+    const free: Offered = { ...offered, kinds: [{ ...offered.kinds[0], fields: [{ ...place, values: null }] }] }
+    expect(newRule(stale, free)).toEqual({ rule: { effect: 'always_tell', match: { kinds: ['place.arrived'], where: { place: 'Office' } }, each_time: true, even_in_quiet_hours: false } })
+  })
+
   it('says what is missing instead of sending half a rule', () => {
     expect(newRule(form({}), offered)).toEqual({ missing: 'kinds' })
     expect(newRule(form({ kinds: ['gone.kind'] }), offered)).toEqual({ missing: 'kinds' })
