@@ -16,6 +16,7 @@ import { PERSONA_KEY, seluApi, type Persona, type PersonaChange } from './api'
 import { PersonalSettings } from '../settings/PersonalSettings'
 import { Activity } from './Activity'
 import { OnYourPhone } from './OnYourPhone'
+import { HowIDecide } from './HowIDecide'
 import { WhatIKnow } from './WhatIKnow'
 import { WhatIWatch } from './WhatIWatch'
 import './YourSeluPage.css'
@@ -335,6 +336,8 @@ export function YourSeluPage() {
         <WhatIWatch />
 
         <WhatIKnow />
+
+        <HowIDecide />
 
         <Activity name={name} />
 

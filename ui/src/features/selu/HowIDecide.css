@@ -1,0 +1,5 @@
+.decide-week { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; margin: 0; }
+.decide-week > div { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; }
+.decide-week dt { color: var(--ink-soft); font-size: 11px; line-height: 1.35; }
+.decide-week dd { margin: 4px 0 0; color: var(--ink); font-size: 20px; font-weight: 760; letter-spacing: -.02em; }
+.decide-off p { color: var(--muted); }
