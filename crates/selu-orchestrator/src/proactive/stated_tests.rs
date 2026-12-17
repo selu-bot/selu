@@ -707,6 +707,7 @@ async fn how_i_decide_lists_what_a_rule_matches_and_words_only_rules_as_before()
             "summary": "Every time: Arriving at a place, Leaving a place · Place: Home · During quiet hours it waits for the morning",
             "each_time": true,
             "even_in_quiet_hours": false,
+            "no_longer_there": false,
         })
     );
     // Untouched: no match was guessed for it.

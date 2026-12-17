@@ -8556,3 +8556,84 @@ entries:
       a fixed, short form without thinking about it; for things that need
       words (a new appointment, a message) it writes the card itself and
       falls back to the short form if that fails.
+
+  - id: 2026-12-17-place-names-from-the-phone
+    date: 2026-12-17
+    pr:
+    area: devices
+    type: added
+    audience: both
+    summary: "The phone tells the server the names of the person's places (names only), so a rule can be set for a place before it was ever crossed and a name no phone has is refused"
+    affected_files:
+      - crates/selu-orchestrator/migrations/0121_place_names.sql
+      - crates/selu-orchestrator/src/devices/sync.rs
+      - crates/selu-orchestrator/src/proactive/matching.rs
+      - crates/selu-orchestrator/src/proactive/rules.rs
+    docs_sections:
+      - reference/api
+      - user-guide/channels/ios
+      - user-guide/selu/how-i-decide
+      - developer-guide/built-in-tools
+    details: |
+      The promise stands and is repeated in the docs: the Selu only ever
+      hears the name of a place, never where it is.
+
+      Device sync: `POST /api/v1/devices/{id}/sync`
+      - New optional top-level field `places`: a JSON array of strings,
+        the names of all places the person set up on this phone.
+        Example: `{ "seq": 12, "places": ["Home", "Work"], "context": {} }`
+      - The whole list each time. It replaces what the server knew for
+        this device: a place removed or renamed on the phone is gone on
+        the server with the next sync that carries `places`.
+      - Left out (or `null`): nothing changes. `[]`: the phone has no
+        places. A phone that never sent `places` counts as "not known".
+      - Kept per device; the person's places are the union over their
+        phones that are not revoked.
+      - What is kept of each entry: only strings. Whitespace runs become
+        one space, leading and trailing space is removed, the name is cut
+        at 40 characters (the same as `context.place.label`), empty names
+        are dropped, a name already in the list (compared without case)
+        is dropped, at most 50 names are kept (the first 50).
+      - There are no validation errors: like the rest of the sync, a
+        malformed `places` (not an array) is ignored and anything in it
+        that is not a string (an object with coordinates, a number) is
+        not stored. The sync still answers `200`.
+      - A stale upload (`seq` not newer than the last) changes nothing,
+        as for every other part of the sync.
+      - The name the phone reports in `context.place.label` when it
+        arrives must be the same name as in `places` (compared without
+        case and surrounding space), or a rule for that place never fits.
+      - Schema: migration 0121 adds `devices.place_names_json` (JSON
+        array, NULL = never said) and `devices.place_names_at`.
+
+      Rules ("tell me every time I arrive at / leave X")
+      - `attention_rule_set` with `lookup: true`: the `place` field of
+        "Arriving at a place" / "Leaving a place" now carries `values`:
+        every place name the person's phones have, sorted. (`seen_lately`
+        is only given for a field whose values are not known, i.e. while
+        no phone has sent `places`.)
+      - A rule can be set for any of those names, also for a place the
+        phone has never been at.
+      - A name no phone has is refused, the rule is not written, and the
+        tool's answer lists the names there are, e.g. "`Gym` is not one
+        there is. `place` can be: Home, Work. Ask the user which one they
+        mean; do not guess. ..." With an empty list it says there is
+        nothing to choose from yet and that places are set up in the app
+        on the phone. The Selu then tells the person instead of promising.
+      - The name is stored the way the phone writes it ("work" becomes
+        "Work").
+      - While no phone has sent `places`, any name is accepted as before.
+
+      A rule whose place was renamed or removed on the phone
+      - The rule stays, switched on, with the name it was made for. It
+        fits nothing until a place of that name exists again (re-adding
+        or renaming back makes it work again without touching the rule).
+      - `GET /api/v1/rules`: `match` has a new boolean `no_longer_there`.
+        It is `true` when something the rule names is gone: its place is
+        on no phone, its person or watched thing was removed, or the skill
+        whose kind it is was removed. `summary` then says so in the
+        person's language: "Place: Work (no longer there)" / "Ort: Work
+        (gibt es nicht mehr)", "Someone who is no longer known" / "Jemand,
+        der nicht mehr bekannt ist", "Something that is no longer watched"
+        / "Etwas, worauf nicht mehr geachtet wird".
+      - The person removes the rule or states it again with the new name.

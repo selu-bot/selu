@@ -42,6 +42,12 @@ pub struct SyncRequest {
     /// One block per connector id.
     #[serde(default)]
     pub context: Map<String, Value>,
+    /// The names of all the places the user set up on this phone: a list
+    /// of strings, the whole list each time. Names only — where a place is
+    /// never leaves the phone, and anything that is not a string is not
+    /// kept. Absent: nothing changed. See [`place_names`].
+    #[serde(default)]
+    pub places: Option<Value>,
     /// What the device did with commands it was handed:
     /// `{ command_id, state, result?, error_code?, undo? }` each. Taken by
     /// `devices::commands` before anything else in the upload.
@@ -294,6 +300,46 @@ fn refused(capabilities: Option<&Map<String, Value>>, connector_id: &str) -> boo
         .is_some_and(crate::devices::registry::capability_refused)
 }
 
+/// The most places one phone can name.
+pub const MAX_PLACE_NAMES: usize = 50;
+/// A place's name is cut to this many characters, as where the phone is.
+pub const MAX_PLACE_NAME_CHARS: usize = 40;
+
+/// A place's name as it is kept: one line, no space around it, not longer
+/// than `MAX_PLACE_NAME_CHARS`.
+fn place_name(given: &str) -> Option<String> {
+    let name: String = given
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_PLACE_NAME_CHARS)
+        .collect();
+    (!name.is_empty()).then_some(name)
+}
+
+/// The list of place names a phone sent, as it is kept. Only strings are
+/// taken (so nothing but a name can come along), each cleaned like
+/// [`place_name`]; a name that is there already, whatever its case, is
+/// left out; the first `MAX_PLACE_NAMES` are kept. `None`: not a list —
+/// what is stored stays as it is.
+pub fn place_names(given: &Value) -> Option<Vec<String>> {
+    let mut names: Vec<String> = Vec::new();
+    for name in given.as_array()?.iter().filter_map(Value::as_str) {
+        let Some(name) = place_name(name) else {
+            continue;
+        };
+        if names.len() < MAX_PLACE_NAMES
+            && !names
+                .iter()
+                .any(|known| known.to_lowercase() == name.to_lowercase())
+        {
+            names.push(name);
+        }
+    }
+    Some(names)
+}
+
 /// Handle one sync call for a device the caller owns.
 ///
 /// There is no handler per connector: each block is handed, with the feed its
@@ -402,6 +448,21 @@ pub async fn handle(
         }
     }
 
+    // Which places the phone has, by name: the whole list replaces what
+    // was known, so a place removed or renamed there is gone here.
+    if let Some(names) = request.places.as_ref().and_then(place_names) {
+        let kept = serde_json::to_string(&names)?;
+        let names_at = to_rfc3339_utc(observed_at);
+        sqlx::query!(
+            "UPDATE devices SET place_names_json = ?, place_names_at = ? WHERE id = ?",
+            kept,
+            names_at,
+            device_id
+        )
+        .execute(db)
+        .await?;
+    }
+
     // Where the phone is, as a name the user gave a place — never where
     // that is. Arriving and leaving are things that happened.
     if let Some(place) = request
@@ -412,16 +473,7 @@ pub async fn handle(
         let label = place
             .get("label")
             .and_then(Value::as_str)
-            .map(|label| {
-                label
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .chars()
-                    .take(40)
-                    .collect::<String>()
-            })
-            .filter(|label| !label.is_empty());
+            .and_then(place_name);
         let since = place
             .get("since")
             .and_then(|since| concepts::parse_time(since, tz))
@@ -1444,6 +1496,105 @@ mod tests {
         assert_eq!(
             response,
             json!({ "ack_seq": 418, "want": {}, "commands": [] })
+        );
+    }
+
+    #[tokio::test]
+    async fn the_names_of_the_phones_places_replace_what_was_known_and_nothing_but_names_is_kept() {
+        let (db, user, device) = seeded().await;
+        let names = || async {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT place_names_json FROM devices WHERE id = ?",
+            )
+            .bind(&device)
+            .fetch_one(&db)
+            .await
+            .unwrap()
+            .map(|names| serde_json::from_str::<Value>(&names).unwrap())
+        };
+        // A phone that never said which places it has: nothing is known.
+        handle(&db, &user, &device, request(json!({ "seq": 1 })))
+            .await
+            .unwrap();
+        assert_eq!(names().await, None);
+
+        // Cleaned like the name of where the phone is; one name once;
+        // anything that is not a name (where the place is, say) is not kept.
+        let long = "x".repeat(60);
+        handle(
+            &db,
+            &user,
+            &device,
+            request(json!({ "seq": 2, "places": [
+                "  Home ", "Work", "home", "", 7, { "name": "Gym", "lat": 52.5, "lon": 13.4 },
+                "Mum's\n house", long,
+            ]})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            names().await,
+            Some(json!(["Home", "Work", "Mum's house", "x".repeat(40)]))
+        );
+
+        // Left out: nothing changed. Not a list: nothing changed either.
+        handle(&db, &user, &device, request(json!({ "seq": 3 })))
+            .await
+            .unwrap();
+        handle(
+            &db,
+            &user,
+            &device,
+            request(json!({ "seq": 4, "places": "Home" })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(names().await.unwrap().as_array().unwrap().len(), 4);
+
+        // The whole list each time: a place removed or renamed is gone.
+        handle(
+            &db,
+            &user,
+            &device,
+            request(json!({ "seq": 5, "places": ["Work", "Flat"] })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(names().await, Some(json!(["Work", "Flat"])));
+        // No places at all is something a phone can say.
+        handle(
+            &db,
+            &user,
+            &device,
+            request(json!({ "seq": 6, "places": [] })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(names().await, Some(json!([])));
+        // An upload that is not newer changes nothing.
+        handle(
+            &db,
+            &user,
+            &device,
+            request(json!({ "seq": 6, "places": ["Late"] })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(names().await, Some(json!([])));
+
+        // More than a phone can name: the first ones are kept.
+        let many: Vec<String> = (0..MAX_PLACE_NAMES + 10).map(|n| format!("P{n}")).collect();
+        handle(
+            &db,
+            &user,
+            &device,
+            request(json!({ "seq": 7, "places": many })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            names().await.unwrap().as_array().unwrap().len(),
+            MAX_PLACE_NAMES
         );
     }
 

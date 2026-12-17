@@ -53,6 +53,10 @@ pub struct MatchView {
     pub each_time: bool,
     /// Told at once in quiet hours and while a Focus is on as well.
     pub even_in_quiet_hours: bool,
+    /// Something the rule names is gone (a place removed or renamed on
+    /// the phone, a person, a watched thing). The rule stays and fits
+    /// nothing until it is there again; `summary` says what is missing.
+    pub no_longer_there: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -95,11 +99,15 @@ pub async fn list(db: &SqlitePool, user_id: &str) -> Result<Vec<RuleView>> {
     let mut rules = Vec::with_capacity(rows.len());
     for row in rows {
         let matches = match RuleMatch::from_stored(row.match_json.as_deref()) {
-            Some(found) => Some(MatchView {
-                summary: matching::in_words(db, user_id, &language, &row.effect, &found).await?,
-                each_time: found.each_time,
-                even_in_quiet_hours: found.even_in_quiet_hours,
-            }),
+            Some(found) => {
+                let said = matching::described(db, user_id, &language, &row.effect, &found).await?;
+                Some(MatchView {
+                    summary: said.summary,
+                    each_time: found.each_time,
+                    even_in_quiet_hours: found.even_in_quiet_hours,
+                    no_longer_there: said.no_longer_there,
+                })
+            }
             None => None,
         };
         rules.push(RuleView {

@@ -316,6 +316,7 @@ mod tests {
                 "summary": "Every time: Arriving at a place, Leaving a place · Place: Home · During quiet hours it waits for the morning",
                 "each_time": true,
                 "even_in_quiet_hours": false,
+                "no_longer_there": false,
             })
         );
         assert_eq!(
