@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE sources SET listen_state = ?, last_error = ?, failures = ? WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "0c2377c628c1c47e853a668b4d73fda415794d6f813e616e17826d4900ac91c4"
+}

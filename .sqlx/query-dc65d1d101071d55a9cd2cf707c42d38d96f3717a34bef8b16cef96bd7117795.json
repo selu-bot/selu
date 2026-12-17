@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE sources SET listen_state = NULL WHERE listen_state IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": []
+  },
+  "hash": "dc65d1d101071d55a9cd2cf707c42d38d96f3717a34bef8b16cef96bd7117795"
+}

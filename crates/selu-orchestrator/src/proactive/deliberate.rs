@@ -1213,7 +1213,9 @@ mod tests {
         // Only the proactive tools were offered: nothing that acts and
         // nothing that saves something as the user's word. It may note what
         // is pending, plan a later look for itself, look up who someone is
-        // and what is in the calendar, and keep what it noticed as noticed.
+        // and what is in the calendar, keep what it noticed as noticed, and
+        // suggest a page or feed to keep an eye on (which starts only when
+        // the user says yes).
         let mut offered = calls[0].tool_names.clone();
         offered.sort();
         assert_eq!(
@@ -1233,6 +1235,8 @@ mod tests {
                 "recall",
                 "schedule_wakeup",
                 "stay_quiet",
+                "watch_add",
+                "watch_remove",
                 "watch_set"
             ]
         );

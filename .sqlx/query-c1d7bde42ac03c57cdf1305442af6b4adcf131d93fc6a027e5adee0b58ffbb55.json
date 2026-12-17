@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id as \"id!\", decl_id FROM sources WHERE provider_id = ? AND mode = 'watch'",
+  "query": "SELECT id as \"id!\", listen_state FROM sources WHERE mode = 'listen'",
   "describe": {
     "columns": [
       {
@@ -15,24 +15,24 @@
         }
       },
       {
-        "name": "decl_id",
+        "name": "listen_state",
         "ordinal": 1,
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "sources",
-            "name": "decl_id"
+            "name": "listen_state"
           }
         }
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 0
     },
     "nullable": [
       true,
-      false
+      true
     ]
   },
-  "hash": "3b63d76bb2b8c6b5165e79e0e19d439d5d83036f0c7c777a84a220e1c53685de"
+  "hash": "c1d7bde42ac03c57cdf1305442af6b4adcf131d93fc6a027e5adee0b58ffbb55"
 }

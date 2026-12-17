@@ -13,6 +13,9 @@ read from these files, and a test fails if one of them appears under `src/`
 - `from-the-future/` — declares a contract newer than this core understands.
 - `half-right/` — one good watcher, one malformed one, two that name a tool
   which is not read-only and one that names a kind nobody declared.
+- `speaks-up/` — a skill that reports by itself: one listener that stands
+  in for its watcher, two that stand alone, a kind that coalesces and a
+  kind that may interrupt.
 - `plain/` — a skill from before all this: tools with a recommended policy,
   no risk class and no `proactivity` block.
 

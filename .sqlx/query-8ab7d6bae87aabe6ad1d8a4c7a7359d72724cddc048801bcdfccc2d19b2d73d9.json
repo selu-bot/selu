@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id as \"id!\", user_id, provider_id FROM sources\n           WHERE mode = 'listen' AND enabled = 1 AND stopped_by_user = 0 AND pace <> 'rest'\n           ORDER BY CASE pace WHEN 'fast' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, created_at, id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "user_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "name": "provider_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "provider_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "8ab7d6bae87aabe6ad1d8a4c7a7359d72724cddc048801bcdfccc2d19b2d73d9"
+}

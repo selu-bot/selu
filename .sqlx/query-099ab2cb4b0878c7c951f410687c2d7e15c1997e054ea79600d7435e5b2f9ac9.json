@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT pace, pace_reason FROM sources\n                       WHERE user_id = ? AND provider_id = ? AND decl_id = ? AND mode = 'watch'\n                         AND enabled = 1 AND stopped_by_user = 0",
+  "describe": {
+    "columns": [
+      {
+        "name": "pace",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "pace"
+          }
+        }
+      },
+      {
+        "name": "pace_reason",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "pace_reason"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "099ab2cb4b0878c7c951f410687c2d7e15c1997e054ea79600d7435e5b2f9ac9"
+}

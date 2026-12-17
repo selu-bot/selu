@@ -25,9 +25,16 @@ pub fn router() -> Router<AppState> {
 
 #[derive(Deserialize)]
 struct CreateInput {
+    /// What to call it. Required for an inbound door; for a page or a feed
+    /// its own title is used when this is left out.
+    #[serde(default)]
     name: String,
-    /// Only inbound doors can be opened by hand for now.
+    /// `inbound` (or nothing) opens an inbound door.
     mode: Option<String>,
+    /// With an address this adds a page or a feed to watch instead.
+    url: Option<String>,
+    /// `feed` or `page`, only to insist; Selu sees for itself otherwise.
+    kind: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -56,12 +63,117 @@ fn door_url(state: &AppState, door_id: &str) -> String {
     )
 }
 
-/// `POST /api/v1/sources` with `{"name": "…"}` — open an inbound door.
+/// `POST /api/v1/sources` with `{"url": "…"}` — add a page or a feed to
+/// watch, by hand. The answer is its row of "What I watch".
+async fn add_watch(principal: &ApiPrincipal, state: &AppState, input: &CreateInput) -> Response {
+    use crate::providers::core::watches::{self, AddError, Kind, NewWatch};
+
+    let language = principal.language.as_str();
+    let refused =
+        |status, code, english, german| json_error_in(language, status, code, english, german);
+    let kind = match input.kind.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(kind) => match Kind::parse(kind) {
+            Some(kind) => Some(kind),
+            None => {
+                return refused(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "source.kind_unknown",
+                    "This can be a page or a feed. Leave it out and I will see for myself.",
+                    "Das kann eine Seite oder ein Feed sein. Lass es weg, dann schaue ich selbst nach.",
+                );
+            }
+        },
+    };
+    let name = Some(input.name.trim()).filter(|name| !name.is_empty());
+    let new = NewWatch {
+        url: input.url.as_deref().unwrap_or_default(),
+        name,
+        kind,
+        created_by: "user",
+        start: true,
+    };
+    let added = match watches::add(&state.db, &principal.user_id, &new).await {
+        Ok(Ok(added)) => added,
+        Ok(Err(error)) => {
+            let unprocessable = StatusCode::UNPROCESSABLE_ENTITY;
+            return match error {
+                AddError::BadAddress => refused(
+                    unprocessable,
+                    "source.address_invalid",
+                    "That doesn't look like a web address. It should start with https://.",
+                    "Das sieht nicht nach einer Webadresse aus. Sie sollte mit https:// beginnen.",
+                ),
+                AddError::NotPublic => refused(
+                    unprocessable,
+                    "source.address_not_public",
+                    "I can only keep an eye on addresses on the public internet, not on ones in your home network.",
+                    "Ich kann nur auf Adressen im öffentlichen Internet achten, nicht auf solche in deinem Heimnetz.",
+                ),
+                AddError::Unreachable => refused(
+                    unprocessable,
+                    "source.address_unreachable",
+                    "I couldn't open that address. Check it and try again.",
+                    "Ich konnte die Adresse nicht öffnen. Prüfe sie und versuche es noch einmal.",
+                ),
+                AddError::TooLarge => refused(
+                    unprocessable,
+                    "source.address_too_large",
+                    "That page is too large for me to keep an eye on.",
+                    "Diese Seite ist zu groß, um darauf zu achten.",
+                ),
+                AddError::NotAFeed => refused(
+                    unprocessable,
+                    "source.not_a_feed",
+                    "There is no feed at that address. I can watch it as a page instead.",
+                    "Unter dieser Adresse gibt es keinen Feed. Ich kann stattdessen auf die Seite achten.",
+                ),
+                AddError::TooMany => refused(
+                    StatusCode::CONFLICT,
+                    "source.too_many",
+                    "You have reached the limit. Remove one you no longer need first.",
+                    "Mehr geht gerade nicht. Entferne zuerst etwas, das du nicht mehr brauchst.",
+                ),
+            };
+        }
+        Err(e) => return failed("Could not add something to watch", e),
+    };
+    // Core sets how often to look before the row is shown.
+    let now = chrono::Utc::now();
+    let tz = crate::proactive::user_time_zone(&state.db, &principal.user_id).await;
+    if let Err(e) =
+        crate::proactive::watching::refresh(&state.db, &principal.user_id, tz, now).await
+    {
+        return failed("Could not set how often to look", e);
+    }
+    match crate::proactive::watching::item(&state.db, &added.watch.id, language, now).await {
+        Ok(Some(item)) => {
+            let status = if added.existed {
+                StatusCode::OK
+            } else {
+                StatusCode::CREATED
+            };
+            (
+                status,
+                Json(json!({ "item": item, "kind": added.watch.kind.as_str() })),
+            )
+                .into_response()
+        }
+        Ok(None) => internal_error(),
+        Err(e) => failed("Could not read what was added", e),
+    }
+}
+
+/// `POST /api/v1/sources` — with `{"url": "…"}` add a page or a feed to
+/// watch; with `{"name": "…"}` open an inbound door.
 async fn create(
     principal: ApiPrincipal,
     State(state): State<AppState>,
     Json(input): Json<CreateInput>,
 ) -> Response {
+    if input.url.is_some() {
+        return add_watch(&principal, &state, &input).await;
+    }
     if input.mode.as_deref().is_some_and(|mode| mode != "inbound") {
         return json_error_in(
             &principal.language,
@@ -117,14 +229,28 @@ async fn list(principal: ApiPrincipal, State(state): State<AppState>) -> Respons
     }
 }
 
-/// `DELETE /api/v1/sources/{id}` — close a door for good.
+/// `DELETE /api/v1/sources/{id}` — close a door, or take away a page or a
+/// feed, for good. What a skill or a device lets the Selu watch cannot be
+/// removed, only stopped.
 async fn remove(
     principal: ApiPrincipal,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Response {
+    match crate::providers::core::watches::remove(&state.db, &principal.user_id, &id, false).await {
+        Ok(true) => return StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => {}
+        Err(e) => return failed("Could not remove what was watched", e),
+    }
     match inbound::delete_door(&state.db, &state.credentials, &principal.user_id, &id).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) if owns_source(&state, &principal.user_id, &id).await => json_error_in(
+            &principal.language,
+            StatusCode::CONFLICT,
+            "source.cannot_remove",
+            "This comes with something you connected, so it can't be removed here. You can stop it instead.",
+            "Das gehört zu etwas, das du verbunden hast, und lässt sich hier nicht entfernen. Du kannst es stattdessen anhalten.",
+        ),
         Ok(false) => json_error_in(
             &principal.language,
             StatusCode::NOT_FOUND,
@@ -134,6 +260,13 @@ async fn remove(
         ),
         Err(e) => failed("Could not close the inbound door", e),
     }
+}
+
+async fn owns_source(state: &AppState, user_id: &str, source_id: &str) -> bool {
+    matches!(
+        crate::providers::registry::get_source(&state.db, source_id).await,
+        Ok(Some(source)) if source.user_id == user_id
+    )
 }
 
 /// `GET /api/v1/watching` — "What I watch": what the caller's Selu keeps an
@@ -173,7 +306,28 @@ async fn change(
     )
     .await
     {
-        Ok(Some(item)) => Json(json!({ "item": item })).into_response(),
+        Ok(Some(item)) => {
+            // What is held open for this user follows at once, not with the
+            // next tick: something that was stopped is let go now.
+            let now = chrono::Utc::now();
+            let tz = crate::proactive::user_time_zone(&state.db, &principal.user_id).await;
+            let followed =
+                match crate::proactive::watching::refresh(&state.db, &principal.user_id, tz, now)
+                    .await
+                {
+                    Ok(()) => crate::providers::listen::supervise(&state).await,
+                    Err(error) => Err(error),
+                };
+            if let Err(error) = followed {
+                tracing::error!("Could not follow a change to what is watched: {error:#}");
+            }
+            let item = crate::proactive::watching::item(&state.db, &id, &principal.language, now)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or(item);
+            Json(json!({ "item": item })).into_response()
+        }
         Ok(None) => json_error_in(
             &principal.language,
             StatusCode::NOT_FOUND,
@@ -382,17 +536,21 @@ mod tests {
         assert_eq!(
             keys,
             [
+                "added_by",
                 "added_by_selu",
+                "address",
                 "arrives",
                 "every_seconds",
                 "how_often",
                 "id",
                 "last_checked_at",
+                "live",
                 "name",
                 "only_on_my_machine",
                 "pace",
                 "problem",
                 "reason",
+                "removable",
                 "state",
                 "stopped_by_user",
                 "very_busy"
@@ -435,5 +593,195 @@ mod tests {
                 .as_str()
                 .is_some_and(|m| !m.is_empty())
         );
+    }
+    /// Adding a page or a feed by hand, and taking it away again.
+    #[tokio::test]
+    async fn a_page_or_feed_can_be_added_by_hand_and_removed_by_its_owner_only() {
+        use crate::proactive::test_support::{install_fixture, test_app};
+        use crate::providers::core::fetch::tests::{Page, StandInSite};
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+
+        let app = test_app().await;
+        let db = &app.state.db;
+        let site = StandInSite::start().await;
+        site.serve(
+            "/feed.xml",
+            Page::xml(crate::providers::core::feed::tests::RSS),
+        )
+        .await;
+        site.serve(
+            "/page",
+            Page::html("<title>Opening hours</title><p>Closed on Mondays</p>"),
+        )
+        .await;
+        sqlx::query("INSERT INTO users (id, username, display_name, password_hash, language) VALUES ('other', 'other', 'Other', 'x', 'de')")
+            .execute(db)
+            .await
+            .unwrap();
+        let mine = crate::services::auth::create_session(db, &app.user_id)
+            .await
+            .unwrap();
+        let theirs = crate::services::auth::create_session(db, "other")
+            .await
+            .unwrap();
+        let service = router().with_state(app.state.clone());
+        let call = |method: &'static str, uri: String, session: String, body: Option<Value>| {
+            let service = service.clone();
+            async move {
+                let mut request = axum::http::Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header(
+                        "cookie",
+                        format!("{}={session}", crate::services::auth::SESSION_COOKIE),
+                    );
+                let body = match body {
+                    Some(body) => {
+                        request = request.header("content-type", "application/json");
+                        axum::body::Body::from(body.to_string())
+                    }
+                    None => axum::body::Body::empty(),
+                };
+                let response = service.oneshot(request.body(body).unwrap()).await.unwrap();
+                let status = response.status();
+                let bytes = response.into_body().collect().await.unwrap().to_bytes();
+                (
+                    status,
+                    serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+                )
+            }
+        };
+        let post = |session: &str, body: Value| {
+            call(
+                "POST",
+                "/api/v1/sources".to_string(),
+                session.to_string(),
+                Some(body),
+            )
+        };
+
+        // A feed is recognised; the row comes back as "What I watch" shows it.
+        let (status, body) = post(&mine, json!({ "url": site.url("/feed.xml") })).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(body["kind"], "feed");
+        assert_eq!(body["item"]["name"], "Harbour & Tide News");
+        assert_eq!(body["item"]["added_by"], "user");
+        assert_eq!(body["item"]["added_by_selu"], false);
+        assert_eq!(body["item"]["removable"], true);
+        assert_eq!(body["item"]["address"], site.url("/feed.xml").as_str());
+        assert_eq!(body["item"]["state"], "watching");
+        assert_eq!(body["item"]["arrives"], "polled");
+        let feed_id = body["item"]["id"].as_str().unwrap().to_string();
+
+        // A page, with a name of the user's own; the same address twice is one.
+        let (status, body) = post(
+            &mine,
+            json!({ "url": site.url("/page"), "name": "  Bakery hours " }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(body["kind"], "page");
+        assert_eq!(body["item"]["name"], "Bakery hours");
+        let page_id = body["item"]["id"].as_str().unwrap().to_string();
+        let (status, body) = post(&mine, json!({ "url": site.url("/page") })).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["item"]["id"], page_id.as_str());
+
+        // What cannot be watched is said plainly, in the user's language.
+        for (input, code) in [
+            (json!({ "url": "not an address" }), "source.address_invalid"),
+            (
+                json!({ "url": "http://192.168.1.1/" }),
+                "source.address_not_public",
+            ),
+            (
+                json!({ "url": site.url("/missing") }),
+                "source.address_unreachable",
+            ),
+            (
+                json!({ "url": site.url("/page"), "kind": "feed", "name": "x" }),
+                // The address is a page: asked for as a feed it is refused.
+                "source.not_a_feed",
+            ),
+            (
+                json!({ "url": site.url("/page"), "kind": "podcast" }),
+                "source.kind_unknown",
+            ),
+        ] {
+            let (status, body) = post(&theirs, input).await;
+            assert_eq!(body["error"]["code"], code);
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(
+                body["error"]["message"]
+                    .as_str()
+                    .is_some_and(|message| !message.is_empty()
+                        && !message.contains("192.168")
+                        && !message.contains("error"))
+            );
+        }
+        let (_, german) = post(&theirs, json!({ "url": "http://192.168.1.1/" })).await;
+        assert!(
+            german["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Heimnetz")
+        );
+        let (_, english) = post(&mine, json!({ "url": "http://192.168.1.1/" })).await;
+        assert!(
+            english["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("home network")
+        );
+
+        // Opening an inbound door still works as before.
+        let (status, body) = post(&mine, json!({ "name": "My script" })).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert!(body["token"].as_str().is_some());
+        let door_id = body["source"]["id"].as_str().unwrap().to_string();
+
+        // Only the owner removes; what a skill declared is stopped, not removed.
+        let delete = |session: &str, id: &str| {
+            call(
+                "DELETE",
+                format!("/api/v1/sources/{id}"),
+                session.to_string(),
+                None,
+            )
+        };
+        let (status, body) = delete(&theirs, &feed_id).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"]["code"], "source.not_found");
+        let (status, _) = delete(&mine, &feed_id).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) = delete(&mine, &feed_id).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = delete(&mine, &door_id).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+
+        let fixture = install_fixture(&app, "ledger").await;
+        fixture.set_up(&app).await;
+        crate::providers::watch::reconcile(&app.state)
+            .await
+            .unwrap();
+        let declared = fixture
+            .source_id(&app, &fixture.text("/watchers/0/id"))
+            .await
+            .unwrap();
+        let (status, body) = delete(&mine, &declared).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"]["code"], "source.cannot_remove");
+
+        let (_, list) = call("GET", "/api/v1/watching".into(), mine, None).await;
+        let ids: Vec<&str> = list["watching"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|group| group["items"].as_array().unwrap())
+            .filter_map(|item| item["id"].as_str())
+            .collect();
+        assert!(ids.contains(&page_id.as_str()) && ids.contains(&declared.as_str()));
+        assert!(!ids.contains(&feed_id.as_str()));
     }
 }

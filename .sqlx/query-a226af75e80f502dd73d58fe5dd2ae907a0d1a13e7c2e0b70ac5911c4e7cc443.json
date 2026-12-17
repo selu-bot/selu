@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT user_id, provider_id, decl_id, cursor_json, pace, poll_every_s, failures\n         FROM sources WHERE id = ? AND mode = 'watch'",
+  "query": "SELECT user_id, provider_id, decl_id, config_json, cursor_json, pace, poll_every_s, failures\n         FROM sources WHERE id = ? AND mode = 'watch'",
   "describe": {
     "columns": [
       {
@@ -37,8 +37,19 @@
         }
       },
       {
-        "name": "cursor_json",
+        "name": "config_json",
         "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "config_json"
+          }
+        }
+      },
+      {
+        "name": "cursor_json",
+        "ordinal": 4,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -49,7 +60,7 @@
       },
       {
         "name": "pace",
-        "ordinal": 4,
+        "ordinal": 5,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -60,7 +71,7 @@
       },
       {
         "name": "poll_every_s",
-        "ordinal": 5,
+        "ordinal": 6,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -71,7 +82,7 @@
       },
       {
         "name": "failures",
-        "ordinal": 6,
+        "ordinal": 7,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -88,11 +99,12 @@
       false,
       false,
       false,
+      false,
       true,
       false,
       true,
       false
     ]
   },
-  "hash": "10b566cb1ec28c6f44b61fbcbba3b1c130a4b283f48f376f53465dd3415230d3"
+  "hash": "a226af75e80f502dd73d58fe5dd2ae907a0d1a13e7c2e0b70ac5911c4e7cc443"
 }

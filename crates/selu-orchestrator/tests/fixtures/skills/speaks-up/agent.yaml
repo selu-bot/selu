@@ -1,0 +1,4 @@
+id: gatepost
+name: Gatepost
+capabilities:
+  - id: gatepost-bell

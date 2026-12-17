@@ -28,6 +28,8 @@ use selu_capability::{
 pub struct CapabilityGrpcClient {
     channel: Channel,
     capability_id: String,
+    /// Where the container listens, to open a second connection to it.
+    grpc_addr: String,
 }
 
 /// Timeout for a single gRPC tool invocation (2 minutes).
@@ -35,6 +37,13 @@ pub struct CapabilityGrpcClient {
 /// for slower tools while preventing indefinite hangs.
 const INVOKE_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_GRPC_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Keep-alive of a connection core listens on. The HTTP/2 ping is rare on
+/// purpose: gRPC servers answer pings that come more often than every five
+/// minutes on a quiet connection by closing it.
+const LISTEN_TCP_KEEPALIVE: Duration = Duration::from_secs(60);
+const LISTEN_HTTP2_KEEPALIVE: Duration = Duration::from_secs(6 * 60);
+const LISTEN_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Timeout for establishing the initial gRPC channel connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -53,6 +62,28 @@ impl CapabilityGrpcClient {
         Ok(Self {
             channel,
             capability_id: capability_id.into(),
+            grpc_addr: grpc_addr.to_string(),
+        })
+    }
+
+    /// A second connection to the same container for a call that stays open
+    /// for as long as core listens: no time limit on the call, and keep-alive
+    /// so a connection that died silently is noticed.
+    pub async fn for_listening(&self) -> Result<Self> {
+        let channel = Channel::from_shared(self.grpc_addr.clone())
+            .map_err(|e| anyhow!("Invalid gRPC address: {}", e))?
+            .connect_timeout(CONNECT_TIMEOUT)
+            .tcp_keepalive(Some(LISTEN_TCP_KEEPALIVE))
+            .http2_keep_alive_interval(LISTEN_HTTP2_KEEPALIVE)
+            .keep_alive_timeout(LISTEN_KEEPALIVE_TIMEOUT)
+            .keep_alive_while_idle(true)
+            .connect()
+            .await
+            .map_err(|e| anyhow!("Failed to connect to capability gRPC: {}", e))?;
+        Ok(Self {
+            channel,
+            capability_id: self.capability_id.clone(),
+            grpc_addr: self.grpc_addr.clone(),
         })
     }
 
@@ -164,11 +195,11 @@ impl CapabilityGrpcClient {
         Ok(result)
     }
 
-    /// Streaming invocation for Environment-class capabilities.
+    /// Streaming invocation: the call stays open and the capability sends
+    /// chunks whenever it has something. Used for listeners, on a client
+    /// from [`for_listening`](Self::for_listening).
     ///
-    /// Returns an async stream of string chunks. The caller should
-    /// concatenate them to build the full result.
-    #[allow(dead_code)]
+    /// Returns an async stream of string chunks, one per message.
     pub async fn stream_invoke(
         &self,
         tool_name: &str,
@@ -176,7 +207,7 @@ impl CapabilityGrpcClient {
         credentials: Value,
         scope_id: &str,
         thread_id: &str,
-    ) -> Result<impl futures::Stream<Item = Result<String>>> {
+    ) -> Result<futures::stream::BoxStream<'static, Result<String>>> {
         let mut client = CapabilityClient::new(self.channel.clone())
             .max_decoding_message_size(MAX_GRPC_MESSAGE_BYTES)
             .max_encoding_message_size(MAX_GRPC_MESSAGE_BYTES);
@@ -215,7 +246,7 @@ impl CapabilityGrpcClient {
                 },
             );
 
-        Ok(mapped)
+        Ok(mapped.boxed())
     }
 
     pub async fn upload_input_artifact(

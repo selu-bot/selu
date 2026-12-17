@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id as \"id!\" FROM sources WHERE provider_id = ? AND user_id = ? ORDER BY created_at, id",
+  "query": "SELECT id as \"id!\" FROM sources\n           WHERE user_id = ? AND target = ? AND mode = 'watch' AND provider_id IN (?, ?)",
   "describe": {
     "columns": [
       {
@@ -16,11 +16,11 @@
       }
     ],
     "parameters": {
-      "Right": 2
+      "Right": 4
     },
     "nullable": [
       true
     ]
   },
-  "hash": "b23de1836f7a72905b918c6029109d1cd6ecd1cced145c0aa60598f5f76e189a"
+  "hash": "207b5b5dcf810001eb3dbcad6a747c8e0c4a5bde0ec03a2d1c918833a40e5af0"
 }

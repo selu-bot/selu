@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id as \"id!\", user_id, provider_id, mode, name, sensitivity,\n                  enabled as \"enabled: bool\", stopped_by_user as \"stopped_by_user: bool\",\n                  last_ok_at, created_at\n           FROM sources WHERE user_id = ? AND provider_id = ? AND decl_id = ? AND mode <> 'inbound'",
+  "query": "SELECT id as \"id!\", provider_id, name, target, created_by,\n                  enabled as \"enabled: bool\", stopped_by_user as \"stopped: bool\"\n           FROM sources WHERE id = ? AND user_id = ? AND mode = 'watch'",
   "describe": {
     "columns": [
       {
@@ -15,19 +15,8 @@
         }
       },
       {
-        "name": "user_id",
-        "ordinal": 1,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "sources",
-            "name": "user_id"
-          }
-        }
-      },
-      {
         "name": "provider_id",
-        "ordinal": 2,
+        "ordinal": 1,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -37,19 +26,8 @@
         }
       },
       {
-        "name": "mode",
-        "ordinal": 3,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "sources",
-            "name": "mode"
-          }
-        }
-      },
-      {
         "name": "name",
-        "ordinal": 4,
+        "ordinal": 2,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -59,19 +37,30 @@
         }
       },
       {
-        "name": "sensitivity",
-        "ordinal": 5,
+        "name": "target",
+        "ordinal": 3,
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "sources",
-            "name": "sensitivity"
+            "name": "target"
+          }
+        }
+      },
+      {
+        "name": "created_by",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "created_by"
           }
         }
       },
       {
         "name": "enabled: bool",
-        "ordinal": 6,
+        "ordinal": 5,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -81,8 +70,8 @@
         }
       },
       {
-        "name": "stopped_by_user: bool",
-        "ordinal": 7,
+        "name": "stopped: bool",
+        "ordinal": 6,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -90,32 +79,10 @@
             "name": "stopped_by_user"
           }
         }
-      },
-      {
-        "name": "last_ok_at",
-        "ordinal": 8,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "sources",
-            "name": "last_ok_at"
-          }
-        }
-      },
-      {
-        "name": "created_at",
-        "ordinal": 9,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "sources",
-            "name": "created_at"
-          }
-        }
       }
     ],
     "parameters": {
-      "Right": 3
+      "Right": 2
     },
     "nullable": [
       true,
@@ -124,11 +91,8 @@
       false,
       false,
       false,
-      false,
-      false,
-      true,
       false
     ]
   },
-  "hash": "21a3da14d4fae2e5a73b3476a0412a99f8fef572a523b439bb140cc73a11c63c"
+  "hash": "82d624489abd70b5dda3c73881cfb9e49a9c722e6fe39368b1ad3d060f0bab7b"
 }

@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id as \"id!\", poll_every_s FROM sources\n           WHERE mode = 'watch' AND enabled = 1 AND stopped_by_user = 0\n             AND next_poll_at IS NOT NULL AND next_poll_at <= ?\n             -- While a stream that brings the same things is open, the\n             -- watcher rests. The moment it is not, the watcher is due.\n             AND NOT EXISTS (\n               SELECT 1 FROM sources l\n               WHERE l.mode = 'listen' AND l.listen_state = 'open'\n                 AND l.user_id = sources.user_id AND l.provider_id = sources.provider_id\n                 AND json_extract(l.config_json, '$.instead_of') = sources.decl_id)\n           ORDER BY next_poll_at LIMIT 50",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "poll_every_s",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "poll_every_s"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "40e6042c504ec3558bde4e35d293ceee8aac5a43a489f2eb642a305400efbd49"
+}

@@ -62,6 +62,9 @@ pub mod errors {
 pub async fn reconcile(state: &AppState) -> Result<()> {
     let db = &state.db;
     let loaded = state.skills.load_full();
+    // Core's own watches are declared like everybody else's.
+    crate::providers::core::ensure(db).await?;
+    crate::providers::core::watches::forget_old_suggestions(db, Utc::now()).await?;
     skills::sync(db, &loaded).await?;
     let providers = registry::list(db, Origin::Skill).await?;
     if providers.is_empty() {
@@ -109,6 +112,14 @@ pub async fn reconcile(state: &AppState) -> Result<()> {
                 )
                 .await?;
             }
+            crate::providers::listen::ensure_sources(
+                db,
+                &user.id,
+                &user.language,
+                &provider.id,
+                &declaration.listeners,
+            )
+            .await?;
         }
         declared_ids.extend(
             declaration
@@ -117,8 +128,14 @@ pub async fn reconcile(state: &AppState) -> Result<()> {
                 .map(|watcher| watcher.id.as_str()),
         );
         declared_ids.extend(declaration.context.iter().map(|feed| feed.id.as_str()));
+        declared_ids.extend(
+            declaration
+                .listeners
+                .iter()
+                .map(|listener| listener.id.as_str()),
+        );
         let stored = sqlx::query!(
-            r#"SELECT id as "id!", decl_id FROM sources WHERE provider_id = ? AND mode = 'watch'"#,
+            r#"SELECT id as "id!", decl_id FROM sources WHERE provider_id = ? AND mode IN ('watch', 'listen')"#,
             provider.id
         )
         .fetch_all(db)
@@ -142,6 +159,13 @@ pub async fn poll_due(state: &AppState, now: DateTime<Utc>) -> Result<usize> {
         r#"SELECT id as "id!", poll_every_s FROM sources
            WHERE mode = 'watch' AND enabled = 1 AND stopped_by_user = 0
              AND next_poll_at IS NOT NULL AND next_poll_at <= ?
+             -- While a stream that brings the same things is open, the
+             -- watcher rests. The moment it is not, the watcher is due.
+             AND NOT EXISTS (
+               SELECT 1 FROM sources l
+               WHERE l.mode = 'listen' AND l.listen_state = 'open'
+                 AND l.user_id = sources.user_id AND l.provider_id = sources.provider_id
+                 AND json_extract(l.config_json, '$.instead_of') = sources.decl_id)
            ORDER BY next_poll_at LIMIT 50"#,
         now_text
     )
@@ -199,6 +223,7 @@ struct Polled {
     user_id: String,
     provider_id: String,
     decl_id: String,
+    config_json: String,
     cursor_json: Option<String>,
     pace: String,
     poll_every_s: Option<i64>,
@@ -211,7 +236,7 @@ pub async fn poll(state: &AppState, source_id: &str, now: DateTime<Utc>) -> Resu
     let db = &state.db;
     let Some(row) = sqlx::query_as!(
         Polled,
-        "SELECT user_id, provider_id, decl_id, cursor_json, pace, poll_every_s, failures
+        "SELECT user_id, provider_id, decl_id, config_json, cursor_json, pace, poll_every_s, failures
          FROM sources WHERE id = ? AND mode = 'watch'",
         source_id
     )
@@ -408,71 +433,33 @@ async fn run(
         .ok_or(errors::NO_LONGER_DECLARED)?;
     let tool = entry.tool().ok_or(errors::NO_LONGER_DECLARED)?;
 
-    let loaded = state.skills.load_full();
-    let (skill_id, manifest) =
-        skills::find(&loaded, &row.provider_id).ok_or(errors::NOT_INSTALLED)?;
-    // Core only ever calls what is declared read-only — checked again here,
-    // against the tools as they are loaded now.
-    if !manifest.tools.iter().any(|declared| {
-        declared.name == tool && declared.risk.as_deref() == Some(declared::RISK_READ)
-    }) {
-        return Err(errors::NO_LONGER_DECLARED);
-    }
-    // A tool the user (or the admin for everyone) set to Block is not called.
-    if matches!(
-        tool_policy::get_effective_policy(db, &row.user_id, &manifest.id, tool).await,
-        Ok(Some(ToolPolicy::Block))
-    ) {
-        return Err(errors::BLOCKED);
-    }
-    if resolve_credentials(&state.credentials, manifest, &row.user_id)
-        .await
-        .is_err()
-    {
-        return Err(errors::NOT_SET_UP);
-    }
-
     let cursor: Value = row
         .cursor_json
         .as_deref()
         .and_then(|raw| serde_json::from_str(raw).ok())
         .unwrap_or_else(|| json!({}));
-    let args = match declared::render_args(entry.args(), &json!({ "cursor": cursor })) {
-        Value::Null => json!({}),
-        args => args,
-    };
-    let manifests: HashMap<String, CapabilityManifest> =
-        HashMap::from([(manifest.id.clone(), manifest.clone())]);
-    let keep_warm = row
-        .poll_every_s
-        .is_some_and(|every| every <= KEEP_WARM_SECONDS);
-    let call = state.capabilities.invoke_unattended(
-        &manifests,
-        &manifest.id,
-        tool,
-        args,
-        &row.user_id,
-        skill_id,
-        &state.credentials,
-        db,
-        keep_warm,
-    );
-    let text = match tokio::time::timeout(
-        std::time::Duration::from_secs(POLL_TIMEOUT_SECONDS),
-        call,
-    )
-    .await
-    {
-        Ok(Ok(text)) => text,
-        Ok(Err(error)) => {
-            // The error may quote what the tool said: it is logged without
-            // the text and never stored.
-            tracing::warn!(source_id = %source.id, tool, "A poll's tool call failed ({} chars)", error.to_string().len());
-            return Err(errors::TOOL_FAILED);
+    // What this one source looks at, for a provider whose watcher can look
+    // at many things (core's own watches). Never a secret.
+    let config: Value = serde_json::from_str(&row.config_json).unwrap_or_else(|_| json!({}));
+    let args =
+        match declared::render_args(entry.args(), &json!({ "cursor": cursor, "config": config })) {
+            Value::Null => json!({}),
+            args => args,
+        };
+    // Where the declared tool runs is the only thing the origin decides:
+    // core's own tools run here, a skill's in its container.
+    let result: Value = if crate::providers::core::is_own_watch(&row.provider_id) {
+        match crate::providers::core::call(tool, &args).await {
+            Ok(result) => result,
+            Err(crate::providers::core::CoreError::NotReadable) => {
+                return Err(errors::BAD_RESULT);
+            }
+            Err(_) => return Err(errors::TOOL_FAILED),
         }
-        Err(_) => return Err(errors::TOOL_FAILED),
+    } else {
+        let text = call_skill_tool(state, source, row, tool, args).await?;
+        serde_json::from_str(&text).map_err(|_| errors::BAD_RESULT)?
     };
-    let result: Value = serde_json::from_str(&text).map_err(|_| errors::BAD_RESULT)?;
     let tz = crate::proactive::user_time_zone(db, &row.user_id).await;
 
     match entry {
@@ -556,6 +543,67 @@ async fn run(
                 error: None,
             })
         }
+    }
+}
+
+/// Call a skill's declared tool for core itself: in the skill's container,
+/// as the user, with their credentials and egress rules.
+async fn call_skill_tool(
+    state: &AppState,
+    source: &Source,
+    row: &Polled,
+    tool: &str,
+    args: Value,
+) -> Result<String, &'static str> {
+    let db = &state.db;
+    let loaded = state.skills.load_full();
+    let (skill_id, manifest) =
+        skills::find(&loaded, &row.provider_id).ok_or(errors::NOT_INSTALLED)?;
+    // Core only ever calls what is declared read-only — checked again here,
+    // against the tools as they are loaded now.
+    if !manifest.tools.iter().any(|declared| {
+        declared.name == tool && declared.risk.as_deref() == Some(declared::RISK_READ)
+    }) {
+        return Err(errors::NO_LONGER_DECLARED);
+    }
+    // A tool the user (or the admin for everyone) set to Block is not called.
+    if matches!(
+        tool_policy::get_effective_policy(db, &row.user_id, &manifest.id, tool).await,
+        Ok(Some(ToolPolicy::Block))
+    ) {
+        return Err(errors::BLOCKED);
+    }
+    if resolve_credentials(&state.credentials, manifest, &row.user_id)
+        .await
+        .is_err()
+    {
+        return Err(errors::NOT_SET_UP);
+    }
+    let manifests: HashMap<String, CapabilityManifest> =
+        HashMap::from([(manifest.id.clone(), manifest.clone())]);
+    let keep_warm = row
+        .poll_every_s
+        .is_some_and(|every| every <= KEEP_WARM_SECONDS);
+    let call = state.capabilities.invoke_unattended(
+        &manifests,
+        &manifest.id,
+        tool,
+        args,
+        &row.user_id,
+        skill_id,
+        &state.credentials,
+        db,
+        keep_warm,
+    );
+    match tokio::time::timeout(std::time::Duration::from_secs(POLL_TIMEOUT_SECONDS), call).await {
+        Ok(Ok(text)) => Ok(text),
+        Ok(Err(error)) => {
+            // The error may quote what the tool said: it is logged without
+            // the text and never stored.
+            tracing::warn!(source_id = %source.id, tool, "A poll's tool call failed ({} chars)", error.to_string().len());
+            Err(errors::TOOL_FAILED)
+        }
+        Err(_) => Err(errors::TOOL_FAILED),
     }
 }
 

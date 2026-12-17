@@ -740,3 +740,158 @@ async fn removing_the_skill_takes_what_it_let_the_selu_watch_with_it() {
         .unwrap();
     assert_eq!(providers, 0);
 }
+
+// ── Core's own watches ───────────────────────────────────────────────────────
+
+/// A source for one of core's own watches, as adding one stores it.
+async fn own_watch(app: &TestApp, provider_id: &str, decl_id: &str, url: &str) -> String {
+    let id = uuid::Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO sources (id, user_id, provider_id, decl_id, mode, name, target, config_json, created_by)
+         VALUES (?, ?, ?, ?, 'watch', 'Something to watch', ?, ?, 'selu')",
+    )
+    .bind(&id)
+    .bind(&app.user_id)
+    .bind(provider_id)
+    .bind(decl_id)
+    .bind(url)
+    .bind(json!({ "url": url }).to_string())
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    id
+}
+
+#[tokio::test]
+async fn cores_own_watches_are_polled_paced_and_listed_like_a_skills() {
+    use crate::providers::core::fetch::tests::{Page, StandInSite};
+    use crate::providers::core::{self, feed, web_watch};
+
+    let app = test_app().await;
+    let site = StandInSite::start().await;
+    site.serve("/feed.xml", Page::xml(feed::tests::RSS)).await;
+    site.serve(
+        "/tickets",
+        Page::html("<title>Summer concert</title><p>Tickets are not on sale yet.</p>"),
+    )
+    .await;
+    let now = Utc::now();
+    reconcile(&app.state).await.unwrap();
+    let feed_id = own_watch(
+        &app,
+        &core::feed_provider_id(),
+        feed::WATCHER,
+        &site.url("/feed.xml"),
+    )
+    .await;
+    let page_id = own_watch(
+        &app,
+        &core::page_provider_id(),
+        web_watch::WATCHER,
+        &site.url("/tickets"),
+    )
+    .await;
+
+    // The first look is taken at once and only remembers what is there.
+    let reports = tick(&app, now).await;
+    assert_eq!(reports.len(), 2);
+    assert!(
+        reports
+            .iter()
+            .all(|report| *report == PollReport::default())
+    );
+    let signals: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM signals")
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(signals, 0);
+    // Core set the pace from the bounds core's declaration gives, like for any watcher.
+    assert_eq!(source_field(&app, &feed_id, "pace").await.unwrap(), "slow");
+    assert_eq!(
+        source_field(&app, &feed_id, "poll_every_s").await.unwrap(),
+        "21600"
+    );
+
+    // Something new in both.
+    let more = feed::tests::RSS.replacen(
+        "<item>",
+        "<item><title>Storm warning for tonight</title><guid>post-42</guid>\
+         <link>https://news.example/storm</link><description>Stay in port.</description></item><item>",
+        1,
+    );
+    site.serve("/feed.xml", Page::xml(&more)).await;
+    site.serve(
+        "/tickets",
+        Page::html("<title>Summer concert</title><p>Tickets are on sale now!</p>"),
+    )
+    .await;
+    let later = now + Duration::hours(7);
+    let feed_report = poll(&app.state, &feed_id, later).await.unwrap();
+    let page_report = poll(&app.state, &page_id, later).await.unwrap();
+    assert_eq!((feed_report.items, feed_report.new), (1, 1));
+    assert_eq!((page_report.items, page_report.new), (1, 1));
+
+    let rows: Vec<(String, String, String, String, String)> = sqlx::query_as(
+        "SELECT provider_id, kind, title, refs_json, COALESCE(topic_text, '') FROM signals ORDER BY provider_id",
+    )
+    .fetch_all(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].0, core::feed_provider_id());
+    assert_eq!(rows[0].1, format!("{}.entry", core::feed_provider_id()));
+    assert_eq!(rows[0].2, "Harbour & Tide News: Storm warning for tonight");
+    assert!(rows[0].3.contains("https://news.example/storm"));
+    assert_eq!(rows[1].1, format!("{}.change", core::page_provider_id()));
+    assert_eq!(rows[1].2, "Summer concert");
+    assert!(rows[1].4.contains("Tickets are on sale now!"));
+
+    // Looking again finds nothing new and reports nothing twice.
+    let again = poll(&app.state, &page_id, later + Duration::hours(1))
+        .await
+        .unwrap();
+    assert_eq!((again.items, again.new, again.error), (0, 0, None));
+
+    // Both are in "What I watch", under core's own labels.
+    let listed = watching::list(&app.state.db, &app.user_id, later)
+        .await
+        .unwrap();
+    let groups = listed["watching"].as_array().unwrap();
+    let ids: Vec<&str> = groups
+        .iter()
+        .filter_map(|group| group["provider"]["id"].as_str())
+        .collect();
+    assert!(ids.contains(&core::feed_provider_id().as_str()));
+    assert!(ids.contains(&core::page_provider_id().as_str()));
+    let feeds = groups
+        .iter()
+        .find(|group| group["provider"]["id"] == core::feed_provider_id().as_str())
+        .unwrap();
+    assert_eq!(feeds["provider"]["origin"], "core");
+    assert_eq!(feeds["items"][0]["id"], feed_id.as_str());
+    assert_eq!(feeds["items"][0]["arrives"], "polled");
+
+    // A page that stops answering is a problem with a stable code, and
+    // something that is not a feed is said to be unreadable.
+    site.serve(
+        "/tickets",
+        Page {
+            status: 500,
+            ..Page::default()
+        },
+    )
+    .await;
+    let failed = poll(&app.state, &page_id, later + Duration::hours(2))
+        .await
+        .unwrap();
+    assert_eq!(failed.error, Some(errors::TOOL_FAILED));
+    site.serve("/feed.xml", Page::html("<p>Moved</p>")).await;
+    let unreadable = poll(&app.state, &feed_id, later + Duration::hours(2))
+        .await
+        .unwrap();
+    assert_eq!(unreadable.error, Some(errors::BAD_RESULT));
+    assert_eq!(
+        source_field(&app, &feed_id, "last_error").await.unwrap(),
+        errors::BAD_RESULT
+    );
+}

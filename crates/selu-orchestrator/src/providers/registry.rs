@@ -10,6 +10,10 @@ use crate::providers::contract::{self, Declaration, Origin, Problem, Validated, 
 use crate::providers::declared::Tools;
 use crate::services::digest::sha256_hex;
 
+/// Which parts of a declaration this core reads. Changing it makes every
+/// stored declaration be validated again on its next sync.
+const READS: &str = "context,signals,watchers,listeners";
+
 pub fn provider_id(origin: Origin, id: &str) -> String {
     format!("{}:{}", origin.as_str(), id)
 }
@@ -68,7 +72,15 @@ pub async fn store_declaration_with_tools(
                 .join(",")
         })
         .unwrap_or_default();
-    let hash = sha256_hex(format!("{}|{tools_stamp}", serde_json::to_string(raw)?).as_bytes());
+    // What core reads out of a declaration is part of it too: when core
+    // learns to read more, what is stored is validated again.
+    let hash = sha256_hex(
+        format!(
+            "{}|{tools_stamp}|reads:{READS}",
+            serde_json::to_string(raw)?
+        )
+        .as_bytes(),
+    );
 
     let unchanged = sqlx::query_scalar!(
         "SELECT declaration_hash FROM providers WHERE id = ?",
@@ -222,7 +234,7 @@ pub async fn ensure_declared_source(
     sqlx::query!(
         "INSERT INTO sources (id, user_id, provider_id, decl_id, mode, name, enabled, created_by)
          VALUES (?, ?, ?, ?, ?, ?, 1, 'selu')
-         ON CONFLICT(user_id, provider_id, decl_id) WHERE mode <> 'inbound' DO UPDATE SET name = excluded.name",
+         ON CONFLICT(user_id, provider_id, decl_id, target) WHERE mode <> 'inbound' DO UPDATE SET name = excluded.name",
         id,
         user_id,
         provider_id,
@@ -238,7 +250,7 @@ pub async fn ensure_declared_source(
         r#"SELECT id as "id!", user_id, provider_id, mode, name, sensitivity,
                   enabled as "enabled: bool", stopped_by_user as "stopped_by_user: bool",
                   last_ok_at, created_at
-           FROM sources WHERE user_id = ? AND provider_id = ? AND decl_id = ? AND mode <> 'inbound'"#,
+           FROM sources WHERE user_id = ? AND provider_id = ? AND decl_id = ? AND target = '' AND mode <> 'inbound'"#,
         user_id,
         provider_id,
         decl_id

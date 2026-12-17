@@ -1,16 +1,16 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT s.id as \"id!\", s.provider_id, s.decl_id, s.name\n           FROM sources s\n           WHERE s.user_id = ? AND s.mode = 'watch' AND s.stopped_by_user = 0\n           ORDER BY s.created_at, s.id LIMIT 40",
+  "query": "SELECT user_id, provider_id, decl_id, cursor_json FROM sources WHERE id = ? AND mode = 'listen'",
   "describe": {
     "columns": [
       {
-        "name": "id!",
+        "name": "user_id",
         "ordinal": 0,
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "sources",
-            "name": "id"
+            "name": "user_id"
           }
         }
       },
@@ -37,13 +37,13 @@
         }
       },
       {
-        "name": "name",
+        "name": "cursor_json",
         "ordinal": 3,
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "sources",
-            "name": "name"
+            "name": "cursor_json"
           }
         }
       }
@@ -52,11 +52,11 @@
       "Right": 1
     },
     "nullable": [
-      true,
       false,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "f61110838630b8012546868456dc1bf6339d4d22256586f49620b4290b22869f"
+  "hash": "c3087aea81749721b8dbeaa99c3d92d7ab27ed2a6249a20a030778186168a490"
 }

@@ -6180,3 +6180,234 @@ entries:
       - A phone makes a command undoable by returning `undo: { action,
         args }` with its result, as before; the action must belong to the
         same connector.
+
+  - id: 2026-12-14-core-feed-and-page-watches
+    date: 2026-12-14
+    pr:
+    area: providers
+    type: added
+    audience: both
+    summary: "Core ships two watches of its own, a feed and a page, declared and polled like a skill's watcher"
+    affected_files:
+      - crates/selu-orchestrator/src/providers/core/mod.rs
+      - crates/selu-orchestrator/src/providers/core/feed.rs
+      - crates/selu-orchestrator/src/providers/core/web_watch.rs
+      - crates/selu-orchestrator/src/providers/core/fetch.rs
+      - crates/selu-orchestrator/src/providers/core/text.rs
+      - crates/selu-orchestrator/src/providers/watch.rs
+      - crates/selu-orchestrator/migrations/0110_own_watches.sql
+    docs_sections:
+      - user-guide/agents/subscriptions
+      - user-guide/security/tool-policies
+      - developer-guide/capabilities/manifests
+    details: |
+      Selu itself can now keep an eye on two things that belong to no skill:
+      a news feed (RSS or Atom) and a web page. Both are providers with the
+      ids `core:feed` and `core:page`. Each declares one kind and one watcher
+      through the same declaration a skill writes under `proactivity`, is
+      checked by the same rules, and is polled, paced and listed under
+      "What I watch" by the same code. The only difference from a skill is
+      where the declared tool runs: in Selu, not in a container.
+
+      Feed (`core:feed`, kind `core:feed.entry`): the first look only
+      remembers what is already there; after that every entry that was not
+      there before becomes one item (title, link, short summary, date).
+      Page (`core:page`, kind `core:page.change`): each look takes the text a
+      person would read, compares it with last time and, when lines were
+      added, reports one change with those lines. Lines without words
+      (clocks, counters) and text that only went away are not reported. The
+      page itself is not stored, only fingerprints of its lines.
+      Both are looked at between every 15 minutes and every 6 hours, as core
+      decides (more often while the user waits for something there), and use
+      `ETag` / `Last-Modified` so an unchanged address costs one small
+      request.
+
+      What Selu fetches for these: only `http` and `https` addresses on the
+      public internet. An address on the Selu machine itself, in the home
+      network or another private range is refused, also when a public
+      address redirects there; at most 5 redirects, 2 MB and 20 seconds. No
+      cookies, no credentials and nothing about the user are sent. What a
+      page or feed says is treated as data like everything a skill reports.
+
+      For skill developers: a watcher's `args` may now use `{{config.…}}`
+      beside `{{cursor.…}}`. `config` is what one watched thing looks at;
+      only core's own watches have one today (`config.url`), for a skill it
+      is empty.
+
+      Schema: `sources.target` (what one of core's watches looks at; empty
+      for everything a provider declares once per user). The rule "one
+      watched thing per declared entry and user" now includes it.
+
+  - id: 2026-12-14-own-watches-add-remove
+    date: 2026-12-14
+    pr:
+    area: api
+    type: added
+    audience: both
+    summary: "The Selu and the user can add a page or a feed to watch and remove it again; \"What I watch\" says who added it"
+    affected_files:
+      - crates/selu-orchestrator/src/proactive/watch_tools.rs
+      - crates/selu-orchestrator/src/providers/core/watches.rs
+      - crates/selu-orchestrator/src/api/sources.rs
+      - crates/selu-orchestrator/src/proactive/watching.rs
+      - crates/selu-orchestrator/src/proactive/loop_tools.rs
+    docs_sections:
+      - user-guide/agents/subscriptions
+      - developer-guide/built-in-tools/emit_event
+      - reference/api
+    details: |
+      For users: say "tell me when the tickets go on sale" or "let me know
+      when there is news about …" and the Selu keeps an eye on that page or
+      feed by itself. It shows up under "What I watch" as added by your Selu,
+      with why, and can be removed there. A page or feed can also be added
+      by hand with just its address; Selu sees for itself whether it is a
+      feed or a page and uses its title as the name. When the Selu comes
+      across an address while looking around on its own, it only suggests
+      watching it (on a card); nothing is fetched and nothing is watched
+      until the user says yes. Suggestions nobody answered are forgotten
+      after 14 days. Something the user stopped is never started again by
+      the Selu.
+
+      Built-in tools (every run has them, no tool policy applies):
+      - `watch_add { url | id, name?, reason?, pace?: fast|normal|slow, until? }`.
+        In a chat it adds the page or feed and starts watching at once, with
+        the reason shown under "What I watch". In a run the Selu started
+        itself it only records a suggestion. With `id` (chat only) it starts
+        something suggested earlier. Without arguments it lists the pages
+        and feeds the Selu watches or has suggested.
+      - `watch_remove { id }`. In a chat it removes any page or feed of the
+        user; in a run the Selu started itself only one the Selu added.
+
+      API:
+      - `POST /api/v1/sources` now also takes
+        `{ "url": string, "name"?: string, "kind"?: "feed" | "page" }`.
+        Answer `201` (or `200` when that address was already watched):
+        `{ "item": <row of GET /api/v1/watching>, "kind": "feed" | "page" }`.
+        Errors, each with a plain message in the user's language:
+        `422 source.address_invalid`, `422 source.address_not_public`,
+        `422 source.address_unreachable`, `422 source.address_too_large`,
+        `422 source.not_a_feed`, `422 source.kind_unknown`,
+        `409 source.too_many`. Without `url` the call opens an inbound door
+        as before (`{ "name": string }`).
+      - `DELETE /api/v1/sources/{id}` now also removes a page or feed
+        (`204`). For something a skill or a device lets the Selu watch it
+        answers `409 source.cannot_remove`; those can only be stopped with
+        `PATCH`.
+      - `PATCH /api/v1/sources/{id}` with `{ "stopped": false }` on a
+        suggested page or feed is the user's yes: it starts being watched.
+      - Every row of `GET /api/v1/watching` has three new fields:
+        `added_by`: `"selu" | "user" | null` (null for what a skill, a
+        device or an inbound door brings), `address`: string or null (the
+        page's or feed's address), `removable`: boolean. `state` has the new
+        value `"suggested"`. `added_by_selu` is unchanged.
+  - id: 2026-12-14-listeners
+    date: 2026-12-14
+    pr:
+    area: capabilities
+    type: added
+    audience: both
+    summary: "A skill can report the moment something happens: declared listeners, held open by Selu"
+    affected_files:
+      - crates/selu-orchestrator/src/providers/listen.rs
+      - crates/selu-orchestrator/src/providers/declared.rs
+      - crates/selu-orchestrator/src/providers/contract.rs
+      - crates/selu-orchestrator/src/capabilities/mod.rs
+      - crates/selu-orchestrator/src/capabilities/grpc.rs
+      - crates/selu-orchestrator/src/proactive/watching.rs
+      - crates/selu-orchestrator/src/api/sources.rs
+      - crates/selu-orchestrator/migrations/0111_listeners.sql
+    docs_sections:
+      - developer-guide/capabilities/manifests
+      - developer-guide/capabilities/grpc
+      - developer-guide/capabilities/container-guidelines
+      - user-guide/agents/subscriptions
+      - reference/manifest-yaml-schema
+      - reference/api
+    details: |
+      For users: some things now reach the Selu the moment they happen
+      instead of at the next look. "What I watch" says so ("the moment
+      something happens"). Selu only listens while something asks for it to
+      be quick - for example something the user is waiting for - and goes
+      back to looking on a timer afterwards. Stopping something under "What
+      I watch" also ends the listening, at once.
+
+      For skill developers: the `proactivity` block of a capability's
+      manifest.yaml takes a new list, `listeners`. A listener names a tool
+      that stays open; Selu calls it with `StreamInvoke` and reads every
+      chunk as a batch of items. Selu is always the caller: a container
+      cannot reach Selu by itself.
+
+      ```yaml
+      proactivity:
+        contract: 1
+        listeners:
+          - id: live_visits                 # unique among watchers, listeners and context
+            label: { en: Visits as they happen, de: Besuche sofort }
+            tool: stream_visits             # a tool of this capability with `risk: read`
+            args: { after: "{{cursor.after}}" }   # optional; only {{cursor.*}} is filled in
+            items: $.visits                 # optional; where the items are in a chunk, default $.items
+            emits: visit                    # a kind declared under `signals`
+            cursor: { after: $.newest }     # optional; read from every chunk, handed back on the next open
+            instead_of: visits              # optional; the watcher this stands in for (must emit the same kind)
+      ```
+
+      What the tool must do:
+      - Answer `StreamInvoke` with chunks whose `data` is one JSON object,
+        for example `{ "visits": [ ... ], "newest": "v-7" }`. Items have the
+        shape the kind's `item` block reads, exactly as a watcher's.
+      - Send a first chunk at once, even an empty one (`{ "items": [] }`),
+        so Selu knows the stream is open.
+      - When called with a cursor, first send what happened since then.
+        Selu recognises items it already has, so sending one twice is fine;
+        leaving one out is not.
+      - Stop when the call is cancelled. Selu sends HTTP/2 keep-alive pings
+        every 6 minutes, so a quiet stream is not cut; there is no time
+        limit on the call.
+
+      What Selu does:
+      - With `instead_of`, the listener is the same thing arriving sooner.
+        Selu opens it only while that watcher is asked to be `fast`, and
+        closes it when that ends. While the stream is open the watcher
+        rests; whenever the stream is not open (broken, waiting, not
+        wanted) the watcher polls as declared. When a stream opens the
+        watcher looks once, for what happened before. Items count as the
+        watcher's: the user's "stop" and "only on my machine" apply to both.
+      - Without `instead_of`, the listener is the only way its items
+        arrive. Selu listens whenever the user has not stopped it and the
+        Selu is not set to rest, and it has its own row under "What I
+        watch".
+      - The container is started without a conversation, as the user, with
+        their credentials and network rules, and is kept running for as
+        long as Selu listens. When Selu stops listening and nothing else
+        uses the container, it is stopped.
+      - A stream that ends or breaks is opened again after 1 s, then 2 s,
+        4 s ... up to 5 minutes, and after a restart of Selu, each time from
+        the last cursor.
+      - `coalesce_s`, the hourly ceiling and `may_interrupt` of the kind
+        apply as for a watcher. `may_interrupt` lets an item skip the cheap
+        model; it never decides whether the user is disturbed.
+      - Selu holds at most 8 skill containers open for listening at once
+        (the `listeners_max` row of `instance_meta`; listeners sharing a
+        container count once). A listener that does not fit waits, and its
+        watcher keeps polling.
+      - New problem code for a declaration: `unknown_watcher`
+        (`instead_of` does not name a watcher of the same kind). An unknown
+        key under a listener is noted and ignored, as elsewhere.
+
+      API:
+      - Every row of `GET /api/v1/watching` has a new field `live`:
+        `"listening"` (it arrives the moment it happens right now),
+        `"reconnecting"` (the stream broke; Selu is trying again and the
+        timer covers meanwhile), `"waiting"` (as many as this Selu holds
+        open are open) or `null`. While `live` is `"listening"`,
+        `how_often` reads "the moment something happens" / "sofort, wenn
+        etwas passiert" and `every_seconds` is `null`.
+      - A listener that stands alone is a row of its own with
+        `arrives: "live"` (new value), `state` `watching | resting |
+        stopped`, `pace` and `reason` filled in, `every_seconds: null`, and
+        `problem` set while it is not listening. A listener with
+        `instead_of` is not a row: it shows as `live` on its watcher's row.
+      - `PATCH /api/v1/sources/{id}` now takes effect for listening at once
+        (a stopped thing is no longer listened to when the call returns);
+        the returned `item` reflects that. The shape is unchanged apart
+        from `live`.
