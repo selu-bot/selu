@@ -7100,3 +7100,137 @@ entries:
       WhatsApp) while keeping its conversations, removes its stored keys and
       allowed senders, clears "also reach me on" where it pointed at one,
       and drops the table `whatsapp_configs`.
+
+  - id: 2026-12-17-ios-for-you-conversation-questions
+    date: 2026-12-17
+    pr:
+    area: ios
+    type: added
+    audience: users
+    summary: "iPhone: what a conversation is waiting for is listed under For you, with Allow, Not now and a link to where it was asked; no endpoint changed"
+    affected_files:
+      - crates/selu-orchestrator/src/api/approvals.rs
+      - crates/selu-orchestrator/src/services/approvals.rs
+    docs_sections:
+      - user-guide/channels/ios
+      - user-guide/security/tool-policies
+    details: |
+      This describes the iPhone app (repository selu-ios, commit 7f3843d).
+      Nothing in this repository changed for it and no endpoint changed; the
+      files listed are the server side the app reads.
+
+      Under "For you" on the phone, after the cards in which your Selu asks
+      for your okay, there is now a list of the questions that conversations
+      stopped at: a conversation in which the Selu wants to do something it
+      has to ask about first waits there for your answer. Each row says what
+      is asked and where, and has "Allow", "Not now" and a way to the place
+      it was asked — the Selu chat or that conversation, which opens with
+      the question in view. You can answer in the list or where it was
+      asked; it is the same answer.
+
+      A question disappears from the list as soon as it is answered,
+      whoever answered it and wherever (the phone, the web, a messenger),
+      and by itself when it runs out. If an answer arrives too late, the
+      app says so in plain words and removes the question.
+
+      For developers: the app reads `GET /api/v1/approvals?status=pending`
+      and leaves out the approvals that already have a card; it reads the
+      list again on `approval.requested`, after a sync, when the app comes
+      back to the front and after a reconnect, and removes a row on
+      `approval.decided`. A late answer is the existing `404` with the code
+      `conversation.approval_expired`.
+
+  - id: 2026-12-17-done-reports-notify-without-a-sound
+    date: 2026-12-17
+    pr:
+    area: notifications
+    type: changed
+    audience: both
+    summary: "When your Selu has done something, the iPhone lists it without a sound, with Undo — in the daytime only, and never on a messenger"
+    affected_files:
+      - crates/selu-orchestrator/src/proactive/delivery.rs
+      - crates/selu-orchestrator/src/notifications/outbox.rs
+    docs_sections:
+      - user-guide/channels/ios
+      - user-guide/personality
+      - reference/api
+    details: |
+      A card that says what the Selu did ("Moved to 15:00, reminder set")
+      was only shown in the Selu chat and under "For you". The notification
+      for it, with its "Undo" button, existed but was never sent.
+
+      Now, for users:
+      - Outside your quiet hours, a paired iPhone that allows notifications
+        lists such a report in Notification Centre and on the Lock Screen
+        without a sound and without lighting up the screen. Holding it
+        offers "Undo" where the action can be taken back.
+      - Inside your quiet hours nothing is sent. The report waits in the
+        Selu chat and under "For you", as before.
+      - It is never sent to Telegram or iMessage, also not when "Also reach
+        me on …" is set: a message there cannot arrive quietly.
+      - How readily your Selu speaks up ("quiet", "balanced", "eager") makes
+        no difference to this, and neither does how important the report
+        is: it is never louder than this.
+
+      For developers:
+      - The card's `decision` stays `silent`. The outbox row for it has
+        `channel` `apns_alert`, `category` `SELU_DONE` and `interruption`
+        `passive`; no `messaging` row is written.
+      - It is only sent through the relay's v2 protocol
+        (`SELU__PUSH__RELAY_PROTOCOL=v2`). The v1 relay plays a sound for
+        every notification it forwards, so on v1 a report of what was done
+        is not sent at all.
+      - No endpoint and no field changed.
+
+  - id: 2026-12-17-v1-relay-dead-token-forgotten
+    date: 2026-12-17
+    pr:
+    area: notifications
+    type: changed
+    audience: developers
+    summary: "On the v1 push relay a phone that nothing reaches for a day and three notifications in a row loses its push token"
+    affected_files:
+      - crates/selu-orchestrator/src/notifications/outbox.rs
+      - crates/selu-orchestrator/src/notifications/relay.rs
+    docs_sections:
+      - user-guide/self-hosting/env-vars
+      - reference/api
+    details: |
+      Only with `SELU__PUSH__RELAY_PROTOCOL=v1` (the default). That relay
+      answers `200` with `delivered: 0` for every failure and never says
+      that a phone's token is dead (v2 answers `410`, which already clears
+      the token at once).
+
+      Unchanged: one notification is tried five times (at once, then after
+      30 s, 90 s, 3.5 min and 7.5 min) and then given up; its outbox row
+      ends as `failed` with `last_error` `relay.not_delivered`.
+
+      New: when three notifications in a row for one phone ended that way,
+      none was delivered to that phone in between, and the first of them is
+      at least 24 hours older than the last, the server forgets the phone's
+      push token (`devices.push_token` becomes empty). The phone stays
+      paired and keeps working in every other way; later notifications no
+      longer try it, and go to the user's messenger if there is one. The
+      app registers its token again the next time it is opened. The rows
+      that were counted get `last_error` `device.token_forgotten`.
+
+  - id: 2026-12-17-telegram-setup-points-to-system-settings
+    date: 2026-12-17
+    pr:
+    area: web
+    type: changed
+    audience: users
+    summary: "Web: the hint shown when Telegram cannot be connected yet says where the public web address is saved — System → Settings"
+    affected_files:
+      - ui/src/features/connectors/ConnectorsPage.tsx
+    docs_sections:
+      - user-guide/channels/telegram
+    details: |
+      When Selu is not opened through https and no secure public web
+      address is saved, adding a Telegram connection shows "Telegram needs
+      a secure web address". The text under it named the updates page,
+      where that address used to be. It now reads "Open Selu through https
+      or save a secure public web address under System → Settings before
+      connecting Telegram." (German: "… unter System → Einstellungen.").
+      Docs that tell people where to save the public web address should say
+      System → Settings as well.
