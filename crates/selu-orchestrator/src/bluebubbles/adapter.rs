@@ -29,8 +29,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
 
-use crate::agents::{engine::ChannelKind, thread as thread_mgr};
-use crate::services::runs::{RunInput, RunMode, RunRequest, RunTrigger, RunWatch, start_run};
+use crate::agents::thread as thread_mgr;
 use crate::state::AppState;
 
 // ---------------------------------------------------------------------------
@@ -937,139 +936,62 @@ async fn dispatch_message(
         "Thread resolved"
     );
 
-    // ── An answer to an open question ─────────────────────────────────────
-    // A plain yes or no to a question that is open here is its answer;
-    // anything else is a message like any other.
-    match crate::services::approvals::answer_from_channel(
+    use crate::pipes::ingest::{Turn, take_turn};
+    let turn = take_turn(
         &state,
         &user_id,
         &pipe_id,
-        &inbound_envelope.text,
-    )
-    .await
-    {
-        Ok(Some(answer)) => {
-            info!(thread_id = %thread_id, "Message taken as the answer to an open question");
-            if let Err(e) = send_bb_reply(
-                &http,
-                &server_url,
-                &server_password,
-                &chat_guid,
-                &answer.reply,
-                message_guid.as_deref(),
-                &sent_guids,
-            )
-            .await
-            {
-                error!("Failed to send BlueBubbles approval ack: {e}");
-            }
-            return;
-        }
-        Ok(None) => {}
-        Err(e) => error!("Could not look for an open question: {e:#}"),
-    }
-
-    // Slash commands are answered directly, without an agent turn.
-    if let Some(reply) = crate::commands::try_handle_message(
-        &state,
-        &user_id,
         &thread_id,
         &inbound_envelope.text,
-        None,
+        inbound_attachment_inputs,
+        // Typing shows while the Selu works and stops with the reply; the
+        // conversation is marked read so it does not stay "unread" in
+        // Messages while it is already being answered.
+        || async {
+            start_typing(&http, &server_url, &server_password, &chat_guid).await;
+            mark_as_read(&http, &server_url, &server_password, &chat_guid).await;
+        },
     )
-    .await
-    {
-        mark_as_read(&http, &server_url, &server_password, &chat_guid).await;
-        match send_bb_reply(
-            &http,
-            &server_url,
-            &server_password,
-            &chat_guid,
-            &strip_markdown(&reply.text),
-            message_guid.as_deref(),
-            &sent_guids,
-        )
-        .await
-        {
-            Ok(Some(guid)) => {
-                let _ = thread_mgr::update_reply_guid(&state.db, &thread_id, &pipe_id, &guid).await;
-            }
-            Ok(None) => {}
-            Err(e) => {
-                error!(thread_id = %thread_id, "Failed to send BlueBubbles command reply: {e}")
-            }
-        }
-        return;
-    }
-
-    // Show typing indicator while the agent is working.
-    // Stops automatically when we send the reply message.
-    // Also mark the conversation as read so it doesn't stay "unread" in
-    // the Messages app while we're already processing the message.
-    start_typing(&http, &server_url, &server_password, &chat_guid).await;
-    mark_as_read(&http, &server_url, &server_password, &chat_guid).await;
-
-    let request = RunRequest {
-        user_id: user_id.clone(),
-        thread_id: thread_id.clone(),
-        pipe_id: pipe_id.clone(),
-        trigger: RunTrigger::UserMessage,
-        trigger_ref: None,
-        mode: RunMode::Chat,
-        input: RunInput {
-            text: inbound_envelope.text.clone(),
-            attachments: inbound_attachment_inputs,
-            ..RunInput::default()
-        },
-        channel_kind: ChannelKind::ThreadedNonInteractive {
-            pipe_id: pipe_id.clone(),
-            thread_id: thread_id.clone(),
-        },
-        watch: RunWatch::Status,
-    };
-
-    let reply = start_run(&state, request).await;
-
-    let output = match reply {
-        Ok(t) if !t.reply_text.is_empty() || !t.attachments.is_empty() => t,
-        Ok(_) => {
-            warn!("Agent turn returned empty reply");
-            let lang = crate::i18n::user_language(&state.db, &user_id).await;
-            let error_text = crate::i18n::t(&lang, "error.agent_turn_failed");
+    .await;
+    let output = match turn {
+        Turn::Reply(output) => output,
+        Turn::Answer(text) | Turn::Trouble(text) => {
             if let Err(e) = send_bb_reply(
                 &http,
                 &server_url,
                 &server_password,
                 &chat_guid,
-                error_text,
+                &text,
                 message_guid.as_deref(),
                 &sent_guids,
             )
             .await
             {
-                error!("Failed to send BlueBubbles empty-turn error reply: {e}");
+                error!(thread_id = %thread_id, "Failed to send a BlueBubbles reply: {e}");
             }
             return;
         }
-        Err(e) => {
-            error!("Agent turn failed: {e}");
-            let _ = thread_mgr::fail_thread(&state.db, &thread_id).await;
-            // Send a user-friendly error message so the user isn't left
-            // staring at silence.
-            let lang = crate::i18n::user_language(&state.db, &user_id).await;
-            let error_text = crate::i18n::t(&lang, "error.agent_turn_failed");
-            if let Err(e) = send_bb_reply(
+        Turn::Command(text) => {
+            mark_as_read(&http, &server_url, &server_password, &chat_guid).await;
+            match send_bb_reply(
                 &http,
                 &server_url,
                 &server_password,
                 &chat_guid,
-                error_text,
+                &strip_markdown(&text),
                 message_guid.as_deref(),
                 &sent_guids,
             )
             .await
             {
-                error!("Failed to send BlueBubbles agent-turn error reply: {e}");
+                Ok(Some(guid)) => {
+                    let _ =
+                        thread_mgr::update_reply_guid(&state.db, &thread_id, &pipe_id, &guid).await;
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    error!(thread_id = %thread_id, "Failed to send BlueBubbles command reply: {e}")
+                }
             }
             return;
         }

@@ -28,8 +28,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
 
-use crate::agents::{engine::ChannelKind, thread as thread_mgr};
-use crate::services::runs::{RunInput, RunMode, RunRequest, RunTrigger, RunWatch, start_run};
+use crate::agents::thread as thread_mgr;
 use crate::state::AppState;
 
 // ---------------------------------------------------------------------------
@@ -1235,110 +1234,33 @@ async fn dispatch_message(
 
     let thread_id = thread.id.to_string();
 
-    // A plain yes or no to a question that is open here is its answer;
-    // anything else is a message like any other.
-    match crate::services::approvals::answer_from_channel(
+    use crate::pipes::ingest::{Turn, take_turn};
+    let turn = take_turn(
         &state,
         &user_id,
         &pipe_id,
-        &inbound_envelope.text,
-    )
-    .await
-    {
-        Ok(Some(answer)) => {
-            info!(thread_id = %thread_id, "Message taken as the answer to an open question (Telegram)");
-            let _ = send_telegram_message(
-                &http,
-                &bot_token,
-                &chat_id,
-                &answer.reply,
-                Some(message_id_ref),
-            )
-            .await;
-            return;
-        }
-        Ok(None) => {}
-        Err(e) => error!("Could not look for an open question: {e:#}"),
-    }
-
-    // Slash commands are answered directly, without an agent turn.
-    if let Some(reply) = crate::commands::try_handle_message(
-        &state,
-        &user_id,
         &thread_id,
         &inbound_envelope.text,
-        None,
+        inbound_attachment_inputs,
+        || send_typing(&http, &bot_token, &chat_id),
     )
-    .await
-    {
-        if let Some(id) = send_telegram_message(
-            &http,
-            &bot_token,
-            &chat_id,
-            &reply.text,
-            Some(message_id_ref),
-        )
-        .await
-        {
-            let _ = thread_mgr::update_reply_guid(&state.db, &thread_id, &pipe_id, &id.to_string())
+    .await;
+    let output = match turn {
+        Turn::Reply(output) => output,
+        Turn::Answer(text) | Turn::Trouble(text) => {
+            let _ = send_telegram_message(&http, &bot_token, &chat_id, &text, Some(message_id_ref))
                 .await;
-        }
-        return;
-    }
-
-    // Show typing indicator
-    send_typing(&http, &bot_token, &chat_id).await;
-
-    let request = RunRequest {
-        user_id: user_id.clone(),
-        thread_id: thread_id.clone(),
-        pipe_id: pipe_id.clone(),
-        trigger: RunTrigger::UserMessage,
-        trigger_ref: None,
-        mode: RunMode::Chat,
-        input: RunInput {
-            text: inbound_envelope.text.clone(),
-            attachments: inbound_attachment_inputs,
-            ..RunInput::default()
-        },
-        channel_kind: ChannelKind::ThreadedNonInteractive {
-            pipe_id: pipe_id.clone(),
-            thread_id: thread_id.clone(),
-        },
-        watch: RunWatch::Status,
-    };
-
-    let reply = start_run(&state, request).await;
-
-    let output = match reply {
-        Ok(t) if !t.reply_text.is_empty() || !t.attachments.is_empty() => t,
-        Ok(_) => {
-            warn!("Agent turn returned empty reply");
-            let lang = crate::i18n::user_language(&state.db, &user_id).await;
-            let error_text = crate::i18n::t(&lang, "error.agent_turn_failed");
-            let _ = send_telegram_message(
-                &http,
-                &bot_token,
-                &chat_id,
-                error_text,
-                Some(message_id_ref),
-            )
-            .await;
             return;
         }
-        Err(e) => {
-            error!("Agent turn failed: {e}");
-            let _ = thread_mgr::fail_thread(&state.db, &thread_id).await;
-            let lang = crate::i18n::user_language(&state.db, &user_id).await;
-            let error_text = crate::i18n::t(&lang, "error.agent_turn_failed");
-            let _ = send_telegram_message(
-                &http,
-                &bot_token,
-                &chat_id,
-                error_text,
-                Some(message_id_ref),
-            )
-            .await;
+        Turn::Command(text) => {
+            if let Some(id) =
+                send_telegram_message(&http, &bot_token, &chat_id, &text, Some(message_id_ref))
+                    .await
+            {
+                let _ =
+                    thread_mgr::update_reply_guid(&state.db, &thread_id, &pipe_id, &id.to_string())
+                        .await;
+            }
             return;
         }
     };

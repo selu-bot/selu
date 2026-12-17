@@ -10,6 +10,94 @@ use std::time::Duration;
 use tokio::sync::{Mutex, oneshot};
 use tracing::{debug, warn};
 
+/// What became of a message that came in through a messenger.
+pub enum Turn {
+    /// It was the yes or no to a question that is open in this channel.
+    Answer(String),
+    /// It was a command, answered directly.
+    Command(String),
+    /// The Selu's reply.
+    Reply(crate::agents::engine::TurnOutput),
+    /// Nothing came of it. The text says so in the user's language.
+    Trouble(String),
+}
+
+/// The one way a message from a messenger becomes a turn, whichever
+/// messenger it is: first as the answer to an open question, then as a
+/// command, then as something for the Selu. `before_run` is called just
+/// before the Selu starts working (a typing indicator, "read").
+pub async fn take_turn<F, Fut>(
+    state: &crate::state::AppState,
+    user_id: &str,
+    pipe_id: &str,
+    thread_id: &str,
+    text: &str,
+    attachments: Vec<InboundAttachmentInput>,
+    before_run: F,
+) -> Turn
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    use crate::agents::engine::ChannelKind;
+    use crate::services::runs::{RunInput, RunMode, RunRequest, RunTrigger, RunWatch, start_run};
+
+    // A plain yes or no to a question that is open here is its answer;
+    // anything else is a message like any other.
+    match crate::services::approvals::answer_from_channel(state, user_id, pipe_id, text).await {
+        Ok(Some(answer)) => {
+            tracing::info!(thread_id, "Message taken as the answer to an open question");
+            return Turn::Answer(answer.reply);
+        }
+        Ok(None) => {}
+        Err(e) => tracing::error!("Could not look for an open question: {e:#}"),
+    }
+    // Commands are answered directly, without a turn.
+    if let Some(reply) =
+        crate::commands::try_handle_message(state, user_id, thread_id, text, None).await
+    {
+        return Turn::Command(reply.text);
+    }
+
+    before_run().await;
+    let request = RunRequest {
+        user_id: user_id.to_string(),
+        thread_id: thread_id.to_string(),
+        pipe_id: pipe_id.to_string(),
+        trigger: RunTrigger::UserMessage,
+        trigger_ref: None,
+        mode: RunMode::Chat,
+        input: RunInput {
+            text: text.to_string(),
+            attachments,
+            ..RunInput::default()
+        },
+        channel_kind: ChannelKind::ThreadedNonInteractive {
+            pipe_id: pipe_id.to_string(),
+            thread_id: thread_id.to_string(),
+        },
+        watch: RunWatch::Status,
+    };
+    let failed = || async {
+        let lang = crate::i18n::user_language(&state.db, user_id).await;
+        Turn::Trouble(crate::i18n::t(&lang, "error.agent_turn_failed").to_string())
+    };
+    match start_run(state, request).await {
+        Ok(output) if !output.reply_text.is_empty() || !output.attachments.is_empty() => {
+            Turn::Reply(output)
+        }
+        Ok(_) => {
+            warn!("A turn from a messenger ended without a reply");
+            failed().await
+        }
+        Err(e) => {
+            tracing::error!("A turn from a messenger failed: {e}");
+            let _ = crate::agents::thread::fail_thread(&state.db, thread_id).await;
+            failed().await
+        }
+    }
+}
+
 const AGGREGATION_WINDOW: Duration = Duration::from_secs(2);
 
 type AggregationKey = (String, String);
