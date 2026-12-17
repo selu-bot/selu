@@ -1,4 +1,6 @@
-// "What I watch" (`GET /api/v1/watching`, `PATCH /api/v1/sources/{id}`).
+// "What I watch" (`GET /api/v1/watching`, `PATCH /api/v1/sources/{id}`), and
+// the pages and feeds a person adds or removes by hand (`POST /api/v1/sources`
+// with an address, `DELETE /api/v1/sources/{id}`).
 // Everything a row says — its name, how often, why, what is wrong — is the
 // server's own wording in the person's language; nothing here knows a
 // particular skill or device.
@@ -27,12 +29,13 @@ export type WatchProvider = {
   declared?: DeclaredThing[] | null
 }
 
-export type WatchState = 'watching' | 'resting' | 'stopped' | 'paused' | 'busy'
+/** `suggested`: the Selu's idea; nothing is looked at until the person says yes. */
+export type WatchState = 'watching' | 'resting' | 'stopped' | 'paused' | 'busy' | 'suggested'
 export type WatchItem = {
   id: string
   name: string
-  /** Looked at on a timer, sent by a device, or posted from outside. */
-  arrives: 'polled' | 'device' | 'inbound' | (string & {})
+  /** Looked at on a timer, sent by a device, posted from outside, or reported the moment it happens. */
+  arrives: 'polled' | 'device' | 'inbound' | 'live' | (string & {})
   state: WatchState | (string & {})
   pace: 'rest' | 'slow' | 'normal' | 'fast' | null
   every_seconds: number | null
@@ -45,11 +48,25 @@ export type WatchItem = {
   stopped_by_user: boolean
   only_on_my_machine: boolean
   added_by_selu: boolean
+  /** Who added a page or a feed; null for what a skill, a phone or an address for other apps brings. */
+  added_by?: 'selu' | 'user' | null
+  /** The page's or feed's address. */
+  address?: string | null
+  /** A page or a feed: it can be taken away again, not only stopped. */
+  removable?: boolean
+  /**
+   * Whether it arrives the moment it happens right now: `listening`,
+   * `reconnecting` (trying again; the timer covers meanwhile) or `waiting`
+   * (as many as this Selu holds open are open).
+   */
+  live?: 'listening' | 'reconnecting' | 'waiting' | (string & {}) | null
   very_busy: boolean
 }
 export type WatchGroup = { provider: WatchProvider; items: WatchItem[] }
 export type WatchList = { watching: WatchGroup[] }
 export type WatchChange = { stopped?: boolean; only_on_my_machine?: boolean }
+/** What adding a page or a feed answers with: its row, and which of the two Selu found it to be. */
+export type AddedWatch = { item: WatchItem; kind: 'feed' | 'page' | (string & {}) }
 
 /**
  * Where new things of one kind go (`GET /api/v1/destinations`): the places
@@ -69,6 +86,12 @@ export const watchingApi = {
   chooseDestination: async (concept: string, providerId: string | null) => (await apiRequest<{ destinations: Destination[] }>(`/api/v1/destinations/${encodeURIComponent(concept)}`, {
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ provider_id: providerId }),
   })).destinations,
+  /** Watch a page or a feed by its address. Selu sees for itself which of the two it is, and names it by its title when no name is given. */
+  add: (url: string, name?: string) => apiRequest<AddedWatch>('/api/v1/sources', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url, ...(name ? { name } : {}) }),
+  }),
+  /** Take a page or a feed away for good. */
+  remove: (id: string) => apiRequest<void>(`/api/v1/sources/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   change: async (id: string, change: WatchChange) => (await apiRequest<{ item: WatchItem }>(`/api/v1/sources/${encodeURIComponent(id)}`, {
     method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change),
   })).item,
@@ -86,4 +109,19 @@ export function destinationChoices(destinations: Destination[] | undefined): Des
 export function withChangedItem(list: WatchList | undefined, item: WatchItem): WatchList | undefined {
   if (!list) return list
   return { watching: list.watching.map((group) => ({ ...group, items: group.items.map((current) => current.id === item.id ? item : current) })) }
+}
+
+/** The list without one row; a group that came only with that row goes with it. */
+export function withoutItem(list: WatchList | undefined, id: string): WatchList | undefined {
+  if (!list) return list
+  return {
+    watching: list.watching
+      .map((group) => ({ ...group, items: group.items.filter((item) => item.id !== id) }))
+      .filter((group, index) => group.items.length > 0 || list.watching[index].items.length === 0),
+  }
+}
+
+/** Whether something is in the list already. */
+export function isWatched(list: WatchList | undefined, id: string): boolean {
+  return Boolean(list?.watching.some((group) => group.items.some((item) => item.id === id)))
 }

@@ -6553,3 +6553,44 @@ entries:
       anything other people see. Trusted also sends and shares for you and
       tells you, and still asks before deleting, spending money or
       anything else that cannot be taken back.
+
+  - id: 2026-12-17-web-what-i-watch-own-watches
+    date: 2026-12-17
+    pr:
+    area: ui
+    type: added
+    audience: users
+    summary: "Web \"What I watch\": add a page or feed by its address, remove it again, answer the Selu's suggestions, and see what arrives the moment it happens"
+    affected_files:
+      - ui/src/features/selu/WhatIWatch.tsx
+      - ui/src/features/selu/watchingApi.ts
+      - ui/src/notices.tsx
+      - ui/src/i18n.ts
+    docs_sections:
+      - user-guide/agents/subscriptions
+      - user-guide/channels/web-chat
+    details: |
+      Under Your Selu, "What I watch" / "Worauf ich achte" on the web now
+      shows and does the following. No endpoint changed.
+
+      - "Add a page or feed" opens a sheet with one required field, the
+        address, and an optional name (left empty, the page's own title is
+        used). Selu sees for itself whether it is a page or a feed. What
+        goes wrong is said next to the address: not a web address, an
+        address in the home network, an address that cannot be opened, a
+        page that is too large, or the limit being reached. Adding an
+        address that is already watched just says so.
+      - A page or feed says who added it: "Added by me" (the Selu) or
+        "Added by you", and shows its address as a link.
+      - A page or feed has "Remove" beside "Stop watching this". Removing
+        asks once and takes it off the list for good; what came with a
+        skill or a phone can only be stopped.
+      - Something the Selu came across on its own and only suggests is
+        marked "Suggestion", says why it thought of it, and has two
+        buttons: "Start" (it is watched from then on) and "No thanks" (it
+        is taken off the list). Nothing is looked at before "Start".
+      - Something that arrives the moment it happens carries a "Live" mark
+        and reads "the moment something happens" instead of an interval.
+        When the connection dropped, the row says Selu is connecting again
+        and looks in from time to time until then; when Selu is already
+        listening in as many places as it can, it says so too.

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { asLine, declaredThings, providerNotice, watchLines } from './WhatIWatch'
-import { destinationChoices, withChangedItem, type WatchGroup, type WatchItem } from './watchingApi'
+import { addedByLine, asLine, declaredThings, liveLine, providerNotice, shownAddress, watchLines } from './WhatIWatch'
+import { destinationChoices, isWatched, withChangedItem, withoutItem, type WatchGroup, type WatchItem } from './watchingApi'
 
-const copy = { stoppedByYou: 'You stopped this.', notWatching: 'Not looking here.', pausedLine: 'Taking a break.' }
+const copy = { stoppedByYou: 'You stopped this.', notWatching: 'Not looking here.', pausedLine: 'Taking a break.', suggestedLine: 'Shall I?' }
 const item = (changes: Partial<WatchItem> = {}): WatchItem => ({
   id: 's-1', name: 'Movements', arrives: 'polled', state: 'watching', pace: 'slow', every_seconds: 1800,
   how_often: 'every 30 minutes', reason: 'I look in now and then so I don\'t miss anything.', last_checked_at: null, problem: null,
@@ -92,5 +92,45 @@ describe('where new things go', () => {
 
   it('leaves out a kind of thing it has no words for', () => {
     expect(destinationChoices([{ concept: 'thing', chosen: null, options: [skill, phone] }])).toEqual([])
+  })
+})
+
+describe('what the Selu watches by itself', () => {
+  const who = { addedBySelu: 'Added by me', addedByYou: 'Added by you' }
+  const live = { liveReconnecting: 'Reconnecting.', liveWaiting: 'Waiting for a free place.' }
+
+  it('asks before it looks at something it only suggests, and says why it thought of it', () => {
+    expect(watchLines(item({ state: 'suggested', how_often: 'every hour', reason: 'you asked about the new firmware.' }), copy)).toEqual({ often: 'Shall I?', why: 'You asked about the new firmware.' })
+  })
+
+  it('says who added a page or a feed, and nothing for what came with a skill or a phone', () => {
+    expect(addedByLine(item({ added_by: 'selu', added_by_selu: true }), who)).toBe('Added by me')
+    expect(addedByLine(item({ added_by: 'user' }), who)).toBe('Added by you')
+    expect(addedByLine(item({ added_by: null }), who)).toBeNull()
+    // A server from before `added_by` still says so for what the Selu added.
+    expect(addedByLine(item({ added_by_selu: true }), who)).toBe('Added by me')
+  })
+
+  it('leaves "the moment something happens" to the server and explains when that is not so right now', () => {
+    expect(liveLine(item({ live: 'listening', how_often: 'the moment something happens', every_seconds: null }), live)).toBeNull()
+    expect(liveLine(item({ live: 'reconnecting' }), live)).toBe('Reconnecting.')
+    expect(liveLine(item({ live: 'waiting' }), live)).toBe('Waiting for a free place.')
+    expect(liveLine(item(), live)).toBeNull()
+  })
+
+  it('shows an address the way people say it, and only links to web addresses', () => {
+    expect(shownAddress('https://www.example.org/news/')).toEqual({ href: 'https://www.example.org/news/', text: 'example.org/news' })
+    expect(shownAddress('javascript:alert(1)')).toBeNull()
+    expect(shownAddress(null)).toBeNull()
+  })
+
+  it('takes a removed page out of the list, and its group with it when nothing else was in it', () => {
+    const pages = group({ id: 'core:page', origin: 'core', name: 'Pages' }, [item({ id: 'p-1', removable: true })])
+    const list = { watching: [group({}, [item()]), group({ id: 'skill:empty' }, []), pages] }
+    expect(isWatched(list, 'p-1')).toBe(true)
+    const after = withoutItem(list, 'p-1')!
+    expect(after.watching.map((entry) => entry.provider.id)).toEqual(['skill:ledger', 'skill:empty'])
+    expect(isWatched(after, 'p-1')).toBe(false)
+    expect(withoutItem(undefined, 'p-1')).toBeUndefined()
   })
 })

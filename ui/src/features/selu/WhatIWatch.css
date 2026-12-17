@@ -23,6 +23,9 @@
   .watch-copy p.watch-why { color: var(--ink-soft); font-size: 12.5px; }
   .watch-copy p.watch-problem { display: flex; align-items: flex-start; gap: 7px; margin-top: 3px; color: #9a641f; font-size: 12.5px; font-weight: 620; }
   .watch-problem svg { width: 14px; height: 14px; flex: none; margin-top: 2px; }
+  .watch-address { width: max-content; max-width: 100%; overflow: hidden; color: var(--muted); font-size: 11.5px; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
+  .watch-address:hover { color: var(--coral-deep); text-decoration: underline; text-underline-offset: 3px; }
+  .watch-address:focus-visible { border-radius: 6px; outline: 2px solid var(--coral); outline-offset: 2px; }
   .watch-copy small { margin-top: 3px; color: var(--muted); font-size: 11px; line-height: 1.45; }
   .watch-controls { display: grid; justify-items: end; gap: 8px; }
   .watch-private { display: flex; align-items: center; gap: 10px; color: var(--ink-soft); font-size: 11.5px; font-weight: 620; cursor: pointer; }

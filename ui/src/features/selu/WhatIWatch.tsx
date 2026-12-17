@@ -1,16 +1,16 @@
-import { useState } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { AlertTriangle } from 'lucide-react'
+import { AlertTriangle, Plus, Trash2 } from 'lucide-react'
 import { api } from '../../api'
 import { defineTranslations, useLanguage, useTranslations } from '../../i18n'
-import { useNotices } from '../../notices'
+import { describeError, useNotices } from '../../notices'
 import { dateKeyInTimeZone, formatInTimeZone } from '../../shared/dateTime'
-import { Button, ConfirmDialog, StatusBadge } from '../../shared/ui'
+import { Button, ConfirmDialog, Field, Input, StatusBadge } from '../../shared/ui'
 import { serverTime } from '../home/ForYou'
-import { ManagementSection } from '../management/Management'
+import { ManagementSection, ManagementSheet } from '../management/Management'
 import { MEMORIES_KEY, memoriesApi } from './memoriesApi'
-import { DESTINATIONS_KEY, WATCHING_KEY, destinationChoices, watchingApi, withChangedItem, type Destination, type WatchGroup, type WatchItem, type WatchList } from './watchingApi'
+import { DESTINATIONS_KEY, WATCHING_KEY, destinationChoices, isWatched, watchingApi, withChangedItem, withoutItem, type Destination, type WatchGroup, type WatchItem, type WatchList } from './watchingApi'
 import '../management/final-management.css'
 import './Activity.css'
 import './WhatIWatch.css'
@@ -22,7 +22,7 @@ const messages = defineTranslations(
     loadError: 'Couldn’t load what I watch.',
     retry: 'Try again',
     empty: 'Nothing to watch yet',
-    emptyBody: 'As soon as a skill that can keep an eye on something is set up, or a phone is paired, it shows up here on its own.',
+    emptyBody: 'As soon as a skill that can keep an eye on something is set up, or a phone is paired, it shows up here on its own. You can also give me a web page or a feed to watch.',
     fromSkill: 'Skill',
     fromDevice: 'From your phone',
     watching: 'Watching',
@@ -62,6 +62,34 @@ const messages = defineTranslations(
     forgotOne: 'Forgot one thing I noticed there',
     forgotMany: 'Forgot {count} things I noticed there',
     forgotNone: 'There was nothing I had noticed there',
+    suggested: 'Suggestion',
+    suggestedLine: 'I came across this and could keep an eye on it for you. I haven’t looked at it yet — shall I?',
+    startSuggested: 'Start',
+    noThanks: 'No thanks',
+    addedByYou: 'Added by you',
+    live: 'Live',
+    liveReconnecting: 'The live connection dropped. I’m connecting again and look in from time to time until then.',
+    liveWaiting: 'I’m already listening in as many places at once as I can, so for now I look in here from time to time.',
+    add: 'Add a page or feed',
+    addTitle: 'What else should I watch?',
+    addDescription: 'Give me the address of a web page or a feed. I look at it regularly and tell you when something new there is worth your time.',
+    address: 'Address',
+    addressHint: 'Copy it from the address bar of your browser.',
+    addressMissing: 'Enter an address first.',
+    watchName: 'Name',
+    optional: 'optional',
+    watchNameHint: 'Leave it empty and I use the page’s own title.',
+    addConfirm: 'Start watching',
+    addError: 'Couldn’t add this',
+    alreadyWatching: 'I’m already watching this',
+    close: 'Close',
+    remove: 'Remove',
+    removeWhat: 'Remove: {thing}',
+    removeTitle: 'Remove “{thing}”?',
+    removeBody: 'I stop watching it and it leaves this list. You can add it again at any time.',
+    removed: 'Removed',
+    removeError: 'Couldn’t remove it',
+    declineError: 'Couldn’t put this aside',
     whereTitle: 'Where new things go',
     whereBody: 'More than one place can take these. Choose where I put new ones — or let me ask you.',
     whereEvent: 'New calendar entries',
@@ -77,7 +105,7 @@ const messages = defineTranslations(
     loadError: 'Worauf ich achte, konnte nicht geladen werden.',
     retry: 'Erneut versuchen',
     empty: 'Noch nichts, worauf ich achten kann',
-    emptyBody: 'Sobald ein Skill eingerichtet ist, der auf etwas achten kann, oder ein Handy verbunden ist, steht es hier von selbst.',
+    emptyBody: 'Sobald ein Skill eingerichtet ist, der auf etwas achten kann, oder ein Handy verbunden ist, steht es hier von selbst. Du kannst mir auch eine Webseite oder einen Feed nennen, auf den ich achten soll.',
     fromSkill: 'Skill',
     fromDevice: 'Von deinem Handy',
     watching: 'Achte darauf',
@@ -117,6 +145,34 @@ const messages = defineTranslations(
     forgotOne: 'Eine Sache vergessen, die mir dort aufgefallen ist',
     forgotMany: '{count} Dinge vergessen, die mir dort aufgefallen sind',
     forgotNone: 'Dort war mir nichts aufgefallen',
+    suggested: 'Vorschlag',
+    suggestedLine: 'Darauf bin ich gestoßen und könnte für dich darauf achten. Ich habe noch nicht hineingeschaut – soll ich?',
+    startSuggested: 'Starten',
+    noThanks: 'Nein danke',
+    addedByYou: 'Von dir hinzugefügt',
+    live: 'Live',
+    liveReconnecting: 'Die Live-Verbindung ist abgebrochen. Ich verbinde mich neu und schaue so lange von Zeit zu Zeit nach.',
+    liveWaiting: 'Ich höre schon an so vielen Stellen gleichzeitig zu, wie ich kann. Hier schaue ich deshalb vorerst von Zeit zu Zeit nach.',
+    add: 'Seite oder Feed hinzufügen',
+    addTitle: 'Worauf soll ich noch achten?',
+    addDescription: 'Gib mir die Adresse einer Webseite oder eines Feeds. Ich schaue regelmäßig nach und sage dir Bescheid, wenn dort etwas Neues deine Zeit wert ist.',
+    address: 'Adresse',
+    addressHint: 'Kopiere sie aus der Adresszeile deines Browsers.',
+    addressMissing: 'Gib zuerst eine Adresse ein.',
+    watchName: 'Name',
+    optional: 'optional',
+    watchNameHint: 'Lass es leer, dann nehme ich den Titel der Seite.',
+    addConfirm: 'Darauf achten',
+    addError: 'Das konnte nicht hinzugefügt werden',
+    alreadyWatching: 'Darauf achte ich schon',
+    close: 'Schließen',
+    remove: 'Entfernen',
+    removeWhat: 'Entfernen: {thing}',
+    removeTitle: '„{thing}“ entfernen?',
+    removeBody: 'Ich achte dann nicht mehr darauf und es verschwindet aus dieser Liste. Du kannst es jederzeit wieder hinzufügen.',
+    removed: 'Entfernt',
+    removeError: 'Das konnte nicht entfernt werden',
+    declineError: 'Das konnte nicht beiseitegelegt werden',
     whereTitle: 'Wohin Neues kommt',
     whereBody: 'Dafür gibt es mehr als einen Ort. Wähle, wo ich Neues ablege – oder lass mich nachfragen.',
     whereEvent: 'Neue Termine',
@@ -141,10 +197,33 @@ export function asLine(phrase: string | null | undefined): string | null {
  * own words; only a stopped or paused row gets a sentence from here, because
  * then "how often" no longer applies.
  */
-export function watchLines(item: Pick<WatchItem, 'state' | 'stopped_by_user' | 'how_often' | 'reason'>, copy: Pick<Copy, 'stoppedByYou' | 'notWatching' | 'pausedLine'>): { often: string | null; why: string | null } {
+export function watchLines(item: Pick<WatchItem, 'state' | 'stopped_by_user' | 'how_often' | 'reason'>, copy: Pick<Copy, 'stoppedByYou' | 'notWatching' | 'pausedLine' | 'suggestedLine'>): { often: string | null; why: string | null } {
+  // Nothing is looked at yet: the row asks, and says why the Selu thought of it.
+  if (item.state === 'suggested') return { often: copy.suggestedLine, why: asLine(item.reason) }
   if (item.state === 'stopped') return { often: item.stopped_by_user ? copy.stoppedByYou : copy.notWatching, why: null }
   if (item.state === 'paused') return { often: copy.pausedLine, why: null }
   return { often: asLine(item.how_often), why: asLine(item.reason) }
+}
+
+/** Who added a page or a feed, for the small line under a row; nothing for what came with a skill or a phone. */
+export function addedByLine(item: Pick<WatchItem, 'added_by' | 'added_by_selu'>, copy: Pick<Copy, 'addedBySelu' | 'addedByYou'>): string | null {
+  if (item.added_by === 'selu' || (item.added_by == null && item.added_by_selu)) return copy.addedBySelu
+  return item.added_by === 'user' ? copy.addedByYou : null
+}
+
+/**
+ * What is to be said when something that could arrive the moment it happens
+ * does not right now. While it does, the server's own "how often" says so.
+ */
+export function liveLine(item: Pick<WatchItem, 'live'>, copy: Pick<Copy, 'liveReconnecting' | 'liveWaiting'>): string | null {
+  return item.live === 'reconnecting' ? copy.liveReconnecting : item.live === 'waiting' ? copy.liveWaiting : null
+}
+
+/** An address as it is shown: without the scheme, a leading "www." and a lone trailing slash. Null for anything that is not a web address. */
+export function shownAddress(address: string | null | undefined): { href: string; text: string } | null {
+  const href = address?.trim()
+  if (!href || !/^https?:\/\//i.test(href)) return null
+  return { href, text: href.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '') }
 }
 
 export type ProviderNotice = 'newer' | 'unreadable' | 'not_set_up' | 'partial' | 'nothing' | null
@@ -162,8 +241,8 @@ export function declaredThings(group: WatchGroup) {
   return (group.provider.declared ?? []).filter((thing) => thing.name?.trim())
 }
 
-const TONE: Record<string, 'success' | 'neutral' | 'warning' | 'info'> = { watching: 'success', resting: 'neutral', stopped: 'neutral', paused: 'warning', busy: 'info' }
-const STATE_COPY: Record<string, 'watching' | 'resting' | 'stopped' | 'paused' | 'busy'> = { watching: 'watching', resting: 'resting', stopped: 'stopped', paused: 'paused', busy: 'busy' }
+const TONE: Record<string, 'success' | 'neutral' | 'warning' | 'info'> = { watching: 'success', resting: 'neutral', stopped: 'neutral', paused: 'warning', busy: 'info', suggested: 'info' }
+const STATE_COPY: Record<string, 'watching' | 'resting' | 'stopped' | 'paused' | 'busy' | 'suggested'> = { watching: 'watching', resting: 'resting', stopped: 'stopped', paused: 'paused', busy: 'busy', suggested: 'suggested' }
 
 /** "What I watch" under Your Selu: a window on what the Selu decided to keep an eye on, generated from what the server lists. */
 export function WhatIWatch() {
@@ -177,6 +256,8 @@ export function WhatIWatch() {
   const groups = list.data?.watching ?? []
   const [stopping, setStopping] = useState<WatchItem | null>(null)
   const [forget, setForget] = useState(false)
+  const [adding, setAdding] = useState(false)
+  const [removing, setRemoving] = useState<WatchItem | null>(null)
 
   const keep = (item: WatchItem) => cache.setQueryData<WatchList>(WATCHING_KEY, (current) => withChangedItem(current, item))
   const change = useMutation({
@@ -207,6 +288,22 @@ export function WhatIWatch() {
     onError: (error) => notices.error(error, copy.saveError),
   })
 
+  // A page or a feed goes for good; "No thanks" to a suggestion is the same, without asking twice.
+  const remove = useMutation({
+    mutationFn: ({ item }: { item: WatchItem; declined: boolean }) => watchingApi.remove(item.id),
+    onSuccess: (_result, { item, declined }) => {
+      setRemoving(null)
+      cache.setQueryData<WatchList>(WATCHING_KEY, (current) => withoutItem(current, item.id))
+      void cache.invalidateQueries({ queryKey: WATCHING_KEY })
+      if (!declined) notices.success(copy.removed, item.name)
+    },
+    onError: (error, { declined }) => {
+      setRemoving(null)
+      notices.error(error, declined ? copy.declineError : copy.removeError)
+      void cache.invalidateQueries({ queryKey: WATCHING_KEY })
+    },
+  })
+
   const when = (value: string) => {
     const moment = serverTime(value)
     const today = dateKeyInTimeZone(moment, timezone) === dateKeyInTimeZone(Date.now(), timezone)
@@ -220,7 +317,7 @@ export function WhatIWatch() {
   // The server's own sentence; the ones here are only for a server that sends none.
   const noticeText = (notice: Exclude<ProviderNotice, null>, group: WatchGroup) => group.provider.problem?.message?.trim()
     || (notice === 'newer' ? copy.needsNewer : notice === 'unreadable' ? copy.unreadable : notice === 'partial' ? copy.partial : notice === 'not_set_up' ? copy.notSetUp : copy.nothingHere)
-  const busyId = change.isPending ? change.variables.id : null
+  const busyId = change.isPending ? change.variables.id : remove.isPending ? remove.variables.item.id : null
 
   // "New events go to …": only shown where there is something to choose.
   const destinations = useQuery({ queryKey: DESTINATIONS_KEY, queryFn: watchingApi.destinations })
@@ -232,7 +329,8 @@ export function WhatIWatch() {
   })
   const conceptName = (concept: string) => concept === 'event' ? copy.whereEvent : copy.whereTask
 
-  return <ManagementSection title={copy.title} description={copy.description}>
+  return <ManagementSection title={copy.title} description={copy.description}
+    actions={<Button size="sm" leadingIcon={<Plus />} onClick={() => setAdding(true)}>{copy.add}</Button>}>
     <div aria-busy={list.isPending || undefined}>
       {list.isError && groups.length === 0 && <p className="activity-note" role="status">
         {copy.loadError} <button type="button" className="activity-retry" onClick={() => void list.refetch()}>{copy.retry}</button>
@@ -261,20 +359,30 @@ export function WhatIWatch() {
                 const lines = watchLines(item, copy)
                 const state = STATE_COPY[item.state]
                 const stopped = item.state === 'stopped'
+                const suggested = item.state === 'suggested'
                 const pending = busyId === item.id
+                const address = shownAddress(item.address)
+                const notLive = suggested || stopped ? null : liveLine(item, copy)
+                const addedBy = addedByLine(item, copy)
                 return <li key={item.id} className={`watch-row${stopped ? ' is-stopped' : ''}`}>
                   <div className="watch-copy">
                     <div className="watch-head">
                       <strong>{item.name}</strong>
                       {state && <StatusBadge tone={TONE[item.state]} dot={item.state === 'watching' || item.state === 'busy'}>{copy[state]}</StatusBadge>}
+                      {item.live === 'listening' && <StatusBadge tone="success" dot={false}>{copy.live}</StatusBadge>}
                     </div>
+                    {address && <a className="watch-address" href={address.href} target="_blank" rel="noopener noreferrer">{address.text}</a>}
                     {lines.often && <p>{lines.often}</p>}
                     {lines.why && <p className="watch-why">{lines.why}</p>}
                     {item.problem && <p className="watch-problem"><AlertTriangle aria-hidden="true" /><span>{item.problem.message}</span></p>}
+                    {notLive && <p className="watch-why">{notLive}</p>}
                     {item.very_busy && !stopped && <p className="watch-why">{copy.veryBusy}</p>}
-                    <small>{lastSeen(item)}{item.added_by_selu && ` · ${copy.addedBySelu}`}</small>
+                    <small>{[suggested ? null : lastSeen(item), addedBy].filter(Boolean).join(' · ')}</small>
                   </div>
-                  <div className="watch-controls">
+                  {suggested ? <div className="watch-controls">
+                    <Button size="sm" variant="primary" loading={pending && change.isPending} disabled={pending} onClick={() => change.mutate({ id: item.id, stopped: false })}>{copy.startSuggested}</Button>
+                    <Button size="sm" variant="ghost" loading={pending && remove.isPending} disabled={pending} onClick={() => remove.mutate({ item, declined: true })}>{copy.noThanks}</Button>
+                  </div> : <div className="watch-controls">
                     <label className="watch-private">
                       <span>{copy.onlyMine}</span>
                       <button type="button" role="switch" className="final-switch" aria-checked={item.only_on_my_machine} aria-label={`${copy.onlyMine}: ${item.name}`} disabled={pending}
@@ -283,7 +391,8 @@ export function WhatIWatch() {
                     {item.stopped_by_user
                       ? <Button size="sm" loading={pending && change.variables?.stopped === false} disabled={pending} onClick={() => change.mutate({ id: item.id, stopped: false })}>{copy.start}</Button>
                       : <Button size="sm" disabled={pending} onClick={() => { setForget(false); setStopping(item) }}>{copy.stop}</Button>}
-                  </div>
+                    {item.removable && <Button size="sm" variant="ghost" leadingIcon={<Trash2 />} disabled={pending} aria-label={copy.removeWhat.replace('{thing}', item.name)} onClick={() => setRemoving(item)}>{copy.remove}</Button>}
+                  </div>}
                 </li>
               })}
             </ul>}
@@ -306,6 +415,9 @@ export function WhatIWatch() {
         </li>)}
       </ul>
     </section>}
+    <AddWatchSheet open={adding} copy={copy} onClose={() => setAdding(false)} />
+    <ConfirmDialog open={Boolean(removing)} title={copy.removeTitle.replace('{thing}', removing?.name ?? '')} message={copy.removeBody} confirmLabel={copy.remove} cancelLabel={copy.cancel} destructive busy={remove.isPending}
+      onCancel={() => setRemoving(null)} onConfirm={() => removing && remove.mutate({ item: removing, declined: false })} />
     <ConfirmDialog open={Boolean(stopping)} title={copy.stopTitle.replace('{thing}', stopping?.name ?? '')} message={copy.stopBody} confirmLabel={copy.stopConfirm} cancelLabel={copy.cancel} busy={stop.isPending}
       onCancel={() => setStopping(null)} onConfirm={() => stopping && stop.mutate({ id: stopping.id, alsoForget: forget })}>
       <label className="watch-forget">
@@ -314,4 +426,44 @@ export function WhatIWatch() {
       </label>
     </ConfirmDialog>
   </ManagementSection>
+}
+
+/** The sheet for adding a page or a feed by its address. What goes wrong is said next to the address, where the person typed it. */
+function AddWatchSheet({ open, copy, onClose }: { open: boolean; copy: Copy; onClose: () => void }) {
+  const cache = useQueryClient()
+  const notices = useNotices()
+  const [address, setAddress] = useState('')
+  const [name, setName] = useState('')
+  const [problem, setProblem] = useState('')
+  const add = useMutation({
+    mutationFn: () => watchingApi.add(address.trim(), name.trim() || undefined),
+    onSuccess: ({ item }) => {
+      // The same address again is not an error: it is simply there already.
+      if (isWatched(cache.getQueryData<WatchList>(WATCHING_KEY), item.id)) notices.info(copy.alreadyWatching, item.name)
+      void cache.invalidateQueries({ queryKey: WATCHING_KEY })
+      onClose()
+    },
+    onError: (error) => setProblem(describeError(error, copy.addError).body),
+  })
+  useEffect(() => {
+    if (!open) { setAddress(''); setName(''); setProblem('') }
+  }, [open])
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    if (!address.trim()) { setProblem(copy.addressMissing); return }
+    if (!add.isPending) add.mutate()
+  }
+
+  return <ManagementSheet open={open} title={copy.addTitle} description={copy.addDescription} closeLabel={copy.close} onClose={onClose} busy={add.isPending}
+    actions={<><Button onClick={onClose} disabled={add.isPending}>{copy.cancel}</Button><Button variant="primary" type="submit" form="add-watch-form" loading={add.isPending}>{copy.addConfirm}</Button></>}>
+    <form id="add-watch-form" className="management-form" onSubmit={submit} noValidate>
+      <Field label={copy.address} hint={copy.addressHint} error={problem || undefined}>
+        <Input type="url" inputMode="url" value={address} maxLength={2000} placeholder="https://" autoComplete="off" autoCapitalize="none" spellCheck={false}
+          onChange={(event) => { setAddress(event.target.value); setProblem('') }} />
+      </Field>
+      <Field label={copy.watchName} optional={copy.optional} hint={copy.watchNameHint}>
+        <Input value={name} maxLength={80} autoComplete="off" onChange={(event) => setName(event.target.value)} />
+      </Field>
+    </form>
+  </ManagementSheet>
 }
