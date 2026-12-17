@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) as \"n!: i64\" FROM signals\n                   WHERE user_id = ? AND kind = 'time.day_start' AND occurred_at >= ?\n                     AND status NOT IN ('new', 'escalated')",
+  "describe": {
+    "columns": [
+      {
+        "name": "n!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7d26330d3a045989617805441cd1d5cb8fe5aec2ad079ea17e94da3a2cdf255a"
+}

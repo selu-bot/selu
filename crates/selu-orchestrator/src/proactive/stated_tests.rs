@@ -663,3 +663,144 @@ async fn how_i_decide_lists_what_a_rule_matches_and_words_only_rules_as_before()
     assert!(rules::remove(db, &app.user_id, &id).await.unwrap());
     assert_eq!(rules::list(db, &app.user_id).await.unwrap().len(), 1);
 }
+
+/// Keep "Arrived: Home" back at two in the night; returns the moment.
+async fn kept_overnight(app: &TestApp) -> DateTime<Utc> {
+    set_local_hour(app, 2).await;
+    tool(app, home(json!({}))).await;
+    let now = Utc::now();
+    place(app, KIND_PLACE_ARRIVED, "Home", now - Duration::minutes(3)).await;
+    app.model.fail_next(5).await;
+    pass(app).await;
+    assert_eq!(cards(app).await[0].1, "digest");
+    assert!(interruptions(app).await.is_empty());
+    now
+}
+
+async fn briefings(app: &TestApp, mode: &str) {
+    crate::persona::update(
+        &app.state.db,
+        &app.user_id,
+        &json!({ "briefing_mode": mode }),
+        crate::persona::Scope::Settings,
+    )
+    .await
+    .unwrap();
+}
+
+/// The look at the start of the day, as it is left when it is over.
+async fn day_started(app: &TestApp, at: DateTime<Utc>, status: &str) {
+    sqlx::query(
+        "INSERT INTO signals (id, user_id, provider_id, kind, dedup_key, title, payload_json,
+                              occurred_at, status)
+         VALUES (?, ?, 'core:time', 'time.day_start', ?, 'Morning', '{}', ?, ?)",
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(&app.user_id)
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(to_rfc3339_utc(at))
+    .bind(status)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+}
+
+async fn told_after_quiet(app: &TestApp, at: DateTime<Utc>) -> usize {
+    crate::services::cards::announce_held_under_rules(&app.state, at)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn kept_overnight_it_is_told_when_quiet_hours_end_if_no_summary_is_wanted() {
+    let (app, _relay) = with_phone().await;
+    briefings(&app, "never").await;
+    let night = kept_overnight(&app).await;
+
+    // Still night: it waits.
+    assert_eq!(told_after_quiet(&app, night + Duration::hours(1)).await, 0);
+    assert!(interruptions(&app).await.is_empty());
+    // Eight in the morning: told, once.
+    let morning = night + Duration::hours(6);
+    assert_eq!(told_after_quiet(&app, morning).await, 1);
+    assert_eq!(interruptions(&app).await, vec!["active"]);
+    let told = &cards(&app).await[0];
+    assert_eq!(told.1, "notify");
+    assert_eq!(
+        told.2.as_deref(),
+        Some(crate::proactive::delivery::STATED_TOLD_AFTER_QUIET)
+    );
+    assert_eq!(
+        told_after_quiet(&app, morning + Duration::minutes(1)).await,
+        0
+    );
+    assert_eq!(interruptions(&app).await.len(), 1);
+    // No longer waiting for a summary.
+    assert_eq!(
+        crate::proactive::digest::held_count(&app.state.db, &app.user_id)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn kept_overnight_it_waits_for_the_summary_and_is_told_only_if_none_went_out() {
+    // A summary may still come: nothing is told before the start of the
+    // day has been looked at.
+    let (app, _relay) = with_phone().await;
+    let night = kept_overnight(&app).await;
+    let morning = night + Duration::hours(6);
+    assert_eq!(told_after_quiet(&app, morning).await, 0);
+    // The look is under way.
+    day_started(&app, morning, "escalated").await;
+    assert_eq!(
+        told_after_quiet(&app, morning + Duration::minutes(1)).await,
+        0
+    );
+    // It ended without a summary: told now.
+    sqlx::query("UPDATE signals SET status = 'handled' WHERE kind = 'time.day_start'")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        told_after_quiet(&app, morning + Duration::minutes(2)).await,
+        1
+    );
+    assert_eq!(interruptions(&app).await, vec!["active"]);
+
+    // The summary went out with the card in it: no second notification.
+    let (app, _relay) = with_phone().await;
+    let night = kept_overnight(&app).await;
+    let morning = night + Duration::hours(6);
+    sqlx::query(
+        "INSERT INTO cards (id, user_id, kind, title, body_md, why, topic_key, importance, urgency,
+                            decision, status, signal_ids)
+         VALUES ('briefing-1', ?, 'briefing', 'Good morning', '', '', 'briefing', 50, 'today',
+                 'notify', 'delivered', '[]')",
+    )
+    .bind(&app.user_id)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE cards SET digest_card_id = 'briefing-1' WHERE rule_id IS NOT NULL")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    day_started(&app, morning, "handled").await;
+    assert_eq!(
+        told_after_quiet(&app, morning + Duration::minutes(2)).await,
+        0
+    );
+    assert!(interruptions(&app).await.is_empty());
+
+    // Seen in the app before the morning: nothing left to tell.
+    let (app, _relay) = with_phone().await;
+    briefings(&app, "never").await;
+    let night = kept_overnight(&app).await;
+    sqlx::query("UPDATE cards SET status = 'seen'")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(told_after_quiet(&app, night + Duration::hours(6)).await, 0);
+}

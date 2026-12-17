@@ -153,7 +153,7 @@ pub struct Stated {
 
 /// Why a card the user asked for was kept for the morning.
 pub const STATED_HELD: &str =
-    "held: quiet hours; you asked to be told, so it is in your morning summary";
+    "held: quiet hours; you asked to be told, so you hear of it in the morning";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
@@ -303,6 +303,11 @@ pub fn route(proposal: &Proposal, state: &DeliveryState, policy: &Policy) -> Rou
     }
     card(Decision::Notify, None)
 }
+
+/// The note on a card a stated rule asked for that was kept overnight and
+/// told when quiet hours were over, because no summary carried it.
+pub const STATED_TOLD_AFTER_QUIET: &str =
+    "told now that quiet hours are over: you asked to be told, and no summary carried it";
 
 /// How long a device's "do not disturb" is believed without hearing from it
 /// again.

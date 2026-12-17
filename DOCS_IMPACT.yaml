@@ -8443,3 +8443,56 @@ entries:
       `sound` as the way to "light up their device and display the
       expanded presentation"; the system shows it, and on Apple Watch
       shows title and body. No new strings in the app.
+
+  - id: 2026-12-17-held-rule-card-told-after-quiet-hours
+    date: 2026-12-17
+    pr:
+    area: proactive
+    type: changed
+    audience: users
+    summary: "What a rule asked for and quiet hours kept back is told when quiet hours end, unless the morning summary carries it"
+    affected_files:
+      - crates/selu-orchestrator/src/services/cards.rs
+      - crates/selu-orchestrator/src/proactive/cards.rs
+      - crates/selu-orchestrator/src/proactive/delivery.rs
+      - crates/selu-orchestrator/src/notifications/outbox.rs
+    docs_sections:
+      - user-guide/selu/how-i-decide
+      - user-guide/selu/notifications
+    details: |
+      Before: a card made under a stated rule ("tell me every time ...")
+      during quiet hours was kept without a notification and waited for
+      the morning summary. With the summary set to "Never", or when the
+      Selu decided there was nothing worth a summary, the person was never
+      notified; the card only waited under "For you".
+
+      Now the person hears of it in the morning in every case:
+      - The morning summary goes out: the card is part of it. There is no
+        second notification for the card.
+      - Summary set to "Never": the card notifies when quiet hours end.
+      - Summary "When useful" (or "Always") but the look at the start of
+        the day ended without a summary (the Selu stayed quiet, or the
+        look failed): the card notifies as soon as that look is over and
+        quiet hours have ended. If the day starts later than quiet hours
+        end (a day start set separately), the card waits for that moment.
+      - Safety net: a kept card is told after 24 hours at the latest.
+      - It is told once. A card the person already opened in the app, or
+        that an afternoon or catch-up summary already carried, is not
+        told again.
+      - If a phone reports a Focus at that moment, it arrives without a
+        sound, like any card.
+      - Rules with "even at night" are not affected: they notify at once.
+
+      Wording seen in Activity / on the card's "why it was handled so":
+      - while kept: "held: quiet hours; you asked to be told, so you hear
+        of it in the morning" (was "... so it is in your morning summary")
+      - when told: "told now that quiet hours are over: you asked to be
+        told, and no summary carried it"
+      The notification is an ordinary card notification (interruption
+      level `active`); the API is unchanged. The card's `decision` changes
+      from `digest` to `notify` at that moment and clients receive
+      `card.updated`.
+
+      Docs to correct: how-i-decide "Rules it keeps every time" and
+      notifications (quiet hours) currently say the card "is in the
+      morning summary"; add what happens when no summary goes out.

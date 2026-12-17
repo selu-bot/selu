@@ -206,6 +206,11 @@ pub async fn tick(state: &AppState) {
     if let Err(error) = crate::services::cards::wake_snoozed(state, now).await {
         tracing::error!("Bringing back snoozed cards failed: {error:#}");
     }
+    // What a rule asked for and quiet hours kept back is told when they
+    // are over, if no summary carried it.
+    if let Err(error) = crate::services::cards::announce_held_under_rules(state, now).await {
+        tracing::error!("Telling what was kept overnight failed: {error:#}");
+    }
     // A card whose time has passed leaves "For you" by itself.
     if let Err(error) = crate::services::cards::expire_due(state, now).await {
         tracing::error!("Closing cards whose time has passed failed: {error:#}");

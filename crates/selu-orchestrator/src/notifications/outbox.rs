@@ -83,11 +83,27 @@ pub async fn announce(state: &AppState, user_id: &str, card: &Card, decision: De
 /// Announce a card that is already in the chat a second time — a card that
 /// comes back from being snoozed. It is not added to the chat again.
 pub async fn announce_again(state: &AppState, user_id: &str, card: &Card, decision: Decision) {
+    announce_again_with(state, user_id, card, decision, false).await
+}
+
+/// As `announce_again`, without a sound: on the phones only, as a passive
+/// notification.
+pub async fn announce_again_quietly(state: &AppState, user_id: &str, card: &Card) {
+    announce_again_with(state, user_id, card, Decision::Notify, true).await
+}
+
+async fn announce_again_with(
+    state: &AppState,
+    user_id: &str,
+    card: &Card,
+    decision: Decision,
+    passive: bool,
+) {
     publish_card(state, user_id, "card.updated", card).await;
     if !decision.interrupts() {
         return;
     }
-    match enqueue(state, user_id, card, false).await {
+    match enqueue(state, user_id, card, passive).await {
         Ok(0) => debug!(card_id = %card.id, "No way to notify; the card waits to be seen"),
         Ok(_) => {
             let state = state.clone();

@@ -102,6 +102,80 @@ pub async fn wake_snoozed(state: &AppState, now: DateTime<Utc>) -> Result<usize>
     Ok(woken.len())
 }
 
+/// A card a rule asked for waits this long for a summary at most.
+const HELD_AT_MOST_HOURS: i64 = 24;
+
+/// What a rule of the user asked to be told about and quiet hours kept
+/// back is told once they are over, unless the morning summary carries
+/// it. The summary carries it when one goes out; none goes out when the
+/// user wants none, or when the look at the start of the day ended
+/// without one. Then this tells them, once.
+pub async fn announce_held_under_rules(state: &AppState, now: DateTime<Utc>) -> Result<usize> {
+    use crate::proactive::delivery::{self, Policy};
+    use crate::services::timestamps::{parse_utc, to_rfc3339_utc};
+    let db = &state.db;
+    let mut told = 0;
+    for held in cards::held_under_rules(db).await? {
+        let user_id = held.user_id.as_str();
+        let persona = crate::persona::load_or_default(db, user_id).await;
+        let policy = Policy::for_persona(&persona);
+        let tz = crate::proactive::user_time_zone(db, user_id).await;
+        let moment = delivery::load_state(db, user_id, "", tz, now, &policy).await?;
+        if policy.in_quiet_hours(moment.local_minute) {
+            continue;
+        }
+        let kept_at = parse_utc(&held.created_at).unwrap_or(now);
+        let waited_long = now - kept_at >= Duration::hours(HELD_AT_MOST_HOURS);
+        if persona.briefing_mode != "never" && !waited_long {
+            // The start of the day since it was kept has been looked at
+            // and is over: had a summary gone out, the card would be in it.
+            let since = to_rfc3339_utc(kept_at);
+            let summary_is_over = sqlx::query_scalar!(
+                r#"SELECT COUNT(*) as "n!: i64" FROM signals
+                   WHERE user_id = ? AND kind = 'time.day_start' AND occurred_at >= ?
+                     AND status NOT IN ('new', 'escalated')"#,
+                user_id,
+                since
+            )
+            .fetch_one(db)
+            .await?
+                > 0;
+            if !summary_is_over {
+                continue;
+            }
+        }
+        let Some(card) = cards::release_held(
+            db,
+            user_id,
+            &held.card_id,
+            delivery::STATED_TOLD_AFTER_QUIET,
+        )
+        .await?
+        else {
+            continue;
+        };
+        // Someone who asked not to be disturbed right now is shown it
+        // without a sound, as with any card.
+        let quietly = moment.focus_on;
+        crate::activity::card_decided(
+            state,
+            user_id,
+            &card,
+            None,
+            Some(delivery::STATED_TOLD_AFTER_QUIET),
+            quietly,
+        )
+        .await;
+        if quietly {
+            outbox::announce_again_quietly(state, user_id, &card).await;
+        } else {
+            outbox::announce_again(state, user_id, &card, Decision::Notify).await;
+        }
+        told += 1;
+    }
+    Ok(told)
+}
+
 /// Close the cards whose time has passed. One nobody looked at counts
 /// against its topic, so the Selu learns what is not worth telling; every
 /// open client drops the card, and it is no longer found when something new

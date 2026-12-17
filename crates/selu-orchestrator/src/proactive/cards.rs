@@ -714,6 +714,58 @@ pub async fn mark_acted(db: &SqlitePool, user_id: &str, card_id: &str) -> Result
         > 0)
 }
 
+/// A card a rule of the user asked for that was kept without a
+/// notification and is in no summary yet.
+pub struct HeldUnderRule {
+    pub user_id: String,
+    pub card_id: String,
+    pub created_at: String,
+}
+
+pub async fn held_under_rules(db: &SqlitePool) -> Result<Vec<HeldUnderRule>> {
+    let rows = sqlx::query!(
+        r#"SELECT id as "id!", user_id, created_at FROM cards
+           WHERE rule_id IS NOT NULL AND decision = 'digest' AND status = 'pending'
+             AND digest_card_id IS NULL AND kind <> 'briefing'
+           ORDER BY created_at LIMIT 200"#
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| HeldUnderRule {
+            user_id: row.user_id,
+            card_id: row.id,
+            created_at: row.created_at,
+        })
+        .collect())
+}
+
+/// A card that was kept is told after all. `None`: it is no longer waiting
+/// (seen, in a summary, gone).
+pub async fn release_held(
+    db: &SqlitePool,
+    user_id: &str,
+    card_id: &str,
+    note: &str,
+) -> Result<Option<Card>> {
+    let released = sqlx::query!(
+        "UPDATE cards SET decision = 'notify', decision_note = ?
+         WHERE id = ? AND user_id = ? AND decision = 'digest' AND status = 'pending'
+           AND digest_card_id IS NULL",
+        note,
+        card_id,
+        user_id
+    )
+    .execute(db)
+    .await?
+    .rows_affected();
+    if released == 0 {
+        return Ok(None);
+    }
+    get(db, user_id, card_id).await
+}
+
 /// A notification for the card went out.
 pub async fn mark_delivered(db: &SqlitePool, card_id: &str) -> Result<()> {
     sqlx::query!(
