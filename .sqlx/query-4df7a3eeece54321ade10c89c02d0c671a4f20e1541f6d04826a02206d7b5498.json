@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT payload_key_enc FROM devices WHERE id = ? AND revoked_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "payload_key_enc",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "devices",
+            "name": "payload_key_enc"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4df7a3eeece54321ade10c89c02d0c671a4f20e1541f6d04826a02206d7b5498"
+}

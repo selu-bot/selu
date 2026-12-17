@@ -5774,3 +5774,41 @@ entries:
       Whether phones may be notified at all is no longer stored with the
       update settings; the switch on the System page and `push_enabled` in
       `GET /api/v1/instance` work as before.
+  - id: 2026-12-17-m4-s2-sealed-notifications
+    date: 2026-12-17
+    pr:
+    area: notifications
+    type: added
+    audience: both
+    summary: "With relay v2, what a card says travels sealed for the one phone; categories, levels, group keys and a fetch fallback"
+    affected_files:
+      - crates/selu-orchestrator/src/notifications/crypto.rs
+      - crates/selu-orchestrator/src/notifications/payload.rs
+      - crates/selu-orchestrator/src/notifications/outbox.rs
+      - crates/selu-orchestrator/src/api/cards.rs
+    docs_sections:
+      - user-guide/channels/ios
+      - user-guide/security/credentials
+      - reference/api
+    details: |
+      Applies when `SELU__PUSH__RELAY_PROTOCOL=v2`. A notification has two
+      layers. Readable by the relay and the push service: the Selu's name as
+      title, the line "Something new for you" / "Etwas Neues für dich", the
+      category, the interruption level, a group key that is a digest, and
+      the card's id. Sealed for the one phone (`enc`): the card's title and
+      text, the card itself, what each button does, the id of the Selu chat
+      and the number of open cards. `enc` is standard base64 of a 12-byte
+      nonce, the AES-256-GCM ciphertext and the 16-byte tag, sealed with the
+      `payload_key` the phone received when it was paired.
+
+      Categories: `SELU_HEADSUP` (heads-up, suggestion), `SELU_APPROVAL`,
+      `SELU_DO`, `SELU_QUESTION`, `SELU_BRIEFING`, `SELU_DONE`. Levels:
+      `passive` for briefings and reports of what was done, `time-sensitive`
+      above the critical threshold, `active` otherwise. A notification that
+      would exceed the push service's size limit leaves the card out and
+      marks `fetch: true`; the phone then reads the card itself.
+
+      API: new `GET /api/v1/cards/{id}` returns one card of the caller's
+      (the same object as in `GET /api/v1/cards`), 404 `card.not_found`
+      otherwise. `POST /api/v1/cards/{id}/state` with `"state": "snoozed"`
+      accepts `"for_minutes": <positive integer>` instead of `"until"`.

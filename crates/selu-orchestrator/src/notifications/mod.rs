@@ -5,7 +5,9 @@
 //! requirement.
 
 pub mod activity;
+pub mod crypto;
 pub mod outbox;
+pub mod payload;
 pub mod relay;
 pub mod settings;
 pub mod signing;

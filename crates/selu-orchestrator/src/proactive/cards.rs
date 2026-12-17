@@ -430,6 +430,26 @@ pub async fn merge(
 
 /// States in which a card is still in front of the user.
 pub const OPEN_STATES: &[&str] = &["pending", "delivered", "seen", "opened"];
+
+/// How many cards are waiting for the user: the number on the app's icon.
+pub async fn count_open(db: &SqlitePool, user_id: &str) -> Result<i64> {
+    Ok(sqlx::query_scalar!(
+        "SELECT COUNT(*) FROM cards
+         WHERE user_id = ? AND status IN ('pending', 'delivered', 'seen', 'opened')",
+        user_id
+    )
+    .fetch_one(db)
+    .await?)
+}
+
+/// The matter a card is about, as its run named it.
+pub async fn topic_key(db: &SqlitePool, card_id: &str) -> Result<Option<String>> {
+    Ok(
+        sqlx::query_scalar!("SELECT topic_key FROM cards WHERE id = ?", card_id)
+            .fetch_optional(db)
+            .await?,
+    )
+}
 const ALL_STATES: &[&str] = &[
     "pending",
     "delivered",

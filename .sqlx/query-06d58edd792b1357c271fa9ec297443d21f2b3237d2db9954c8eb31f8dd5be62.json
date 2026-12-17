@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) FROM cards\n         WHERE user_id = ? AND status IN ('pending', 'delivered', 'seen', 'opened')",
+  "describe": {
+    "columns": [
+      {
+        "name": "COUNT(*)",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "06d58edd792b1357c271fa9ec297443d21f2b3237d2db9954c8eb31f8dd5be62"
+}

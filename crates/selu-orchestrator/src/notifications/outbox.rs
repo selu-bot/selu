@@ -16,6 +16,7 @@ use uuid::Uuid;
 use crate::agents::thread as thread_mgr;
 use crate::channels::ChannelMessage;
 use crate::devices::registry as devices;
+use crate::notifications::payload;
 use crate::notifications::relay::{
     DevicePush, Legacy, Protocol, Push, PushType, RelayOutcome, SignedPush,
 };
@@ -262,12 +263,20 @@ async fn enqueue(state: &AppState, user_id: &str, card: &Card, passive: bool) ->
     } else {
         Vec::new()
     };
-    let interruption = if passive {
-        "passive"
-    } else if card.importance >= Policy::for_persona(&persona).critical_from {
-        "time-sensitive"
-    } else {
-        "active"
+    let category = payload::category_for(&card.kind);
+    let interruption = payload::interruption_for(
+        &card.kind,
+        card.importance >= Policy::for_persona(&persona).critical_from,
+        passive,
+    );
+    // Cards about one matter are grouped on the phone, under a key that
+    // does not say what the matter is.
+    let topic_key = cards::topic_key(db, &card.id).await?.unwrap_or_default();
+    let thread_key = payload::thread_key(user_id, &topic_key);
+    let labels = RowLabels {
+        category,
+        interruption,
+        thread_key: &thread_key,
     };
     let mut written = 0;
     if !phones.is_empty() {
@@ -284,7 +293,7 @@ async fn enqueue(state: &AppState, user_id: &str, card: &Card, passive: bool) ->
                 CHANNEL_APNS_ALERT,
                 &pipe_id,
                 card,
-                interruption,
+                &labels,
                 &payload,
             )
             .await?;
@@ -315,7 +324,7 @@ async fn enqueue(state: &AppState, user_id: &str, card: &Card, passive: bool) ->
             CHANNEL_MESSAGING,
             &pipe_id,
             card,
-            interruption,
+            &labels,
             &payload,
         )
         .await?;
@@ -337,6 +346,14 @@ fn signed_message(selu_name: &str, title: &str, body: &str) -> String {
     format!("{title}\n\n{body}\n\n— {selu_name}")
 }
 
+/// How a row is marked for the phone: which kind of notification, how much
+/// it may interrupt, and what it is grouped with.
+struct RowLabels<'a> {
+    category: &'a str,
+    interruption: &'a str,
+    thread_key: &'a str,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn insert_row(
     state: &AppState,
@@ -345,7 +362,7 @@ async fn insert_row(
     channel: &str,
     pipe_id: &str,
     card: &Card,
-    interruption: &str,
+    labels: &RowLabels<'_>,
     payload: &Payload,
 ) -> Result<()> {
     let id = Uuid::new_v4().to_string();
@@ -356,15 +373,17 @@ async fn insert_row(
         "INSERT INTO notification_outbox
              (id, user_id, device_id, channel, pipe_id, card_id, category, interruption,
               collapse_id, thread_key, payload_enc)
-         VALUES (?, ?, ?, ?, ?, ?, 'SELU_CARD', ?, ?, 'cards', ?)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id,
         user_id,
         device_id,
         channel,
         pipe_id,
         card.id,
-        interruption,
+        labels.category,
+        labels.interruption,
         card.id,
+        labels.thread_key,
         payload_enc
     )
     .execute(&state.db)
@@ -546,26 +565,61 @@ async fn send_push(state: &AppState, queued: &Queued, payload: Payload) -> Attem
                 body: payload.body,
             }))
         }
-        // The stateless relay forwards a finished notification that says
-        // nothing of the card: the Selu's name and a line that fits any card.
+        // The stateless relay forwards a finished notification. What the
+        // card says is sealed for this one phone; the relay and the push
+        // service see the Selu's name and a line that fits any card.
         Protocol::V2 => {
             let language = crate::i18n::user_language(&state.db, &queued.user_id).await;
+            let card = match cards::get(&state.db, &queued.user_id, card_id).await {
+                Ok(Some(card)) => card,
+                Ok(None) => return Attempt::GiveUp("card.no_longer_open"),
+                Err(_) => return Attempt::Retry("outbox.storage"),
+            };
+            let (Ok((_, conversation_id)), Ok(badge)) = (
+                main_thread(&state.db, &queued.user_id).await,
+                cards::count_open(&state.db, &queued.user_id).await,
+            ) else {
+                return Attempt::Retry("outbox.storage");
+            };
+            // A phone whose key cannot be read still hears that there is
+            // something, in the words anyone may read.
+            let key =
+                crate::notifications::crypto::device_key(&state.db, &state.credentials, device_id)
+                    .await
+                    .inspect_err(|e| warn!(device_id, "Sending without the sealed part: {e:#}"))
+                    .ok();
+            let category = queued
+                .category
+                .clone()
+                .unwrap_or_else(|| payload::category_for(&card.kind).to_string());
+            let interruption = queued
+                .interruption
+                .clone()
+                .unwrap_or_else(|| "active".into());
+            let thread_key = queued.thread_key.clone().unwrap_or_default();
+            let notice = payload::Notice {
+                selu_name: &selu_name,
+                language: &language,
+                category: &category,
+                interruption: &interruption,
+                thread_key: &thread_key,
+                title: &payload.title,
+                body: &payload.body,
+                card: &card,
+                conversation_id: &conversation_id,
+                badge,
+            };
+            let Ok(body) = payload::build(&notice, key.as_ref()) else {
+                return Attempt::GiveUp("outbox.unsendable");
+            };
             Push::V2(SignedPush {
                 device_token: target.push_token.clone(),
                 environment: target.environment.clone(),
                 push_type: PushType::Alert,
-                category: queued.category.clone(),
-                interruption: queued.interruption.clone(),
+                category: Some(category),
+                interruption: Some(interruption),
                 collapse_id: queued.collapse_id.clone(),
-                payload: json!({
-                    "aps": {
-                        "alert": { "title": selu_name, "body": generic_line(&language) },
-                        "category": queued.category,
-                        "interruption-level": queued.interruption,
-                        "thread-id": queued.thread_key,
-                    },
-                    "card_id": card_id,
-                }),
+                payload: body,
             })
         }
     };
@@ -582,16 +636,6 @@ async fn send_push(state: &AppState, queued: &Queued, payload: Payload) -> Attem
         }
         RelayOutcome::Refused(code) => Attempt::GiveUp(code),
         RelayOutcome::Failed(code) => Attempt::Retry(code),
-    }
-}
-
-/// What a notification says where the push service and the relay can read
-/// it: one line that fits any card.
-fn generic_line(language: &str) -> &'static str {
-    if language.starts_with("de") {
-        "Etwas Neues für dich"
-    } else {
-        "Something new for you"
     }
 }
 
@@ -651,6 +695,9 @@ pub(crate) mod tests {
         }
     }
 
+    /// The key every phone paired in these tests holds: base64 of 32 bytes.
+    pub(crate) const TEST_PAYLOAD_KEY: &str = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
+
     /// Switch notifications on and pair a phone that allows them.
     pub(crate) async fn pair_phone(app: &TestApp, push_token: &str) -> String {
         sqlx::query(
@@ -661,13 +708,20 @@ pub(crate) mod tests {
         .await
         .unwrap();
         let device_id = Uuid::new_v4().to_string();
+        // The key as a paired phone holds it: base64 of 32 bytes.
+        let payload_key_enc = app
+            .state
+            .credentials
+            .encrypt_raw(TEST_PAYLOAD_KEY.as_bytes())
+            .unwrap();
         sqlx::query(
             "INSERT INTO devices (id, user_id, name, platform, token_hash, payload_key_enc, push_token, capabilities_json)
-             VALUES (?, ?, 'Phone', 'ios', ?, 'x', ?, '{\"notifications\":\"allowed\"}')",
+             VALUES (?, ?, 'Phone', 'ios', ?, ?, ?, '{\"notifications\":\"allowed\"}')",
         )
         .bind(&device_id)
         .bind(&app.user_id)
         .bind(Uuid::new_v4().to_string())
+        .bind(payload_key_enc)
         .bind(push_token)
         .execute(&app.state.db)
         .await
@@ -1274,14 +1328,61 @@ pub(crate) mod tests {
         assert_eq!(body["device_token"], "push-token-1");
         assert_eq!(body["environment"], "sandbox");
         assert_eq!(body["push_type"], "alert");
+        assert_eq!(body["category"], "SELU_HEADSUP");
+        assert_eq!(body["interruption_level"], "active");
         assert_eq!(body["collapse_id"], card.id.as_str());
-        assert_eq!(body["payload"]["aps"]["alert"]["title"], "Selu");
-        assert_eq!(
-            body["payload"]["aps"]["alert"]["body"],
-            "Something new for you"
-        );
-        assert_eq!(body["payload"]["card_id"], card.id.as_str());
+        let payload = &body["payload"];
+        assert_eq!(payload["aps"]["alert"]["title"], "Selu");
+        assert_eq!(payload["aps"]["alert"]["body"], "Something new for you");
+        assert_eq!(payload["aps"]["mutable-content"], 1);
+        assert_eq!(payload["aps"]["category"], "SELU_HEADSUP");
+        assert_eq!(payload["card_id"], card.id.as_str());
+        let group = payload["aps"]["thread-id"].as_str().unwrap();
+        assert!(group.starts_with("t-"), "{group}");
         assert_eq!(outbox_rows(&app.state.db).await[0].0, "sent");
+
+        // The phone, and only the phone, reads the rest with its key.
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let key: [u8; 32] = STANDARD
+            .decode(TEST_PAYLOAD_KEY)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let sealed: Value = serde_json::from_slice(
+            &crate::notifications::crypto::open(&key, payload["enc"].as_str().unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(sealed["title"], "Two things at 10:30");
+        assert_eq!(
+            sealed["body"],
+            "Stand-up and the dentist are both at 10:30."
+        );
+        assert_eq!(sealed["card_id"], card.id.as_str());
+        assert_eq!(sealed["card"]["id"], card.id.as_str());
+        assert_eq!(sealed["card"]["why"], "Two things at the same time.");
+        assert_eq!(sealed["badge"], 1);
+        let (_, main) = main_thread(&app.state.db, &app.user_id).await.unwrap();
+        assert_eq!(sealed["conversation_id"], main.as_str());
+        assert_eq!(
+            sealed["on"]["useful"]["path"],
+            format!("/api/v1/cards/{}/feedback", card.id)
+        );
+
+        // A second card about the same matter is grouped with the first; a
+        // phone whose key cannot be read still hears that there is something.
+        sqlx::query("UPDATE devices SET payload_key_enc = 'x'")
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        let again = new_card(&app, "Two things at 10:30").await;
+        announce(&app.state, &app.user_id, &again, Decision::Notify).await;
+        drain(&app.state).await;
+        let accepted = fake.accepted.lock().await.clone();
+        assert_eq!(accepted.len(), 2);
+        let second = &accepted[1].body["payload"];
+        assert_eq!(second["aps"]["thread-id"], group);
+        assert!(second.get("enc").is_none());
+        assert!(!accepted[1].raw.contains("Two things"));
     }
 
     #[tokio::test]

@@ -17,6 +17,7 @@ use crate::state::AppState;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/cards", get(list))
+        .route("/api/v1/cards/{id}", get(read))
         .route("/api/v1/cards/{id}/state", post(set_state))
         .route("/api/v1/cards/{id}/feedback", post(give_feedback))
         .route(
@@ -43,6 +44,8 @@ struct StateInput {
     state: String,
     /// For `snoozed`: when the card comes back, RFC 3339.
     until: Option<String>,
+    /// For `snoozed`, instead of `until`: how many minutes from now.
+    for_minutes: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -138,8 +141,24 @@ async fn list(
     }
 }
 
-/// `POST /api/v1/cards/{id}/state` with `{"state": "seen"|"opened"|"dismissed"}`
-/// or `{"state": "snoozed", "until": "<RFC 3339>"}`.
+/// `GET /api/v1/cards/{id}` — one card of the caller's, in whatever state
+/// it is. What a phone asks for when a notification was too big to carry
+/// its card.
+async fn read(
+    principal: ApiPrincipal,
+    State(state): State<AppState>,
+    Path(card_id): Path<String>,
+) -> Response {
+    match cards::get(&state.db, &principal.user_id, &card_id).await {
+        Ok(Some(card)) => Json(card).into_response(),
+        Ok(None) => not_found(&principal.language),
+        Err(e) => failed("Could not read the card", e),
+    }
+}
+
+/// `POST /api/v1/cards/{id}/state` with `{"state": "seen"|"opened"|"dismissed"}`,
+/// `{"state": "snoozed", "until": "<RFC 3339>"}` or
+/// `{"state": "snoozed", "for_minutes": 60}`.
 async fn set_state(
     principal: ApiPrincipal,
     State(state): State<AppState>,
@@ -151,7 +170,13 @@ async fn set_state(
             .until
             .as_deref()
             .and_then(|until| chrono::DateTime::parse_from_rfc3339(until.trim()).ok())
-            .map(|until| until.with_timezone(&chrono::Utc));
+            .map(|until| until.with_timezone(&chrono::Utc))
+            // A button on a notification cannot know the time it will be
+            // pressed at, so it says how long instead.
+            .or_else(|| {
+                let minutes = input.for_minutes.filter(|minutes| *minutes > 0)?;
+                chrono::Utc::now().checked_add_signed(chrono::Duration::try_minutes(minutes)?)
+            });
         card_service::snooze(
             &state,
             &principal.user_id,
@@ -212,5 +237,133 @@ async fn perform_action(
     match card_service::perform_action(&state, &principal.user_id, &card_id, &action_id).await {
         Ok(done) => Json(done).into_response(),
         Err(error) => refused(&principal.language, error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::devices::registry::{self, NewDevice};
+    use crate::notifications::outbox::tests::proposal;
+    use crate::proactive::test_support::test_app;
+    use http_body_util::BodyExt;
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    /// What a phone does from a notification: fetch the card it could not
+    /// carry, and put it away for a while without knowing the time.
+    #[tokio::test]
+    async fn a_phone_reads_one_card_with_its_own_token_and_snoozes_it_for_a_while() {
+        let app = test_app().await;
+        let db = &app.state.db;
+        let card = cards::insert(
+            db,
+            &app.user_id,
+            &proposal("Two things at 10:30", 60),
+            "notify",
+            None,
+            Some("run"),
+            &[],
+        )
+        .await
+        .unwrap();
+        let phone = registry::register(
+            db,
+            &app.state.credentials,
+            &app.user_id,
+            NewDevice {
+                name: "Phone".into(),
+                platform: "ios".into(),
+                model: None,
+                os_version: None,
+                app_version: None,
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO users (id, username, display_name, password_hash) VALUES ('other', 'other', 'Other', 'x')")
+            .execute(db)
+            .await
+            .unwrap();
+        let theirs = crate::services::auth::create_session(db, "other")
+            .await
+            .unwrap();
+        let service = router().with_state(app.state.clone());
+        let call = |method: &'static str,
+                    uri: String,
+                    auth: Option<(&'static str, String)>,
+                    body: Option<Value>| {
+            let service = service.clone();
+            async move {
+                let mut request = axum::http::Request::builder().method(method).uri(uri);
+                if let Some((header, value)) = auth {
+                    request = request.header(header, value);
+                }
+                let body = match body {
+                    Some(body) => {
+                        request = request.header("content-type", "application/json");
+                        axum::body::Body::from(body.to_string())
+                    }
+                    None => axum::body::Body::empty(),
+                };
+                let response = service.oneshot(request.body(body).unwrap()).await.unwrap();
+                let status = response.status();
+                let bytes = response.into_body().collect().await.unwrap().to_bytes();
+                (
+                    status,
+                    serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+                )
+            }
+        };
+        let token = || Some(("authorization", format!("Bearer {}", phone.device_token)));
+        let path = format!("/api/v1/cards/{}", card.id);
+
+        let (status, body) = call("GET", path.clone(), token(), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, serde_json::to_value(&card).unwrap());
+        // Nobody, and nobody else, reads it.
+        assert_eq!(
+            call("GET", path.clone(), None, None).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        let other = Some((
+            "cookie",
+            format!("{}={theirs}", crate::services::auth::SESSION_COOKIE),
+        ));
+        assert_eq!(
+            call("GET", path.clone(), other, None).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            call("GET", "/api/v1/cards/nothing".into(), token(), None)
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+
+        let before = chrono::Utc::now();
+        let (status, body) = call(
+            "POST",
+            format!("{path}/state"),
+            token(),
+            Some(json!({ "state": "snoozed", "for_minutes": 60 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let until = chrono::DateTime::parse_from_rfc3339(body["snoozed_until"].as_str().unwrap())
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let minutes = (until - before).num_minutes();
+        assert!((59..=61).contains(&minutes), "{minutes}");
+        // No time at all is still refused in plain words.
+        let (status, body) = call(
+            "POST",
+            format!("{path}/state"),
+            token(),
+            Some(json!({ "state": "snoozed", "for_minutes": 0 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["code"], "card.snooze_invalid");
     }
 }

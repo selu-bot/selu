@@ -1,0 +1,408 @@
+//! What a notification on a phone is made of.
+//!
+//! Two layers. The outer one is what the relay and the push service can
+//! read: the Selu's name, a line that fits any card, a category, a level, a
+//! group key that says nothing, and the card's id. The inner one, `enc`, is
+//! sealed for the one device ([`super::crypto`]) and holds what the card
+//! says and what can be done with it.
+
+use anyhow::Result;
+use serde_json::{Map, Value, json};
+
+use crate::notifications::crypto;
+use crate::proactive::cards::Card;
+use crate::services::digest;
+
+/// The version of what is inside `enc`.
+pub const SEALED_VERSION: u32 = 1;
+
+/// The push service takes at most 4096 bytes. Kept a little under, so a
+/// relay that writes the same JSON slightly differently still fits.
+pub const MAX_PAYLOAD_BYTES: usize = 4000;
+
+/// The six kinds of notification a phone registers, each with the buttons
+/// it can show. The ids are the ones the phone registers and reports back.
+pub const CATEGORIES: &[(&str, &[&str])] = &[
+    (
+        "SELU_HEADSUP",
+        &["useful", "less_like_this", "snooze", "primary"],
+    ),
+    ("SELU_APPROVAL", &["allow", "not_now"]),
+    ("SELU_DO", &["do_it", "not_now"]),
+    ("SELU_QUESTION", &["reply"]),
+    ("SELU_BRIEFING", &["open"]),
+    ("SELU_DONE", &["undo"]),
+];
+
+/// How long "Later" puts a card away.
+const SNOOZE_MINUTES: u32 = 60;
+
+/// The category a card's notification is shown as.
+pub fn category_for(card_kind: &str) -> &'static str {
+    match card_kind {
+        "approval" => "SELU_APPROVAL",
+        "question" => "SELU_QUESTION",
+        "briefing" => "SELU_BRIEFING",
+        "done" => "SELU_DONE",
+        // heads_up, suggestion and anything newer than this list.
+        _ => "SELU_HEADSUP",
+    }
+}
+
+/// How much a notification may interrupt: quietly for reports of what was
+/// done and for briefings, through a Focus only above the critical
+/// threshold, and normally otherwise.
+pub fn interruption_for(card_kind: &str, critical: bool, quietly: bool) -> &'static str {
+    if quietly || matches!(card_kind, "done" | "briefing") {
+        "passive"
+    } else if critical {
+        "time-sensitive"
+    } else {
+        "active"
+    }
+}
+
+/// The key notifications about one matter are grouped under on the phone.
+/// The matter itself (`topic_key`) can be words from the card, so what is
+/// sent is a digest only this user's cards share.
+pub fn thread_key(user_id: &str, topic_key: &str) -> String {
+    let digest = digest::sha256_hex(format!("{user_id}\n{topic_key}").as_bytes());
+    format!("t-{}", &digest[..24])
+}
+
+/// What a notification says where the push service and the relay can read
+/// it: one line that fits any card.
+pub fn generic_line(language: &str) -> &'static str {
+    if language.starts_with("de") {
+        "Etwas Neues für dich"
+    } else {
+        "Something new for you"
+    }
+}
+
+/// What each button does, as requests the phone makes to this server when
+/// it is pressed: `{ "<button id>": { "method", "path", "body" } }`. Only
+/// buttons of the category that this card can answer are listed; a button
+/// that is not listed opens the app.
+fn buttons(category: &str, card: &Card) -> Map<String, Value> {
+    let known = CATEGORIES
+        .iter()
+        .find(|(name, _)| *name == category)
+        .map(|(_, ids)| *ids)
+        .unwrap_or_default();
+    let card_path = format!("/api/v1/cards/{}", card.id);
+    let post = |path: String, body: Value| json!({ "method": "POST", "path": path, "body": body });
+    // The first thing on the card the Selu would carry out itself.
+    let first_tool = card.actions.as_array().and_then(|actions| {
+        actions
+            .iter()
+            .find(|action| action["kind"] == "tool")
+            .map(|action| {
+                let mut request = post(
+                    format!(
+                        "{card_path}/actions/{}",
+                        action["id"].as_str().unwrap_or_default()
+                    ),
+                    json!({}),
+                );
+                request["label"] = action["label"].clone();
+                request
+            })
+    });
+    let mut on = Map::new();
+    for id in known {
+        let request = match *id {
+            "useful" | "less_like_this" => Some(post(
+                format!("{card_path}/feedback"),
+                json!({ "feedback": id }),
+            )),
+            "snooze" => Some(post(
+                format!("{card_path}/state"),
+                json!({ "state": "snoozed", "for_minutes": SNOOZE_MINUTES }),
+            )),
+            "not_now" => Some(post(
+                format!("{card_path}/state"),
+                json!({ "state": "dismissed" }),
+            )),
+            "primary" | "allow" | "undo" => first_tool.clone(),
+            // `reply` is a message to `conversation_id`; `open` opens the
+            // app; `do_it` needs a queued command, which no card carries yet.
+            _ => None,
+        };
+        if let Some(request) = request {
+            on.insert((*id).to_string(), request);
+        }
+    }
+    on
+}
+
+/// Everything one notification is built from.
+pub struct Notice<'a> {
+    /// Shown in the clear as the notification's title.
+    pub selu_name: &'a str,
+    pub language: &'a str,
+    pub category: &'a str,
+    pub interruption: &'a str,
+    pub thread_key: &'a str,
+    /// The card's title and text, cut to notification length.
+    pub title: &'a str,
+    pub body: &'a str,
+    pub card: &'a Card,
+    /// The Selu chat: where a typed reply goes.
+    pub conversation_id: &'a str,
+    /// How many cards are waiting for the user.
+    pub badge: i64,
+}
+
+impl Notice<'_> {
+    fn outer(&self, enc: Option<String>) -> Value {
+        let mut payload = json!({
+            "aps": {
+                "alert": { "title": self.selu_name, "body": generic_line(self.language) },
+                "mutable-content": 1,
+                "category": self.category,
+                "interruption-level": self.interruption,
+                "thread-id": self.thread_key,
+            },
+            "card_id": self.card.id,
+            "v": SEALED_VERSION,
+        });
+        if let Some(enc) = enc {
+            payload["enc"] = json!(enc);
+        }
+        payload
+    }
+
+    /// What goes inside `enc`, from everything down to the bare minimum.
+    fn sealed_forms(&self) -> Vec<Value> {
+        let full = json!({
+            "v": SEALED_VERSION,
+            "card_id": self.card.id,
+            "title": self.title,
+            "body": self.body,
+            "conversation_id": self.conversation_id,
+            "badge": self.badge,
+            "on": buttons(self.category, self.card),
+            "card": self.card,
+        });
+        // Too big with the whole card: the phone fetches it
+        // (`GET /api/v1/cards/{id}`) when it can reach the server, and has
+        // the text to show either way.
+        let mut without_card = full.clone();
+        if let Some(fields) = without_card.as_object_mut() {
+            fields.remove("card");
+            fields.insert("fetch".to_string(), json!(true));
+        }
+        // Still too big: the id alone.
+        let bare = json!({ "v": SEALED_VERSION, "card_id": self.card.id, "fetch": true });
+        vec![full, without_card, bare]
+    }
+}
+
+/// The notification for one device: the body the push service is given.
+/// With no key (`None`) it is the outer layer alone.
+pub fn build(notice: &Notice<'_>, key: Option<&[u8; 32]>) -> Result<Value> {
+    let Some(key) = key else {
+        return Ok(notice.outer(None));
+    };
+    for sealed in notice.sealed_forms() {
+        let enc = crypto::seal(key, &serde_json::to_vec(&sealed)?)?;
+        let payload = notice.outer(Some(enc));
+        if serde_json::to_vec(&payload)?.len() <= MAX_PAYLOAD_BYTES {
+            return Ok(payload);
+        }
+    }
+    Ok(notice.outer(None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card(kind: &str, body: &str, actions: Value) -> Card {
+        Card {
+            id: "card-1".into(),
+            kind: kind.into(),
+            title: "Two things at 10:30".into(),
+            body_md: body.into(),
+            why: "Two things at the same time.".into(),
+            importance: 80,
+            urgency: "now".into(),
+            decision: "notify".into(),
+            status: "pending".into(),
+            actions,
+            created_at: "2026-12-17T09:00:00.000Z".into(),
+            delivered_at: None,
+            seen_at: None,
+            feedback: None,
+            snoozed_until: None,
+            expires_at: None,
+        }
+    }
+
+    fn notice<'a>(card: &'a Card, body: &'a str) -> Notice<'a> {
+        Notice {
+            selu_name: "Mira",
+            language: "en",
+            category: category_for(&card.kind),
+            interruption: "active",
+            thread_key: "t-abc",
+            title: &card.title,
+            body,
+            card,
+            conversation_id: "thread-main",
+            badge: 2,
+        }
+    }
+
+    fn opened(payload: &Value, key: &[u8; 32]) -> Value {
+        let enc = payload["enc"].as_str().expect("a sealed part");
+        serde_json::from_slice(&crypto::open(key, enc).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_outer_layer_says_nothing_of_the_card_and_the_sealed_one_everything() {
+        let key = [9u8; 32];
+        let card = card(
+            "heads_up",
+            "Stand-up and the dentist overlap.",
+            json!([{ "id": "a1", "kind": "tool", "label": "Move the stand-up" }]),
+        );
+        let payload = build(
+            &notice(&card, "Stand-up and the dentist overlap."),
+            Some(&key),
+        )
+        .unwrap();
+        let outer = payload.to_string();
+        for text in [
+            "Two things",
+            "10:30",
+            "Stand-up",
+            "dentist",
+            "Move the",
+            "same time",
+        ] {
+            assert!(!outer.contains(text), "{text} in {outer}");
+        }
+        assert_eq!(
+            payload["aps"],
+            json!({
+                "alert": { "title": "Mira", "body": "Something new for you" },
+                "mutable-content": 1,
+                "category": "SELU_HEADSUP",
+                "interruption-level": "active",
+                "thread-id": "t-abc",
+            })
+        );
+        assert_eq!(payload["card_id"], "card-1");
+        assert_eq!(payload["v"], 1);
+
+        let sealed = opened(&payload, &key);
+        assert_eq!(sealed["v"], 1);
+        assert_eq!(sealed["card_id"], "card-1");
+        assert_eq!(sealed["title"], "Two things at 10:30");
+        assert_eq!(sealed["body"], "Stand-up and the dentist overlap.");
+        assert_eq!(sealed["conversation_id"], "thread-main");
+        assert_eq!(sealed["badge"], 2);
+        assert_eq!(sealed["card"], serde_json::to_value(&card).unwrap());
+        assert!(sealed.get("fetch").is_none());
+        assert_eq!(
+            sealed["on"],
+            json!({
+                "useful": { "method": "POST", "path": "/api/v1/cards/card-1/feedback", "body": { "feedback": "useful" } },
+                "less_like_this": { "method": "POST", "path": "/api/v1/cards/card-1/feedback", "body": { "feedback": "less_like_this" } },
+                "snooze": { "method": "POST", "path": "/api/v1/cards/card-1/state", "body": { "state": "snoozed", "for_minutes": 60 } },
+                "primary": { "method": "POST", "path": "/api/v1/cards/card-1/actions/a1", "body": {}, "label": "Move the stand-up" },
+            })
+        );
+    }
+
+    #[test]
+    fn each_kind_of_card_gets_its_category_level_and_buttons() {
+        assert_eq!(category_for("heads_up"), "SELU_HEADSUP");
+        assert_eq!(category_for("suggestion"), "SELU_HEADSUP");
+        assert_eq!(category_for("approval"), "SELU_APPROVAL");
+        assert_eq!(category_for("question"), "SELU_QUESTION");
+        assert_eq!(category_for("briefing"), "SELU_BRIEFING");
+        assert_eq!(category_for("done"), "SELU_DONE");
+        assert_eq!(category_for("something_new"), "SELU_HEADSUP");
+        // Every category a card can get is one of the six.
+        for kind in crate::proactive::cards::CARD_KINDS {
+            assert!(
+                CATEGORIES
+                    .iter()
+                    .any(|(name, _)| *name == category_for(kind))
+            );
+        }
+        assert_eq!(CATEGORIES.len(), 6);
+
+        assert_eq!(interruption_for("heads_up", false, false), "active");
+        assert_eq!(interruption_for("heads_up", true, false), "time-sensitive");
+        assert_eq!(interruption_for("heads_up", true, true), "passive");
+        assert_eq!(interruption_for("done", true, false), "passive");
+        assert_eq!(interruption_for("briefing", false, false), "passive");
+
+        let key = [9u8; 32];
+        let on = |kind: &str, actions: Value| {
+            let card = card(kind, "Text", actions);
+            opened(&build(&notice(&card, "Text"), Some(&key)).unwrap(), &key)["on"].clone()
+        };
+        let tool = json!([{ "id": "a1", "kind": "reply", "label": "Reply" }, { "id": "a2", "kind": "tool", "label": "Allow it" }]);
+        assert_eq!(
+            on("approval", tool.clone()),
+            json!({
+                "allow": { "method": "POST", "path": "/api/v1/cards/card-1/actions/a2", "body": {}, "label": "Allow it" },
+                "not_now": { "method": "POST", "path": "/api/v1/cards/card-1/state", "body": { "state": "dismissed" } },
+            })
+        );
+        assert_eq!(
+            on("done", tool)["undo"]["path"],
+            "/api/v1/cards/card-1/actions/a2"
+        );
+        // Nothing to carry out: no such button.
+        assert_eq!(on("done", json!([])), json!({}));
+        assert_eq!(on("question", json!([])), json!({}));
+        assert_eq!(on("briefing", json!([])), json!({}));
+        assert!(on("heads_up", json!([])).get("primary").is_none());
+    }
+
+    #[test]
+    fn what_does_not_fit_is_fetched_and_the_text_still_arrives() {
+        let key = [9u8; 32];
+        // A long card: the whole of it does not fit beside its own text.
+        let long = "A sentence of the card. ".repeat(200);
+        let card_long = card("heads_up", &long, json!([]));
+        let payload = build(&notice(&card_long, "The short text."), Some(&key)).unwrap();
+        assert!(serde_json::to_vec(&payload).unwrap().len() <= MAX_PAYLOAD_BYTES);
+        let sealed = opened(&payload, &key);
+        assert_eq!(sealed["fetch"], true);
+        assert!(sealed.get("card").is_none());
+        assert_eq!(sealed["title"], "Two things at 10:30");
+        assert_eq!(sealed["body"], "The short text.");
+        assert!(sealed["on"].get("useful").is_some());
+
+        // Even the text is too much: the id alone, to be fetched.
+        let payload = build(&notice(&card_long, &long), Some(&key)).unwrap();
+        assert!(serde_json::to_vec(&payload).unwrap().len() <= MAX_PAYLOAD_BYTES);
+        assert_eq!(
+            opened(&payload, &key),
+            json!({ "v": 1, "card_id": "card-1", "fetch": true })
+        );
+
+        // A device without a readable key gets the outer layer alone.
+        let payload = build(&notice(&card_long, "The short text."), None).unwrap();
+        assert!(payload.get("enc").is_none());
+        assert_eq!(payload["card_id"], "card-1");
+    }
+
+    #[test]
+    fn the_group_key_is_stable_and_says_nothing() {
+        let key = thread_key("user-1", "dentist and stand-up");
+        assert_eq!(key, thread_key("user-1", "dentist and stand-up"));
+        assert_ne!(key, thread_key("user-2", "dentist and stand-up"));
+        assert_ne!(key, thread_key("user-1", "something else"));
+        assert!(key.starts_with("t-") && key.len() == 26);
+        assert!(!key.contains("dentist"));
+        assert_eq!(generic_line("de-DE"), "Etwas Neues für dich");
+    }
+}

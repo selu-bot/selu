@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT topic_key FROM cards WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "topic_key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "topic_key"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "32f859366093679ad63dc7af54d230e440b862cc1d1a9f432c8ddced20d6cd02"
+}
