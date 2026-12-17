@@ -31,7 +31,6 @@ const json = (method: string, body?: unknown): RequestInit => ({
 
 export const connectorsApi = {
   list: () => apiRequest<ConnectorsSnapshot>('/api/v1/connectors'),
-  createWebChat: (input: { owner_user_id: string; name: string }) => apiRequest<{ pipe_id: string }>('/api/v1/connectors', json('POST', input)),
   createImessage: (input: { name: string; server_url: string; server_password: string; chat_guid: string; people: PersonInput[]; callback_base_url?: string }) => apiRequest<{ ok: boolean }>('/api/v1/connectors/imessage', json('POST', input)),
   imessageChats: (server_url: string, server_password: string) => apiRequest<ChatSearch<ImessageChat>>('/api/v1/connectors/imessage/chats', json('POST', { server_url, server_password })),
   createTelegram: (input: { name: string; bot_token: string; chat_id: string; people: PersonInput[] }) => apiRequest<{ ok: boolean }>('/api/v1/connectors/telegram', json('POST', input)),

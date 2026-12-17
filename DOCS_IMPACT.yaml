@@ -7896,3 +7896,24 @@ entries:
       Web, "For you": cards that need an okay come first, then the
       questions conversations wait on (oldest first), then the other
       cards (questions, then the newest) — the order the phone has.
+
+  - id: 2026-12-17-no-second-web-chat
+    date: 2026-12-17
+    pr:
+    area: channels
+    type: removed
+    audience: both
+    summary: "A second web chat can no longer be added; everybody has one automatically"
+    affected_files:
+      - crates/selu-orchestrator/src/api/connectors.rs
+      - crates/selu-orchestrator/src/api/connectors/domain.rs
+      - ui/src/features/connectors/ConnectorsPage.tsx
+    docs_sections:
+      - user-guide/channels/web-chat
+      - reference/api
+    details: |
+      System > Messaging > Add connection offers Telegram and iMessage
+      only. `POST /api/v1/connectors` (which added one more web chat for a
+      person) is removed and answers 405; `GET /api/v1/connectors` still
+      lists each person's web chat. Every account gets its web chat when
+      it is created.

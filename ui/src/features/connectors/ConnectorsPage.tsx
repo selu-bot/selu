@@ -39,15 +39,15 @@ export function ConnectorsPage() {
 }
 
 function AddConnectorSheet({ open, kind, copy, users, telegramReady, onKind, onBack, onClose, onCreated }: { open: boolean; kind: ConnectorKind | null; copy: Copy; users: ConnectorUser[]; telegramReady: boolean; onKind: (kind: ConnectorKind) => void; onBack: () => void; onClose: () => void; onCreated: () => void }) {
-  const body = !kind ? <div className="final-choice-grid">{(['web', 'telegram', 'imessage'] as ConnectorKind[]).map((option) => <button key={option} className="final-choice" onClick={() => onKind(option)}>{kindIcon(option)}<strong>{kindTitle(copy, option)}</strong><span>{kindDescription(copy, option)}</span></button>)}</div> : <SetupForm kind={kind} copy={copy} users={users} telegramReady={telegramReady} onCreated={onCreated} />
+  const body = !kind ? <div className="final-choice-grid">{(['telegram', 'imessage'] as ConnectorKind[]).map((option) => <button key={option} className="final-choice" onClick={() => onKind(option)}>{kindIcon(option)}<strong>{kindTitle(copy, option)}</strong><span>{kindDescription(copy, option)}</span></button>)}</div> : <SetupForm kind={kind} copy={copy} users={users} telegramReady={telegramReady} onCreated={onCreated} />
   return <ManagementSheet open={open} title={kind ? kindTitle(copy, kind) : copy.chooseType} description={kind ? kindDescription(copy, kind) : copy.description} closeLabel={copy.close} onClose={onClose} actions={kind ? <Button leadingIcon={<span>‹</span>} onClick={onBack}>{copy.back}</Button> : undefined}>{body}</ManagementSheet>
 }
 
 function SetupForm({ kind, copy, users, telegramReady, onCreated }: { kind: ConnectorKind; copy: Copy; users: ConnectorUser[]; telegramReady: boolean; onCreated: () => void }) {
   const notices = useNotices()
-  const [name, setName] = useState(''), [owner, setOwner] = useState(users[0]?.id ?? ''), [server, setServer] = useState(''), [password, setPassword] = useState(''), [token, setToken] = useState(''), [chat, setChat] = useState(''), [advancedCallback, setAdvancedCallback] = useState(''), [error, setError] = useState('')
+  const [name, setName] = useState(''), [server, setServer] = useState(''), [password, setPassword] = useState(''), [token, setToken] = useState(''), [chat, setChat] = useState(''), [advancedCallback, setAdvancedCallback] = useState(''), [error, setError] = useState('')
   const [telegramChats, setTelegramChats] = useState<TelegramChat[]>([]), [imessageChats, setImessageChats] = useState<ImessageChat[]>([])
-  useEffect(() => { setName(''); setOwner(users[0]?.id ?? ''); setServer(''); setPassword(''); setToken(''); setChat(''); setAdvancedCallback(''); setError(''); setTelegramChats([]); setImessageChats([]) }, [kind, users])
+  useEffect(() => { setName(''); setServer(''); setPassword(''); setToken(''); setChat(''); setAdvancedCallback(''); setError(''); setTelegramChats([]); setImessageChats([]) }, [kind, users])
   const searchTelegram = useMutation({ mutationFn: () => connectorsApi.telegramChats(token), onSuccess: (result) => result.ok ? setTelegramChats(result.chats ?? []) : setError(copy.chatLoadError), onError: () => setError(copy.chatLoadError) })
   const searchImessage = useMutation({
     mutationFn: () => {
@@ -59,11 +59,6 @@ function SetupForm({ kind, copy, users, telegramReady, onCreated }: { kind: Conn
   })
   const create = useMutation({ mutationFn: async () => {
     if (!name.trim()) throw new Error('required')
-    if (kind === 'web') {
-      if (!owner) throw new Error('required')
-      await connectorsApi.createWebChat({ owner_user_id: owner, name: name.trim() })
-      return
-    }
     if (kind === 'telegram') { if (!telegramReady || !token.trim() || !chat) throw new Error('required'); await connectorsApi.createTelegram({ name: name.trim(), bot_token: token.trim(), chat_id: chat, people: [] }); return }
     if (kind === 'imessage') {
       if (!server.trim() || !password || !chat) throw new Error('required')
@@ -80,10 +75,9 @@ function SetupForm({ kind, copy, users, telegramReady, onCreated }: { kind: Conn
     {error && <div className="management-inline-error" role="alert">{error}</div>}
     {kind === 'telegram' && !telegramReady && <div className="final-callout is-danger"><strong>{copy.telegramHttps}</strong><br />{copy.telegramHttpsBody}</div>}
     <Field label={copy.name} hint={copy.nameHint}><Input value={name} onChange={(event) => { setName(event.target.value); setError('') }} /></Field>
-    {kind === 'web' && <Field label={copy.owner}><Select value={owner} onChange={(event) => { setOwner(event.target.value); setError('') }}><option value="">—</option>{users.map((user) => <option key={user.id} value={user.id}>{user.display_name} ({user.username})</option>)}</Select></Field>}
     {kind === 'telegram' && <><Field label={copy.botToken} hint={copy.botHint}><SecretField value={token} onChange={(event) => { setToken(event.target.value); setTelegramChats([]); setChat('') }} autoComplete="off" showLabel={copy.show} hideLabel={copy.hide} /></Field><Button leadingIcon={<RefreshCw />} loading={searchTelegram.isPending} disabled={!telegramReady || !token.trim()} onClick={() => searchTelegram.mutate()}>{copy.findChats}</Button><ChatPicker chats={telegramChats.map((item) => ({ id: item.chat_id, name: item.display_name, detail: item.last_message || item.chat_type }))} selected={chat} onSelect={setChat} copy={copy} /></>}
     {kind === 'imessage' && <><Field label={copy.serverUrl} hint={copy.serverHint}><Input type="url" value={server} onChange={(event) => { setServer(event.target.value); setImessageChats([]); setChat(''); setError('') }} placeholder="http://bluebubbles.local:1234" /></Field><Field label={copy.serverPassword} hint={copy.privateValue}><SecretField value={password} onChange={(event) => { setPassword(event.target.value); setImessageChats([]); setChat(''); setError('') }} autoComplete="off" showLabel={copy.show} hideLabel={copy.hide} /></Field><Button leadingIcon={<RefreshCw />} loading={searchImessage.isPending} disabled={!server.trim() || !password} onClick={() => searchImessage.mutate()}>{copy.findChats}</Button><ChatPicker chats={imessageChats.map((item) => ({ id: item.guid, name: item.display_name, detail: item.last_message || item.participants.join(', ') }))} selected={chat} onSelect={setChat} copy={copy} /><details><summary>{copy.advanced}</summary><div><Field label={copy.callbackOverride} hint={copy.callbackOverrideHint} optional={copy.advanced}><Input type="url" value={advancedCallback} onChange={(event) => { setAdvancedCallback(event.target.value); setError('') }} /></Field></div></details></>}
-    {kind !== 'web' && <p className="management-muted">{copy.setupPeopleHint}</p>}
+    <p className="management-muted">{copy.setupPeopleHint}</p>
     <Button variant="primary" loading={create.isPending} disabled={kind === 'telegram' && !telegramReady} onClick={() => create.mutate()}>{copy.create}</Button>
   </div>
 }

@@ -41,12 +41,6 @@ pub struct PersonInput {
 }
 
 #[derive(Debug)]
-pub struct WebChatInput {
-    pub owner_user_id: String,
-    pub name: String,
-}
-
-#[derive(Debug)]
 pub struct ImessageConnectorInput {
     pub name: String,
     pub server_url: String,
@@ -107,35 +101,6 @@ struct BbApiHandle {
 struct BbApiLastMessage {
     #[serde(default)]
     text: Option<String>,
-}
-
-/// One more browser chat for a person. A browser chat is reached through the
-/// signed-in API only, so it stores no token and no address.
-pub async fn create_web_chat(
-    state: &AppState,
-    input: WebChatInput,
-) -> Result<String, ConnectorError> {
-    let name = input.name.trim();
-    if name.is_empty() || input.owner_user_id.trim().is_empty() {
-        return Err(ConnectorError::Validation("connector_fields_required"));
-    }
-    ensure_user(&state.db, input.owner_user_id.trim()).await?;
-
-    let pipe_id = Uuid::new_v4().to_string();
-    sqlx::query(
-        "INSERT INTO pipes \
-         (id, user_id, name, transport, inbound_token, outbound_url, default_agent_id) \
-         VALUES (?, ?, ?, 'web', '', 'internal://web', NULL)",
-    )
-    .bind(&pipe_id)
-    .bind(input.owner_user_id.trim())
-    .bind(name)
-    .execute(&state.db)
-    .await
-    .context("create browser chat pipe")
-    .map_err(ConnectorError::internal)?;
-
-    Ok(pipe_id)
 }
 
 pub async fn create_imessage(

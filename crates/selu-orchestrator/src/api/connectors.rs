@@ -1,24 +1,20 @@
 use axum::{
     Json, Router,
     extract::{Path, State},
-    http::{StatusCode, header},
+    http::StatusCode,
     response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 
-use crate::{
-    api::auth::ApiAdmin,
-    state::AppState,
-    web::{BasePath, ExternalOrigin},
-};
+use crate::{api::auth::ApiAdmin, state::AppState, web::ExternalOrigin};
 
 pub(crate) mod domain;
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/v1/connectors", get(list).post(create_web_chat))
+        .route("/api/v1/connectors", get(list))
         .route("/api/v1/connectors/{pipe_id}", delete(remove))
         .route("/api/v1/connectors/imessage", post(create_imessage))
         .route("/api/v1/connectors/imessage/chats", post(imessage_chats))
@@ -71,17 +67,6 @@ struct PersonResponse {
     display_name: String,
     username: String,
     sender_ref: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct CreateWebChatRequest {
-    owner_user_id: String,
-    name: String,
-}
-
-#[derive(Debug, Serialize)]
-struct CreateWebChatResponse {
-    pipe_id: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -360,35 +345,6 @@ async fn list(
         telegram_https_ready: external_origin.starts_with("https://"),
     })
     .into_response()
-}
-
-async fn create_web_chat(
-    _admin: ApiAdmin,
-    State(state): State<AppState>,
-    BasePath(base_path): BasePath,
-    Json(request): Json<CreateWebChatRequest>,
-) -> Response {
-    let pipe_id = match domain::create_web_chat(
-        &state,
-        domain::WebChatInput {
-            owner_user_id: request.owner_user_id,
-            name: request.name,
-        },
-    )
-    .await
-    {
-        Ok(pipe_id) => pipe_id,
-        Err(failure) => return connector_error("create browser chat", failure),
-    };
-    (
-        StatusCode::CREATED,
-        [(
-            header::LOCATION,
-            format!("{base_path}/api/v1/connectors/{pipe_id}"),
-        )],
-        Json(CreateWebChatResponse { pipe_id }),
-    )
-        .into_response()
 }
 
 async fn create_imessage(
@@ -734,8 +690,8 @@ mod tests {
             .await
             .unwrap();
 
-        // One more browser chat: no address and no token come back.
-        let (status, body) = call(
+        // Everybody has one browser chat already; a second cannot be added.
+        let (status, _) = call(
             &app,
             "POST",
             "/api/v1/connectors",
@@ -743,9 +699,15 @@ mod tests {
             Some(serde_json::json!({ "owner_user_id": app.user_id, "name": "Kitchen" })),
         )
         .await;
-        assert_eq!(status, StatusCode::CREATED);
-        let created = body["pipe_id"].as_str().unwrap().to_string();
-        assert_eq!(body, serde_json::json!({ "pipe_id": created }));
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+        let web_chats: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pipes WHERE user_id = ? AND transport = 'web'",
+        )
+        .bind(&app.user_id)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+        assert_eq!(web_chats, 1);
 
         // The retired kinds have no way in.
         for gone in [
