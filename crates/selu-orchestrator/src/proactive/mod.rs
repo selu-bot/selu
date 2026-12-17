@@ -17,6 +17,7 @@ pub mod deliberate;
 pub mod delivery;
 pub mod digest;
 pub mod learning;
+pub mod lock_screen_tools;
 pub mod loop_tools;
 pub mod open_loops;
 pub mod planner;

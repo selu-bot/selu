@@ -36,6 +36,8 @@ async fn every_run_has_the_notebook_tools_and_only_a_conversation_can_set_a_rule
             CARDS_RECENT,
             crate::proactive::watch_tools::WATCH_ADD,
             crate::proactive::watch_tools::WATCH_REMOVE,
+            crate::proactive::lock_screen_tools::LIVE_ACTIVITY_START,
+            crate::proactive::lock_screen_tools::LIVE_ACTIVITY_UPDATE,
         ];
         // What the user wants to be told is theirs to say: only a
         // conversation can write it down.

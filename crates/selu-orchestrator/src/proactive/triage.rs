@@ -104,6 +104,10 @@ fn core_kind_description(kind: &str) -> Option<String> {
     }
     Some(match (concept, change) {
         ("time", _) => "A moment the assistant planned to look again has come.".to_string(),
+        ("place", "arrived") => "The user arrived at a place they named. Worth telling only if something was waiting for exactly this moment.".to_string(),
+        ("place", "left") => "The user left a place they named. Worth telling only if something was waiting for exactly this moment.".to_string(),
+        ("focus", _) => "The user switched 'do not disturb' on or off on their phone. By itself this is nothing to tell them.".to_string(),
+        ("share", _) => "The user handed this to the assistant from another app on their phone, to look at later. They expect it to be read, and to hear back when there is something worth saying about it.".to_string(),
         (_, "added") => format!(
             "A new {concept} appeared in something the user lets the assistant see — added by the user elsewhere or by someone else."
         ),

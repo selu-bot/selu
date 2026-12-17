@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT place_json FROM devices WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "place_json",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "devices",
+            "name": "place_json"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "9c9d39f1b569ab5a1976b5bdd17715cd27755802434b2ee433af8226dfcc8846"
+}

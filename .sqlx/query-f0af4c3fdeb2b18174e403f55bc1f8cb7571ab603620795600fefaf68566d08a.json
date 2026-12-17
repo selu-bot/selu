@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT focus_json FROM devices WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "focus_json",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "devices",
+            "name": "focus_json"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "f0af4c3fdeb2b18174e403f55bc1f8cb7571ab603620795600fefaf68566d08a"
+}

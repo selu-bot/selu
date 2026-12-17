@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO signals (id, user_id, source_id, provider_id, kind, dedup_key, title, people_json, refs_json,\n                              topic_text, hint_importance, hint_urgency, sensitivity, payload_json, occurred_at, expires_at)\n         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,\n                 CASE WHEN ?17 AND COALESCE((SELECT private_mode FROM selu_persona WHERE user_id = ?2), 0) <> 0\n                      THEN 'private' ELSE ?13 END,\n                 ?14, ?15, ?16)\n         ON CONFLICT(user_id, dedup_key) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 17
+    },
+    "nullable": []
+  },
+  "hash": "9db65ae50f16aa336e96f2333345675c20919df03594915727b16f88081b0a75"
+}

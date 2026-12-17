@@ -82,6 +82,8 @@ pub enum PushType {
     Background,
     /// Start, update or end what the Lock Screen shows for something under way.
     LiveActivity,
+    /// Nothing to see either: the phone's widgets are told to read again.
+    Widgets,
 }
 
 impl PushType {
@@ -90,6 +92,7 @@ impl PushType {
             Self::Alert => "alert",
             Self::Background => "background",
             Self::LiveActivity => "liveactivity",
+            Self::Widgets => "widgets",
         }
     }
 
@@ -98,7 +101,7 @@ impl PushType {
         match self {
             Self::Alert | Self::LiveActivity => 10,
             // The push service refuses a silent push sent as urgent.
-            Self::Background => 5,
+            Self::Background | Self::Widgets => 5,
         }
     }
 }

@@ -56,6 +56,10 @@ pub struct DeviceUpdate {
     /// The token of one Live Activity that is running on this device.
     #[serde(default)]
     pub live_activity: Option<LiveActivityToken>,
+    /// The token the push service refreshes this device's widgets with.
+    /// An empty text forgets it.
+    #[serde(default)]
+    pub widget_push_token: Option<String>,
 }
 
 /// The push token of the Live Activity a device shows for one run. Without
@@ -94,6 +98,8 @@ pub struct Device {
     pub has_push_token: bool,
     /// Whether the server can start a Live Activity on this device.
     pub has_la_start_token: bool,
+    /// Whether the server can tell this device's widgets to refresh.
+    pub has_widget_push_token: bool,
     /// What the device says it may read and do, keyed by what it offers.
     /// Reported by the device; never set through this API by anyone else.
     pub capabilities: Value,
@@ -294,6 +300,7 @@ struct DeviceRow {
     push_env: Option<String>,
     push_token: Option<String>,
     la_start_token: Option<String>,
+    widget_push_token: Option<String>,
     capabilities_json: String,
     audio_route: Option<String>,
     last_seen_at: Option<String>,
@@ -328,6 +335,7 @@ impl From<DeviceRow> for Device {
             push_env: row.push_env,
             has_push_token: row.push_token.is_some_and(|token| !token.is_empty()),
             has_la_start_token: row.la_start_token.is_some_and(|token| !token.is_empty()),
+            has_widget_push_token: row.widget_push_token.is_some_and(|token| !token.is_empty()),
             capabilities,
             shares,
             audio_route: row.audio_route,
@@ -385,7 +393,7 @@ pub async fn get(db: &SqlitePool, user_id: &str, device_id: &str) -> Result<Opti
     let row = sqlx::query_as!(
         DeviceRow,
         r#"SELECT id as "id!", name, platform, model, os_version, app_version, push_env, push_token,
-                  la_start_token, capabilities_json, audio_route, last_seen_at, last_context_at, created_at
+                  la_start_token, widget_push_token, capabilities_json, audio_route, last_seen_at, last_context_at, created_at
            FROM devices WHERE id = ? AND user_id = ? AND revoked_at IS NULL"#,
         device_id,
         user_id
@@ -399,7 +407,7 @@ pub async fn list(db: &SqlitePool, user_id: &str) -> Result<Vec<Device>> {
     let rows = sqlx::query_as!(
         DeviceRow,
         r#"SELECT id as "id!", name, platform, model, os_version, app_version, push_env, push_token,
-                  la_start_token, capabilities_json, audio_route, last_seen_at, last_context_at, created_at
+                  la_start_token, widget_push_token, capabilities_json, audio_route, last_seen_at, last_context_at, created_at
            FROM devices WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC, id"#,
         user_id
     )
@@ -457,6 +465,10 @@ pub async fn update(
     let app_version = clean(input.app_version, 40);
     let push_env = clean(input.push_env, 20);
     let la_start_token = clean(input.la_start_token, 512);
+    // Kept as sent, so that an empty text can forget the token.
+    let widget_push_token = input
+        .widget_push_token
+        .map(|token| token.trim().chars().take(512).collect::<String>());
     if let Some(activity) = input.live_activity {
         let run_id = clean(Some(activity.run_id), 80);
         match (run_id, clean(activity.token, 512)) {
@@ -484,6 +496,8 @@ pub async fn update(
             push_token = COALESCE(?5, push_token),
             push_env = COALESCE(?6, push_env),
             la_start_token = COALESCE(?10, la_start_token),
+            widget_push_token = CASE WHEN ?11 IS NULL THEN widget_push_token
+                                     ELSE NULLIF(?11, '') END,
             capabilities_json = CASE WHEN ?7 IS NULL THEN capabilities_json
                                      ELSE json_patch(capabilities_json, ?7) END,
             last_seen_at = datetime('now')
@@ -497,7 +511,8 @@ pub async fn update(
         capabilities_json,
         device_id,
         user_id,
-        la_start_token
+        la_start_token,
+        widget_push_token
     )
     .execute(db)
     .await?;
@@ -545,6 +560,38 @@ pub async fn activity_starter(db: &SqlitePool, device_id: &str) -> Result<Option
         la_start_token: row.la_start_token,
         environment: push_environment(row.push_env.as_deref()),
     }))
+}
+
+/// The user's devices whose widgets the server can ask to refresh:
+/// (device id, token, the world of the push service it belongs to).
+pub async fn widget_targets(
+    db: &SqlitePool,
+    user_id: &str,
+) -> Result<Vec<(String, String, String)>> {
+    let rows = sqlx::query!(
+        r#"SELECT id as "id!", widget_push_token as "token!", push_env FROM devices
+           WHERE user_id = ? AND revoked_at IS NULL
+             AND widget_push_token IS NOT NULL AND widget_push_token <> ''"#,
+        user_id
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.id, row.token, push_environment(row.push_env.as_deref())))
+        .collect())
+}
+
+/// The push service no longer knows the token this device's widgets had.
+pub async fn forget_widget_push_token(db: &SqlitePool, device_id: &str, token: &str) -> Result<()> {
+    sqlx::query!(
+        "UPDATE devices SET widget_push_token = NULL WHERE id = ? AND widget_push_token = ?",
+        device_id,
+        token
+    )
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 /// The push service no longer knows the token activities are started with.
@@ -595,7 +642,7 @@ pub async fn forget_activity(db: &SqlitePool, device_id: &str, run_id: &str) -> 
 /// forgotten together with signals about it that were still waiting.
 pub async fn revoke(db: &SqlitePool, user_id: &str, device_id: &str) -> Result<bool> {
     let result = sqlx::query!(
-        "UPDATE devices SET revoked_at = datetime('now'), push_token = NULL, la_start_token = NULL
+        "UPDATE devices SET revoked_at = datetime('now'), push_token = NULL, la_start_token = NULL, widget_push_token = NULL
          WHERE id = ? AND user_id = ? AND revoked_at IS NULL",
         device_id,
         user_id

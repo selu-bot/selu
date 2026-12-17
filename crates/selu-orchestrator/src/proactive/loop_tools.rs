@@ -36,6 +36,7 @@ pub fn tool_specs(proactive: bool) -> Vec<ToolSpec> {
     let mut specs = notebook_specs(proactive);
     // Watches the Selu sets up itself: a page, a feed.
     specs.extend(crate::proactive::watch_tools::tool_specs(proactive));
+    specs.extend(crate::proactive::lock_screen_tools::tool_specs());
     // What to speak up about is the user's to say, so only a chat has this.
     if !proactive {
         specs.extend(crate::proactive::rule_tools::tool_specs());
@@ -170,6 +171,7 @@ pub fn is_loop_tool(name: &str) -> bool {
     .contains(&name)
         || crate::proactive::watch_tools::is_watch_tool(name)
         || crate::proactive::rule_tools::is_rule_tool(name)
+        || crate::proactive::lock_screen_tools::is_lock_screen_tool(name)
 }
 
 fn done(value: Value) -> Result<ToolDispatchResult> {
@@ -204,9 +206,17 @@ pub async fn dispatch(
             .await
         {
             Some(result) => Some(result),
-            None => {
-                crate::proactive::watch_tools::dispatch(state, user_id, proactive, name, args).await
-            }
+            None => match crate::proactive::lock_screen_tools::dispatch(
+                state, user_id, proactive, name, args,
+            )
+            .await
+            {
+                Some(result) => Some(result),
+                None => {
+                    crate::proactive::watch_tools::dispatch(state, user_id, proactive, name, args)
+                        .await
+                }
+            },
         },
     }
 }

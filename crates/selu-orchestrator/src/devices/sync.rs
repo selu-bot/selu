@@ -144,9 +144,70 @@ pub async fn record_check_in(
 }
 
 /// Context blocks that belong to no connector: they have no descriptor and
-/// are not handed to the ingest. Of these only `focus` is kept, on the
-/// device's own row, for the delivery policy.
+/// are not handed to the ingest. Both are kept on the device's own row:
+/// `focus` for the delivery policy, `place` as the name of where the phone
+/// is. A change of either is a signal of core's own.
 const PLAIN_BLOCKS: &[&str] = &["place", "focus"];
+
+pub const KIND_PLACE_ARRIVED: &str = "place.arrived";
+pub const KIND_PLACE_LEFT: &str = "place.left";
+pub const KIND_FOCUS_CHANGED: &str = "focus.changed";
+/// Core's provider for what a phone says about where and how its user is.
+pub const SURROUNDINGS_PROVIDER: &str = "core:surroundings";
+
+/// Whether a device's Focus, as it reported it, holds things back. A Focus
+/// the user marked "normal" for Selu is on without holding anything.
+pub fn holds_things_back(focus: &Value) -> bool {
+    focus
+        .get("active")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        && focus.get("level").and_then(Value::as_str) != Some("normal")
+}
+
+/// A signal about the user's surroundings. Never urgent by itself: whether
+/// it matters depends on what is waiting for that moment. So arriving and
+/// leaving are only worth a look by the cheap model while something is
+/// open ("remind me when I get home"); with nothing open, and for "do not
+/// disturb", only something recalled keeps it from being dropped unread.
+async fn surroundings_signal(
+    db: &SqlitePool,
+    user_id: &str,
+    kind: &str,
+    dedup_key: String,
+    title: &str,
+    payload: Value,
+    occurred_at: DateTime<Utc>,
+) -> Result<()> {
+    let something_open = kind != KIND_FOCUS_CHANGED
+        && sqlx::query_scalar!(
+            "SELECT COUNT(*) FROM open_loops WHERE user_id = ? AND status = 'open'",
+            user_id
+        )
+        .fetch_one(db)
+        .await?
+            > 0;
+    ingest::write_core_signal(
+        db,
+        user_id,
+        SURROUNDINGS_PROVIDER,
+        &ingest::SignalEnvelope {
+            kind: kind.to_string(),
+            dedup_key,
+            title: title.to_string(),
+            people: json!([]),
+            refs: json!([]),
+            topic: None,
+            hint_importance: (!something_open).then(|| "low".to_string()),
+            hint_urgency: None,
+            payload,
+            occurred_at,
+            expires_at: Some(to_rfc3339_utc(occurred_at + chrono::Duration::hours(6))),
+        },
+    )
+    .await?;
+    Ok(())
+}
 
 /// One connector's block, read by the wire format alone.
 struct Block {
@@ -306,6 +367,9 @@ pub async fn handle(
         })
         .to_string();
         let focus_at = to_rfc3339_utc(observed_at);
+        let before = sqlx::query_scalar!("SELECT focus_json FROM devices WHERE id = ?", device_id)
+            .fetch_one(db)
+            .await?;
         sqlx::query!(
             "UPDATE devices SET focus_json = ?, focus_at = ? WHERE id = ?",
             kept,
@@ -314,6 +378,101 @@ pub async fn handle(
         )
         .execute(db)
         .await?;
+        // Being left alone began or ended: the Selu may want to say what
+        // waited, or stop. The first report is no change.
+        let holds = |raw: &str| {
+            serde_json::from_str::<Value>(raw).is_ok_and(|focus| holds_things_back(&focus))
+        };
+        if before.is_some_and(|before| holds(&before) != holds(&kept)) {
+            let on = holds(&kept);
+            surroundings_signal(
+                db,
+                user_id,
+                KIND_FOCUS_CHANGED,
+                format!("focus:{device_id}:{focus_at}"),
+                if on {
+                    "The user asked not to be disturbed"
+                } else {
+                    "The user can be disturbed again"
+                },
+                json!({ "do_not_disturb": on }),
+                observed_at,
+            )
+            .await?;
+        }
+    }
+
+    // Where the phone is, as a name the user gave a place — never where
+    // that is. Arriving and leaving are things that happened.
+    if let Some(place) = request
+        .context
+        .get("place")
+        .filter(|place| place.is_object())
+    {
+        let label = place
+            .get("label")
+            .and_then(Value::as_str)
+            .map(|label| {
+                label
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(40)
+                    .collect::<String>()
+            })
+            .filter(|label| !label.is_empty());
+        let since = place
+            .get("since")
+            .and_then(|since| concepts::parse_time(since, tz))
+            .filter(|since| *since <= observed_at)
+            .unwrap_or(observed_at);
+        let kept = json!({ "label": label, "since": to_rfc3339_utc(since) }).to_string();
+        let place_at = to_rfc3339_utc(observed_at);
+        let before = sqlx::query_scalar!("SELECT place_json FROM devices WHERE id = ?", device_id)
+            .fetch_one(db)
+            .await?;
+        sqlx::query!(
+            "UPDATE devices SET place_json = ?, place_at = ? WHERE id = ?",
+            kept,
+            place_at,
+            device_id
+        )
+        .execute(db)
+        .await?;
+        // The first report says where the phone is, not that it got there.
+        if let Some(before) = before {
+            let was = serde_json::from_str::<Value>(&before)
+                .ok()
+                .and_then(|place| place["label"].as_str().map(str::to_string));
+            if was != label {
+                let stamp = to_rfc3339_utc(since);
+                if let Some(was) = &was {
+                    surroundings_signal(
+                        db,
+                        user_id,
+                        KIND_PLACE_LEFT,
+                        format!("place:{device_id}:left:{was}:{stamp}"),
+                        &format!("Left: {was}"),
+                        json!({ "place": was, "at": stamp }),
+                        since,
+                    )
+                    .await?;
+                }
+                if let Some(now_at) = &label {
+                    surroundings_signal(
+                        db,
+                        user_id,
+                        KIND_PLACE_ARRIVED,
+                        format!("place:{device_id}:arrived:{now_at}:{stamp}"),
+                        &format!("Arrived: {now_at}"),
+                        json!({ "place": now_at, "at": stamp }),
+                        since,
+                    )
+                    .await?;
+                }
+            }
+        }
     }
 
     // Where sound would come out right now. One of six plain values; anything
@@ -1286,5 +1445,141 @@ mod tests {
             response,
             json!({ "ack_seq": 418, "want": {}, "commands": [] })
         );
+    }
+
+    #[tokio::test]
+    async fn arriving_leaving_and_do_not_disturb_are_kept_as_names_and_told_as_things_that_happened()
+     {
+        let (db, user, device) = seeded().await;
+        let upload = |seq: i64, context: Value| request(json!({ "seq": seq, "context": context }));
+        let seen = || async {
+            sqlx::query_as::<_, (String, String, Option<String>)>(
+                "SELECT kind, title, hint_importance FROM signals ORDER BY received_at, rowid",
+            )
+            .fetch_all(&db)
+            .await
+            .unwrap()
+        };
+
+        // The first report says where the phone is, not that it got there.
+        handle(&db, &user, &device, upload(1, json!({
+            "place": { "label": "  home ", "since": "2026-12-15T07:00:00Z", "lat": 52.5, "lon": 13.4 },
+            "focus": { "active": false }
+        })))
+        .await
+        .unwrap();
+        assert!(seen().await.is_empty());
+        let place: String = sqlx::query_scalar("SELECT place_json FROM devices WHERE id = ?")
+            .bind(&device)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        // The name and since when. Nothing else the phone sent is kept.
+        assert_eq!(
+            serde_json::from_str::<Value>(&place).unwrap(),
+            json!({ "label": "home", "since": "2026-12-15T07:00:00.000Z" })
+        );
+
+        // Nothing is open: leaving is noted as unimportant.
+        handle(
+            &db,
+            &user,
+            &device,
+            upload(
+                2,
+                json!({ "place": { "label": null, "since": "2026-12-15T08:00:00Z" } }),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            seen().await,
+            vec![(
+                "place.left".to_string(),
+                "Left: home".to_string(),
+                Some("low".to_string())
+            )]
+        );
+
+        // Something is open ("when I get to work…"): arriving is worth a look.
+        sqlx::query("INSERT INTO open_loops (id, user_id, kind, title, created_by) VALUES ('l1', ?, 'reminder', 'Call the school when I am at work', 'user')")
+            .bind(&user)
+            .execute(&db)
+            .await
+            .unwrap();
+        handle(
+            &db,
+            &user,
+            &device,
+            upload(
+                3,
+                json!({ "place": { "label": "work", "since": "2026-12-15T08:30:00Z" } }),
+            ),
+        )
+        .await
+        .unwrap();
+        let all = seen().await;
+        assert_eq!(all.len(), 2);
+        assert_eq!(
+            all[1],
+            (
+                "place.arrived".to_string(),
+                "Arrived: work".to_string(),
+                None
+            )
+        );
+        // The same place again is not news.
+        handle(
+            &db,
+            &user,
+            &device,
+            upload(
+                4,
+                json!({ "place": { "label": "work", "since": "2026-12-15T08:30:00Z" } }),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(seen().await.len(), 2);
+
+        // "Do not disturb" going on is told once; a Focus marked normal for
+        // Selu holds nothing back, so switching to it is the end of it.
+        handle(
+            &db,
+            &user,
+            &device,
+            upload(5, json!({ "focus": { "active": true, "level": "quiet" } })),
+        )
+        .await
+        .unwrap();
+        handle(
+            &db,
+            &user,
+            &device,
+            upload(6, json!({ "focus": { "active": true, "level": "quiet" } })),
+        )
+        .await
+        .unwrap();
+        handle(
+            &db,
+            &user,
+            &device,
+            upload(7, json!({ "focus": { "active": true, "level": "normal" } })),
+        )
+        .await
+        .unwrap();
+        let all = seen().await;
+        assert_eq!(all.len(), 4);
+        assert_eq!(all[2].0, "focus.changed");
+        assert_eq!(all[2].1, "The user asked not to be disturbed");
+        assert_eq!(all[2].2.as_deref(), Some("low"));
+        assert_eq!(all[3].1, "The user can be disturbed again");
+        assert!(holds_things_back(&json!({ "active": true, "level": null })));
+        assert!(!holds_things_back(
+            &json!({ "active": true, "level": "normal" })
+        ));
+        assert!(!holds_things_back(
+            &json!({ "active": false, "level": "quiet" })
+        ));
     }
 }

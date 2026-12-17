@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM selu_activities WHERE ended_at IS NOT NULL AND ended_at <= ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "93e0691ca1c7b6a0cc01c0532acf9965de8ea02d105b8caa39c3f261c2fae513"
+}

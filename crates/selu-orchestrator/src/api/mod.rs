@@ -24,6 +24,7 @@ pub mod memories;
 pub mod provider_admin;
 pub mod rules;
 pub mod selu;
+pub mod shares;
 pub mod sources;
 pub mod system_updates;
 pub mod timezone;
@@ -47,6 +48,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(instance::router())
         .merge(memories::router())
         .merge(selu::router())
+        .merge(shares::router())
         .merge(lessons::router())
         .merge(rules::router())
         .merge(sources::router())

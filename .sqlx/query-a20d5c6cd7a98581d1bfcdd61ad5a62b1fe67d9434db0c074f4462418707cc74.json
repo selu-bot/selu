@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE devices SET place_json = ?, place_at = ? WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "a20d5c6cd7a98581d1bfcdd61ad5a62b1fe67d9434db0c074f4462418707cc74"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO selu_activities (id, user_id, kind, title, detail, until_at, card_id, created_at, updated_at)\n         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 9
+    },
+    "nullable": []
+  },
+  "hash": "7b8f43948888c3bae0fdcc1d53222464b43f8dfb402524dec37db6d7079ced49"
+}

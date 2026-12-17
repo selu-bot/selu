@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE live_activities SET told_at = ? WHERE device_id = ? AND run_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "0e62fbc1931e731089b1ec18546f21735c8bfde422db2c22df06954e50a34fde"
+}

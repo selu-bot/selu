@@ -1,0 +1,563 @@
+//! What the Selu puts on the phone's Lock Screen of its own accord: when
+//! to leave (`leave_by`) and something under way the user cares about
+//! (`watching`). "Working on it" for a run is `notifications::activity`.
+//!
+//! A hint, never the truth: the card and the chat say the same and stay
+//! right when the push service is slow or the phone is off. The server
+//! starts an activity through the token a phone gave for that; the phone
+//! then hands over the activity's own token, through which it is updated
+//! and ended. A token can arrive after something changed, so every pass of
+//! the upkeep tells each running activity what it has not been told yet.
+
+use anyhow::Result;
+use chrono::{DateTime, Duration, Utc};
+use serde_json::{Value, json};
+use sqlx::SqlitePool;
+use uuid::Uuid;
+
+use crate::devices::registry as devices;
+use crate::notifications::relay::{Protocol, Push, PushType, RelayOutcome, SignedPush};
+use crate::services::timestamps::{parse_utc, to_rfc3339_utc};
+use crate::state::AppState;
+
+pub const KINDS: &[&str] = &["leave_by", "watching"];
+/// The phone's system ends an activity after eight hours whatever is asked.
+const LONGEST_HOURS: i64 = 8;
+/// How long it stays after its moment has passed.
+const LINGER_MINUTES: i64 = 20;
+/// The user is not shown more than this many at once.
+const MOST_AT_ONCE: i64 = 2;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Activity {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub detail: Option<String>,
+    pub until: Option<DateTime<Utc>>,
+    pub card_id: Option<String>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// Not one of `KINDS`, or no title.
+    Invalid,
+    /// `leave_by` needs the moment to leave, and it must lie ahead.
+    NeedsAMoment,
+    /// No phone of the user can show this (none paired, too old, or the
+    /// user switched it off).
+    NoPhone,
+    TooMany,
+    NotFound,
+}
+
+pub struct New<'a> {
+    pub kind: &'a str,
+    pub title: &'a str,
+    pub detail: Option<&'a str>,
+    pub until: Option<DateTime<Utc>>,
+    pub card_id: Option<&'a str>,
+}
+
+#[derive(Default)]
+pub struct Change<'a> {
+    pub title: Option<&'a str>,
+    pub detail: Option<&'a str>,
+    pub until: Option<DateTime<Utc>>,
+    pub end: bool,
+}
+
+fn one_line(text: &str, max_chars: usize) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(max_chars)
+        .collect()
+}
+
+fn seconds(moment: Option<DateTime<Utc>>) -> Value {
+    moment.map_or(Value::Null, |moment| json!(moment.timestamp() as f64))
+}
+
+/// How things stand, as the app's `SeluActivityAttributes.ContentState` reads it.
+fn content_state(activity: &Activity) -> Value {
+    json!({
+        "title": activity.title,
+        "detail": activity.detail,
+        "until": seconds(activity.until),
+        "endedAt": seconds(activity.ended_at),
+    })
+}
+
+pub fn start_payload(activity: &Activity, selu_name: &str, now: i64) -> Value {
+    json!({
+        "aps": {
+            "timestamp": now,
+            "event": "start",
+            "attributes-type": "SeluActivityAttributes",
+            "attributes": {
+                "activityId": activity.id, "kind": activity.kind, "cardId": activity.card_id,
+            },
+            "content-state": content_state(activity),
+            "alert": { "title": selu_name, "body": activity.title },
+        }
+    })
+}
+
+/// An update, or the end when the activity is over.
+pub fn state_payload(activity: &Activity, now: i64) -> Value {
+    let mut aps = json!({
+        "timestamp": now,
+        "event": if activity.ended_at.is_some() { "end" } else { "update" },
+        "content-state": content_state(activity),
+    });
+    if activity.ended_at.is_some() {
+        // Off the Lock Screen a little later, not at once.
+        aps["dismissal-date"] = json!(now + 5 * 60);
+    }
+    json!({ "aps": aps })
+}
+
+async fn load(db: &SqlitePool, user_id: &str, id: &str) -> Result<Option<Activity>> {
+    let row = sqlx::query!(
+        r#"SELECT id as "id!", kind, title, detail, until_at, card_id, ended_at, created_at
+           FROM selu_activities WHERE id = ? AND user_id = ?"#,
+        id,
+        user_id
+    )
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|row| Activity {
+        id: row.id,
+        kind: row.kind,
+        title: row.title,
+        detail: row.detail,
+        until: row.until_at.as_deref().and_then(|at| parse_utc(at).ok()),
+        card_id: row.card_id,
+        ended_at: row.ended_at.as_deref().and_then(|at| parse_utc(at).ok()),
+        created_at: parse_utc(&row.created_at).unwrap_or_else(|_| Utc::now()),
+    }))
+}
+
+async fn push(state: &AppState, token: &str, environment: String, payload: Value) -> RelayOutcome {
+    state
+        .push_relay
+        .send(&Push::V2(SignedPush {
+            device_token: token.to_string(),
+            environment,
+            push_type: PushType::LiveActivity,
+            category: None,
+            interruption: None,
+            collapse_id: None,
+            payload,
+        }))
+        .await
+}
+
+/// Show something on the user's phones. Returns the activity and on how
+/// many phones it was started.
+pub async fn start(
+    state: &AppState,
+    user_id: &str,
+    new: &New<'_>,
+    now: DateTime<Utc>,
+) -> Result<Result<(Activity, usize), Refused>> {
+    let title = one_line(new.title, 80);
+    if !KINDS.contains(&new.kind) || title.is_empty() {
+        return Ok(Err(Refused::Invalid));
+    }
+    if new.kind == "leave_by" && new.until.is_none_or(|until| until <= now) {
+        return Ok(Err(Refused::NeedsAMoment));
+    }
+    if state.push_relay.protocol() != Protocol::V2
+        || !crate::notifications::settings::push_enabled(&state.db).await
+    {
+        return Ok(Err(Refused::NoPhone));
+    }
+    let starters = devices::activity_starters(&state.db, user_id).await?;
+    if starters.is_empty() {
+        return Ok(Err(Refused::NoPhone));
+    }
+    let open = sqlx::query_scalar!(
+        "SELECT COUNT(*) FROM selu_activities WHERE user_id = ? AND ended_at IS NULL",
+        user_id
+    )
+    .fetch_one(&state.db)
+    .await?;
+    if open >= MOST_AT_ONCE {
+        return Ok(Err(Refused::TooMany));
+    }
+    // Only a card of this user can be opened from it.
+    let card_id = match new.card_id {
+        Some(card_id) => crate::proactive::cards::get(&state.db, user_id, card_id)
+            .await?
+            .map(|card| card.id),
+        None => None,
+    };
+    let id = Uuid::new_v4().to_string();
+    let detail = new
+        .detail
+        .map(|detail| one_line(detail, 120))
+        .filter(|detail| !detail.is_empty());
+    let until_at = new.until.map(to_rfc3339_utc);
+    let created_at = to_rfc3339_utc(now);
+    sqlx::query!(
+        "INSERT INTO selu_activities (id, user_id, kind, title, detail, until_at, card_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        id,
+        user_id,
+        new.kind,
+        title,
+        detail,
+        until_at,
+        card_id,
+        created_at,
+        created_at
+    )
+    .execute(&state.db)
+    .await?;
+    let activity = load(&state.db, user_id, &id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("the activity just written is not there"))?;
+
+    let selu_name = crate::persona::load_or_default(&state.db, user_id)
+        .await
+        .name;
+    let payload = start_payload(&activity, &selu_name, now.timestamp());
+    let mut shown = 0;
+    for starter in starters {
+        match push(
+            state,
+            &starter.la_start_token,
+            starter.environment,
+            payload.clone(),
+        )
+        .await
+        {
+            RelayOutcome::Delivered => shown += 1,
+            RelayOutcome::Unregistered => {
+                devices::forget_la_start_token(
+                    &state.db,
+                    &starter.device_id,
+                    &starter.la_start_token,
+                )
+                .await?;
+            }
+            RelayOutcome::Refused(code) | RelayOutcome::Failed(code) => {
+                tracing::debug!(code, "A phone could not be asked to show this");
+            }
+        }
+    }
+    if shown == 0 {
+        // Nothing is showing: there is nothing to keep up to date.
+        sqlx::query!("DELETE FROM selu_activities WHERE id = ?", id)
+            .execute(&state.db)
+            .await?;
+        return Ok(Err(Refused::NoPhone));
+    }
+    Ok(Ok((activity, shown)))
+}
+
+/// Change what an activity says, or end it.
+pub async fn change(
+    state: &AppState,
+    user_id: &str,
+    id: &str,
+    change: &Change<'_>,
+    now: DateTime<Utc>,
+) -> Result<Result<Activity, Refused>> {
+    let Some(current) = load(&state.db, user_id, id)
+        .await?
+        .filter(|a| a.ended_at.is_none())
+    else {
+        return Ok(Err(Refused::NotFound));
+    };
+    let title = change
+        .title
+        .map(|title| one_line(title, 80))
+        .filter(|title| !title.is_empty())
+        .unwrap_or(current.title);
+    let detail = match change.detail {
+        Some(detail) => Some(one_line(detail, 120)).filter(|detail| !detail.is_empty()),
+        None => current.detail,
+    };
+    let until_at = change.until.or(current.until).map(to_rfc3339_utc);
+    let now_text = to_rfc3339_utc(now);
+    let ended_at = change.end.then(|| now_text.clone());
+    sqlx::query!(
+        "UPDATE selu_activities SET title = ?, detail = ?, until_at = ?, ended_at = ?, updated_at = ?
+         WHERE id = ?",
+        title,
+        detail,
+        until_at,
+        ended_at,
+        now_text,
+        id
+    )
+    .execute(&state.db)
+    .await?;
+    tell_phones(state, now).await?;
+    Ok(load(&state.db, user_id, id).await?.ok_or(Refused::NotFound))
+}
+
+/// End what has had its moment, and tell every running activity what it
+/// has not been told yet. Run on a timer and after every change.
+pub async fn upkeep(state: &AppState, now: DateTime<Utc>) -> Result<()> {
+    let now_text = to_rfc3339_utc(now);
+    let lingered = to_rfc3339_utc(now - Duration::minutes(LINGER_MINUTES));
+    let longest = to_rfc3339_utc(now - Duration::hours(LONGEST_HOURS));
+    sqlx::query!(
+        "UPDATE selu_activities SET ended_at = ?1, updated_at = ?1
+         WHERE ended_at IS NULL AND ((until_at IS NOT NULL AND until_at <= ?2) OR created_at <= ?3)",
+        now_text,
+        lingered,
+        longest
+    )
+    .execute(&state.db)
+    .await?;
+    tell_phones(state, now).await?;
+    // Long over and told (or never shown): nothing to remember.
+    let day_ago = to_rfc3339_utc(now - Duration::hours(24));
+    sqlx::query!(
+        "DELETE FROM selu_activities WHERE ended_at IS NOT NULL AND ended_at <= ?",
+        day_ago
+    )
+    .execute(&state.db)
+    .await?;
+    Ok(())
+}
+
+async fn tell_phones(state: &AppState, now: DateTime<Utc>) -> Result<()> {
+    if state.push_relay.protocol() != Protocol::V2 {
+        return Ok(());
+    }
+    // The start carried how things stood when the activity was made.
+    let behind = sqlx::query!(
+        r#"SELECT l.device_id as "device_id!", l.push_token as "token!", d.push_env,
+                  s.id as "id!", s.user_id as "user_id!"
+           FROM live_activities l
+           JOIN selu_activities s ON s.id = l.run_id
+           JOIN devices d ON d.id = l.device_id
+           WHERE d.revoked_at IS NULL AND COALESCE(l.told_at, s.created_at) < s.updated_at"#
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let now_text = to_rfc3339_utc(now);
+    for row in behind {
+        let Some(activity) = load(&state.db, &row.user_id, &row.id).await? else {
+            continue;
+        };
+        let environment = devices::push_environment(row.push_env.as_deref());
+        let payload = state_payload(&activity, now.timestamp());
+        match push(state, &row.token, environment, payload).await {
+            RelayOutcome::Delivered if activity.ended_at.is_some() => {
+                devices::forget_activity(&state.db, &row.device_id, &row.id).await?;
+            }
+            RelayOutcome::Delivered => {
+                sqlx::query!(
+                    "UPDATE live_activities SET told_at = ? WHERE device_id = ? AND run_id = ?",
+                    now_text,
+                    row.device_id,
+                    row.id
+                )
+                .execute(&state.db)
+                .await?;
+            }
+            // The activity is gone from that phone.
+            RelayOutcome::Unregistered | RelayOutcome::Refused(_) => {
+                devices::forget_activity(&state.db, &row.device_id, &row.id).await?;
+            }
+            // Tried again at the next pass.
+            RelayOutcome::Failed(code) => {
+                tracing::debug!(code, "A phone could not be told how things stand");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::notifications::outbox::tests::{pair_phone, with_relay_v2};
+    use crate::proactive::test_support::test_app;
+
+    fn leave_by(until: DateTime<Utc>) -> New<'static> {
+        New {
+            kind: "leave_by",
+            title: "Leave for the  dentist",
+            detail: Some("12 min by car"),
+            until: Some(until),
+            card_id: Some("not-a-card"),
+        }
+    }
+
+    #[tokio::test]
+    async fn it_is_started_on_the_phone_updated_through_its_own_token_and_ended_when_its_moment_has_passed()
+     {
+        let mut app = test_app().await;
+        let fake = with_relay_v2(&mut app).await;
+        let device_id = pair_phone(&app, "push-token-1").await;
+        let now = Utc::now();
+        let until = now + Duration::minutes(30);
+
+        // No phone that can show it: said plainly, nothing kept.
+        let refused = start(&app.state, &app.user_id, &leave_by(until), now)
+            .await
+            .unwrap();
+        assert_eq!(refused.unwrap_err(), Refused::NoPhone);
+        let give = |update: devices::DeviceUpdate| {
+            devices::update(&app.state.db, &app.user_id, &device_id, update)
+        };
+        give(devices::DeviceUpdate {
+            la_start_token: Some("start-1".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        for (new, why) in [
+            (
+                New {
+                    kind: "party",
+                    ..leave_by(until)
+                },
+                Refused::Invalid,
+            ),
+            (
+                New {
+                    title: "  ",
+                    ..leave_by(until)
+                },
+                Refused::Invalid,
+            ),
+            (
+                New {
+                    until: None,
+                    ..leave_by(until)
+                },
+                Refused::NeedsAMoment,
+            ),
+            (
+                New {
+                    until: Some(now - Duration::minutes(1)),
+                    ..leave_by(until)
+                },
+                Refused::NeedsAMoment,
+            ),
+        ] {
+            assert_eq!(
+                start(&app.state, &app.user_id, &new, now)
+                    .await
+                    .unwrap()
+                    .unwrap_err(),
+                why
+            );
+        }
+
+        let (activity, shown) = start(&app.state, &app.user_id, &leave_by(until), now)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(shown, 1);
+        // A card that is not this user's is not linked.
+        assert_eq!(activity.card_id, None);
+        let accepted = fake.accepted.lock().await.clone();
+        assert_eq!(accepted.len(), 1);
+        let body = &accepted[0].body;
+        assert_eq!(body["device_token"], "start-1");
+        assert_eq!(body["push_type"], "liveactivity");
+        let aps = &body["payload"]["aps"];
+        assert_eq!(aps["event"], "start");
+        assert_eq!(aps["attributes-type"], "SeluActivityAttributes");
+        assert_eq!(
+            aps["attributes"],
+            json!({ "activityId": activity.id, "kind": "leave_by", "cardId": null })
+        );
+        assert_eq!(
+            aps["content-state"],
+            json!({ "title": "Leave for the dentist", "detail": "12 min by car",
+                    "until": until.timestamp() as f64, "endedAt": null })
+        );
+        assert_eq!(aps["alert"]["body"], "Leave for the dentist");
+
+        // Changed before the phone handed over the activity's token: the
+        // phone is told as soon as the token is there.
+        let later = now + Duration::minutes(1);
+        let changed = change(
+            &app.state,
+            &app.user_id,
+            &activity.id,
+            &Change {
+                detail: Some("Traffic: 20 min by car"),
+                ..Default::default()
+            },
+            later,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(changed.detail.as_deref(), Some("Traffic: 20 min by car"));
+        assert_eq!(fake.accepted.lock().await.len(), 1);
+        give(devices::DeviceUpdate {
+            live_activity: Some(devices::LiveActivityToken {
+                run_id: activity.id.clone(),
+                token: Some("activity-1".into()),
+            }),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        upkeep(&app.state, later + Duration::seconds(30))
+            .await
+            .unwrap();
+        // The run-activity sweep leaves it alone.
+        crate::notifications::activity::end_finished(&app.state)
+            .await
+            .unwrap();
+        crate::notifications::outbox::drain(&app.state).await;
+        let accepted = fake.accepted.lock().await.clone();
+        assert_eq!(accepted.len(), 2);
+        assert_eq!(accepted[1].body["device_token"], "activity-1");
+        assert_eq!(accepted[1].body["payload"]["aps"]["event"], "update");
+        assert_eq!(
+            accepted[1].body["payload"]["aps"]["content-state"]["detail"],
+            "Traffic: 20 min by car"
+        );
+        // Nothing new: nothing sent.
+        upkeep(&app.state, later + Duration::minutes(1))
+            .await
+            .unwrap();
+        assert_eq!(fake.accepted.lock().await.len(), 2);
+
+        // Its moment has passed: ended, the token forgotten.
+        upkeep(&app.state, until + Duration::minutes(LINGER_MINUTES + 1))
+            .await
+            .unwrap();
+        let accepted = fake.accepted.lock().await.clone();
+        assert_eq!(accepted.len(), 3);
+        assert_eq!(accepted[2].body["payload"]["aps"]["event"], "end");
+        assert!(accepted[2].body["payload"]["aps"]["content-state"]["endedAt"].is_number());
+        let tokens: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM live_activities")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+        assert_eq!(tokens, 0);
+        let again = change(
+            &app.state,
+            &app.user_id,
+            &activity.id,
+            &Change {
+                end: true,
+                ..Default::default()
+            },
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(again.unwrap_err(), Refused::NotFound);
+    }
+}

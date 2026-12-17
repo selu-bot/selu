@@ -191,6 +191,8 @@ async fn queue_ends(state: &AppState, run_id: Option<&str>) -> Result<usize> {
                   OR (?1 IS NULL
                       AND (r.id IS NULL
                            OR r.status NOT IN ('queued', 'running', 'waiting_for_approval', 'cancelling'))))
+             -- What the Selu shows of its own accord ends by its own rules.
+             AND NOT EXISTS (SELECT 1 FROM selu_activities s WHERE s.id = a.run_id)
              AND NOT EXISTS (
                  SELECT 1 FROM notification_outbox o
                  WHERE o.device_id = a.device_id AND o.collapse_id = a.run_id

@@ -439,6 +439,12 @@ async fn main() -> Result<()> {
         loop {
             interval.tick().await;
             proactive::tick(&proactive_state).await;
+            // What the Selu put on a Lock Screen ends when its moment passed.
+            if let Err(error) =
+                notifications::lock_screen::upkeep(&proactive_state, chrono::Utc::now()).await
+            {
+                tracing::warn!("Could not look after what is on the Lock Screen: {error:#}");
+            }
         }
     });
 

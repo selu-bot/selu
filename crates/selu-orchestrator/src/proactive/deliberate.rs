@@ -1215,7 +1215,8 @@ mod tests {
         // is pending, plan a later look for itself, look up who someone is
         // and what is in the calendar, keep what it noticed as noticed, and
         // suggest a page or feed to keep an eye on (which starts only when
-        // the user says yes).
+        // the user says yes), and put something on the Lock Screen for a
+        // while (not while the user asked not to be disturbed).
         let mut offered = calls[0].tool_names.clone();
         offered.sort();
         assert_eq!(
@@ -1224,6 +1225,8 @@ mod tests {
                 "calendar_find",
                 "cards_recent",
                 "context_query",
+                "live_activity_start",
+                "live_activity_update",
                 "memory_list",
                 "memory_search",
                 "note_observation",

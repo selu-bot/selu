@@ -295,7 +295,8 @@ pub async fn load_state(
     let focus_on = sqlx::query_scalar!(
         r#"SELECT COUNT(*) as "on!: i64" FROM devices
            WHERE user_id = ? AND revoked_at IS NULL AND focus_at >= ?
-             AND json_extract(focus_json, '$.active') = 1"#,
+             AND json_extract(focus_json, '$.active') = 1
+             AND COALESCE(json_extract(focus_json, '$.level'), '') <> 'normal'"#,
         user_id,
         focus_since
     )
