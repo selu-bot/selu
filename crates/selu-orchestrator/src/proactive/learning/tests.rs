@@ -496,6 +496,102 @@ async fn the_third_yes_is_followed_by_one_question_and_the_answer_is_the_users_s
     assert_eq!(learned_entries(&app).await.len(), 1);
 }
 
+/// What the user told the Selu to just do is theirs to see and to take
+/// back: taking it back asks again at once, and the question whether to
+/// just do it comes back only after as many further yeses.
+#[tokio::test]
+async fn a_just_do_it_is_listed_for_its_owner_and_taking_it_back_asks_again_at_once() {
+    let app = test_app().await;
+    set_independence(&app, "balanced").await;
+    let db = &app.state.db;
+    let judged = || async {
+        tool_policy::judge(
+            db,
+            &app.user_id,
+            "fixture-cap",
+            "add",
+            Some(Risk::Write),
+            true,
+        )
+        .await
+        .unwrap()
+        .policy
+    };
+    assert!(
+        standing_choices(&app.state, &app.user_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    for _ in 0..3 {
+        approve_once(&app, "write").await;
+    }
+    // Asked, not answered: nothing stands yet.
+    assert!(
+        standing_choices(&app.state, &app.user_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let asked = question_card(&app, "trust:").await;
+    card_service::perform_action(&app.state, &app.user_id, &asked.id, "a1")
+        .await
+        .map_err(|_| "the answer was refused")
+        .unwrap();
+
+    let listed = standing_choices(&app.state, &app.user_id).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].what, "Add to the list");
+    assert!(!listed[0].since.is_empty());
+    // Nobody else sees it or can take it back.
+    assert!(
+        standing_choices(&app.state, "someone-else")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !withdraw_standing_choice(&app.state, "someone-else", &listed[0].id)
+            .await
+            .unwrap()
+    );
+    assert_eq!(judged().await, Some(ToolPolicy::Allow));
+
+    // Taken back: asked again from the very next time, and it is said so.
+    assert!(
+        withdraw_standing_choice(&app.state, &app.user_id, &listed[0].id)
+            .await
+            .unwrap()
+    );
+    assert_eq!(judged().await, Some(ToolPolicy::Ask));
+    assert_eq!(
+        tool_policy::get_user_override(db, &app.user_id, "fixture-cap", "add")
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(
+        standing_choices(&app.state, &app.user_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(learned_entries(&app).await.len(), 2);
+    // A second time there is nothing to take back.
+    assert!(
+        !withdraw_standing_choice(&app.state, &app.user_id, &listed[0].id)
+            .await
+            .unwrap()
+    );
+
+    // The question does not come straight back: it is earned again.
+    approve_once(&app, "write").await;
+    approve_once(&app, "write").await;
+    assert_eq!(trust_cards(&app).await, 1);
+    approve_once(&app, "write").await;
+    assert_eq!(trust_cards(&app).await, 2);
+}
+
 #[tokio::test]
 async fn a_no_to_the_trust_question_keeps_asking_and_what_others_see_is_never_offered() {
     let app = test_app().await;

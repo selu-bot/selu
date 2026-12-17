@@ -116,6 +116,10 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
             "trust.activity_yes",
             "Learned: I do this without asking from now on.",
         );
+        en.insert(
+            "trust.activity_withdrawn",
+            "Learned: I ask again before I do this.",
+        );
         en.insert("approval.card_title", "May I do this?");
         en.insert("approval.card_title_several", "May I do these?");
         en.insert(
@@ -282,6 +286,10 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
         de.insert(
             "trust.activity_yes",
             "Gelernt: Das mache ich ab jetzt ohne Nachfrage.",
+        );
+        de.insert(
+            "trust.activity_withdrawn",
+            "Gelernt: Ich frage wieder, bevor ich das mache.",
         );
         de.insert("approval.card_title", "Darf ich das machen?");
         de.insert("approval.card_title_several", "Darf ich das alles machen?");

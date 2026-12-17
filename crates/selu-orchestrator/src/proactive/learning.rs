@@ -740,9 +740,33 @@ pub async fn offer_trust(
     .execute(db)
     .await?
     .rows_affected();
-    if asked == 0 {
-        return Ok(false);
-    }
+    let id = if asked == 0 {
+        // The user took the choice back at some point: it is earned again
+        // by as many further yeses, and then asked about once more.
+        let earned_again = sqlx::query_scalar!(
+            r#"UPDATE trust_offers SET answer = NULL, answered_at = NULL, card_id = NULL
+               WHERE user_id = ? AND capability_id = ? AND tool_name = ? AND answer = 'withdrawn'
+                 AND (SELECT COUNT(*) FROM approvals a
+                      WHERE a.user_id = trust_offers.user_id
+                        AND a.capability_id = trust_offers.capability_id
+                        AND a.tool_name = trust_offers.tool_name
+                        AND a.status = 'approved'
+                        AND a.decided_at >= trust_offers.answered_at) >= ?
+               RETURNING id as "id!""#,
+            user_id,
+            capability_id,
+            tool_name,
+            EARNED_AFTER_APPROVALS
+        )
+        .fetch_optional(db)
+        .await?;
+        match earned_again {
+            Some(id) => id,
+            None => return Ok(false),
+        }
+    } else {
+        id
+    };
     let language = crate::i18n::user_language(db, user_id).await;
     let t = |key: &str| crate::i18n::t(&language, key).to_string();
     let what = approval.tool_label.trim();
@@ -840,6 +864,117 @@ pub async fn trust_answered(
         )
         .await;
     }
+    Ok(true)
+}
+
+/// Something the user told the Selu to just do from now on.
+#[derive(Debug, Clone, serde::Serialize, PartialEq)]
+pub struct StandingChoice {
+    pub id: String,
+    /// What is done without asking, as the user was asked about it.
+    pub what: String,
+    /// The skill it belongs to, when it is still installed.
+    pub skill: Option<String>,
+    /// When the user said so.
+    pub since: String,
+}
+
+/// The user's own "just do it from now on" choices that are in effect:
+/// they said yes to the question, and the action is still allowed for them.
+/// Newest first.
+pub async fn standing_choices(state: &AppState, user_id: &str) -> Result<Vec<StandingChoice>> {
+    let rows = sqlx::query!(
+        r#"SELECT o.id as "id!", o.capability_id, o.tool_name, o.answered_at,
+                  (SELECT a.tool_label FROM approvals a
+                   WHERE a.user_id = o.user_id AND a.capability_id = o.capability_id
+                     AND a.tool_name = o.tool_name
+                   ORDER BY a.created_at DESC, a.id DESC LIMIT 1) as "label?: String"
+           FROM trust_offers o
+           JOIN tool_policies p ON p.user_id = o.user_id AND p.capability_id = o.capability_id
+                               AND p.tool_name = o.tool_name AND p.policy = 'allow'
+           WHERE o.user_id = ? AND o.answer = 'yes'
+           ORDER BY o.answered_at DESC, o.id"#,
+        user_id
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let skills = state.skills.load_full();
+    Ok(rows
+        .into_iter()
+        .map(|row| StandingChoice {
+            id: row.id,
+            what: row
+                .label
+                .map(|label| label.trim().to_string())
+                .filter(|label| !label.is_empty())
+                .unwrap_or_else(|| row.tool_name.replace('_', " ")),
+            skill: skills
+                .values()
+                .find(|skill| skill.capability_manifests.contains_key(&row.capability_id))
+                .map(|skill| skill.name.clone()),
+            since: row.answered_at.unwrap_or_default(),
+        })
+        .collect())
+}
+
+/// Take a "just do it from now on" back: from the next time on the Selu
+/// asks again. Returns `false` when the user has no such choice.
+pub async fn withdraw_standing_choice(
+    state: &AppState,
+    user_id: &str,
+    choice_id: &str,
+) -> Result<bool> {
+    let db = &state.db;
+    let now = to_rfc3339_utc(Utc::now());
+    let mut tx = db.begin().await?;
+    let Some(offer) = sqlx::query!(
+        "UPDATE trust_offers SET answer = 'withdrawn', answered_at = ?
+         WHERE id = ? AND user_id = ? AND answer = 'yes'
+         RETURNING capability_id, tool_name",
+        now,
+        choice_id,
+        user_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    else {
+        return Ok(false);
+    };
+    // Only the "just do it" itself is taken back: a stricter setting made
+    // elsewhere since stays as it is.
+    sqlx::query!(
+        "DELETE FROM tool_policies
+         WHERE user_id = ? AND capability_id = ? AND tool_name = ? AND policy = 'allow'",
+        user_id,
+        offer.capability_id,
+        offer.tool_name
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let language = crate::i18n::user_language(db, user_id).await;
+    let summary = crate::i18n::t(&language, "trust.activity_withdrawn").to_string();
+    let label: Option<String> = sqlx::query_scalar!(
+        "SELECT tool_label FROM approvals
+         WHERE user_id = ? AND capability_id = ? AND tool_name = ?
+         ORDER BY created_at DESC, id DESC LIMIT 1",
+        user_id,
+        offer.capability_id,
+        offer.tool_name
+    )
+    .fetch_optional(db)
+    .await?;
+    activity::record_or_log(
+        state,
+        user_id,
+        &NewEntry {
+            kind: "learned",
+            summary: &summary,
+            why: label.as_deref(),
+            ..Default::default()
+        },
+    )
+    .await;
     Ok(true)
 }
 

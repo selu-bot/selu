@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE trust_offers SET answer = NULL, answered_at = NULL, card_id = NULL\n               WHERE user_id = ? AND capability_id = ? AND tool_name = ? AND answer = 'withdrawn'\n                 AND (SELECT COUNT(*) FROM approvals a\n                      WHERE a.user_id = trust_offers.user_id\n                        AND a.capability_id = trust_offers.capability_id\n                        AND a.tool_name = trust_offers.tool_name\n                        AND a.status = 'approved'\n                        AND a.decided_at >= trust_offers.answered_at) >= ?\n               RETURNING id as \"id!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "trust_offers",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "d2a340afe4cc22ff6df6ba9c07fb612a288ad72bad4256360effd2d342f1b128"
+}

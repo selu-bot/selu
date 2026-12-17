@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT o.id as \"id!\", o.capability_id, o.tool_name, o.answered_at,\n                  (SELECT a.tool_label FROM approvals a\n                   WHERE a.user_id = o.user_id AND a.capability_id = o.capability_id\n                     AND a.tool_name = o.tool_name\n                   ORDER BY a.created_at DESC, a.id DESC LIMIT 1) as \"label?: String\"\n           FROM trust_offers o\n           JOIN tool_policies p ON p.user_id = o.user_id AND p.capability_id = o.capability_id\n                               AND p.tool_name = o.tool_name AND p.policy = 'allow'\n           WHERE o.user_id = ? AND o.answer = 'yes'\n           ORDER BY o.answered_at DESC, o.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "trust_offers",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "capability_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "trust_offers",
+            "name": "capability_id"
+          }
+        }
+      },
+      {
+        "name": "tool_name",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "trust_offers",
+            "name": "tool_name"
+          }
+        }
+      },
+      {
+        "name": "answered_at",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "trust_offers",
+            "name": "answered_at"
+          }
+        }
+      },
+      {
+        "name": "label?: String",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approvals",
+            "name": "tool_label"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "172c7ba24697d13dba8b1080e3e0ccb16ecf09d181b97b58fb727aad3719daee"
+}

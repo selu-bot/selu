@@ -7982,3 +7982,46 @@ entries:
       iMessage connections are removed as before. The web chat is where
       the Selu chat and every conversation in the browser and the app
       live.
+
+  - id: 2026-12-17-standing-choices-are-visible
+    date: 2026-12-17
+    pr:
+    area: approvals
+    type: added
+    audience: both
+    summary: "What a person told their Selu to just do from now on is listed under How I decide, and each can be taken back"
+    affected_files:
+      - crates/selu-orchestrator/src/proactive/learning.rs
+      - crates/selu-orchestrator/src/api/selu.rs
+      - ui/src/features/selu/HowIDecide.tsx
+    docs_sections:
+      - user-guide/selu/how-i-decide
+      - user-guide/selu/approvals
+      - user-guide/channels/ios
+      - reference/api
+    details: |
+      After three yeses to the same harmless action the Selu asks "Shall
+      I just do this from now on?". A yes used to be visible only to an
+      administrator, as a personal setting on the skill's page. Now every
+      person sees their own under Your Selu > How I decide, in a group
+      "What I do without asking" ("Was ich ohne Nachfrage mache"): what it
+      is, the skill it belongs to, since when, and a button "Ask me again"
+      ("Wieder nachfragen"). The phone has the same list in the same
+      place. It is under How I decide and not under Activity because it
+      is a standing rule the person set, next to the other things they
+      told their Selu, not something that happened.
+
+      Taking one back takes effect at once: the next time the Selu asks
+      before it does that. Activity gets a line "Learned: I ask again
+      before I do this." The question whether to just do it comes back
+      only after three further yeses. An administrator's skill page is
+      unchanged; a choice an administrator has since set to "ask" there
+      is no longer listed.
+
+      API (the signed-in person's own only):
+        GET /api/v1/selu/choices ->
+          { "choices": [ { "id": "<id>", "what": "Add to the list",
+                           "skill": "Shopping",      // or null once the skill is gone
+                           "since": "2026-12-17T09:00:00.000Z" } ] }   // newest first
+        DELETE /api/v1/selu/choices/{id} -> 204; 404 `choice.not_found`
+          when it was already taken back (or is somebody else's).

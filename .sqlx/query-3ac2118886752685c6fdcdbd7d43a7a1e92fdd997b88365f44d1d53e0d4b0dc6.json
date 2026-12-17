@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM tool_policies\n         WHERE user_id = ? AND capability_id = ? AND tool_name = ? AND policy = 'allow'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "3ac2118886752685c6fdcdbd7d43a7a1e92fdd997b88365f44d1d53e0d4b0dc6"
+}

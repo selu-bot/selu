@@ -4,10 +4,10 @@
 
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{delete, get},
 };
 use serde_json::{Value, json};
 
@@ -16,7 +16,10 @@ use crate::persona::{self, Persona, Scope, UpdateError};
 use crate::state::AppState;
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/api/v1/selu", get(read).patch(change))
+    Router::new()
+        .route("/api/v1/selu", get(read).patch(change))
+        .route("/api/v1/selu/choices", get(choices))
+        .route("/api/v1/selu/choices/{id}", delete(withdraw_choice))
 }
 
 fn failed(context: &'static str, error: anyhow::Error) -> Response {
@@ -64,6 +67,39 @@ async fn change(
     }
 }
 
+/// `GET /api/v1/selu/choices` — what the person told their Selu to just do
+/// from now on. Their own only; nobody else's are ever listed.
+async fn choices(principal: ApiPrincipal, State(state): State<AppState>) -> Response {
+    match crate::proactive::learning::standing_choices(&state, &principal.user_id).await {
+        Ok(choices) => Json(json!({ "choices": choices })).into_response(),
+        Err(e) => failed("Could not list the standing choices", e),
+    }
+}
+
+/// `DELETE /api/v1/selu/choices/{id}` — take one back. From the next time
+/// on the Selu asks again.
+async fn withdraw_choice(
+    principal: ApiPrincipal,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    match crate::proactive::learning::withdraw_standing_choice(&state, &principal.user_id, &id)
+        .await
+    {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => json_error(
+            StatusCode::NOT_FOUND,
+            "choice.not_found",
+            if principal.language == "de" {
+                "Das ist schon zurückgenommen."
+            } else {
+                "That has already been taken back."
+            },
+        ),
+        Err(e) => failed("Could not take the standing choice back", e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,9 +115,17 @@ mod tests {
         session: Option<&str>,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
-        let mut builder = axum::http::Request::builder()
-            .method(method)
-            .uri("/api/v1/selu");
+        call_at(app, method, "/api/v1/selu", session, body).await
+    }
+
+    async fn call_at(
+        app: &TestApp,
+        method: &str,
+        path: &str,
+        session: Option<&str>,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut builder = axum::http::Request::builder().method(method).uri(path);
         if let Some(session) = session {
             builder = builder.header("cookie", format!("{SESSION_COOKIE}={session}"));
         }
@@ -103,6 +147,77 @@ mod tests {
             status,
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         )
+    }
+
+    /// What a person told their Selu to just do is theirs alone to see and
+    /// to take back, signed in.
+    #[tokio::test]
+    async fn standing_choices_are_listed_and_taken_back_by_their_owner_only() {
+        let app = test_app().await;
+        let path = "/api/v1/selu/choices";
+        let (status, _) = call_at(&app, "GET", path, None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let session = session(&app, &app.user_id).await;
+        let (status, body) = call_at(&app, "GET", path, Some(&session), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, json!({ "choices": [] }));
+
+        // One that stands: the user said yes to the question about it.
+        sqlx::query(
+            "INSERT INTO trust_offers (id, user_id, capability_id, tool_name, answer, answered_at)
+             VALUES ('offer-1', ?, 'fixture-cap', 'add_item', 'yes', '2026-12-17T09:00:00.000Z')",
+        )
+        .bind(&app.user_id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+        crate::permissions::tool_policy::set_policies(
+            &app.state.db,
+            &app.user_id,
+            &[(
+                "fixture-cap".into(),
+                "add_item".into(),
+                crate::permissions::tool_policy::ToolPolicy::Allow,
+            )],
+        )
+        .await
+        .unwrap();
+        let (_, body) = call_at(&app, "GET", path, Some(&session), None).await;
+        assert_eq!(
+            body,
+            json!({ "choices": [{
+                "id": "offer-1", "what": "add item", "skill": null,
+                "since": "2026-12-17T09:00:00.000Z"
+            }] })
+        );
+
+        // Somebody else neither sees it nor can take it back.
+        let other = add_user(&app, "en").await;
+        let other_session = self::session(&app, &other).await;
+        let (_, theirs) = call_at(&app, "GET", path, Some(&other_session), None).await;
+        assert_eq!(theirs, json!({ "choices": [] }));
+        let one = format!("{path}/offer-1");
+        let (status, body) = call_at(&app, "DELETE", &one, Some(&other_session), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"]["code"], "choice.not_found");
+
+        let (status, _) = call_at(&app, "DELETE", &one, Some(&session), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (_, body) = call_at(&app, "GET", path, Some(&session), None).await;
+        assert_eq!(body, json!({ "choices": [] }));
+        assert_eq!(
+            crate::permissions::tool_policy::get_user_override(
+                &app.state.db,
+                &app.user_id,
+                "fixture-cap",
+                "add_item"
+            )
+            .await
+            .unwrap(),
+            None
+        );
+        let (status, _) = call_at(&app, "DELETE", &one, Some(&session), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     async fn session(app: &TestApp, user_id: &str) -> String {

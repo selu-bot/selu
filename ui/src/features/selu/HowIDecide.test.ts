@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ruleGroups, ruleSentence, weekNumbers } from './HowIDecide'
+import { choiceLine, ruleGroups, ruleSentence, weekNumbers } from './HowIDecide'
 import type { Rule, Week } from './rulesApi'
 
 const rule = (id: string, state: string, changes: Partial<Rule> = {}): Rule => ({ id, effect: 'never_tell', text: 'football results', origin: 'stated', state, card_id: null, created_at: '2026-12-10 10:00:00', ...changes })
@@ -31,5 +31,19 @@ describe('how the Selu decides', () => {
   it('lists the marks only when they were used', () => {
     expect(weekNumbers(labels, week({ told: 5, opened: 3, acted: 1, put_aside: 1, not_looked_at: 1 })).map((line) => line.label)).toEqual(['Told', 'Opened', 'Acted', 'Aside', 'Unseen'])
     expect(weekNumbers(labels, week({ told: 5, useful: 2, less_like_this: 1 })).slice(-2)).toEqual([{ label: 'Useful', value: 2 }, { label: 'Less', value: 1 }])
+  })
+})
+
+describe('what the Selu does without asking', () => {
+  const copy = { choiceSince: '{skill} · since {date}', choiceSinceOnly: 'Since {date}' }
+
+  it('says which skill it belongs to and since when', () => {
+    expect(choiceLine(copy, { skill: 'Shopping' }, '17 Dec')).toBe('Shopping · since 17 Dec')
+  })
+
+  it('leaves the skill out once it is gone, and the date when it cannot be read', () => {
+    expect(choiceLine(copy, { skill: null }, '17 Dec')).toBe('Since 17 Dec')
+    expect(choiceLine(copy, { skill: 'Shopping' }, '')).toBe('Shopping')
+    expect(choiceLine(copy, { skill: null }, '')).toBe('')
   })
 })

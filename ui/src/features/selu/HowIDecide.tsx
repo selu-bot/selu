@@ -1,11 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Pause, Play, Plus, Trash2, X } from 'lucide-react'
+import { Pause, Play, Plus, Trash2, Undo2, X } from 'lucide-react'
 import { defineTranslations, useLanguage, useTranslations } from '../../i18n'
 import { useNotices } from '../../notices'
 import { Button, ConfirmDialog, Field, Input, StatusBadge } from '../../shared/ui'
 import { ManagementSection, ManagementSheet } from '../management/Management'
-import { LESSONS_KEY, RULES_KEY, rulesApi, type Lesson, type Rule, type RuleEffect, type Week } from './rulesApi'
+import { ApiError } from '../../api'
+import { CHOICES_KEY, LESSONS_KEY, RULES_KEY, rulesApi, type Lesson, type Rule, type RuleEffect, type StandingChoice, type Week } from './rulesApi'
 import './Activity.css'
 import './WhatIKnow.css'
 import './HowIDecide.css'
@@ -28,6 +29,9 @@ const messages = defineTranslations({
   lessons: 'What I learned about working with you', lessonsDescription: 'Small lessons I draw from our conversations so I get things right next time.', lessonsFrom: 'Drawn from {count} of your requests.',
   noLessons: 'No lessons yet', noLessonsBody: 'They appear after we have worked together for a while.',
   following: 'I follow this', notSure: 'Not sure yet', paused: 'Paused', pause: 'Pause', follow: 'Follow this', wrong: 'That’s wrong',
+  choices: 'What I do without asking', choicesDescription: 'You told me to just do these. Take one back and I ask again next time.',
+  noChoices: 'Nothing yet', noChoicesBody: 'When you have said yes to the same thing a few times, I ask whether I should just do it.',
+  choiceSince: '{skill} · since {date}', choiceSinceOnly: 'Since {date}', askAgain: 'Ask me again', askingAgain: 'I’ll ask again next time.',
   forgetAll: 'Forget all lessons', forgetTitle: 'Forget all lessons?', forgetBody: 'I start learning from scratch. What I know about you stays.', forgotten: 'All lessons forgotten.',
 }, {
   title: 'Wie ich entscheide', description: 'Wovon ich dir erzähle und was ich für mich behalte. Du kannst alles hier ändern – oder es mir einfach im Gespräch sagen.',
@@ -47,12 +51,21 @@ const messages = defineTranslations({
   lessons: 'Was ich über die Arbeit mit dir gelernt habe', lessonsDescription: 'Kleine Lektionen aus unseren Gesprächen, damit ich es beim nächsten Mal richtig mache.', lessonsFrom: 'Aus {count} deiner Anfragen gezogen.',
   noLessons: 'Noch keine Lektionen', noLessonsBody: 'Sie erscheinen, wenn wir eine Weile zusammengearbeitet haben.',
   following: 'Daran halte ich mich', notSure: 'Noch nicht sicher', paused: 'Pausiert', pause: 'Pausieren', follow: 'Daran halten', wrong: 'Das stimmt nicht',
+  choices: 'Was ich ohne Nachfrage mache', choicesDescription: 'Das hast du mir erlaubt, einfach zu machen. Nimm etwas zurück, und ich frage beim nächsten Mal wieder.',
+  noChoices: 'Noch nichts', noChoicesBody: 'Wenn du ein paar Mal Ja zu derselben Sache gesagt hast, frage ich, ob ich sie einfach machen soll.',
+  choiceSince: '{skill} · seit {date}', choiceSinceOnly: 'Seit {date}', askAgain: 'Wieder nachfragen', askingAgain: 'Ich frage beim nächsten Mal wieder.',
   forgetAll: 'Alle Lektionen vergessen', forgetTitle: 'Alle Lektionen vergessen?', forgetBody: 'Ich fange von vorn an zu lernen. Was ich über dich weiß, bleibt.', forgotten: 'Alle Lektionen vergessen.',
 })
 
 type Copy = { [K in keyof typeof messages.en]: string }
 export const EFFECTS: RuleEffect[] = ['always_tell', 'never_tell', 'digest_only', 'boost', 'damp']
 const isEffect = (value: string): value is RuleEffect => (EFFECTS as string[]).includes(value)
+
+/** The line under a standing choice: the skill it belongs to, when it is still there, and since when. */
+export function choiceLine(copy: Pick<Copy, 'choiceSince' | 'choiceSinceOnly'>, choice: Pick<StandingChoice, 'skill'>, date: string): string {
+  if (!date) return choice.skill ?? ''
+  return choice.skill ? copy.choiceSince.replace('{skill}', choice.skill).replace('{date}', date) : copy.choiceSinceOnly.replace('{date}', date)
+}
 
 /** A rule as one sentence. An effect this version does not know shows the words alone. */
 export function ruleSentence(copy: Pick<Copy, `sentence_${RuleEffect}` | 'sentence_other'>, rule: Pick<Rule, 'effect' | 'text'>): string {
@@ -88,6 +101,7 @@ export function HowIDecide() {
   const cache = useQueryClient()
   const rules = useQuery({ queryKey: RULES_KEY, queryFn: rulesApi.list })
   const lessons = useQuery({ queryKey: LESSONS_KEY, queryFn: rulesApi.lessons })
+  const choices = useQuery({ queryKey: CHOICES_KEY, queryFn: rulesApi.choices })
   const [adding, setAdding] = useState(false)
   const [removing, setRemoving] = useState<string | null>(null)
   const [forgetting, setForgetting] = useState(false)
@@ -98,6 +112,13 @@ export function HowIDecide() {
   const add = useMutation({ mutationFn: (input: { effect: RuleEffect; text: string }) => rulesApi.add(input.effect, input.text), onSuccess: () => { setAdding(false); void refreshRules(); notices.success(copy.added) }, onError: failed })
   const flip = useMutation({ mutationFn: (input: { id: string; on: boolean }) => rulesApi.switch(input.id, input.on), onSuccess: () => void refreshRules(), onError: failed })
   const remove = useMutation({ mutationFn: rulesApi.remove, onSuccess: () => { setRemoving(null); void refreshRules(); notices.success(copy.removed) }, onError: failed })
+  const refreshChoices = () => cache.invalidateQueries({ queryKey: CHOICES_KEY })
+  const withdraw = useMutation({
+    mutationFn: rulesApi.withdrawChoice,
+    onSuccess: () => { void refreshChoices(); notices.info(copy.askingAgain) },
+    // Taken back somewhere else in the meantime: the list just reads again.
+    onError: (error) => { if (error instanceof ApiError && error.status === 404) void refreshChoices(); else failed(error) },
+  })
   const act = useMutation({ mutationFn: (input: { id: string; action: 'pause' | 'activate' | 'reject' }) => rulesApi.lesson(input.id, input.action), onSuccess: () => void refreshLessons(), onError: failed })
   const forget = useMutation({ mutationFn: rulesApi.forgetLessons, onSuccess: () => { setForgetting(false); void refreshLessons(); notices.success(copy.forgotten) }, onError: failed })
 
@@ -133,6 +154,22 @@ export function HowIDecide() {
               <Button size="sm" variant="ghost" disabled={flip.isPending} loading={flip.isPending && flip.variables?.id === rule.id} leadingIcon={rule.state === 'off' ? <Play /> : <Pause />} onClick={() => flip.mutate({ id: rule.id, on: rule.state === 'off' })}>{rule.state === 'off' ? copy.switchOn : copy.switchOff}</Button>
               <Button size="sm" variant="ghost" leadingIcon={<Trash2 />} onClick={() => setRemoving(rule.id)}>{copy.remove}</Button>
             </div>}
+          </article>)}</div>}
+        </section>
+
+        <section className="know-group" aria-labelledby="decide-choices" aria-busy={choices.isPending || undefined}>
+          <h3 id="decide-choices">{copy.choices}</h3>
+          <p className="know-group-description">{copy.choicesDescription}</p>
+          {choices.isError && !choices.data && retry(choices)}
+          {choices.isSuccess && choices.data.choices.length === 0 && <div className="activity-empty"><strong>{copy.noChoices}</strong><p>{copy.noChoicesBody}</p></div>}
+          {choices.data && choices.data.choices.length > 0 && <div className="about-facts">{choices.data.choices.map((choice) => <article className="about-fact" key={choice.id}>
+            <div>
+              <p>{choice.what}</p>
+              <small>{choiceLine(copy, choice, formatDate(choice.since, language))}</small>
+            </div>
+            <div className="about-fact-actions">
+              <Button size="sm" variant="ghost" disabled={withdraw.isPending} loading={withdraw.isPending && withdraw.variables === choice.id} leadingIcon={<Undo2 />} onClick={() => withdraw.mutate(choice.id)}>{copy.askAgain}</Button>
+            </div>
           </article>)}</div>}
         </section>
 

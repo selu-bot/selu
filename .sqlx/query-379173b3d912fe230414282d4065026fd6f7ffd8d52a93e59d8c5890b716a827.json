@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE trust_offers SET answer = 'withdrawn', answered_at = ?\n         WHERE id = ? AND user_id = ? AND answer = 'yes'\n         RETURNING capability_id, tool_name",
+  "describe": {
+    "columns": [
+      {
+        "name": "capability_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "trust_offers",
+            "name": "capability_id"
+          }
+        }
+      },
+      {
+        "name": "tool_name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "trust_offers",
+            "name": "tool_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "379173b3d912fe230414282d4065026fd6f7ffd8d52a93e59d8c5890b716a827"
+}

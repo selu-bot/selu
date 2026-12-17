@@ -31,7 +31,11 @@ export type Lesson = {
   created_at: string
 }
 
+/** Something the person told their Selu to just do from now on. */
+export type StandingChoice = { id: string; what: string; skill: string | null; since: string }
+
 export const RULES_KEY = ['rules'] as const
+export const CHOICES_KEY = ['selu', 'choices'] as const
 export const LESSONS_KEY = ['lessons'] as const
 const json = (method: string, body: unknown) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 const rule = (id: string) => `/api/v1/rules/${encodeURIComponent(id)}`
@@ -43,5 +47,7 @@ export const rulesApi = {
   remove: (id: string) => apiRequest<void>(rule(id), { method: 'DELETE' }),
   lessons: () => apiRequest<{ lessons: Lesson[]; turns_looked_at: number }>('/api/v1/lessons'),
   lesson: (id: string, action: 'pause' | 'activate' | 'reject') => apiRequest<void>(`/api/v1/lessons/${encodeURIComponent(id)}`, json('POST', { action })),
+  choices: () => apiRequest<{ choices: StandingChoice[] }>('/api/v1/selu/choices'),
+  withdrawChoice: (id: string) => apiRequest<void>(`/api/v1/selu/choices/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   forgetLessons: () => apiRequest<void>('/api/v1/lessons', { method: 'DELETE' }),
 }
