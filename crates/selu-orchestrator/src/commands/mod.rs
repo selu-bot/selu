@@ -1,8 +1,8 @@
 //! Slash command system.
 //!
 //! Messages that start with `/` are handled here instead of by the agent
-//! engine, on every channel: the v1 conversation API (web and iOS), Telegram,
-//! iMessage and webhook pipes such as WhatsApp. Commands are deterministic and
+//! engine, on every channel: the v1 conversation API (web and iOS), Telegram
+//! and iMessage. Commands are deterministic and
 //! independent of tool policies. Reminders and things that repeat are not
 //! commands: the user simply asks for them.
 //!

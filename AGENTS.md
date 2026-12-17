@@ -97,7 +97,7 @@ crates/
       capabilities/   — Docker container lifecycle, gRPC, egress proxy
       permissions/    — Credential encryption, tool policies, approval queue
       events/         — EventBus, CEL filters, subscriptions
-      pipes/          — Message transport (inbound webhooks, outbound delivery)
+      pipes/          — Shared handling of messages that Telegram and iMessage take in
       channels/       — Channel abstraction and routing
     migrations/       — SQLite migrations
 ui/                    — React/Vite SPA (all browser UI)

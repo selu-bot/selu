@@ -5,9 +5,8 @@ use serde::de::DeserializeOwned;
 
 use crate::config::AppConfig;
 use crate::updater::types::{
-    SidecarAck, SidecarApplyRequest, SidecarCheckRequest, SidecarEnsureWhatsappBridgeRequest,
-    SidecarRollbackRequest, SidecarStatusResponse, SidecarStopWhatsappBridgeRequest,
-    SidecarWhatsappBridgeChatsResponse, SidecarWhatsappBridgeStatusResponse,
+    SidecarAck, SidecarApplyRequest, SidecarCheckRequest, SidecarRollbackRequest,
+    SidecarStatusResponse,
 };
 
 const UPDATER_SECRET_HEADER: &str = "X-Selu-Updater-Secret";
@@ -55,33 +54,6 @@ impl SidecarUpdaterClient {
 
     pub async fn status(&self) -> Result<SidecarStatusResponse> {
         self.get_json("/update/status").await
-    }
-
-    pub async fn ensure_whatsapp_bridge(
-        &self,
-        payload: &SidecarEnsureWhatsappBridgeRequest,
-    ) -> Result<SidecarAck> {
-        self.post_json("/sidecars/whatsapp/ensure", payload).await
-    }
-
-    pub async fn whatsapp_bridge_status(&self) -> Result<SidecarWhatsappBridgeStatusResponse> {
-        self.get_json("/sidecars/whatsapp/status").await
-    }
-
-    pub async fn whatsapp_bridge_chats(
-        &self,
-        query: &str,
-    ) -> Result<SidecarWhatsappBridgeChatsResponse> {
-        let encoded = urlencoding::encode(query.trim());
-        self.get_json(&format!("/sidecars/whatsapp/chats?q={encoded}"))
-            .await
-    }
-
-    pub async fn stop_whatsapp_bridge(
-        &self,
-        payload: &SidecarStopWhatsappBridgeRequest,
-    ) -> Result<SidecarAck> {
-        self.post_json("/sidecars/whatsapp/stop", payload).await
     }
 
     async fn get_json<TResp>(&self, path: &str) -> Result<TResp>

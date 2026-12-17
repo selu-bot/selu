@@ -202,7 +202,7 @@ pub async fn find_thread_by_message_ref(
 ///
 /// Resolution order:
 ///   1. If `reply_to_ref` is provided, try to match an existing active thread
-///      by message GUID (enables iMessage/WhatsApp/Telegram reply-chain routing).
+///      by message GUID (enables iMessage/Telegram reply-chain routing).
 ///   2. Otherwise, create a new thread.  Every message without an explicit
 ///      reply-to reference is treated as a new conversation.
 pub async fn find_or_create_thread(
@@ -239,7 +239,7 @@ pub async fn find_or_create_thread(
     // 2. No match — create a new thread.
     //
     // Every message without an explicit reply-to reference starts a fresh
-    // thread.  All supported channels (iMessage, WhatsApp, Telegram) provide
+    // thread.  All supported channels (iMessage, Telegram) provide
     // reply-to metadata when the user replies inline, so the absence of
     // reply_to_ref reliably signals a new conversation.
     debug!("find_or_create_thread: no existing thread found — creating new");
@@ -299,18 +299,6 @@ pub async fn set_title(db: &SqlitePool, thread_id: &str, title: &str) -> Result<
     )
     .execute(db)
     .await?;
-    Ok(())
-}
-
-/// Mark a thread as completed.
-pub async fn complete_thread(db: &SqlitePool, thread_id: &str) -> Result<()> {
-    sqlx::query!(
-        "UPDATE threads SET status = 'completed', completed_at = datetime('now') WHERE id = ?",
-        thread_id
-    )
-    .execute(db)
-    .await?;
-    info!(thread_id = %thread_id, "Thread completed");
     Ok(())
 }
 

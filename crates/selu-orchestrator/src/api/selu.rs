@@ -274,7 +274,6 @@ mod tests {
         let app = test_app().await;
         let session = session(&app, &app.user_id).await;
         let mine = add_pipe(&app, &app.user_id, "My Telegram", "telegram").await;
-        let webhook = add_pipe(&app, &app.user_id, "A hook", "webhook").await;
         let switched_off = add_pipe(&app, &app.user_id, "Old iMessage", "imessage").await;
         sqlx::query("UPDATE pipes SET active = 0 WHERE id = ?")
             .bind(&switched_off)
@@ -297,13 +296,7 @@ mod tests {
             json!([{ "pipe_id": mine, "name": "My Telegram", "transport": "telegram" }])
         );
 
-        for not_allowed in [
-            &theirs,
-            &web,
-            &webhook,
-            &switched_off,
-            &"made-up".to_string(),
-        ] {
+        for not_allowed in [&theirs, &web, &switched_off, &"made-up".to_string()] {
             let (status, body) = call(
                 &app,
                 "PATCH",

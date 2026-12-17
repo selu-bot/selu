@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
@@ -18,7 +18,7 @@ pub(crate) mod domain;
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/v1/connectors", get(list).post(create_simple))
+        .route("/api/v1/connectors", get(list).post(create_web_chat))
         .route("/api/v1/connectors/{pipe_id}", delete(remove))
         .route("/api/v1/connectors/imessage", post(create_imessage))
         .route("/api/v1/connectors/imessage/chats", post(imessage_chats))
@@ -28,9 +28,6 @@ pub fn router() -> Router<AppState> {
             "/api/v1/connectors/{pipe_id}/telegram/webhook",
             get(telegram_webhook).post(refresh_telegram_webhook),
         )
-        .route("/api/v1/connectors/whatsapp", post(create_whatsapp))
-        .route("/api/v1/connectors/whatsapp/chats", get(whatsapp_chats))
-        .route("/api/v1/connectors/whatsapp/status", get(whatsapp_status))
         .route("/api/v1/connectors/{pipe_id}/people", post(add_person))
         .route(
             "/api/v1/connectors/{pipe_id}/people/{ref_id}",
@@ -54,7 +51,6 @@ struct ConnectorResponse {
     owner_user_id: String,
     owner_name: String,
     active: bool,
-    callback_url: Option<String>,
     server_url: Option<String>,
     chat_ref: Option<String>,
     people: Vec<PersonResponse>,
@@ -78,28 +74,14 @@ struct PersonResponse {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum SimpleConnectorKind {
-    Web,
-    Webhook,
-}
-
-#[derive(Debug, Deserialize)]
-struct CreateSimpleRequest {
-    kind: SimpleConnectorKind,
+struct CreateWebChatRequest {
     owner_user_id: String,
     name: String,
-    callback_url: Option<String>,
-    callback_authorization: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
-struct CreateSimpleResponse {
+struct CreateWebChatResponse {
     pipe_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    inbound_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    inbound_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -127,13 +109,6 @@ struct CreateTelegramRequest {
 }
 
 #[derive(Debug, Deserialize)]
-struct CreateWhatsappRequest {
-    name: String,
-    callback_authorization: Option<String>,
-    people: Vec<PersonInput>,
-}
-
-#[derive(Debug, Deserialize)]
 struct ImessageChatsRequest {
     server_url: String,
     server_password: String,
@@ -142,11 +117,6 @@ struct ImessageChatsRequest {
 #[derive(Debug, Deserialize)]
 struct TelegramChatsRequest {
     bot_token: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct WhatsappChatsQuery {
-    q: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -180,21 +150,6 @@ struct TelegramChatsResponse {
 }
 
 #[derive(Debug, Serialize)]
-struct WhatsappChatResponse {
-    sender_ref: String,
-    label: String,
-}
-
-#[derive(Debug, Serialize)]
-struct WhatsappChatsResponse {
-    ok: bool,
-    running: bool,
-    connection_state: Option<String>,
-    message: Option<String>,
-    chats: Vec<WhatsappChatResponse>,
-}
-
-#[derive(Debug, Serialize)]
 struct OperationResponse {
     ok: bool,
 }
@@ -205,17 +160,6 @@ struct TelegramWebhookResponse {
     url: String,
     pending_updates: i64,
     last_error: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-struct WhatsappStatusResponse {
-    running: bool,
-    connection_state: Option<String>,
-    requires_qr: bool,
-    qr_data_url: Option<String>,
-    jid: Option<String>,
-    last_error: Option<String>,
-    message: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -329,17 +273,16 @@ async fn list(
         };
 
     let rows = match sqlx::query(
-        "SELECT p.id, p.user_id, p.name, p.transport, p.outbound_url, p.active, p.created_at, \
+        "SELECT p.id, p.user_id, p.name, p.active, p.created_at, \
                 u.display_name AS owner_name, \
                 bc.id AS imessage_config_id, bc.name AS imessage_name, bc.server_url, bc.chat_guid, \
-                tc.id AS telegram_config_id, tc.name AS telegram_name, tc.chat_id, \
-                wc.id AS whatsapp_config_id, wc.name AS whatsapp_name \
+                tc.id AS telegram_config_id, tc.name AS telegram_name, tc.chat_id \
          FROM pipes p \
          JOIN users u ON u.id = p.user_id \
          LEFT JOIN bluebubbles_configs bc ON bc.pipe_id = p.id AND bc.active = 1 \
          LEFT JOIN telegram_configs tc ON tc.pipe_id = p.id AND tc.active = 1 \
-         LEFT JOIN whatsapp_configs wc ON wc.pipe_id = p.id AND wc.active = 1 \
          WHERE p.active = 1 \
+           AND (p.transport = 'web' OR bc.id IS NOT NULL OR tc.id IS NOT NULL) \
          ORDER BY p.created_at DESC",
     )
     .fetch_all(&state.db)
@@ -368,62 +311,33 @@ async fn list(
             .try_get::<Option<String>, _>("telegram_config_id")
             .ok()
             .flatten();
-        let whatsapp_id = row
-            .try_get::<Option<String>, _>("whatsapp_config_id")
-            .ok()
-            .flatten();
-        let transport: String = row.try_get("transport").unwrap_or_default();
-        let outbound_url: String = row.try_get("outbound_url").unwrap_or_default();
-
-        let (kind, config_id, name, callback_url, server_url, chat_ref) =
-            if let Some(config_id) = imessage_id {
-                (
-                    "imessage".to_string(),
-                    Some(config_id),
-                    row.try_get("imessage_name").unwrap_or_default(),
-                    None,
-                    row.try_get::<Option<String>, _>("server_url")
-                        .ok()
-                        .flatten(),
-                    row.try_get::<Option<String>, _>("chat_guid").ok().flatten(),
-                )
-            } else if let Some(config_id) = telegram_id {
-                (
-                    "telegram".to_string(),
-                    Some(config_id),
-                    row.try_get("telegram_name").unwrap_or_default(),
-                    None,
-                    None,
-                    row.try_get::<Option<String>, _>("chat_id").ok().flatten(),
-                )
-            } else if let Some(config_id) = whatsapp_id {
-                (
-                    "whatsapp".to_string(),
-                    Some(config_id),
-                    row.try_get("whatsapp_name").unwrap_or_default(),
-                    None,
-                    None,
-                    None,
-                )
-            } else if transport == "web" {
-                (
-                    "web".to_string(),
-                    None,
-                    row.try_get("name").unwrap_or_default(),
-                    None,
-                    None,
-                    None,
-                )
-            } else {
-                (
-                    "webhook".to_string(),
-                    None,
-                    row.try_get("name").unwrap_or_default(),
-                    Some(outbound_url),
-                    None,
-                    None,
-                )
-            };
+        let (kind, config_id, name, server_url, chat_ref) = if let Some(config_id) = imessage_id {
+            (
+                "imessage".to_string(),
+                Some(config_id),
+                row.try_get("imessage_name").unwrap_or_default(),
+                row.try_get::<Option<String>, _>("server_url")
+                    .ok()
+                    .flatten(),
+                row.try_get::<Option<String>, _>("chat_guid").ok().flatten(),
+            )
+        } else if let Some(config_id) = telegram_id {
+            (
+                "telegram".to_string(),
+                Some(config_id),
+                row.try_get("telegram_name").unwrap_or_default(),
+                None,
+                row.try_get::<Option<String>, _>("chat_id").ok().flatten(),
+            )
+        } else {
+            (
+                "web".to_string(),
+                None,
+                row.try_get("name").unwrap_or_default(),
+                None,
+                None,
+            )
+        };
 
         connectors.push(ConnectorResponse {
             pipe_id,
@@ -433,7 +347,6 @@ async fn list(
             owner_user_id: row.try_get("user_id").unwrap_or_default(),
             owner_name: row.try_get("owner_name").unwrap_or_default(),
             active: row.try_get::<i64, _>("active").unwrap_or(0) != 0,
-            callback_url,
             server_url,
             chat_ref,
             people,
@@ -449,76 +362,31 @@ async fn list(
     .into_response()
 }
 
-async fn create_simple(
+async fn create_web_chat(
     _admin: ApiAdmin,
     State(state): State<AppState>,
     BasePath(base_path): BasePath,
-    ExternalOrigin(external_origin): ExternalOrigin,
-    Json(request): Json<CreateSimpleRequest>,
+    Json(request): Json<CreateWebChatRequest>,
 ) -> Response {
-    let (transport, outbound_url, reveals_inbound) = match request.kind {
-        SimpleConnectorKind::Web => ("web", "internal://web".to_string(), false),
-        SimpleConnectorKind::Webhook => {
-            let Some(callback) = request
-                .callback_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            else {
-                return error(
-                    StatusCode::BAD_REQUEST,
-                    "callback_url_required",
-                    "Add the web address that should receive replies.",
-                );
-            };
-            let Some(parsed) = parse_http_url(callback) else {
-                return error(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_callback_url",
-                    "Enter a full http or https web address.",
-                );
-            };
-            ("webhook", parsed.to_string(), true)
-        }
-    };
-
-    let created = match domain::create_simple(
+    let pipe_id = match domain::create_web_chat(
         &state,
-        domain::SimpleConnectorInput {
+        domain::WebChatInput {
             owner_user_id: request.owner_user_id,
             name: request.name,
-            transport,
-            outbound_url,
-            outbound_auth: request.callback_authorization,
         },
     )
     .await
     {
-        Ok(created) => created,
-        Err(failure) => return connector_error("create simple connector", failure),
+        Ok(pipe_id) => pipe_id,
+        Err(failure) => return connector_error("create browser chat", failure),
     };
-    let inbound_url = reveals_inbound.then(|| {
-        format!(
-            "{}/api/pipes/{}/inbound",
-            external_origin.trim_end_matches('/'),
-            created.pipe_id
-        )
-    });
-    let inbound_token = reveals_inbound.then_some(created.inbound_token);
     (
         StatusCode::CREATED,
-        [
-            (
-                header::LOCATION,
-                format!("{base_path}/api/v1/connectors/{}", created.pipe_id),
-            ),
-            (header::CACHE_CONTROL, "no-store".to_string()),
-        ],
-        Json(CreateSimpleResponse {
-            pipe_id: created.pipe_id,
-            inbound_url,
-            inbound_token,
-        }),
+        [(
+            header::LOCATION,
+            format!("{base_path}/api/v1/connectors/{pipe_id}"),
+        )],
+        Json(CreateWebChatResponse { pipe_id }),
     )
         .into_response()
 }
@@ -582,26 +450,6 @@ async fn create_telegram(
     }
 }
 
-async fn create_whatsapp(
-    _admin: ApiAdmin,
-    State(state): State<AppState>,
-    Json(request): Json<CreateWhatsappRequest>,
-) -> Response {
-    match domain::create_whatsapp(
-        &state,
-        domain::WhatsappConnectorInput {
-            name: request.name,
-            outbound_auth: request.callback_authorization,
-            people: domain_people(request.people),
-        },
-    )
-    .await
-    {
-        Ok(_) => (StatusCode::CREATED, Json(OperationResponse { ok: true })).into_response(),
-        Err(failure) => connector_error("create WhatsApp connector", failure),
-    }
-}
-
 async fn imessage_chats(_admin: ApiAdmin, Json(request): Json<ImessageChatsRequest>) -> Response {
     if parse_http_url(&request.server_url).is_none() {
         return error(
@@ -659,61 +507,6 @@ async fn telegram_chats(_admin: ApiAdmin, Json(request): Json<TelegramChatsReque
                 StatusCode::BAD_GATEWAY,
                 "telegram_discovery_failed",
                 "Chats could not be loaded from Telegram.",
-            )
-        }
-    }
-}
-
-async fn whatsapp_chats(
-    _admin: ApiAdmin,
-    State(state): State<AppState>,
-    Query(query): Query<WhatsappChatsQuery>,
-) -> Response {
-    match domain::whatsapp_chats(&state, query.q.as_deref().unwrap_or_default()).await {
-        Ok(result) => Json(WhatsappChatsResponse {
-            ok: true,
-            running: result.running,
-            connection_state: result.connection_state,
-            message: result.message,
-            chats: result
-                .chats
-                .into_iter()
-                .map(|chat| WhatsappChatResponse {
-                    sender_ref: chat.sender_ref,
-                    label: chat.label,
-                })
-                .collect(),
-        })
-        .into_response(),
-        Err(failure) => {
-            tracing::warn!(error = %failure, "WhatsApp chat discovery failed");
-            error(
-                StatusCode::BAD_GATEWAY,
-                "whatsapp_bridge_unavailable",
-                "The WhatsApp connection service could not be reached.",
-            )
-        }
-    }
-}
-
-async fn whatsapp_status(_admin: ApiAdmin, State(state): State<AppState>) -> Response {
-    match domain::whatsapp_status(&state).await {
-        Ok(status) => Json(WhatsappStatusResponse {
-            running: status.running,
-            connection_state: status.connection_state,
-            requires_qr: status.requires_qr,
-            qr_data_url: status.qr_data_url,
-            jid: status.jid,
-            last_error: status.last_error,
-            message: status.message,
-        })
-        .into_response(),
-        Err(failure) => {
-            tracing::warn!(error = %failure, "Failed to load WhatsApp bridge status");
-            error(
-                StatusCode::BAD_GATEWAY,
-                "whatsapp_bridge_unavailable",
-                "The WhatsApp connection service could not be reached.",
             )
         }
     }
@@ -886,5 +679,129 @@ mod tests {
         assert!(parse_http_url("javascript:alert(1)").is_none());
         assert!(parse_http_url("https://user:secret@example.test").is_none());
         assert!(parse_http_url("https://example.test/#secret").is_none());
+    }
+
+    async fn call(
+        app: &crate::proactive::test_support::TestApp,
+        method: &str,
+        uri: &str,
+        session: &str,
+        body: Option<serde_json::Value>,
+    ) -> (StatusCode, serde_json::Value) {
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+
+        let mut request = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("host", "selu.test")
+            .header(
+                "cookie",
+                format!("{}={session}", crate::services::auth::SESSION_COOKIE),
+            );
+        let body = match body {
+            Some(body) => {
+                request = request.header("content-type", "application/json");
+                axum::body::Body::from(body.to_string())
+            }
+            None => axum::body::Body::empty(),
+        };
+        let response = router()
+            .with_state(app.state.clone())
+            .oneshot(request.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    /// M6-S5: a connection is a browser chat, Telegram or iMessage. The
+    /// webhook pipe and WhatsApp can no longer be set up, and a Telegram
+    /// connection is stored as what it is, so the Selu can reach its owner on it.
+    #[tokio::test]
+    async fn connections_are_browser_chat_telegram_or_imessage_and_nothing_else() {
+        let app = crate::proactive::test_support::test_app().await;
+        sqlx::query("UPDATE users SET is_admin = 1 WHERE id = ?")
+            .bind(&app.user_id)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        let session = crate::services::auth::create_session(&app.state.db, &app.user_id)
+            .await
+            .unwrap();
+
+        // One more browser chat: no address and no token come back.
+        let (status, body) = call(
+            &app,
+            "POST",
+            "/api/v1/connectors",
+            &session,
+            Some(serde_json::json!({ "owner_user_id": app.user_id, "name": "Kitchen" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let created = body["pipe_id"].as_str().unwrap().to_string();
+        assert_eq!(body, serde_json::json!({ "pipe_id": created }));
+
+        // The retired kinds have no way in.
+        for gone in [
+            "/api/v1/connectors/whatsapp",
+            "/api/v1/connectors/whatsapp/chats",
+            "/api/v1/connectors/whatsapp/status",
+        ] {
+            let (status, _) = call(&app, "GET", gone, &session, None).await;
+            assert!(
+                status == StatusCode::NOT_FOUND || status == StatusCode::METHOD_NOT_ALLOWED,
+                "{gone}: {status}"
+            );
+        }
+
+        // A Telegram connection as the setup stores it, and a webhook pipe the
+        // migration switched off.
+        sqlx::query(
+            "INSERT INTO pipes (id, user_id, name, transport, inbound_token, outbound_url, active)
+             VALUES ('tg', ?1, 'Telegram: Home', 'telegram', '', 'internal://telegram', 1),
+                    ('old', ?1, 'A hook', 'webhook', '', '', 0)",
+        )
+        .bind(&app.user_id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO telegram_configs (id, name, bot_token, chat_id, pipe_id)
+             VALUES ('t', 'Home', '', '42', 'tg')",
+        )
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+
+        let (status, body) = call(&app, "GET", "/api/v1/connectors", &session, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let listed = body["connectors"].as_array().unwrap();
+        let mut kinds: Vec<&str> = listed
+            .iter()
+            .map(|connector| connector["kind"].as_str().unwrap())
+            .collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        assert_eq!(kinds, vec!["telegram", "web"]);
+        assert!(listed.iter().all(|connector| connector["pipe_id"] != "old"));
+        let telegram = listed
+            .iter()
+            .find(|connector| connector["pipe_id"] == "tg")
+            .unwrap();
+        assert_eq!(telegram["chat_ref"], "42");
+        assert!(telegram.get("callback_url").is_none());
+
+        // The Telegram connection is one the Selu can be told to reach its owner on.
+        let reach = crate::persona::reach_options(&app.state.db, &app.user_id)
+            .await
+            .unwrap();
+        assert_eq!(reach.len(), 1);
+        assert_eq!(reach[0].transport, "telegram");
     }
 }

@@ -4,22 +4,11 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow};
 use serde::Deserialize;
 use sqlx::{Row, SqlitePool};
-use tracing::{info, warn};
+use tracing::warn;
 use uuid::Uuid;
 
 use crate::permissions::CredentialStore;
 use crate::state::AppState;
-use crate::updater::client::SidecarUpdaterClient;
-use crate::updater::types::{
-    SidecarEnsureWhatsappBridgeRequest, SidecarStopWhatsappBridgeRequest,
-    SidecarWhatsappBridgeChatsResponse, SidecarWhatsappBridgeStatusResponse,
-};
-
-const DEFAULT_BRIDGE_OUTBOUND_URL_DOCKER: &str =
-    "http://selu-whatsapp-bridge:3200/webhooks/selu/outbound";
-const DEFAULT_BRIDGE_OUTBOUND_URL_LOCAL: &str = "http://127.0.0.1:3200/webhooks/selu/outbound";
-const DEFAULT_SELU_INBOUND_ORIGIN_DOCKER: &str = "http://selu";
-const DEFAULT_SELU_INBOUND_ORIGIN_LOCAL: &str = "http://host.docker.internal";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectorError {
@@ -52,12 +41,9 @@ pub struct PersonInput {
 }
 
 #[derive(Debug)]
-pub struct SimpleConnectorInput {
+pub struct WebChatInput {
     pub owner_user_id: String,
     pub name: String,
-    pub transport: &'static str,
-    pub outbound_url: String,
-    pub outbound_auth: Option<String>,
 }
 
 #[derive(Debug)]
@@ -76,19 +62,6 @@ pub struct TelegramConnectorInput {
     pub bot_token: String,
     pub chat_id: String,
     pub people: Vec<PersonInput>,
-}
-
-#[derive(Debug)]
-pub struct WhatsappConnectorInput {
-    pub name: String,
-    pub outbound_auth: Option<String>,
-    pub people: Vec<PersonInput>,
-}
-
-#[derive(Debug)]
-pub struct CreatedConnector {
-    pub pipe_id: String,
-    pub inbound_token: String,
 }
 
 #[derive(Debug, Clone)]
@@ -136,10 +109,12 @@ struct BbApiLastMessage {
     text: Option<String>,
 }
 
-pub async fn create_simple(
+/// One more browser chat for a person. A browser chat is reached through the
+/// signed-in API only, so it stores no token and no address.
+pub async fn create_web_chat(
     state: &AppState,
-    input: SimpleConnectorInput,
-) -> Result<CreatedConnector, ConnectorError> {
+    input: WebChatInput,
+) -> Result<String, ConnectorError> {
     let name = input.name.trim();
     if name.is_empty() || input.owner_user_id.trim().is_empty() {
         return Err(ConnectorError::Validation("connector_fields_required"));
@@ -147,44 +122,26 @@ pub async fn create_simple(
     ensure_user(&state.db, input.owner_user_id.trim()).await?;
 
     let pipe_id = Uuid::new_v4().to_string();
-    let inbound_token = Uuid::new_v4().simple().to_string();
-    let inbound_encrypted = encrypt(&state.credentials, &inbound_token)?;
-    let outbound_auth_encrypted = input
-        .outbound_auth
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(|value| encrypt(&state.credentials, value))
-        .transpose()?;
-
     sqlx::query(
         "INSERT INTO pipes \
-         (id, user_id, name, transport, inbound_token, inbound_token_encrypted, \
-          outbound_url, outbound_auth, outbound_auth_encrypted, default_agent_id) \
-         VALUES (?, ?, ?, ?, '', ?, ?, NULL, ?, NULL)",
+         (id, user_id, name, transport, inbound_token, outbound_url, default_agent_id) \
+         VALUES (?, ?, ?, 'web', '', 'internal://web', NULL)",
     )
     .bind(&pipe_id)
     .bind(input.owner_user_id.trim())
     .bind(name)
-    .bind(input.transport)
-    .bind(inbound_encrypted)
-    .bind(input.outbound_url)
-    .bind(outbound_auth_encrypted)
     .execute(&state.db)
     .await
-    .context("create simple connector pipe")
+    .context("create browser chat pipe")
     .map_err(ConnectorError::internal)?;
 
-    Ok(CreatedConnector {
-        pipe_id,
-        inbound_token,
-    })
+    Ok(pipe_id)
 }
 
 pub async fn create_imessage(
     state: &AppState,
     input: ImessageConnectorInput,
-) -> Result<CreatedConnector, ConnectorError> {
+) -> Result<(), ConnectorError> {
     if input.name.trim().is_empty()
         || input.server_url.trim().is_empty()
         || input.server_password.is_empty()
@@ -219,7 +176,7 @@ pub async fn create_imessage(
         "INSERT INTO pipes \
          (id, user_id, name, transport, inbound_token, inbound_token_encrypted, \
           outbound_url, default_agent_id) \
-         VALUES (?, ?, ?, 'webhook', '', ?, 'internal://bluebubbles', NULL)",
+         VALUES (?, ?, ?, 'imessage', '', ?, 'internal://bluebubbles', NULL)",
     )
     .bind(&pipe_id)
     .bind(&owner_user_id)
@@ -260,17 +217,14 @@ pub async fn create_imessage(
         ));
     }
 
-    Ok(CreatedConnector {
-        pipe_id,
-        inbound_token,
-    })
+    Ok(())
 }
 
 pub async fn create_telegram(
     state: &AppState,
     external_origin: &str,
     input: TelegramConnectorInput,
-) -> Result<CreatedConnector, ConnectorError> {
+) -> Result<(), ConnectorError> {
     if !external_origin.starts_with("https://") {
         return Err(ConnectorError::Conflict("telegram_https_required"));
     }
@@ -302,7 +256,7 @@ pub async fn create_telegram(
         "INSERT INTO pipes \
          (id, user_id, name, transport, inbound_token, inbound_token_encrypted, \
           outbound_url, default_agent_id) \
-         VALUES (?, ?, ?, 'webhook', '', ?, 'internal://telegram', NULL)",
+         VALUES (?, ?, ?, 'telegram', '', ?, 'internal://telegram', NULL)",
     )
     .bind(&pipe_id)
     .bind(&owner_user_id)
@@ -341,138 +295,7 @@ pub async fn create_telegram(
         ));
     }
 
-    Ok(CreatedConnector {
-        pipe_id,
-        inbound_token,
-    })
-}
-
-pub async fn create_whatsapp(
-    state: &AppState,
-    input: WhatsappConnectorInput,
-) -> Result<CreatedConnector, ConnectorError> {
-    if input.name.trim().is_empty() {
-        return Err(ConnectorError::Validation("connector_fields_required"));
-    }
-    if active_config_exists(&state.db, "whatsapp_configs").await? {
-        return Err(ConnectorError::Conflict("whatsapp_already_configured"));
-    }
-    let owner_user_id = resolve_owner(&state.db, &input.people).await?;
-    validate_people(&state.db, &input.people).await?;
-
-    let pipe_id = Uuid::new_v4().to_string();
-    let config_id = Uuid::new_v4().to_string();
-    let inbound_token = Uuid::new_v4().simple().to_string();
-    let inbound_encrypted = encrypt(&state.credentials, &inbound_token)?;
-    let outbound_auth = input
-        .outbound_auth
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let outbound_auth_encrypted = outbound_auth
-        .map(|value| encrypt(&state.credentials, value))
-        .transpose()?;
-    let bridge_url = managed_bridge_outbound_url(state);
-    let inbound_url = managed_bridge_inbound_url(state, &pipe_id);
-    let client = SidecarUpdaterClient::from_config(&state.config)
-        .context("create updater client for WhatsApp setup")
-        .map_err(ConnectorError::external)?;
-    let channel = crate::services::system_updates::release_channel(state).await;
-    let maintenance_lease = state.docker_storage.shared_lease().await;
-    let ensure = client
-        .ensure_whatsapp_bridge(&SidecarEnsureWhatsappBridgeRequest {
-            request_id: Uuid::new_v4().to_string(),
-            channel: channel.clone(),
-            inbound_url,
-            inbound_token: inbound_token.clone(),
-            outbound_auth: outbound_auth.unwrap_or_default().to_string(),
-        })
-        .await
-        .context("start WhatsApp bridge")
-        .map_err(ConnectorError::external)?;
-    drop(maintenance_lease);
-    if !ensure.accepted {
-        return Err(ConnectorError::external(anyhow!(
-            "{}",
-            ensure
-                .message
-                .unwrap_or_else(|| "updates service rejected WhatsApp bridge startup".to_string())
-        )));
-    }
-
-    let persisted = persist_whatsapp(
-        state,
-        &pipe_id,
-        &config_id,
-        &owner_user_id,
-        input.name.trim(),
-        &bridge_url,
-        &inbound_encrypted,
-        outbound_auth_encrypted.as_deref(),
-        &input.people,
-    )
-    .await;
-    if let Err(error) = persisted {
-        if let Err(cleanup_error) = stop_whatsapp_bridge(state, &client, &channel).await {
-            warn!(error = %cleanup_error, "WhatsApp setup rollback could not stop sidecar");
-        }
-        return Err(error);
-    }
-
-    Ok(CreatedConnector {
-        pipe_id,
-        inbound_token,
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn persist_whatsapp(
-    state: &AppState,
-    pipe_id: &str,
-    config_id: &str,
-    owner_user_id: &str,
-    name: &str,
-    bridge_url: &str,
-    inbound_encrypted: &str,
-    outbound_auth_encrypted: Option<&str>,
-    people: &[PersonInput],
-) -> Result<(), ConnectorError> {
-    let mut tx = state
-        .db
-        .begin()
-        .await
-        .context("begin WhatsApp connector transaction")
-        .map_err(ConnectorError::internal)?;
-    sqlx::query(
-        "INSERT INTO pipes \
-         (id, user_id, name, transport, inbound_token, inbound_token_encrypted, \
-          outbound_url, outbound_auth, outbound_auth_encrypted, default_agent_id) \
-         VALUES (?, ?, ?, 'webhook', '', ?, ?, NULL, ?, NULL)",
-    )
-    .bind(pipe_id)
-    .bind(owner_user_id)
-    .bind(format!("WhatsApp: {name}"))
-    .bind(inbound_encrypted)
-    .bind(bridge_url)
-    .bind(outbound_auth_encrypted)
-    .execute(&mut *tx)
-    .await
-    .context("create WhatsApp pipe")
-    .map_err(ConnectorError::internal)?;
-    sqlx::query("INSERT INTO whatsapp_configs (id, name, bridge_url, pipe_id) VALUES (?, ?, ?, ?)")
-        .bind(config_id)
-        .bind(name)
-        .bind(bridge_url)
-        .bind(pipe_id)
-        .execute(&mut *tx)
-        .await
-        .context("create WhatsApp config")
-        .map_err(ConnectorError::internal)?;
-    insert_people(&mut tx, pipe_id, people).await?;
-    tx.commit()
-        .await
-        .context("commit WhatsApp connector transaction")
-        .map_err(ConnectorError::internal)
+    Ok(())
 }
 
 pub async fn add_person(
@@ -528,12 +351,10 @@ pub async fn remove_person(
 pub async fn remove_connector(state: &AppState, pipe_id: &str) -> Result<(), ConnectorError> {
     let row = sqlx::query(
         "SELECT bc.id AS imessage_id, bc.server_url, bc.server_password_encrypted, \
-                bc.bb_webhook_id, tc.id AS telegram_id, tc.bot_token_encrypted, \
-                wc.id AS whatsapp_id \
+                bc.bb_webhook_id, tc.id AS telegram_id, tc.bot_token_encrypted \
          FROM pipes p \
          LEFT JOIN bluebubbles_configs bc ON bc.pipe_id = p.id AND bc.active = 1 \
          LEFT JOIN telegram_configs tc ON tc.pipe_id = p.id AND tc.active = 1 \
-         LEFT JOIN whatsapp_configs wc ON wc.pipe_id = p.id AND wc.active = 1 \
          WHERE p.id = ? AND p.active = 1",
     )
     .bind(pipe_id)
@@ -545,7 +366,6 @@ pub async fn remove_connector(state: &AppState, pipe_id: &str) -> Result<(), Con
 
     let imessage_id: Option<String> = row.try_get("imessage_id").ok().flatten();
     let telegram_id: Option<String> = row.try_get("telegram_id").ok().flatten();
-    let whatsapp_id: Option<String> = row.try_get("whatsapp_id").ok().flatten();
 
     if let Some(config_id) = imessage_id.as_deref() {
         let server_url: String = row.try_get("server_url").unwrap_or_default();
@@ -582,14 +402,6 @@ pub async fn remove_connector(state: &AppState, pipe_id: &str) -> Result<(), Con
         return Ok(());
     }
 
-    if let Some(config_id) = whatsapp_id.as_deref() {
-        deactivate_connector(state, pipe_id, Some(("whatsapp_configs", config_id))).await?;
-        stop_bridge_if_no_active_connector(state)
-            .await
-            .map_err(ConnectorError::external)?;
-        return Ok(());
-    }
-
     deactivate_connector(state, pipe_id, None).await
 }
 
@@ -608,7 +420,6 @@ async fn deactivate_connector(
         let sql = match table {
             "bluebubbles_configs" => "UPDATE bluebubbles_configs SET active = 0 WHERE id = ?",
             "telegram_configs" => "UPDATE telegram_configs SET active = 0 WHERE id = ?",
-            "whatsapp_configs" => "UPDATE whatsapp_configs SET active = 0 WHERE id = ?",
             _ => return Err(ConnectorError::internal(anyhow!("unknown connector table"))),
         };
         sqlx::query(sql)
@@ -745,128 +556,6 @@ pub async fn discover_imessage_chats(
             })
         })
         .collect())
-}
-
-pub async fn whatsapp_chats(
-    state: &AppState,
-    query: &str,
-) -> Result<SidecarWhatsappBridgeChatsResponse> {
-    SidecarUpdaterClient::from_config(&state.config)?
-        .whatsapp_bridge_chats(query)
-        .await
-}
-
-pub async fn whatsapp_status(state: &AppState) -> Result<SidecarWhatsappBridgeStatusResponse> {
-    SidecarUpdaterClient::from_config(&state.config)?
-        .whatsapp_bridge_status()
-        .await
-}
-
-pub async fn ensure_whatsapp_bridge_for_active_pipe(state: &AppState) {
-    let row = match sqlx::query(
-        "SELECT wc.id AS config_id, wc.pipe_id, p.inbound_token_encrypted, \
-                p.outbound_auth_encrypted \
-         FROM whatsapp_configs wc \
-         JOIN pipes p ON p.id = wc.pipe_id \
-         WHERE wc.active = 1 AND p.active = 1 \
-         ORDER BY wc.created_at DESC LIMIT 1",
-    )
-    .fetch_optional(&state.db)
-    .await
-    {
-        Ok(row) => row,
-        Err(error) => {
-            warn!(error = %error, "Failed to inspect active WhatsApp connector");
-            return;
-        }
-    };
-    let Some(row) = row else {
-        if let Err(error) = stop_bridge_if_no_active_connector(state).await {
-            warn!(error = %error, "Failed to clean up inactive WhatsApp bridge");
-        }
-        return;
-    };
-    let config_id: String = row.try_get("config_id").unwrap_or_default();
-    let pipe_id: String = row.try_get("pipe_id").unwrap_or_default();
-    let inbound_blob: String = row.try_get("inbound_token_encrypted").unwrap_or_default();
-    let outbound_blob: Option<String> = row.try_get("outbound_auth_encrypted").ok().flatten();
-    let inbound_token = match decrypt_required(&state.credentials, &inbound_blob) {
-        Ok(value) => value,
-        Err(error) => {
-            warn!(config_id, error = %error, "Failed to decrypt WhatsApp inbound token");
-            return;
-        }
-    };
-    let outbound_auth = match decrypt_optional(&state.credentials, outbound_blob.as_deref()) {
-        Ok(value) => value.unwrap_or_default(),
-        Err(error) => {
-            warn!(config_id, error = %error, "Failed to decrypt WhatsApp callback authorization");
-            return;
-        }
-    };
-    let client = match SidecarUpdaterClient::from_config(&state.config) {
-        Ok(client) => client,
-        Err(error) => {
-            warn!(config_id, error = %error, "Failed to create WhatsApp updater client");
-            return;
-        }
-    };
-    let _maintenance_lease = state.docker_storage.shared_lease().await;
-    match client
-        .ensure_whatsapp_bridge(&SidecarEnsureWhatsappBridgeRequest {
-            request_id: Uuid::new_v4().to_string(),
-            channel: crate::services::system_updates::release_channel(state).await,
-            inbound_url: managed_bridge_inbound_url(state, &pipe_id),
-            inbound_token,
-            outbound_auth,
-        })
-        .await
-    {
-        Ok(response) if response.accepted => {
-            info!(config_id, "Ensured WhatsApp bridge for active connector");
-        }
-        Ok(response) => {
-            warn!(config_id, message = ?response.message, "Updater rejected WhatsApp bridge startup")
-        }
-        Err(error) => warn!(config_id, error = %error, "Failed to ensure WhatsApp bridge"),
-    }
-}
-
-pub async fn stop_bridge_if_no_active_connector(state: &AppState) -> Result<()> {
-    if active_config_exists(&state.db, "whatsapp_configs")
-        .await
-        .map_err(|error| anyhow!(error))?
-    {
-        return Ok(());
-    }
-    let client = SidecarUpdaterClient::from_config(&state.config)?;
-    let channel = crate::services::system_updates::release_channel(state).await;
-    stop_whatsapp_bridge(state, &client, &channel).await
-}
-
-async fn stop_whatsapp_bridge(
-    state: &AppState,
-    client: &SidecarUpdaterClient,
-    channel: &str,
-) -> Result<()> {
-    let _maintenance_lease = state.docker_storage.shared_lease().await;
-    let response = client
-        .stop_whatsapp_bridge(&SidecarStopWhatsappBridgeRequest {
-            request_id: Uuid::new_v4().to_string(),
-            channel: channel.to_string(),
-        })
-        .await
-        .context("stop WhatsApp bridge")?;
-    if response.accepted {
-        Ok(())
-    } else {
-        Err(anyhow!(
-            "{}",
-            response
-                .message
-                .unwrap_or_else(|| "updates service rejected WhatsApp bridge cleanup".to_string())
-        ))
-    }
 }
 
 pub async fn backfill_connector_secrets(
@@ -1118,10 +807,6 @@ async fn active_config_exists(db: &SqlitePool, table: &str) -> Result<bool, Conn
             "SELECT COUNT(*) FROM telegram_configs c JOIN pipes p ON p.id = c.pipe_id \
              WHERE c.active = 1 AND p.active = 1"
         }
-        "whatsapp_configs" => {
-            "SELECT COUNT(*) FROM whatsapp_configs c JOIN pipes p ON p.id = c.pipe_id \
-             WHERE c.active = 1 AND p.active = 1"
-        }
         _ => return Err(ConnectorError::internal(anyhow!("unknown connector table"))),
     };
     sqlx::query_scalar::<_, i64>(sql)
@@ -1157,47 +842,6 @@ async fn rollback_created_connector(state: &AppState, pipe_id: &str, config: Opt
     .await;
     if let Err(error) = result {
         warn!(pipe_id, error = %error, "Failed to roll back connector setup");
-    }
-}
-
-fn managed_bridge_outbound_url(state: &AppState) -> String {
-    let updater = state.config.updater_url.to_ascii_lowercase();
-    if updater.contains("localhost") || updater.contains("127.0.0.1") {
-        DEFAULT_BRIDGE_OUTBOUND_URL_LOCAL.to_string()
-    } else {
-        DEFAULT_BRIDGE_OUTBOUND_URL_DOCKER.to_string()
-    }
-}
-
-fn managed_bridge_inbound_url(state: &AppState, pipe_id: &str) -> String {
-    format!(
-        "{}/api/pipes/{pipe_id}/inbound",
-        managed_bridge_inbound_origin(state)
-    )
-}
-
-fn managed_bridge_inbound_origin(state: &AppState) -> String {
-    let external = state.public_base_url();
-    let lower = external.to_ascii_lowercase();
-    if !external.is_empty() && !lower.contains("localhost") && !lower.contains("127.0.0.1") {
-        return external.trim_end_matches('/').to_string();
-    }
-    let updater = state.config.updater_url.to_ascii_lowercase();
-    let origin = if updater.contains("localhost") || updater.contains("127.0.0.1") {
-        format!(
-            "{}:{}",
-            DEFAULT_SELU_INBOUND_ORIGIN_LOCAL, state.config.server.port
-        )
-    } else {
-        format!(
-            "{}:{}",
-            DEFAULT_SELU_INBOUND_ORIGIN_DOCKER, state.config.server.port
-        )
-    };
-    if state.config.base_path().is_empty() {
-        origin
-    } else {
-        format!("{}{}", origin, state.config.base_path())
     }
 }
 
@@ -1296,7 +940,7 @@ mod tests {
         sqlx::query(
             "INSERT INTO pipes \
              (id, user_id, name, transport, inbound_token, outbound_url) \
-             VALUES ('p', 'u', 'P', 'webhook', '', 'internal://telegram')",
+             VALUES ('p', 'u', 'P', 'telegram', '', 'internal://telegram')",
         )
         .execute(&mut *transaction)
         .await

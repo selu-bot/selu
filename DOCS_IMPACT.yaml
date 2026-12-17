@@ -7033,3 +7033,70 @@ entries:
       still carries `pending_approval` for the question that conversation
       itself waits for; that is what the in-conversation question is drawn
       from, and it is unchanged.
+
+  - id: 2026-12-17-webhook-pipe-and-whatsapp-retired
+    date: 2026-12-17
+    pr:
+    area: channels
+    type: removed
+    audience: both
+    summary: "The generic webhook pipe and the WhatsApp bridge are gone; things outside Selu come in through the inbound door, and Telegram and iMessage stay"
+    affected_files:
+      - crates/selu-orchestrator/migrations/0113_retire_webhook_pipe_and_whatsapp.sql
+      - crates/selu-orchestrator/src/api/connectors.rs
+      - crates/selu-orchestrator/src/api/connectors/domain.rs
+      - crates/selu-orchestrator/src/main.rs
+      - crates/selu-orchestrator/src/updater/client.rs
+      - crates/selu-updater/src/api.rs
+      - crates/selu-updater/src/engine.rs
+      - crates/selu-updater/src/config.rs
+      - ui/src/features/connectors/ConnectorsPage.tsx
+      - .env.example
+    docs_sections:
+      - user-guide/channels/*
+      - user-guide/self-hosting/*
+      - reference/*
+    details: |
+      Removed (M6-S5 of the proactive plan, with its decision 4):
+
+      - `POST /api/pipes/{pipe_id}/inbound` and the reply callback Selu
+        posted to a pipe's `outbound_url`. A script, n8n or a service's own
+        webhook now posts to the inbound door instead:
+        `POST /api/v1/signals/inbound/{source_id}` with a bearer token (see
+        the entries for the inbound door). The door lets something in for
+        the Selu to look at; it is not a chat and sends no reply back.
+      - WhatsApp: `POST /api/v1/connectors/whatsapp`,
+        `GET /api/v1/connectors/whatsapp/chats`,
+        `GET /api/v1/connectors/whatsapp/status`, the
+        `sidecars/whatsapp-bridge` image and its build workflow, the updater
+        routes `/sidecars/whatsapp/ensure|status|chats|stop`, and the updater
+        settings `UPDATER__WHATSAPP_BRIDGE_ENABLED`, `_IMAGE_REPO`,
+        `_CONTAINER_NAME`, `_DATA_VOLUME`, `_NETWORK`, `_PORT`. The updater
+        no longer lists a `whatsapp` owner among the images it protects. An
+        installation that ran the bridge keeps its `selu-whatsapp-bridge`
+        container and volume, which nothing manages any more; remove them
+        by hand (`docker rm -f selu-whatsapp-bridge`,
+        `docker volume rm selu-whatsapp-bridge-data`).
+
+      Changed:
+
+      - `POST /api/v1/connectors` only adds one more browser chat. Body
+        `{ "owner_user_id": "<id>", "name": "Kitchen" }`, answer `201`
+        `{ "pipe_id": "<id>" }`. `kind`, `callback_url`,
+        `callback_authorization`, `inbound_url` and `inbound_token` are gone.
+      - `GET /api/v1/connectors`: `kind` is `web`, `telegram` or `imessage`;
+        the field `callback_url` is gone.
+      - The Messaging page offers Web chat, Telegram and iMessage. The
+        "Webhook" and "WhatsApp" choices, the one-time sheet with the
+        incoming address and key, and the WhatsApp QR pairing are removed.
+      - Telegram and iMessage connections are now stored with their own
+        transport (`telegram`, `imessage`) instead of `webhook`. Before, a
+        real Telegram or iMessage connection was not offered under "also
+        reach me on" and cards were not sent to it, because both looked for
+        those transports.
+
+      Migration 0113 renames the transport of existing Telegram and iMessage
+      pipes, switches off every remaining `webhook` pipe (generic and
+      WhatsApp) while keeping its conversations, removes its stored keys and
+      allowed senders, clears "also reach me on" where it pointed at one,
+      and drops the table `whatsapp_configs`.

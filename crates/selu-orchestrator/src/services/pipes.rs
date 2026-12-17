@@ -1,8 +1,8 @@
 use tracing::error;
 use uuid::Uuid;
 
-/// Ensure the given user has an active browser-chat pipe. Browser-chat pipes do
-/// not expose the generic inbound webhook, so they intentionally store no token.
+/// Ensure the given user has an active browser-chat pipe. Browser-chat pipes are
+/// reached through the signed-in API only, so they intentionally store no token.
 pub async fn ensure_web_pipe(db: &sqlx::SqlitePool, user_id: &str, display_name: &str) {
     let existing = sqlx::query_scalar::<_, String>(
         "SELECT id FROM pipes WHERE user_id = ? AND transport = 'web' AND active = 1 LIMIT 1",

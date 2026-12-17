@@ -32,49 +32,6 @@ pub struct RollbackRequest {
     pub rollback_build: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct EnsureWhatsappBridgeRequest {
-    pub request_id: String,
-    pub channel: String,
-    pub inbound_url: String,
-    pub inbound_token: String,
-    #[serde(default)]
-    pub outbound_auth: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct StopWhatsappBridgeRequest {
-    pub request_id: String,
-    #[serde(default)]
-    pub channel: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct WhatsappBridgeStatusResponse {
-    pub running: bool,
-    pub connection_state: Option<String>,
-    pub requires_qr: bool,
-    pub qr_data_url: Option<String>,
-    pub jid: Option<String>,
-    pub last_error: Option<String>,
-    pub message: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WhatsappBridgeChat {
-    pub sender_ref: String,
-    pub chat_ref: String,
-    pub label: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct WhatsappBridgeChatsResponse {
-    pub running: bool,
-    pub connection_state: Option<String>,
-    pub chats: Vec<WhatsappBridgeChat>,
-    pub message: Option<String>,
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct AckResponse {
     pub accepted: bool,

@@ -28,21 +28,6 @@ pub struct SidecarRollbackRequest {
     pub rollback_build: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct SidecarEnsureWhatsappBridgeRequest {
-    pub request_id: String,
-    pub channel: String,
-    pub inbound_url: String,
-    pub inbound_token: String,
-    pub outbound_auth: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct SidecarStopWhatsappBridgeRequest {
-    pub request_id: String,
-    pub channel: String,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct SidecarAck {
     pub accepted: bool,
@@ -108,29 +93,4 @@ mod tests {
         assert!(status.managed_repositories.is_empty());
         assert!(status.protected_image_refs.is_empty());
     }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct SidecarWhatsappBridgeStatusResponse {
-    pub running: bool,
-    pub connection_state: Option<String>,
-    pub requires_qr: bool,
-    pub qr_data_url: Option<String>,
-    pub jid: Option<String>,
-    pub last_error: Option<String>,
-    pub message: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct SidecarWhatsappBridgeChat {
-    pub sender_ref: String,
-    pub label: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct SidecarWhatsappBridgeChatsResponse {
-    pub running: bool,
-    pub connection_state: Option<String>,
-    pub chats: Vec<SidecarWhatsappBridgeChat>,
-    pub message: Option<String>,
 }

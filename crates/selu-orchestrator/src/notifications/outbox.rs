@@ -211,7 +211,7 @@ async fn post_to_main_thread(state: &AppState, user_id: &str, card: &Card) -> Re
 async fn connected_messengers(state: &AppState, user_id: &str) -> Result<Vec<String>> {
     let pipes: Vec<String> = sqlx::query_scalar!(
         r#"SELECT id as "id!" FROM pipes
-           WHERE user_id = ? AND active = 1 AND transport NOT IN ('web', 'webhook', 'mobile')
+           WHERE user_id = ? AND active = 1 AND transport NOT IN ('web', 'mobile')
            ORDER BY created_at"#,
         user_id
     )
@@ -1203,7 +1203,7 @@ pub(crate) mod tests {
             .execute(&app.state.db)
             .await
             .unwrap();
-        let (third_pipe, third) = connect_messenger_pipe(&app, "whatsapp").await;
+        let (third_pipe, third) = connect_messenger_pipe(&app, "telegram").await;
         let card = new_card(&app, "No guess").await;
         announce(&app.state, &app.user_id, &card, Decision::Notify).await;
         drain(&app.state).await;

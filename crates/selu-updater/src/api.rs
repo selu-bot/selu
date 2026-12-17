@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{Query, State},
+    extract::State,
     http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
@@ -8,11 +8,7 @@ use tracing::{error, info};
 
 use crate::engine;
 use crate::state::AppState;
-use crate::types::{
-    AckResponse, ApplyRequest, CheckRequest, EnsureWhatsappBridgeRequest, RollbackRequest,
-    StatusResponse, StopWhatsappBridgeRequest, WhatsappBridgeChatsResponse,
-    WhatsappBridgeStatusResponse,
-};
+use crate::types::{AckResponse, ApplyRequest, CheckRequest, RollbackRequest, StatusResponse};
 
 pub fn router(state: AppState) -> Router {
     Router::new()
@@ -21,10 +17,6 @@ pub fn router(state: AppState) -> Router {
         .route("/update/apply", post(update_apply))
         .route("/update/rollback", post(update_rollback))
         .route("/update/status", get(update_status))
-        .route("/sidecars/whatsapp/ensure", post(ensure_whatsapp_bridge))
-        .route("/sidecars/whatsapp/status", get(whatsapp_bridge_status))
-        .route("/sidecars/whatsapp/chats", get(whatsapp_bridge_chats))
-        .route("/sidecars/whatsapp/stop", post(stop_whatsapp_bridge))
         .with_state(state)
 }
 
@@ -259,187 +251,6 @@ async fn update_rollback(
     )
 }
 
-async fn ensure_whatsapp_bridge(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(req): Json<EnsureWhatsappBridgeRequest>,
-) -> (StatusCode, Json<AckResponse>) {
-    if !is_authorized(&state, &headers) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(rejected("Unauthorized updater request")),
-        );
-    }
-
-    let channel = req.channel.trim().to_string();
-    if channel.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(rejected("Channel is required to ensure WhatsApp bridge")),
-        );
-    }
-    if req.inbound_url.trim().is_empty() || req.inbound_token.trim().is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(rejected(
-                "Inbound URL and token are required to ensure WhatsApp bridge",
-            )),
-        );
-    }
-
-    match engine::ensure_whatsapp_bridge(
-        &state,
-        &channel,
-        req.inbound_url.trim(),
-        req.inbound_token.trim(),
-        req.outbound_auth.trim(),
-    )
-    .await
-    {
-        Ok(()) => (
-            StatusCode::OK,
-            Json(AckResponse {
-                accepted: true,
-                job_id: Some(req.request_id),
-                status: Some("idle".to_string()),
-                progress_key: None,
-                message: Some("WhatsApp bridge is running".to_string()),
-            }),
-        ),
-        Err(e) => {
-            error!("Failed to ensure WhatsApp bridge: {e:#}");
-            let message = user_friendly_whatsapp_bridge_error(&e.to_string());
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(AckResponse {
-                    accepted: false,
-                    job_id: Some(req.request_id),
-                    status: Some("failed".to_string()),
-                    progress_key: None,
-                    message: Some(message),
-                }),
-            )
-        }
-    }
-}
-
-async fn whatsapp_bridge_status(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> (StatusCode, Json<WhatsappBridgeStatusResponse>) {
-    if !is_authorized(&state, &headers) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(WhatsappBridgeStatusResponse {
-                running: false,
-                connection_state: None,
-                requires_qr: false,
-                qr_data_url: None,
-                jid: None,
-                last_error: None,
-                message: Some("Unauthorized updater request".to_string()),
-            }),
-        );
-    }
-
-    match engine::whatsapp_bridge_status(&state).await {
-        Ok(status) => (StatusCode::OK, Json(status)),
-        Err(e) => {
-            error!("Failed to fetch WhatsApp bridge status: {e:#}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(WhatsappBridgeStatusResponse {
-                    running: false,
-                    connection_state: None,
-                    requires_qr: false,
-                    qr_data_url: None,
-                    jid: None,
-                    last_error: None,
-                    message: Some("Could not read WhatsApp bridge status".to_string()),
-                }),
-            )
-        }
-    }
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct WhatsappChatsQuery {
-    q: Option<String>,
-}
-
-async fn whatsapp_bridge_chats(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(q): Query<WhatsappChatsQuery>,
-) -> (StatusCode, Json<WhatsappBridgeChatsResponse>) {
-    if !is_authorized(&state, &headers) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(WhatsappBridgeChatsResponse {
-                running: false,
-                connection_state: None,
-                chats: Vec::new(),
-                message: Some("Unauthorized updater request".to_string()),
-            }),
-        );
-    }
-
-    match engine::whatsapp_bridge_chats(&state, q.q.as_deref().unwrap_or("").trim()).await {
-        Ok(resp) => (StatusCode::OK, Json(resp)),
-        Err(e) => {
-            error!("Failed to fetch WhatsApp chats: {e:#}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(WhatsappBridgeChatsResponse {
-                    running: false,
-                    connection_state: None,
-                    chats: Vec::new(),
-                    message: Some("Could not load WhatsApp chats".to_string()),
-                }),
-            )
-        }
-    }
-}
-
-async fn stop_whatsapp_bridge(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(req): Json<StopWhatsappBridgeRequest>,
-) -> (StatusCode, Json<AckResponse>) {
-    if !is_authorized(&state, &headers) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(rejected("Unauthorized updater request")),
-        );
-    }
-
-    match engine::stop_whatsapp_bridge(&state, &req.channel).await {
-        Ok(()) => (
-            StatusCode::OK,
-            Json(AckResponse {
-                accepted: true,
-                job_id: Some(req.request_id),
-                status: Some("idle".to_string()),
-                progress_key: None,
-                message: Some("WhatsApp bridge stopped".to_string()),
-            }),
-        ),
-        Err(e) => {
-            error!("Failed to stop WhatsApp bridge: {e:#}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(AckResponse {
-                    accepted: false,
-                    job_id: Some(req.request_id),
-                    status: Some("failed".to_string()),
-                    progress_key: None,
-                    message: Some("Could not stop WhatsApp bridge".to_string()),
-                }),
-            )
-        }
-    }
-}
-
 async fn update_status(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -576,28 +387,4 @@ fn rejected(message: &str) -> AckResponse {
         progress_key: Some("updates.progress.apply_failed".to_string()),
         message: Some(message.to_string()),
     }
-}
-
-fn user_friendly_whatsapp_bridge_error(err: &str) -> String {
-    let e = err.to_ascii_lowercase();
-    if e.contains("connection refused")
-        || e.contains("cannot connect to the docker daemon")
-        || e.contains("failed to connect to docker daemon")
-    {
-        return "Could not start WhatsApp bridge: Docker is not running. Start Docker and try again."
-            .to_string();
-    }
-    if e.contains("permission denied") {
-        return "Could not start WhatsApp bridge: Docker permission denied for this user."
-            .to_string();
-    }
-    if e.contains("pull access denied") || e.contains("manifest unknown") || e.contains("not found")
-    {
-        return "Could not start WhatsApp bridge: bridge image could not be pulled.".to_string();
-    }
-    if e.contains("invalid reference format") {
-        return "Could not start WhatsApp bridge: invalid bridge image reference. Check UPDATER__WHATSAPP_BRIDGE_IMAGE_REPO."
-            .to_string();
-    }
-    "Could not start WhatsApp bridge. Please try again.".to_string()
 }

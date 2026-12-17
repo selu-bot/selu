@@ -38,7 +38,6 @@
   .final-switch:disabled { cursor: not-allowed; opacity: .5; }
   .final-callout { padding: 14px 16px; border: 1px solid color-mix(in srgb, var(--amber) 45%, var(--line)); border-radius: 15px; color: var(--ink-soft); background: color-mix(in srgb, var(--amber) 9%, var(--panel)); font-size: 11.5px; line-height: 1.55; }
   .final-callout.is-danger { border-color: color-mix(in srgb, var(--coral) 38%, var(--line)); background: color-mix(in srgb, var(--coral) 7%, var(--panel)); }
-  .final-receipt { display: grid; gap: 13px; padding: 17px; border: 1px solid color-mix(in srgb, #63bf8d 35%, var(--line)); border-radius: 17px; background: color-mix(in srgb, #63bf8d 8%, var(--panel)); }
   .final-copy-value { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
   .final-copy-value code { min-width: 0; padding: 11px; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 11px; color: var(--ink); background: var(--canvas-elevated); font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
   .final-chat-results { display: grid; max-height: 280px; gap: 7px; overflow-y: auto; }
@@ -47,8 +46,6 @@
   .final-chat-result strong, .final-chat-result small { display: block; overflow-wrap: anywhere; }
   .final-chat-result strong { font-size: 12px; }
   .final-chat-result small { margin-top: 3px; color: var(--muted); font-size: 10px; }
-  .final-qr { display: grid; place-items: center; gap: 12px; padding: 18px; border: 1px solid var(--line); border-radius: 18px; background: #fff; }
-  .final-qr img { width: min(260px, 100%); height: auto; }
   .final-progress { height: 9px; overflow: hidden; border-radius: 999px; background: var(--line); }
   .final-progress > span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--coral), var(--amber)); transition: width .3s ease; }
   .final-changelog { max-height: 340px; padding: 16px; overflow: auto; border: 1px solid var(--line); border-radius: 15px; color: var(--ink-soft); background: var(--panel); font: 12px/1.65 Inter, sans-serif; white-space: pre-wrap; }

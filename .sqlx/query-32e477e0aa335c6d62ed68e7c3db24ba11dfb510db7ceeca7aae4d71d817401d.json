@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id as \"id!\", name, transport FROM pipes\n           WHERE user_id = ? AND active = 1 AND transport NOT IN ('web', 'webhook', 'mobile')\n           ORDER BY created_at, id",
+  "query": "SELECT id as \"id!\", name, transport FROM pipes\n           WHERE user_id = ? AND active = 1 AND transport NOT IN ('web', 'mobile')\n           ORDER BY created_at, id",
   "describe": {
     "columns": [
       {
@@ -46,5 +46,5 @@
       false
     ]
   },
-  "hash": "4333ccde187b5409b8c28572dd84ee59385d34c7ff6ab939492933dc68228e31"
+  "hash": "32e477e0aa335c6d62ed68e7c3db24ba11dfb510db7ceeca7aae4d71d817401d"
 }

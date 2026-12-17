@@ -434,13 +434,6 @@ pub async fn delete_user(
     .await
     .map_err(internal)?;
     sqlx::query!(
-        "DELETE FROM whatsapp_configs WHERE pipe_id IN (SELECT id FROM pipes WHERE user_id = ?)",
-        target_user_id
-    )
-    .execute(&mut *tx)
-    .await
-    .map_err(internal)?;
-    sqlx::query!(
         "DELETE FROM user_sender_refs WHERE user_id = ?",
         target_user_id
     )

@@ -17,4 +17,6 @@ anyhow = { workspace = true }
 dotenvy = { workspace = true }
 config = { workspace = true }
 chrono = { workspace = true }
+
+[dev-dependencies]
 uuid = { workspace = true }

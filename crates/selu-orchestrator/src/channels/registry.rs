@@ -1,6 +1,6 @@
 /// Channel-agnostic outbound message abstraction.
 ///
-/// Each transport (BlueBubbles, webhook, etc.) registers a `ChannelSender`
+/// Each transport (iMessage through BlueBubbles, Telegram) registers a `ChannelSender`
 /// implementation keyed by `pipe_id`. The approval queue and other
 /// subsystems that need to send out-of-band messages (approval prompts,
 /// notifications) call `ChannelRegistry::send()` without knowing which

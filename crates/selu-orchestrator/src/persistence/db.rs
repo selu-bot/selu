@@ -819,4 +819,129 @@ mod tests {
             "the precision trigger still fires: {stamped}"
         );
     }
+
+    /// 0113 retires the generic webhook pipe and the WhatsApp bridge. Telegram
+    /// and iMessage, which were stored as 'webhook' pipes, get their own
+    /// transport; what is left is switched off and loses its secrets.
+    #[tokio::test]
+    async fn retiring_the_webhook_pipe_keeps_telegram_and_imessage_and_switches_off_the_rest() {
+        const RETIRE: i64 = 113;
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::from_str("sqlite::memory:")
+                    .unwrap()
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        let before = sqlx::migrate::Migrator {
+            migrations: sqlx::migrate!("./migrations")
+                .iter()
+                .filter(|migration| migration.version < RETIRE)
+                .cloned()
+                .collect(),
+            ..sqlx::migrate!("./migrations")
+        };
+        before.run(&db).await.expect("migrations before 0113");
+        sqlx::raw_sql(
+            "INSERT INTO users (id, username, display_name, password_hash)
+               VALUES ('u1', 'u1', 'One', 'x');
+             INSERT INTO pipes (id, user_id, name, transport, inbound_token,
+                                inbound_token_encrypted, outbound_url, outbound_auth_encrypted)
+               VALUES ('web', 'u1', 'Chat', 'web', '', NULL, 'internal://web', NULL),
+                      ('tg', 'u1', 'Telegram: Home', 'webhook', '', 'enc-tg', 'internal://telegram', NULL),
+                      ('im', 'u1', 'iMessage: Home', 'webhook', '', 'enc-im', 'internal://bluebubbles', NULL),
+                      ('wa', 'u1', 'WhatsApp: Home', 'webhook', '', 'enc-wa',
+                       'http://selu-whatsapp-bridge:3200/webhooks/selu/outbound', 'enc-wa-out'),
+                      ('hook', 'u1', 'A hook', 'webhook', '', 'enc-hook',
+                       'https://example.test/selu', 'enc-hook-out');
+             INSERT INTO telegram_configs (id, name, bot_token, chat_id, pipe_id)
+               VALUES ('t', 'Home', '', '1', 'tg');
+             INSERT INTO bluebubbles_configs (id, name, server_url, server_password, chat_guid, pipe_id)
+               VALUES ('b', 'Home', 'http://bb.test', '', 'chat', 'im');
+             INSERT INTO whatsapp_configs (id, name, bridge_url, pipe_id)
+               VALUES ('w', 'Home', 'http://selu-whatsapp-bridge:3200', 'wa');
+             INSERT INTO user_sender_refs (id, user_id, pipe_id, sender_ref) VALUES
+               ('s1', 'u1', 'tg', '111'), ('s2', 'u1', 'wa', '+49123'), ('s3', 'u1', 'hook', 'me');
+             INSERT INTO threads (id, pipe_id, user_id) VALUES ('th', 'hook', 'u1');
+             INSERT INTO selu_persona (user_id, reach_pipe_id) VALUES ('u1', 'wa');",
+        )
+        .execute(&db)
+        .await
+        .expect("seed the shape before 0113");
+
+        sqlx::migrate!("./migrations")
+            .run(&db)
+            .await
+            .expect("0113 applies to seeded data");
+
+        let pipes: Vec<(String, String, i64, Option<String>, String, Option<String>)> =
+            sqlx::query_as(
+                "SELECT id, transport, active, inbound_token_encrypted, outbound_url,
+                        outbound_auth_encrypted
+                 FROM pipes ORDER BY id",
+            )
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        let row = |id: &str| pipes.iter().find(|pipe| pipe.0 == id).unwrap().clone();
+        // Telegram and iMessage keep everything and are named for what they are.
+        assert_eq!(
+            row("tg"),
+            (
+                "tg".into(),
+                "telegram".into(),
+                1,
+                Some("enc-tg".into()),
+                "internal://telegram".into(),
+                None
+            )
+        );
+        assert_eq!(row("im").1, "imessage");
+        assert_eq!(row("im").2, 1);
+        assert_eq!(row("web").1, "web");
+        assert_eq!(row("web").2, 1);
+        // The webhook pipe and the WhatsApp one are off, with nothing secret left.
+        for retired in ["wa", "hook"] {
+            assert_eq!(
+                row(retired),
+                (
+                    retired.into(),
+                    "webhook".into(),
+                    0,
+                    None,
+                    String::new(),
+                    None
+                )
+            );
+        }
+
+        let senders: Vec<String> =
+            sqlx::query_scalar("SELECT pipe_id FROM user_sender_refs ORDER BY pipe_id")
+                .fetch_all(&db)
+                .await
+                .unwrap();
+        assert_eq!(senders, vec!["tg".to_string()]);
+        // The conversation that came in through the hook is still there.
+        let threads: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM threads WHERE pipe_id = 'hook'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(threads, 1);
+        // "Also reach me on" no longer points at a channel that is gone.
+        let reach: Option<String> =
+            sqlx::query_scalar("SELECT reach_pipe_id FROM selu_persona WHERE user_id = 'u1'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(reach, None);
+        let whatsapp_tables: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%whatsapp%'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(whatsapp_tables, 0);
+    }
 }

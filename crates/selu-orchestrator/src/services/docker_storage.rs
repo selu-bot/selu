@@ -1257,7 +1257,7 @@ fn validate_sidecar_metadata(
 
     let mut owner_states = HashSet::new();
     for protected in &status.protected_image_refs {
-        if !matches!(protected.owner.as_str(), "selu" | "updater" | "whatsapp")
+        if !matches!(protected.owner.as_str(), "selu" | "updater")
             || !matches!(protected.state.as_str(), "current" | "previous")
             || !owner_states.insert((protected.owner.clone(), protected.state.clone()))
         {

@@ -1,6 +1,5 @@
 use anyhow::{Context, Result, anyhow};
 use chrono::{Duration as ChronoDuration, Utc};
-use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -10,10 +9,7 @@ use tokio::process::Command;
 use tracing::warn;
 
 use crate::state::AppState;
-use crate::types::{
-    ProtectedImageRef, StorageMetadata, WhatsappBridgeChat, WhatsappBridgeChatsResponse,
-    WhatsappBridgeStatusResponse,
-};
+use crate::types::{ProtectedImageRef, StorageMetadata};
 
 const ROLLBACK_IMAGE_REF_ENV: &str = "SELU_ROLLBACK_IMAGE_REF";
 const ROLLBACK_IMAGE_ID_ENV: &str = "SELU_ROLLBACK_IMAGE_ID";
@@ -24,11 +20,7 @@ const UPDATER_CURRENT_IMAGE_REF_ENV: &str = "SELU_UPDATER_CURRENT_IMAGE_REF";
 const UPDATER_PREVIOUS_IMAGE_REF_ENV: &str = "SELU_UPDATER_PREVIOUS_IMAGE_REF";
 const UPDATER_PREVIOUS_RETAIN_UNTIL_ENV: &str = "SELU_UPDATER_PREVIOUS_RETAIN_UNTIL";
 const UPDATER_HELPER_ACTIVE_ENV: &str = "SELU_UPDATER_RESTART_HELPER_ACTIVE";
-const WHATSAPP_CURRENT_IMAGE_REF_ENV: &str = "SELU_WHATSAPP_CURRENT_IMAGE_REF";
-const WHATSAPP_PREVIOUS_IMAGE_REF_ENV: &str = "SELU_WHATSAPP_PREVIOUS_IMAGE_REF";
-const WHATSAPP_PREVIOUS_RETAIN_UNTIL_ENV: &str = "SELU_WHATSAPP_PREVIOUS_RETAIN_UNTIL";
 const SYSTEM_IMAGE_RETENTION_DAYS: i64 = 30;
-const WHATSAPP_RETENTION_DAYS: i64 = 14;
 
 static ENV_FILE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static ENV_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -92,13 +84,6 @@ async fn build_storage_metadata(
     .await?;
 
     let mut managed_repositories = vec![selu_repository.clone(), updater_repository.clone()];
-    let whatsapp_repository = if state.config.whatsapp_bridge_enabled {
-        let repository = managed_repository(&state.config.whatsapp_bridge_image_repo)?;
-        managed_repositories.push(repository.clone());
-        Some(repository)
-    } else {
-        None
-    };
     let mut seen_repositories = HashSet::new();
     managed_repositories.retain(|repository| seen_repositories.insert(repository.clone()));
     if managed_repositories.is_empty() {
@@ -142,30 +127,6 @@ async fn build_storage_metadata(
         });
     }
 
-    if let Some(whatsapp_repository) = whatsapp_repository {
-        let whatsapp_current = env_metadata.whatsapp_current;
-        if !whatsapp_current.is_empty() {
-            validate_exact_protected_ref(&whatsapp_current, &whatsapp_repository)?;
-            protected_image_refs.push(ProtectedImageRef {
-                image_ref: whatsapp_current.clone(),
-                owner: "whatsapp".to_string(),
-                state: "current".to_string(),
-                retain_until: None,
-            });
-        }
-
-        let whatsapp_previous = env_metadata.whatsapp_previous;
-        if !whatsapp_previous.is_empty() && whatsapp_previous != whatsapp_current {
-            validate_exact_protected_ref(&whatsapp_previous, &whatsapp_repository)?;
-            protected_image_refs.push(ProtectedImageRef {
-                image_ref: whatsapp_previous,
-                owner: "whatsapp".to_string(),
-                state: "previous".to_string(),
-                retain_until: Some(env_metadata.whatsapp_previous_retain_until),
-            });
-        }
-    }
-
     protected_image_refs.sort_by(|left, right| {
         (&left.owner, &left.state, &left.image_ref).cmp(&(
             &right.owner,
@@ -197,9 +158,6 @@ struct StorageEnvMetadata {
     rollback_retain_until: String,
     updater_previous: String,
     updater_previous_retain_until: String,
-    whatsapp_current: String,
-    whatsapp_previous: String,
-    whatsapp_previous_retain_until: String,
     helper_active: bool,
 }
 
@@ -226,7 +184,6 @@ async fn load_storage_env_metadata(
             }
         };
         let updater_previous = document.value(UPDATER_PREVIOUS_IMAGE_REF_ENV);
-        let whatsapp_previous = document.value(WHATSAPP_PREVIOUS_IMAGE_REF_ENV);
 
         Ok(StorageEnvMetadata {
             rollback_retain_until: ensure_retention_deadline(
@@ -241,16 +198,8 @@ async fn load_storage_env_metadata(
                 &updater_previous,
                 SYSTEM_IMAGE_RETENTION_DAYS,
             ),
-            whatsapp_previous_retain_until: ensure_retention_deadline(
-                document,
-                WHATSAPP_PREVIOUS_RETAIN_UNTIL_ENV,
-                &whatsapp_previous,
-                WHATSAPP_RETENTION_DAYS,
-            ),
             rollback_ref,
             updater_previous,
-            whatsapp_current: document.value(WHATSAPP_CURRENT_IMAGE_REF_ENV),
-            whatsapp_previous,
             helper_active: document
                 .value(UPDATER_HELPER_ACTIVE_ENV)
                 .eq_ignore_ascii_case("true"),
@@ -1594,549 +1543,6 @@ async fn persist_updater_restart_state(
     .await
 }
 
-pub async fn ensure_whatsapp_bridge(
-    state: &AppState,
-    channel: &str,
-    inbound_url: &str,
-    inbound_token: &str,
-    outbound_auth: &str,
-) -> Result<()> {
-    if !state.config.whatsapp_bridge_enabled {
-        return Ok(());
-    }
-
-    let desired_channel = channel.trim();
-    if desired_channel.is_empty() {
-        return Err(anyhow!("Channel is required"));
-    }
-    if inbound_url.trim().is_empty() || inbound_token.trim().is_empty() {
-        return Err(anyhow!("Inbound URL and token are required"));
-    }
-
-    let image = resolve_whatsapp_bridge_image_ref(
-        &state.config.whatsapp_bridge_image_repo,
-        desired_channel,
-    )?;
-    let container = state.config.whatsapp_bridge_container_name.trim();
-    let volume = state.config.whatsapp_bridge_data_volume.trim();
-    if container.is_empty() || volume.is_empty() {
-        return Err(anyhow!(
-            "WhatsApp bridge container name and data volume must be configured"
-        ));
-    }
-
-    let whatsapp_repo = repository_from_image_ref(&state.config.whatsapp_bridge_image_repo)
-        .ok_or_else(|| anyhow!("WhatsApp bridge image repository must not be empty"))?;
-    let whatsapp_metadata = get_env_vars(
-        &state.config.compose_env_file,
-        &[
-            WHATSAPP_PREVIOUS_IMAGE_REF_ENV,
-            WHATSAPP_PREVIOUS_RETAIN_UNTIL_ENV,
-        ],
-    )
-    .await?;
-    let previous_retained_ref = whatsapp_metadata
-        .get(WHATSAPP_PREVIOUS_IMAGE_REF_ENV)
-        .cloned()
-        .unwrap_or_default();
-    let previous_retain_until = whatsapp_metadata
-        .get(WHATSAPP_PREVIOUS_RETAIN_UNTIL_ENV)
-        .cloned()
-        .unwrap_or_default();
-    let running_identity =
-        inspect_container_image_identity(state, container, &whatsapp_repo).await?;
-    if let Some(identity) = &running_identity {
-        persist_whatsapp_image_refs(
-            state,
-            &identity.immutable_ref,
-            &previous_retained_ref,
-            &previous_retain_until,
-        )
-        .await?;
-    }
-
-    let _ = run_docker_cmd(state, &["rm", "-f", container]).await;
-
-    if should_pull_whatsapp_bridge_image(&image) {
-        run_docker_cmd(state, &["pull", &image]).await?;
-    }
-
-    let mut args: Vec<String> = vec![
-        "run".to_string(),
-        "-d".to_string(),
-        "--restart".to_string(),
-        "unless-stopped".to_string(),
-        "--name".to_string(),
-        container.to_string(),
-        "-v".to_string(),
-        format!("{}:/data", volume),
-        "-e".to_string(),
-        format!("SELU_INBOUND_URL={}", inbound_url.trim()),
-        "-e".to_string(),
-        format!("SELU_INBOUND_TOKEN={}", inbound_token.trim()),
-    ];
-
-    if !outbound_auth.trim().is_empty() {
-        args.push("-e".to_string());
-        args.push(format!("BRIDGE_EXPECT_AUTH={}", outbound_auth.trim()));
-    }
-
-    let configured_network = state.config.whatsapp_bridge_network.trim();
-    let network = if configured_network.is_empty() {
-        detect_compose_network(state).await.unwrap_or_default()
-    } else {
-        configured_network.to_string()
-    };
-
-    if network.is_empty() {
-        args.push("-p".to_string());
-        args.push(format!(
-            "127.0.0.1:{}:3200",
-            state.config.whatsapp_bridge_port
-        ));
-        args.push("--add-host".to_string());
-        args.push("host.docker.internal:host-gateway".to_string());
-    } else {
-        args.push("--network".to_string());
-        args.push(network);
-        args.push("--network-alias".to_string());
-        args.push(container.to_string());
-    }
-
-    args.push(image);
-
-    let args_ref: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    run_docker_cmd(state, &args_ref).await?;
-
-    let current_identity = inspect_container_image_identity(state, container, &whatsapp_repo)
-        .await?
-        .ok_or_else(|| anyhow!("Could not inspect the running WhatsApp bridge image"))?;
-    let (retained_previous, retain_until) = match running_identity {
-        Some(previous) if previous.immutable_ref != current_identity.immutable_ref => {
-            (previous.immutable_ref, whatsapp_retention_deadline())
-        }
-        _ => (previous_retained_ref, previous_retain_until),
-    };
-    persist_whatsapp_image_refs(
-        state,
-        &current_identity.immutable_ref,
-        &retained_previous,
-        &retain_until,
-    )
-    .await?;
-
-    Ok(())
-}
-
-fn whatsapp_retention_deadline() -> String {
-    (Utc::now() + ChronoDuration::days(WHATSAPP_RETENTION_DAYS)).to_rfc3339()
-}
-
-async fn persist_whatsapp_image_refs(
-    state: &AppState,
-    current_ref: &str,
-    previous_ref: &str,
-    retain_until: &str,
-) -> Result<()> {
-    upsert_env_vars(
-        &state.config.compose_env_file,
-        &[
-            (WHATSAPP_CURRENT_IMAGE_REF_ENV, current_ref),
-            (WHATSAPP_PREVIOUS_IMAGE_REF_ENV, previous_ref),
-            (WHATSAPP_PREVIOUS_RETAIN_UNTIL_ENV, retain_until),
-        ],
-    )
-    .await
-}
-
-fn resolve_whatsapp_bridge_image_ref(repo: &str, channel: &str) -> Result<String> {
-    let repo = repo.trim();
-    if repo.is_empty() {
-        return Err(anyhow!(
-            "UPDATER__WHATSAPP_BRIDGE_IMAGE_REPO must not be empty"
-        ));
-    }
-
-    if !channel
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
-    {
-        return Err(anyhow!(
-            "Invalid WhatsApp bridge channel '{}'. Use only letters, numbers, '.', '_' or '-'.",
-            channel
-        ));
-    }
-
-    // If repo is already pinned by digest or has an explicit tag, use it as-is.
-    if repo.contains('@') || image_repo_has_tag(repo) {
-        return Ok(repo.to_string());
-    }
-
-    Ok(format!("{repo}:{channel}"))
-}
-
-fn image_repo_has_tag(repo: &str) -> bool {
-    let last_slash = repo.rfind('/').unwrap_or(0);
-    match repo.rfind(':') {
-        Some(colon) => colon > last_slash,
-        None => false,
-    }
-}
-
-fn should_pull_whatsapp_bridge_image(image: &str) -> bool {
-    let image = image.trim();
-    if image.is_empty() {
-        return false;
-    }
-
-    if image.contains('@') {
-        return true;
-    }
-
-    let first_segment = image.split('/').next().unwrap_or_default();
-    let has_path = image.contains('/');
-    let looks_like_registry = first_segment.contains('.')
-        || first_segment.eq_ignore_ascii_case("localhost")
-        || (has_path && first_segment.contains(':'));
-
-    looks_like_registry
-}
-
-pub async fn stop_whatsapp_bridge(state: &AppState, channel: &str) -> Result<()> {
-    if !state.config.whatsapp_bridge_enabled {
-        return Ok(());
-    }
-
-    let container = state.config.whatsapp_bridge_container_name.trim();
-    let volume = state.config.whatsapp_bridge_data_volume.trim();
-    if container.is_empty() {
-        return Err(anyhow!("WhatsApp bridge container name must be configured"));
-    }
-    if volume.is_empty() {
-        return Err(anyhow!("WhatsApp bridge data volume must be configured"));
-    }
-
-    match run_docker_cmd(state, &["rm", "-f", container]).await {
-        Ok(_) => clear_whatsapp_bridge_auth(state, volume, channel).await,
-        Err(e) if e.to_string().contains("No such container") => {
-            clear_whatsapp_bridge_auth(state, volume, channel).await
-        }
-        Err(e) => Err(e),
-    }
-}
-
-async fn clear_whatsapp_bridge_auth(state: &AppState, volume: &str, channel: &str) -> Result<()> {
-    if is_bind_mount_source(volume) {
-        clear_whatsapp_bridge_bind_mount(state, volume, channel).await?;
-        return Ok(());
-    }
-
-    match run_docker_cmd(state, &["volume", "rm", "-f", volume]).await {
-        Ok(_) => {}
-        Err(e) if e.to_string().contains("No such volume") => {}
-        Err(e) => return Err(e).context("remove WhatsApp bridge data volume"),
-    }
-
-    run_docker_cmd(state, &["volume", "create", volume])
-        .await
-        .context("recreate WhatsApp bridge data volume")?;
-
-    Ok(())
-}
-
-async fn clear_whatsapp_bridge_bind_mount(
-    state: &AppState,
-    mount_path: &str,
-    channel: &str,
-) -> Result<()> {
-    let channel = if channel.trim().is_empty() {
-        "stable"
-    } else {
-        channel.trim()
-    };
-    let image =
-        resolve_whatsapp_bridge_image_ref(&state.config.whatsapp_bridge_image_repo, channel)?;
-
-    let helper_name = format!(
-        "selu-whatsapp-auth-cleanup-{}",
-        uuid::Uuid::new_v4().simple()
-    );
-
-    let _ = run_docker_cmd(state, &["rm", "-f", &helper_name]).await;
-
-    let result = run_docker_cmd(
-        state,
-        &[
-            "run",
-            "--rm",
-            "--name",
-            &helper_name,
-            "--entrypoint",
-            "sh",
-            "-v",
-            &format!("{mount_path}:/data"),
-            &image,
-            "-c",
-            "rm -rf /data/auth && mkdir -p /data/auth",
-        ],
-    )
-    .await;
-
-    let _ = run_docker_cmd(state, &["rm", "-f", &helper_name]).await;
-
-    result
-        .map(|_| ())
-        .context("clear WhatsApp bridge auth bind mount")
-}
-
-fn is_bind_mount_source(source: &str) -> bool {
-    let trimmed = source.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-
-    Path::new(trimmed).is_absolute()
-        || trimmed.starts_with("./")
-        || trimmed.starts_with("../")
-        || trimmed.contains(std::path::MAIN_SEPARATOR)
-}
-
-pub async fn whatsapp_bridge_status(state: &AppState) -> Result<WhatsappBridgeStatusResponse> {
-    if !state.config.whatsapp_bridge_enabled {
-        return Ok(WhatsappBridgeStatusResponse {
-            running: false,
-            connection_state: None,
-            requires_qr: false,
-            qr_data_url: None,
-            jid: None,
-            last_error: None,
-            message: Some("WhatsApp bridge is disabled".to_string()),
-        });
-    }
-
-    let container = state.config.whatsapp_bridge_container_name.trim();
-    if container.is_empty() {
-        return Err(anyhow!("WhatsApp bridge container name must be configured"));
-    }
-
-    let running_out = run_docker_cmd(
-        state,
-        &["inspect", "--format", "{{.State.Running}}", container],
-    )
-    .await;
-    let is_running = match running_out {
-        Ok(v) => v.trim() == "true",
-        Err(e) if e.to_string().contains("No such object") => false,
-        Err(e) if e.to_string().contains("No such container") => false,
-        Err(e) => return Err(e),
-    };
-
-    if !is_running {
-        return Ok(WhatsappBridgeStatusResponse {
-            running: false,
-            connection_state: None,
-            requires_qr: false,
-            qr_data_url: None,
-            jid: None,
-            last_error: None,
-            message: Some("WhatsApp bridge is not running".to_string()),
-        });
-    }
-
-    for base in bridge_base_urls(state) {
-        if let Ok(session) = fetch_bridge_session(&base).await {
-            let mut qr_data_url = None;
-            if session.requires_qr && session.qr_available {
-                qr_data_url = fetch_bridge_qr(&base).await.ok();
-            }
-
-            return Ok(WhatsappBridgeStatusResponse {
-                running: true,
-                connection_state: Some(session.connection_state),
-                requires_qr: session.requires_qr,
-                qr_data_url,
-                jid: session.jid,
-                last_error: session.last_error,
-                message: Some("WhatsApp bridge is running".to_string()),
-            });
-        }
-    }
-
-    Ok(WhatsappBridgeStatusResponse {
-        running: true,
-        connection_state: None,
-        requires_qr: false,
-        qr_data_url: None,
-        jid: None,
-        last_error: None,
-        message: Some("WhatsApp bridge is running, but session status is unavailable".to_string()),
-    })
-}
-
-pub async fn whatsapp_bridge_chats(
-    state: &AppState,
-    query: &str,
-) -> Result<WhatsappBridgeChatsResponse> {
-    if !state.config.whatsapp_bridge_enabled {
-        return Ok(WhatsappBridgeChatsResponse {
-            running: false,
-            connection_state: None,
-            chats: Vec::new(),
-            message: Some("WhatsApp bridge is disabled".to_string()),
-        });
-    }
-
-    let container = state.config.whatsapp_bridge_container_name.trim();
-    if container.is_empty() {
-        return Err(anyhow!("WhatsApp bridge container name must be configured"));
-    }
-
-    let running_out = run_docker_cmd(
-        state,
-        &["inspect", "--format", "{{.State.Running}}", container],
-    )
-    .await;
-    let is_running = match running_out {
-        Ok(v) => v.trim() == "true",
-        Err(e) if e.to_string().contains("No such object") => false,
-        Err(e) if e.to_string().contains("No such container") => false,
-        Err(e) => return Err(e),
-    };
-    if !is_running {
-        return Ok(WhatsappBridgeChatsResponse {
-            running: false,
-            connection_state: None,
-            chats: Vec::new(),
-            message: Some("WhatsApp bridge is not running".to_string()),
-        });
-    }
-
-    for base in bridge_base_urls(state) {
-        if let Ok(resp) = fetch_bridge_chats(&base, query).await {
-            return Ok(WhatsappBridgeChatsResponse {
-                running: true,
-                connection_state: Some(resp.connection_state),
-                chats: resp.chats,
-                message: Some("WhatsApp chats loaded".to_string()),
-            });
-        }
-    }
-
-    Ok(WhatsappBridgeChatsResponse {
-        running: true,
-        connection_state: None,
-        chats: Vec::new(),
-        message: Some("WhatsApp bridge is running, but chats are unavailable".to_string()),
-    })
-}
-
-#[derive(Debug, Deserialize)]
-struct BridgeSessionStatus {
-    connection_state: String,
-    requires_qr: bool,
-    qr_available: bool,
-    jid: Option<String>,
-    last_error: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct BridgeQrResponse {
-    qr_data_url: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct BridgeChatsResponse {
-    chats: Vec<WhatsappBridgeChat>,
-    connection_state: String,
-}
-
-async fn fetch_bridge_session(base_url: &str) -> Result<BridgeSessionStatus> {
-    reqwest::Client::new()
-        .get(format!("{}/session/status", base_url))
-        .timeout(std::time::Duration::from_secs(3))
-        .send()
-        .await
-        .with_context(|| format!("Failed to query bridge session status at {}", base_url))?
-        .error_for_status()
-        .context("Bridge session status returned non-success")?
-        .json::<BridgeSessionStatus>()
-        .await
-        .context("Invalid bridge session status payload")
-}
-
-async fn fetch_bridge_qr(base_url: &str) -> Result<String> {
-    Ok(reqwest::Client::new()
-        .get(format!("{}/session/qr", base_url))
-        .timeout(std::time::Duration::from_secs(3))
-        .send()
-        .await
-        .with_context(|| format!("Failed to query bridge QR at {}", base_url))?
-        .error_for_status()
-        .context("Bridge QR endpoint returned non-success")?
-        .json::<BridgeQrResponse>()
-        .await
-        .context("Invalid bridge QR payload")?
-        .qr_data_url)
-}
-
-async fn fetch_bridge_chats(base_url: &str, query: &str) -> Result<BridgeChatsResponse> {
-    reqwest::Client::new()
-        .get(format!("{}/chats", base_url))
-        .query(&[("q", query)])
-        .timeout(std::time::Duration::from_secs(3))
-        .send()
-        .await
-        .with_context(|| format!("Failed to query bridge chats at {}", base_url))?
-        .error_for_status()
-        .context("Bridge chats endpoint returned non-success")?
-        .json::<BridgeChatsResponse>()
-        .await
-        .context("Invalid bridge chats payload")
-}
-
-fn bridge_base_urls(state: &AppState) -> [String; 2] {
-    let container = state.config.whatsapp_bridge_container_name.trim();
-    [
-        format!("http://{}:3200", container),
-        format!("http://127.0.0.1:{}", state.config.whatsapp_bridge_port),
-    ]
-}
-
-async fn detect_compose_network(state: &AppState) -> Option<String> {
-    let self_container_id = tokio::fs::read_to_string("/etc/hostname")
-        .await
-        .ok()?
-        .trim()
-        .to_string();
-    if self_container_id.is_empty() {
-        return None;
-    }
-
-    let out = run_docker_cmd(
-        state,
-        &[
-            "inspect",
-            "--format",
-            "{{range $k,$v := .NetworkSettings.Networks}}{{println $k}}{{end}}",
-            &self_container_id,
-        ],
-    )
-    .await
-    .ok()?;
-
-    out.lines()
-        .map(str::trim)
-        .find(|n| !n.is_empty() && *n != "bridge" && *n != "host" && *n != "none")
-        .map(|s| s.to_string())
-}
-
-/// Restart the updater by spawning a detached helper container.
-///
-/// Running `docker compose up -d selu-updater` directly would kill the CLI
-/// process mid-execution (exit 137) because it recreates the container we are
-/// running in.  Instead we launch a short-lived helper container that inherits
-/// our volume mounts (compose file, env file, docker socket) via
-/// `--volumes-from` and performs the restart from *outside* this container.
 async fn own_container_id() -> Result<String> {
     let container_id = tokio::fs::read_to_string("/etc/hostname")
         .await
@@ -2260,8 +1666,7 @@ mod tests {
     use super::{
         EnvDocument, ImmutableImagePlan, RollbackRoot, build_compose_shell_args,
         build_self_restart_helper_script, extract_tag_from_image_ref, immutable_image_plan,
-        persist_rollback_root, repo_digest_for_repository, resolve_whatsapp_bridge_image_ref,
-        restore_rollback_root, should_pull_whatsapp_bridge_image, upsert_env_vars,
+        persist_rollback_root, repo_digest_for_repository, restore_rollback_root, upsert_env_vars,
     };
     use crate::config::{ServerConfig, UpdaterConfig};
     use crate::state::AppState;
@@ -2271,35 +1676,6 @@ mod tests {
         "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const DIGEST_B: &str =
         "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-
-    #[test]
-    fn resolves_whatsapp_bridge_image_with_channel_tag() {
-        let image =
-            resolve_whatsapp_bridge_image_ref("ghcr.io/selu-bot/selu-whatsapp-bridge", "stable")
-                .expect("image should resolve");
-        assert_eq!(image, "ghcr.io/selu-bot/selu-whatsapp-bridge:stable");
-    }
-
-    #[test]
-    fn keeps_existing_whatsapp_bridge_image_tag() {
-        let image =
-            resolve_whatsapp_bridge_image_ref("ghcr.io/selu-bot/selu-whatsapp-bridge:1.2.3", "x")
-                .expect("image should resolve");
-        assert_eq!(image, "ghcr.io/selu-bot/selu-whatsapp-bridge:1.2.3");
-    }
-
-    #[test]
-    fn pulls_registry_backed_whatsapp_bridge_images() {
-        assert!(should_pull_whatsapp_bridge_image(
-            "ghcr.io/selu-bot/selu-whatsapp-bridge:stable"
-        ));
-        assert!(should_pull_whatsapp_bridge_image(
-            "ghcr.io/selu-bot/selu-whatsapp-bridge@sha256:abc"
-        ));
-        assert!(!should_pull_whatsapp_bridge_image(
-            "selu-whatsapp-bridge:stable"
-        ));
-    }
 
     #[test]
     fn exact_repository_digest_matching_rejects_same_digest_from_other_repo() {
@@ -2634,12 +2010,6 @@ mod tests {
             updater_tag_env_key: "SELU_UPDATER_IMAGE_TAG".to_string(),
             updater_pending_tag_env_key: "SELU_UPDATER_PENDING_TAG".to_string(),
             self_update_on_apply: false,
-            whatsapp_bridge_enabled: true,
-            whatsapp_bridge_image_repo: "ghcr.io/selu-bot/selu-whatsapp-bridge".to_string(),
-            whatsapp_bridge_container_name: "selu-whatsapp-bridge".to_string(),
-            whatsapp_bridge_data_volume: "selu-whatsapp-bridge-data".to_string(),
-            whatsapp_bridge_network: String::new(),
-            whatsapp_bridge_port: 3200,
         }
     }
 }

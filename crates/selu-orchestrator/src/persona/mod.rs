@@ -294,7 +294,7 @@ pub struct ReachOption {
 pub async fn reach_options(db: &SqlitePool, user_id: &str) -> Result<Vec<ReachOption>> {
     let rows = sqlx::query!(
         r#"SELECT id as "id!", name, transport FROM pipes
-           WHERE user_id = ? AND active = 1 AND transport NOT IN ('web', 'webhook', 'mobile')
+           WHERE user_id = ? AND active = 1 AND transport NOT IN ('web', 'mobile')
            ORDER BY created_at, id"#,
         user_id
     )

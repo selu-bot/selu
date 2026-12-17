@@ -1034,18 +1034,6 @@ async fn ensure_defaults(state: &AppState) -> Result<()> {
     Ok(())
 }
 
-/// Returns the release channel stored in the database, falling back to "stable".
-pub async fn release_channel(state: &AppState) -> String {
-    sqlx::query_scalar::<_, String>(
-        "SELECT release_channel FROM system_update_settings WHERE id = 'global'",
-    )
-    .fetch_optional(&state.db)
-    .await
-    .ok()
-    .flatten()
-    .unwrap_or_else(|| "stable".to_string())
-}
-
 async fn load_settings(state: &AppState) -> Result<UpdateSettings> {
     let row = sqlx::query(
         "SELECT release_channel,

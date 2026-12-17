@@ -223,10 +223,6 @@ async fn main() -> Result<()> {
     // Register channel senders + set webhooks with Telegram
     telegram::adapter::init_all(state.clone()).await;
 
-    // ── WhatsApp bridge sidecar ───────────────────────────────────────────────
-    // If an active WhatsApp pipe exists, ensure its bridge container is running.
-    api::connectors::domain::ensure_whatsapp_bridge_for_active_pipe(&state).await;
-
     // ── Background tasks ──────────────────────────────────────────────────────
 
     // Managed Docker image cleanup: starts conservatively after five minutes,
@@ -495,7 +491,6 @@ async fn main() -> Result<()> {
     let app = axum::Router::new()
         .merge(web::router(state.clone()))
         .merge(api::router(state.clone()))
-        .merge(pipes::inbound::router())
         .merge(bluebubbles::adapter::router())
         .merge(telegram::adapter::router())
         .with_state(state.clone());

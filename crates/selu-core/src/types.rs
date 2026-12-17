@@ -31,9 +31,10 @@ pub struct Pipe {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Transport {
-    Webhook, // generic webhook (BlueBubbles, Baileys, etc.)
-    Web,     // built-in web UI WebSocket
-    Api,     // API key client
+    Web,      // the browser chat
+    Telegram, // a Telegram bot
+    Imessage, // iMessage through BlueBubbles
+    Api,      // API key client
 }
 
 // ── Messages ─────────────────────────────────────────────────────────────────
@@ -152,7 +153,7 @@ pub struct TelegramConfig {
 
 // ── Inbound / Outbound message envelope ──────────────────────────────────────
 
-/// Payload POSTed to /api/pipes/{id}/inbound by external adapters
+/// One message as a messaging adapter (Telegram, iMessage) took it in
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InboundEnvelope {
     /// Sender identity as known by the adapter (phone number, username, etc.)
@@ -183,7 +184,7 @@ pub struct InboundAttachment {
     pub data_base64: Option<String>,
 }
 
-/// Payload the orchestrator POSTs to the adapter's outbound_url
+/// One message a messaging adapter (Telegram, iMessage) is to send
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OutboundEnvelope {
     /// Recipient identity as known by the adapter

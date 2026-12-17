@@ -269,7 +269,6 @@ pub async fn build(
             let transport_label = match meta.transport.as_str() {
                 "imessage" => "iMessage",
                 "telegram" => "Telegram",
-                "whatsapp" => "WhatsApp",
                 "web" => "Web-Chat",
                 "mobile" => "Mobile-App",
                 _ => &meta.transport,
