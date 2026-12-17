@@ -153,30 +153,52 @@ async fn decide_all(
     })
 }
 
-/// Tell every open client that a question was answered.
-async fn publish_decided(state: &AppState, approval: &Approval) {
-    let Some(thread_id) = approval.thread_id.as_deref() else {
-        return;
-    };
-    let payload = json!({
+/// What both events about a question carry: its id, where it stands, its
+/// card when it is on one, and the question itself as
+/// `GET /api/v1/approvals` lists it — so a client can put it into its list
+/// or take it out without reading the list again.
+pub fn event_payload(approval: &Approval) -> Value {
+    json!({
         "approval_id": approval.id,
         "status": approval.status,
         "card_id": approval.card_id,
-    });
-    if let Err(error) = state
-        .conversation_events
-        .publish(
-            &state.db,
-            &approval.user_id,
-            thread_id,
-            approval.run_id.as_deref(),
-            "approval.decided",
-            Some(&approval.id),
-            payload,
-        )
-        .await
-    {
-        tracing::warn!(approval_id = %approval.id, "Could not publish the answer: {error:#}");
+        "approval": approval.view(),
+    })
+}
+
+/// Tell every open client that a question was answered: `approval.decided`
+/// on the events stream, on the conversation it was asked in. One that was
+/// asked in no conversation — on a card — is announced on the Selu chat, so
+/// that it leaves every list at once too.
+async fn publish_decided(state: &AppState, approval: &Approval) {
+    publish(state, approval, "approval.decided", event_payload(approval)).await;
+}
+
+async fn publish(state: &AppState, approval: &Approval, event_type: &str, payload: Value) {
+    let published = async {
+        // A run belongs to its own conversation, so it is only named there.
+        let (thread_id, run_id) = match approval.thread_id.clone() {
+            Some(thread_id) => (thread_id, approval.run_id.as_deref()),
+            None => (
+                outbox::main_thread(&state.db, &approval.user_id).await?.1,
+                None,
+            ),
+        };
+        state
+            .conversation_events
+            .publish(
+                &state.db,
+                &approval.user_id,
+                &thread_id,
+                run_id,
+                event_type,
+                Some(&approval.id),
+                payload,
+            )
+            .await
+    };
+    if let Err(error) = published.await {
+        tracing::warn!(approval_id = %approval.id, "Could not publish {event_type}: {error:#}");
     }
 }
 

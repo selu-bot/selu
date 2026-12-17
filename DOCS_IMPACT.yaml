@@ -6693,3 +6693,58 @@ entries:
       - "Allow" and "Not now" on a notification that asks for your okay
         answer the question; what you allowed is then carried out.
       - "Undo" on a notification that says what was done takes it back.
+
+  - id: 2026-12-17-approval-decided-for-every-approval
+    date: 2026-12-17
+    pr:
+    area: api
+    type: changed
+    audience: developers
+    summary: "approval.decided is on the events stream for every answered question, and carries the question itself"
+    affected_files:
+      - crates/selu-orchestrator/src/services/approvals.rs
+    docs_sections:
+      - reference/api
+    details: |
+      `approval.decided` on `GET /api/v1/events` used to be published only
+      for a question that was asked in a conversation. It is now published
+      for every question that is answered or runs out — also one that has
+      no conversation and no card (asked on a messaging channel). Such a
+      question is announced on the user's Selu chat (`conversation_id` is
+      the id of the `main` conversation); one asked in a conversation is
+      announced on that conversation, as before. The event is journaled, so
+      a client that reconnects with `?after=` gets it.
+
+      The payload gained `approval`: the question exactly as
+      `GET /api/v1/approvals` lists it, so a client can take it out of a
+      list without reading the list again. `entity_id` is the approval id.
+
+          event: approval.decided
+          data: {
+            "id": 4711, "conversation_id": "<thread id>", "run_id": null,
+            "event_type": "approval.decided", "entity_id": "<approval id>",
+            "payload": {
+              "approval_id": "<approval id>",
+              "status": "approved",          // approved | denied | expired
+              "card_id": null,               // the card it was on, if any
+              "approval": {
+                "id": "<approval id>", "status": "approved", "mode": "chat",
+                "tool_name": "Add an entry", "summary": "Put \"Dentist\" in the diary",
+                "risk": "write", "arguments": { "title": "Dentist" },
+                "conversation_id": null, "run_id": null, "card_id": null,
+                "created_at": "2026-12-17T09:00:00.000Z",
+                "expires_at": "2026-12-20T09:00:00.000Z",
+                "decided_at": "2026-12-17T09:01:00.000Z", "decided_via": "channel",
+                "outcome": null
+              }
+            },
+            "created_at": "2026-12-17T09:01:00.000Z"
+          }
+
+      When what was allowed has been carried out without a run waiting for
+      it, the event is published a second time with `approval.outcome` set
+      to `done` or `failed`.
+
+      The web UI needed no change: "For you" and the Selu chat already read
+      what waits again on this event, so a question answered in a messenger
+      now leaves them at once.

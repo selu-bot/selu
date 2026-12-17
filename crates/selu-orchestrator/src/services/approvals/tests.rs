@@ -466,6 +466,7 @@ async fn on_a_channel_a_plain_yes_allows_a_plain_no_denies_and_anything_else_is_
     );
 
     // "Yes!" is: the stored call runs, and the user is told what they allowed.
+    let mut events = app.state.conversation_events.subscribe();
     let answer = answer_from_channel(&app.state, &app.user_id, &pipe_id, "Yes!")
         .await
         .unwrap()
@@ -473,6 +474,30 @@ async fn on_a_channel_a_plain_yes_allows_a_plain_no_denies_and_anything_else_is_
     assert!(answer.reply.contains("Put \"Dentist\" in the diary"));
     answer.decided.work.unwrap().await.unwrap();
     assert_eq!(fixture.fake.calls_of(&tool).await.len(), 1);
+    // It was asked in no conversation and on no card, and still every open
+    // client hears that it is answered: on the Selu chat's stream.
+    let (_, main) = outbox::main_thread(&app.state.db, &app.user_id)
+        .await
+        .unwrap();
+    let mut announced = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if event.event_type == "approval.decided" {
+            announced.push(event);
+        }
+    }
+    let event = announced.first().expect("approval.decided on the stream");
+    assert!(event.id > 0, "kept for a client that reconnects");
+    assert_eq!(
+        (event.conversation_id.as_str(), event.entity_id.as_deref()),
+        (main.as_str(), Some(first.id.as_str()))
+    );
+    assert_eq!(event.payload["approval_id"], first.id.as_str());
+    assert_eq!(event.payload["status"], "approved");
+    assert_eq!(event.payload["card_id"], Value::Null);
+    // The question itself is in the event, as the list shows it.
+    assert_eq!(event.payload["approval"]["id"], first.id.as_str());
+    assert_eq!(event.payload["approval"]["decided_via"], "channel");
+    assert_eq!(event.payload["approval"]["conversation_id"], Value::Null);
     let settled = approvals::get(&app.state.db, &app.user_id, &first.id)
         .await
         .unwrap()
