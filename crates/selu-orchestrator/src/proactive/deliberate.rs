@@ -36,12 +36,27 @@ pub async fn users_ready(db: &SqlitePool, now: DateTime<Utc>) -> Result<Vec<Stri
            FROM signals g
            WHERE g.status = 'escalated' AND g.run_id IS NULL
            GROUP BY g.user_id
-           HAVING MIN(g.received_at) <= ?"#,
+           -- What a rule of the user asks to be told about does not wait
+           -- for more to come in.
+           HAVING MIN(g.received_at) <= ? OR MAX(g.rule_id IS NOT NULL) = 1"#,
         settled_before
     )
     .fetch_all(db)
     .await?;
     Ok(ready)
+}
+
+/// Whether something a rule of the user asks to be told about is waiting
+/// for its look. Each such thing gets a look of its own.
+pub async fn stated_waiting(db: &SqlitePool, user_id: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT COUNT(*) as "n!: i64" FROM signals
+           WHERE user_id = ? AND status = 'escalated' AND run_id IS NULL AND rule_id IS NOT NULL"#,
+        user_id
+    )
+    .fetch_one(db)
+    .await?
+        > 0)
 }
 
 /// One signal as the run is shown it.
@@ -66,6 +81,11 @@ pub struct SignalView {
     pub people: Vec<String>,
     /// How to read the whole item: the provider's declared tool and arguments.
     pub read_in_full: Option<String>,
+    /// The stated rule of the user that passed it on, if one did.
+    pub rule_id: Option<String>,
+    /// Only a model on the user's own machine may read it.
+    pub private: bool,
+    pub occurred_at: String,
 }
 
 /// What a signal's provider declared about its kind: the description, and
@@ -332,7 +352,7 @@ async fn load_signals(
 
     let rows = sqlx::query!(
         r#"SELECT g.id as "id!", g.kind, g.title, g.provider_id, g.payload_json, g.reason, g.recall_json,
-                  g.people_json, s.name AS "source_name?"
+                  g.people_json, g.rule_id, g.sensitivity, g.occurred_at, s.name AS "source_name?"
            FROM signals g LEFT JOIN sources s ON s.id = g.source_id
            WHERE g.user_id = ? AND g.status = 'escalated' AND g.run_id IS NULL
            ORDER BY g.received_at LIMIT ?"#,
@@ -352,10 +372,23 @@ async fn load_signals(
     let any_asked = rows
         .iter()
         .any(|row| row.provider_id == TIME_PROVIDER && asked(&row.payload_json));
+    // So does each thing a rule of the user asks to be told about: one
+    // look, one card, nothing else to weigh it against.
+    let stated = rows
+        .iter()
+        .find(|row| row.rule_id.is_some())
+        .map(|row| row.id.clone());
     let mut signals = Vec::new();
     for row in rows {
-        if any_asked && !(row.provider_id == TIME_PROVIDER && asked(&row.payload_json)) {
-            continue;
+        match &stated {
+            Some(stated) if &row.id != stated => continue,
+            Some(_) => {}
+            None if any_asked
+                && !(row.provider_id == TIME_PROVIDER && asked(&row.payload_json)) =>
+            {
+                continue;
+            }
+            None => {}
         }
         let payload: Value = serde_json::from_str(&row.payload_json).unwrap_or(Value::Null);
         let (kind_means, read_in_full) =
@@ -373,6 +406,9 @@ async fn load_signals(
             kind_means,
             people,
             read_in_full,
+            rule_id: row.rule_id,
+            private: row.sensitivity == "private",
+            occurred_at: row.occurred_at,
         };
         // Signals that carry an item of a shared concept with a time span get
         // the other things at that time — by concept, whoever reported them.
@@ -455,6 +491,32 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
         return Ok(None);
     }
     let signal_ids: Vec<String> = signals.iter().map(|signal| signal.id.clone()).collect();
+
+    // Passed on by a rule the user stated: they are told, whatever this
+    // look makes of it. The rule may have been taken back since.
+    let stated = match signals.first().and_then(|signal| signal.rule_id.as_deref()) {
+        Some(rule_id) => stated_rule(db, user_id, rule_id).await?,
+        None => None,
+    };
+    // Nothing but a model on the user's own machine may read what is
+    // private. Without one, what they asked for is told from the signal
+    // alone; anything else waits unread.
+    let unread = signals.iter().any(|signal| signal.private)
+        && signals.iter().any(|signal| signal.rule_id.is_some())
+        && !crate::proactive::triage::private_readable(db).await;
+    if unread && stated.is_none() {
+        let ids = serde_json::to_string(&signal_ids)?;
+        sqlx::query!(
+            "UPDATE signals SET status = 'held', reason = ?, rule_id = NULL
+             WHERE user_id = ? AND id IN (SELECT value FROM json_each(?))",
+            crate::proactive::triage::KEPT_PRIVATE,
+            user_id,
+            ids
+        )
+        .execute(db)
+        .await?;
+        return Ok(None);
+    }
 
     let pipe_id = home_pipe(db, user_id).await?;
     let thread_id =
@@ -556,8 +618,21 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
         .proactive()
         .context("a proactive run collects what its turns decide")?
         .clone();
-    let prompt = build_prompt(&signals, briefing.as_ref(), tz);
-    let mut result = one_turn(state, &run, prompt.clone()).await;
+    let mut prompt = build_prompt(&signals, briefing.as_ref(), tz);
+    if let Some(rule) = &stated {
+        prompt.push_str(&format!(
+            "\n\nThe user asked to be told about exactly this. Their rule, in their words: \
+             \"{}\". They are told in any case; you only choose the words. End with one \
+             `propose_card` that says what happened and when, short, in their language. Do not \
+             use `stay_quiet`.",
+            rule.text.replace('"', "'")
+        ));
+    }
+    let mut result = if unread {
+        Ok(())
+    } else {
+        one_turn(state, &run, prompt.clone()).await
+    };
     // A look that failed before deciding anything (the AI service was
     // unreachable, say) is tried once more after a short pause. Once only:
     // a failing run must not be able to loop.
@@ -577,7 +652,7 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
     let asked = asked_by_run(db, user_id, &run_id).await?;
     // The run must end with a card or with `stay_quiet`: ask once more, then
     // record the silence ourselves.
-    if result.is_ok() && asked.is_empty() && !turn.outcome.lock().await.decided() {
+    if !unread && result.is_ok() && asked.is_empty() && !turn.outcome.lock().await.decided() {
         result = one_turn(state, &run, REPROMPT.to_string()).await;
     }
     let asked = match asked.is_empty() {
@@ -586,6 +661,14 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
     };
 
     let outcome = turn.outcome.lock().await.clone();
+    // The look failed, said nothing, or was never taken: what the user
+    // asked to be told about is told all the same, from the signal alone.
+    let told_plainly = match (&stated, outcome.told_under_rule) {
+        (Some(rule), false) => {
+            Some(tell_plainly(state, user_id, &turn, rule, &signals[0], tz, now).await?)
+        }
+        _ => None,
+    };
     let (signal_status, reason, run_status, error_code) = match &result {
         // What was decided before something broke stands.
         Err(error) if !outcome.decided() && asked.is_empty() => {
@@ -625,11 +708,15 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
             None,
         ),
     };
+    let (signal_status, reason) = match &told_plainly {
+        Some(title) => ("handled", format!("told you: {title}")),
+        None => (signal_status, reason),
+    };
     // A look that ended in silence is written down with its reason; cards
     // and proposals that were turned down wrote their own entries.
     if let (Some(quiet), true, true) = (
         &outcome.quiet_reason,
-        outcome.cards.is_empty() && asked.is_empty(),
+        outcome.cards.is_empty() && asked.is_empty() && told_plainly.is_none(),
         outcome.declined.is_empty(),
     ) {
         let looked_at: Vec<String> = signals
@@ -656,6 +743,99 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
     run.set_status(state, run_status, error_code).await?;
     tracing::info!(user_id, run_id, signals = signal_ids.len(), outcome = %reason, "Proactive run finished");
     Ok(Some(run_id))
+}
+
+/// A rule the user stated that asks to be told, as far as a look needs it.
+struct StatedRule {
+    id: String,
+    /// The user's own words.
+    text: String,
+    how: delivery::Stated,
+}
+
+/// The rule, if it still stands: it may have been switched off or removed
+/// since it passed something on.
+async fn stated_rule(db: &SqlitePool, user_id: &str, rule_id: &str) -> Result<Option<StatedRule>> {
+    let row = sqlx::query!(
+        r#"SELECT id as "id!", rule_text, match_json FROM attention_rules
+           WHERE id = ? AND user_id = ? AND active = 1 AND effect = 'always_tell'"#,
+        rule_id,
+        user_id
+    )
+    .fetch_optional(db)
+    .await?;
+    Ok(row.and_then(|row| {
+        let found = crate::proactive::matching::RuleMatch::from_stored(row.match_json.as_deref())?;
+        Some(StatedRule {
+            id: row.id,
+            text: row.rule_text,
+            how: delivery::Stated {
+                each_time: found.each_time,
+                even_in_quiet_hours: found.even_in_quiet_hours,
+            },
+        })
+    }))
+}
+
+/// The rule the signals of a turn were passed on by, if one was.
+async fn stated_rule_of(
+    db: &SqlitePool,
+    user_id: &str,
+    signal_ids: &[String],
+) -> Result<Option<StatedRule>> {
+    let ids = serde_json::to_string(signal_ids)?;
+    let rule_id = sqlx::query_scalar!(
+        r#"SELECT rule_id as "rule_id!" FROM signals
+           WHERE user_id = ? AND id IN (SELECT value FROM json_each(?)) AND rule_id IS NOT NULL
+           LIMIT 1"#,
+        user_id,
+        ids
+    )
+    .fetch_optional(db)
+    .await?;
+    match rule_id {
+        Some(rule_id) => stated_rule(db, user_id, &rule_id).await,
+        None => Ok(None),
+    }
+}
+
+/// Tell the user what they asked to be told about, from the signal alone:
+/// what happened, when, and that they asked. No model writes a word of it,
+/// so it cannot fail for lack of one. Returns the card's headline.
+async fn tell_plainly(
+    state: &AppState,
+    user_id: &str,
+    turn: &ProactiveTurn,
+    rule: &StatedRule,
+    signal: &SignalView,
+    tz: Tz,
+    now: DateTime<Utc>,
+) -> Result<String> {
+    let language = crate::i18n::user_language(&state.db, user_id).await;
+    let title: String = crate::proactive::matching::plain_title(
+        &language,
+        &signal.kind,
+        &signal.payload,
+        &signal.title,
+    )
+    .chars()
+    .take(120)
+    .collect();
+    let when = local_time(&signal.occurred_at, tz).unwrap_or_default();
+    let asked = crate::i18n::t_fill(&language, "rule.card_body", &[("rule", &rule.text)]);
+    let proposal = Proposal {
+        kind: "heads_up".to_string(),
+        title: title.clone(),
+        body_md: format!("{when}\n\n{asked}").trim().to_string(),
+        why: crate::i18n::t(&language, "rule.card_why").to_string(),
+        // The same thing again is the same topic; anything else is not.
+        topic_key: format!("rule:{}:{}:{}", rule.id, signal.kind, title.to_lowercase()),
+        importance: 0,
+        urgency: "now".to_string(),
+        actions: Vec::new(),
+    };
+    accept_proposal_at(state, user_id, turn, &proposal, now).await?;
+    Ok(title)
 }
 
 /// What a run asked the user to allow, in their words.
@@ -740,6 +920,17 @@ async fn accept_proposal_at(
     .fetch_one(db)
     .await?;
     moment.user_request = !turn.signal_ids.is_empty() && asked_for == turn.signal_ids.len() as i64;
+    // Passed on by a rule the user stated: the first thing this look tells
+    // is told under that rule. Anything more it finds goes the usual way.
+    let stated = if turn.outcome.lock().await.told_under_rule
+        || matches!(proposal.kind.as_str(), "approval" | "question" | "done")
+    {
+        None
+    } else {
+        stated_rule_of(db, user_id, &turn.signal_ids).await?
+    };
+    moment.stated = stated.as_ref().map(|rule| rule.how);
+    let under_rule = stated.is_some();
     match delivery::route(proposal, &moment, &policy) {
         Route::Drop { note } => {
             crate::activity::not_worth_telling(state, user_id, &turn.run_id, &proposal.title).await;
@@ -756,6 +947,9 @@ async fn accept_proposal_at(
                 crate::notifications::outbox::publish_card(state, user_id, "card.updated", &card)
                     .await;
             }
+            if under_rule {
+                turn.outcome.lock().await.told_under_rule = true;
+            }
             Ok(Accepted {
                 card_id: Some(card_id),
                 decision: "merge".to_string(),
@@ -768,16 +962,42 @@ async fn accept_proposal_at(
             note,
             passive,
         } => {
+            // Under a rule the card says what the policy did with it: told
+            // now, or kept for the day; and it counts as much as the rule
+            // makes it, whatever a model thought.
+            let mut told = proposal.clone();
+            if let Some(rule) = &stated {
+                told.urgency = match decision {
+                    delivery::Decision::Digest => "today",
+                    _ => "now",
+                }
+                .to_string();
+                told.importance = told.importance.max(if rule.how.even_in_quiet_hours {
+                    policy.critical_from
+                } else {
+                    policy.notify_from
+                });
+            }
             let card = cards::insert(
                 db,
                 user_id,
-                proposal,
+                &told,
                 decision.as_str(),
                 note,
                 Some(&turn.run_id),
                 &turn.signal_ids,
             )
             .await?;
+            if let Some(rule) = &stated {
+                sqlx::query!(
+                    "UPDATE cards SET rule_id = ? WHERE id = ?",
+                    rule.id,
+                    card.id
+                )
+                .execute(db)
+                .await?;
+                turn.outcome.lock().await.told_under_rule = true;
+            }
             if card.kind == "briefing" {
                 // What was held back is now part of this briefing and is not
                 // brought up again tomorrow.
@@ -827,6 +1047,9 @@ mod tests {
             kind_means: None,
             people: Vec::new(),
             read_in_full: None,
+            rule_id: None,
+            private: false,
+            occurred_at: String::new(),
         }
     }
 

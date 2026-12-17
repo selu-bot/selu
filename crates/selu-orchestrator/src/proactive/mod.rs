@@ -19,6 +19,7 @@ pub mod digest;
 pub mod learning;
 pub mod lock_screen_tools;
 pub mod loop_tools;
+pub mod matching;
 pub mod open_loops;
 pub mod planner;
 pub mod recall;
@@ -27,6 +28,8 @@ pub mod replay;
 pub mod rule_tools;
 pub mod rules;
 pub mod rules_cel;
+#[cfg(test)]
+mod stated_tests;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod tools;
@@ -49,6 +52,8 @@ use crate::state::AppState;
 pub const DEBOUNCE_SECONDS: i64 = 60;
 /// A run looks at this many signals at most; the rest wait for the next.
 pub const MAX_SIGNALS_PER_RUN: i64 = 40;
+/// How many things a rule asks to be told about get their look in one pass.
+const MAX_STATED_RUNS_PER_PASS: usize = 10;
 
 /// Users that have a deliberation run in flight, so the tick never starts a
 /// second one beside it.
@@ -290,8 +295,20 @@ pub async fn tick(state: &AppState) {
         }
         let state = state.clone();
         tokio::spawn(async move {
-            if let Err(error) = deliberate::run_for_user(&state, &user_id).await {
-                tracing::error!(user_id, "Proactive run failed: {error:#}");
+            // Each thing a rule of the user asks to be told about gets a
+            // look of its own, one after the other, without waiting for
+            // the next pass.
+            for _ in 0..MAX_STATED_RUNS_PER_PASS {
+                if let Err(error) = deliberate::run_for_user(&state, &user_id).await {
+                    tracing::error!(user_id, "Proactive run failed: {error:#}");
+                    break;
+                }
+                if !deliberate::stated_waiting(&state.db, &user_id)
+                    .await
+                    .unwrap_or(false)
+                {
+                    break;
+                }
             }
             state.proactive.finish(&user_id).await;
         });

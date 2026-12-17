@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT g.id as \"id!\", g.user_id, g.provider_id, g.kind, g.title, g.people_json, g.refs_json,\n                  g.hint_importance, g.recall_json, g.expires_at, g.payload_json, g.sensitivity,\n                  (g.source_id IS NOT NULL AND (s.id IS NULL OR s.enabled = 0 OR s.stopped_by_user = 1)) AS \"unwatched!: bool\"\n           FROM signals g LEFT JOIN sources s ON s.id = g.source_id\n           WHERE g.status = 'new' AND g.tier IS NULL ORDER BY g.received_at LIMIT 500",
+  "query": "SELECT g.id as \"id!\", g.kind, g.title, g.provider_id, g.payload_json, g.reason, g.recall_json,\n                  g.people_json, g.rule_id, g.sensitivity, g.occurred_at, s.name AS \"source_name?\"\n           FROM signals g LEFT JOIN sources s ON s.id = g.source_id\n           WHERE g.user_id = ? AND g.status = 'escalated' AND g.run_id IS NULL\n           ORDER BY g.received_at LIMIT ?",
   "describe": {
     "columns": [
       {
@@ -15,30 +15,8 @@
         }
       },
       {
-        "name": "user_id",
-        "ordinal": 1,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "signals",
-            "name": "user_id"
-          }
-        }
-      },
-      {
-        "name": "provider_id",
-        "ordinal": 2,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "signals",
-            "name": "provider_id"
-          }
-        }
-      },
-      {
         "name": "kind",
-        "ordinal": 3,
+        "ordinal": 1,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -49,7 +27,7 @@
       },
       {
         "name": "title",
-        "ordinal": 4,
+        "ordinal": 2,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -59,63 +37,19 @@
         }
       },
       {
-        "name": "people_json",
-        "ordinal": 5,
+        "name": "provider_id",
+        "ordinal": 3,
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "signals",
-            "name": "people_json"
-          }
-        }
-      },
-      {
-        "name": "refs_json",
-        "ordinal": 6,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "signals",
-            "name": "refs_json"
-          }
-        }
-      },
-      {
-        "name": "hint_importance",
-        "ordinal": 7,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "signals",
-            "name": "hint_importance"
-          }
-        }
-      },
-      {
-        "name": "recall_json",
-        "ordinal": 8,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "signals",
-            "name": "recall_json"
-          }
-        }
-      },
-      {
-        "name": "expires_at",
-        "ordinal": 9,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "signals",
-            "name": "expires_at"
+            "name": "provider_id"
           }
         }
       },
       {
         "name": "payload_json",
-        "ordinal": 10,
+        "ordinal": 4,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -125,8 +59,52 @@
         }
       },
       {
+        "name": "reason",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "name": "recall_json",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "recall_json"
+          }
+        }
+      },
+      {
+        "name": "people_json",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "people_json"
+          }
+        }
+      },
+      {
+        "name": "rule_id",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "rule_id"
+          }
+        }
+      },
+      {
         "name": "sensitivity",
-        "ordinal": 11,
+        "ordinal": 9,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -136,14 +114,30 @@
         }
       },
       {
-        "name": "unwatched!: bool",
-        "ordinal": 12,
-        "type_info": "Integer",
-        "origin": "Expression"
+        "name": "occurred_at",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "occurred_at"
+          }
+        }
+      },
+      {
+        "name": "source_name?",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "name"
+          }
+        }
       }
     ],
     "parameters": {
-      "Right": 0
+      "Right": 2
     },
     "nullable": [
       true,
@@ -151,15 +145,14 @@
       false,
       false,
       false,
-      false,
-      false,
-      true,
       true,
       true,
       false,
+      true,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "2cef936c71e1bb15f8a6cd1d748aa758294c17d2557b6fa7513a3d759f11a076"
+  "hash": "3de1133c4b72fcf6543f382b653e37f64a5e5c6dad77e9b8d094c52151f0898b"
 }

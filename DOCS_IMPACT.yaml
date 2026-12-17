@@ -8248,3 +8248,146 @@ entries:
       and for anything the Selu thinks matters right now, it is sent at
       once.
 
+  - id: 2026-12-17-stated-rules-are-kept
+    date: 2026-12-17
+    pr:
+    area: proactive
+    type: changed
+    audience: both
+    summary: "A rule the person states (\"tell me every time I arrive at or leave Home\") says what it matches and is kept every time: the rule decides, no model does"
+    affected_files:
+      - crates/selu-orchestrator/migrations/0120_rule_match.sql
+      - crates/selu-orchestrator/src/proactive/matching.rs
+      - crates/selu-orchestrator/src/proactive/rule_tools.rs
+      - crates/selu-orchestrator/src/proactive/rules.rs
+      - crates/selu-orchestrator/src/proactive/triage.rs
+      - crates/selu-orchestrator/src/proactive/deliberate.rs
+      - crates/selu-orchestrator/src/proactive/delivery.rs
+      - crates/selu-orchestrator/src/api/rules.rs
+      - ui/src/features/selu/HowIDecide.tsx
+    docs_sections:
+      - user-guide/selu/how-i-decide
+      - user-guide/selu/notifications
+      - developer-guide/built-in-tools
+      - reference/api
+    details: |
+      Before: a rule said in the chat was words only. The cheap model read
+      the words and might or might not pass a signal on, the full run might
+      or might not propose a card, the delivery policy asked for urgency
+      and importance, and a second matching signal within 24 hours could
+      merge into the first card without a notification.
+
+      Now a rule can carry a match, and then nothing but the rule decides.
+
+      The chat tool `attention_rule_set`
+      - New arguments: `match` (`kinds`: array of signal kinds, required;
+        `where`: object field → value; `person`, `watch`: an id or exact
+        name), `each_time` (boolean), `even_in_quiet_hours` (boolean),
+        `lookup` (boolean), `words_only` (boolean).
+      - `lookup: true` writes nothing and answers what can be matched:
+        `kinds` (each with `kind`, `label` in the person's language,
+        optionally `from`, `means`, `where` — fields with `field`, `label`
+        and `seen_lately` — and `can_be_narrowed_to`: `person`, `watch`),
+        `people` (`id`, `name`, `relation`) and `watches` (`id`, `name`).
+      - Kinds that can be matched: the ones Selu raises itself
+        (`place.arrived`, `place.left` with the field `place`;
+        `event.added`, `event.changed`, `event.removed`, `task.added`,
+        `task.completed`) and every kind declared by a skill the person
+        has something watched from. A skill's kind can be narrowed to a
+        person when its `item` declares `people`, and to one watched
+        thing. Nothing else about a skill's kind is known to core.
+      - `always_tell` and `never_tell` need a `match`. Without one nothing
+        is written and the answer is `{"error": …, "written_down": false}`:
+        the Selu is told to look up what can be matched and, if the wish
+        is not there, to tell the person it cannot promise it and what it
+        can do instead. Only with `words_only: true` is the rule kept in
+        words, and the answer says it is not guaranteed. `digest_only`,
+        `boost` and `damp` need no match, as before.
+      - A match built from something that is not declared is refused with
+        the reason (unknown kind, a field the kind does not offer, a
+        person or watched thing that is not known or not unique).
+      - On success the answer has `it_will`: one line in the person's
+        language, e.g. "Every time: Arriving at a place, Leaving a place ·
+        Place: Home · During quiet hours it waits for the morning". The
+        Selu confirms the rule to the person in one sentence that says
+        this, including the quiet-hours part.
+      - A rule with a match can be switched (`id` + `on`) and removed, not
+        reworded or given another effect: remove it and state it anew.
+
+      What happens to a signal
+      - The rule tier (tier 0) checks the match: kind, each `where` field
+        against the signal's payload (case-insensitive), the person among
+        the people the signal names (for `never_tell` only when recognised
+        by an address or number, not by display name alone), the watched
+        thing it came from.
+      - `never_tell`: dropped, reason "you asked not to hear about this".
+        If an `always_tell` rule fits too, the person is told.
+      - `always_tell`: passed on with the rule's id on the signal
+        (`signals.rule_id`), reason "you asked to be told: <words>". It
+        does not wait out the 60-second debounce and gets a run of its
+        own.
+      - The run is told the person asked and writes the card. The first
+        card of that run is delivered under the rule whatever importance
+        and urgency it has. If the run fails (twice), ends with
+        `stay_quiet` or proposes nothing, core makes a plain card from the
+        signal alone: headline = what happened ("Arrived: Home" /
+        "Angekommen: Home" for core's kinds, the signal's own title for a
+        skill's), body = local time and "You asked me to tell you about
+        this: “<words>”", why = "You asked to be told about this."
+      - A `private` signal with no model on the person's own machine: no
+        run is started and no model reads it; the plain card is made.
+      - The card is stored with `rule_id`, urgency `now` (or `today` when
+        kept for the morning) and at least the importance from which the
+        person's level notifies.
+
+      Quiet hours and Focus (decision built: respect them by default)
+      - Daytime: notifies.
+      - Quiet hours: the card is kept (`decision: digest`, note "held:
+        quiet hours; you asked to be told, so it is in your morning
+        summary"), no notification; it waits under "For you" and is part
+        of the material of the morning summary.
+      - Focus on: delivered without a sound (passive).
+      - `even_in_quiet_hours: true` ("even at night", "always, whatever
+        the time"): notifies in quiet hours and during a Focus, with
+        interruption level `time-sensitive`, as something urgent and very
+        important does.
+      - A card the run itself rates urgent and critically important still
+        gets through quiet hours as before.
+
+      Every time
+      - `each_time: true`: the card is never merged into an earlier card
+        of the same topic; each occurrence has its own card and
+        notification.
+      - Floor against a flapping source: a signal with the same kind and
+        the same title that the same rule already passed on within 120
+        seconds (measured by when it happened, not when it was received)
+        is dropped with the reason "the same thing was told a moment ago".
+      - Without `each_time` the 24-hour merge by topic applies as before;
+        a plain card's topic is the rule, the kind and the headline.
+
+      Listing: `GET /api/v1/rules`
+      - Each rule has a new field `match`: `null` for a rule in words
+        only, otherwise `{ "summary": string, "each_time": boolean,
+        "even_in_quiet_hours": boolean }`. `summary` is one line in the
+        person's language, ready to show.
+      - `POST /api/v1/rules` is unchanged and always makes a words-only
+        rule. `PATCH /api/v1/rules/{id}` with `effect` or `text` for a rule
+        that has a match answers `409` `rule.change_in_chat` ("This rule
+        can be switched off or removed here. To change what it says, tell
+        your Selu in the chat." / "Diese Regel kannst du hier ausschalten
+        oder entfernen. Um zu ändern, was sie sagt, sag es deinem Selu im
+        Chat."); `on` and `DELETE` work as for any rule.
+      - Web, Your Selu → How I decide → "What you want to hear about":
+        such a rule shows the person's words in quotation marks and under
+        them the `summary` line. The switch and Remove are unchanged.
+      - Existing rules are untouched: no match is guessed for them, they
+        are read by the cheap model as before and shown as before.
+
+      Replay and record
+      - `proactive record` writes a rule's `match` into the fixture;
+        `proactive replay` reads it. A match narrowed to a person or a
+        watched thing names them by an id of the recorded database and
+        fits nothing in a replay.
+
+      Schema: migration 0120 adds `attention_rules.match_json`,
+      `signals.rule_id`, `cards.rule_id`.

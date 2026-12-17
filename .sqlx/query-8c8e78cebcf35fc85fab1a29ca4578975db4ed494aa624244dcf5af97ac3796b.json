@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT g.user_id as \"user_id!\"\n           FROM signals g\n           WHERE g.status = 'escalated' AND g.run_id IS NULL\n           GROUP BY g.user_id\n           -- What a rule of the user asks to be told about does not wait\n           -- for more to come in.\n           HAVING MIN(g.received_at) <= ? OR MAX(g.rule_id IS NOT NULL) = 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "user_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "8c8e78cebcf35fc85fab1a29ca4578975db4ed494aa624244dcf5af97ac3796b"
+}

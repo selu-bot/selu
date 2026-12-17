@@ -51,6 +51,13 @@ fn refused(language: &str, error: RuleError) -> Response {
             "Say in a few words what this is about.",
             "Sag in ein paar Worten, worum es geht.",
         ),
+        RuleError::HasMatch => json_error_in(
+            language,
+            StatusCode::CONFLICT,
+            "rule.change_in_chat",
+            "This rule can be switched off or removed here. To change what it says, tell your Selu in the chat.",
+            "Diese Regel kannst du hier ausschalten oder entfernen. Um zu ändern, was sie sagt, sag es deinem Selu im Chat.",
+        ),
         RuleError::TooMany => json_error_in(
             language,
             StatusCode::CONFLICT,
@@ -81,7 +88,15 @@ async fn state_rule(
     State(state): State<AppState>,
     Json(input): Json<NewRule>,
 ) -> Response {
-    match rules::state_rule(&state.db, &principal.user_id, &input.effect, &input.text).await {
+    match rules::state_rule(
+        &state.db,
+        &principal.user_id,
+        &input.effect,
+        &input.text,
+        None,
+    )
+    .await
+    {
         Ok(Ok(rule)) => (StatusCode::CREATED, Json(rule)).into_response(),
         Ok(Err(error)) => refused(&principal.language, error),
         Err(error) => {
@@ -206,6 +221,9 @@ mod tests {
         assert_eq!(rule["origin"], "stated");
         assert_eq!(rule["state"], "active");
         let id = rule["id"].as_str().unwrap().to_string();
+        // Added on the screen it is words only: nothing is guessed about
+        // what it matches.
+        assert_eq!(rule["match"], Value::Null);
 
         for bad in [
             json!({ "effect": "sometimes", "text": "x" }),
@@ -265,5 +283,61 @@ mod tests {
         let (status, body) = call(&app, "DELETE", &uri, session, None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(body["error"]["code"], "rule.not_found");
+    }
+
+    #[tokio::test]
+    async fn a_rule_with_a_match_is_listed_with_it_switched_and_removed_but_not_reworded() {
+        let app = test_app().await;
+        let session = crate::services::auth::create_session(&app.state.db, &app.user_id)
+            .await
+            .unwrap();
+        let session = Some(session.as_str());
+        let stated = crate::proactive::matching::RuleMatch {
+            kinds: vec!["place.arrived".into(), "place.left".into()],
+            fields: [("place".to_string(), "Home".to_string())].into(),
+            each_time: true,
+            ..Default::default()
+        };
+        let rule = rules::state_rule(
+            &app.state.db,
+            &app.user_id,
+            "always_tell",
+            "message me every time I arrive at or leave Home",
+            Some(&stated),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let (_, body) = call(&app, "GET", "/api/v1/rules", session, None).await;
+        assert_eq!(
+            body["rules"][0]["match"],
+            json!({
+                "summary": "Every time: Arriving at a place, Leaving a place · Place: Home · During quiet hours it waits for the morning",
+                "each_time": true,
+                "even_in_quiet_hours": false,
+            })
+        );
+        assert_eq!(
+            body["rules"][0]["text"],
+            "message me every time I arrive at or leave Home"
+        );
+
+        let uri = format!("/api/v1/rules/{}", rule.id);
+        let (status, off) = call(&app, "PATCH", &uri, session, Some(json!({ "on": false }))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(off["state"], "off");
+        assert_eq!(off["match"]["each_time"], true);
+        // Other words would no longer say what the rule does.
+        for change in [
+            json!({ "text": "something else" }),
+            json!({ "effect": "never_tell" }),
+        ] {
+            let (status, body) = call(&app, "PATCH", &uri, session, Some(change)).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(body["error"]["code"], "rule.change_in_chat");
+        }
+        let (status, _) = call(&app, "DELETE", &uri, session, None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
     }
 }

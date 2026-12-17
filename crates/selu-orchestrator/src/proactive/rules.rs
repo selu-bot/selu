@@ -10,6 +10,7 @@ use serde::Serialize;
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
+use crate::proactive::matching::{self, RuleMatch};
 use crate::services::timestamps::to_rfc3339_utc;
 
 pub const EFFECTS: &[&str] = &["always_tell", "never_tell", "digest_only", "boost", "damp"];
@@ -35,12 +36,32 @@ pub struct RuleView {
     /// was said on, for `feedback`.
     pub card_id: Option<String>,
     pub created_at: String,
+    /// What the rule matches, when it says so: then the rule decides and no
+    /// model does. `None`: words only, read by the cheap model.
+    #[serde(rename = "match")]
+    pub matches: Option<MatchView>,
+}
+
+/// What a rule matches, as the user is shown it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct MatchView {
+    /// One line in the user's language: "Every time: Arriving at a place,
+    /// Leaving a place · Place: Home · During quiet hours it waits for the
+    /// morning".
+    pub summary: String,
+    /// Each time gets its own notification.
+    pub each_time: bool,
+    /// Told at once in quiet hours and while a Focus is on as well.
+    pub even_in_quiet_hours: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum RuleError {
     /// The words are missing or the effect is not one of `EFFECTS`.
     Invalid,
+    /// The rule says what it matches. Other words would no longer say what
+    /// it does, so it is changed where it was made: in the chat.
+    HasMatch,
     TooMany,
     NotFound,
 }
@@ -60,7 +81,8 @@ fn clean(text: &str) -> Option<String> {
 /// and the one the Selu is asking about. Newest first.
 pub async fn list(db: &SqlitePool, user_id: &str) -> Result<Vec<RuleView>> {
     let rows = sqlx::query!(
-        r#"SELECT id as "id!", effect, rule_text, shown_text, origin, state, card_id, created_at
+        r#"SELECT id as "id!", effect, rule_text, shown_text, origin, state, card_id, created_at,
+                  match_json
            FROM attention_rules
            WHERE user_id = ? AND state IN ('active', 'off', 'proposed')
            ORDER BY created_at DESC, id LIMIT ?"#,
@@ -69,9 +91,18 @@ pub async fn list(db: &SqlitePool, user_id: &str) -> Result<Vec<RuleView>> {
     )
     .fetch_all(db)
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| RuleView {
+    let language = crate::i18n::user_language(db, user_id).await;
+    let mut rules = Vec::with_capacity(rows.len());
+    for row in rows {
+        let matches = match RuleMatch::from_stored(row.match_json.as_deref()) {
+            Some(found) => Some(MatchView {
+                summary: matching::in_words(db, user_id, &language, &row.effect, &found).await?,
+                each_time: found.each_time,
+                even_in_quiet_hours: found.even_in_quiet_hours,
+            }),
+            None => None,
+        };
+        rules.push(RuleView {
             id: row.id,
             effect: row.effect,
             text: row
@@ -82,8 +113,10 @@ pub async fn list(db: &SqlitePool, user_id: &str) -> Result<Vec<RuleView>> {
             state: row.state,
             card_id: row.card_id,
             created_at: row.created_at,
-        })
-        .collect())
+            matches,
+        });
+    }
+    Ok(rules)
 }
 
 pub async fn get(db: &SqlitePool, user_id: &str, id: &str) -> Result<Option<RuleView>> {
@@ -94,12 +127,14 @@ pub async fn get(db: &SqlitePool, user_id: &str, id: &str) -> Result<Option<Rule
 }
 
 /// Write down something the user said about what to tell them. It applies
-/// from the next thing that comes in.
+/// from the next thing that comes in. With `matches` the rule tier decides
+/// what it applies to; without, the words are read by the cheap model.
 pub async fn state_rule(
     db: &SqlitePool,
     user_id: &str,
     effect: &str,
     text: &str,
+    matches: Option<&RuleMatch>,
 ) -> Result<Result<RuleView, RuleError>> {
     let (Some(text), true) = (clean(text), EFFECTS.contains(&effect)) else {
         return Ok(Err(RuleError::Invalid));
@@ -115,13 +150,15 @@ pub async fn state_rule(
         return Ok(Err(RuleError::TooMany));
     }
     let id = Uuid::new_v4().to_string();
+    let match_json = matches.map(serde_json::to_string).transpose()?;
     sqlx::query!(
-        "INSERT INTO attention_rules (id, user_id, effect, rule_text, origin, active, state)
-         VALUES (?, ?, ?, ?, 'stated', 1, 'active')",
+        "INSERT INTO attention_rules (id, user_id, effect, rule_text, origin, active, state, match_json)
+         VALUES (?, ?, ?, ?, 'stated', 1, 'active', ?)",
         id,
         user_id,
         effect,
-        text
+        text,
+        match_json
     )
     .execute(db)
     .await?;
@@ -155,6 +192,9 @@ pub async fn change(
         Some(_) => return Ok(Err(RuleError::Invalid)),
         None => rule.effect.clone(),
     };
+    if rule.matches.is_some() && (change.text.is_some() || change.effect.is_some()) {
+        return Ok(Err(RuleError::HasMatch));
+    }
     let text = match change.text {
         Some(text) => match clean(text) {
             Some(text) => Some(text),

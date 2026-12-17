@@ -25,7 +25,8 @@
 //!   moment everything is decided at), `proactivity`, and the picture of
 //!   them: `open_loops` (`id`, `kind`, `title`, `since`, `awaited`),
 //!   `people` (`name`, `relation`, `importance`), `interests`, `rules`
-//!   (`text`, optionally `effect`, `topic_key`, `cel_filter`), `told`.
+//!   (`text`, optionally `effect`, `topic_key`, `cel_filter`, and `match` —
+//!   what a stated rule matches, as `proactive::matching` stores it), `told`.
 //! - `signals`: `id`, `user`, `kind`, `title`, `hints`, `people`, `recall`,
 //!   optionally `payload` and `refs`; `expected` (`decision`, `also_ok`,
 //!   `loop`) is the label a result is compared with; `recorded` (`decision`,
@@ -651,15 +652,20 @@ async fn load_user(
             .unwrap_or("boost");
         let topic_key = rule.get("topic_key").and_then(Value::as_str);
         let cel_filter = rule.get("cel_filter").and_then(Value::as_str);
+        let stated_match = rule
+            .get("match")
+            .filter(|stated| stated.is_object())
+            .map(Value::to_string);
         sqlx::query!(
-            "INSERT INTO attention_rules (id, user_id, effect, rule_text, topic_key, cel_filter, origin)
-             VALUES (?, ?, ?, ?, ?, ?, 'stated')",
+            "INSERT INTO attention_rules (id, user_id, effect, rule_text, topic_key, cel_filter, origin, match_json)
+             VALUES (?, ?, ?, ?, ?, ?, 'stated', ?)",
             id,
             user_id,
             effect,
             rule_text,
             topic_key,
-            cel_filter
+            cel_filter,
+            stated_match
         )
         .execute(db)
         .await?;

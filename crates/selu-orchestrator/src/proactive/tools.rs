@@ -28,6 +28,8 @@ pub struct RunOutcome {
     /// Proposals the delivery policy turned down, with the reason.
     pub declined: Vec<String>,
     pub quiet_reason: Option<String>,
+    /// Something a rule of the user asks to be told about has been told.
+    pub told_under_rule: bool,
 }
 
 impl RunOutcome {

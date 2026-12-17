@@ -649,7 +649,8 @@ async fn what_the_user_says_in_chat_is_a_rule_at_once_and_a_look_on_its_own_cann
     };
     let said = call(
         false,
-        json!({ "rule": "anything from school", "effect": "always_tell" }),
+        json!({ "rule": "every new appointment", "effect": "always_tell",
+                "match": { "kinds": ["event.added"] } }),
     )
     .await;
     let id = said["written_down"]["id"].as_str().unwrap().to_string();
@@ -664,7 +665,7 @@ async fn what_the_user_says_in_chat_is_a_rule_at_once_and_a_look_on_its_own_cann
         stored,
         (
             "always_tell".into(),
-            "anything from school".into(),
+            "every new appointment".into(),
             1,
             "stated".into()
         )

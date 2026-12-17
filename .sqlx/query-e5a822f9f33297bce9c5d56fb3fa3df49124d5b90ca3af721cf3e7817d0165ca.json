@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT rule_id as \"rule_id!\" FROM signals\n           WHERE user_id = ? AND id IN (SELECT value FROM json_each(?)) AND rule_id IS NOT NULL\n           LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "rule_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "rule_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "e5a822f9f33297bce9c5d56fb3fa3df49124d5b90ca3af721cf3e7817d0165ca"
+}

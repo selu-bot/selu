@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) as \"n!: i64\" FROM signals\n                       WHERE user_id = ?1 AND rule_id = ?2 AND kind = ?3 AND title = ?4 AND id <> ?5\n                         AND ABS(julianday(occurred_at) - julianday(?6)) * 86400.0 < ?7",
+  "describe": {
+    "columns": [
+      {
+        "name": "n!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1271f8c3bf6808e9d2938d7166daf8611dbfa56ec602cc367318d4476452ba91"
+}

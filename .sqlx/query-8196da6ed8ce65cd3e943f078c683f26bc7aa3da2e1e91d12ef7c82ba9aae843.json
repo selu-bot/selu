@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE signals SET status = 'held', reason = ?, rule_id = NULL\n             WHERE user_id = ? AND id IN (SELECT value FROM json_each(?))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "8196da6ed8ce65cd3e943f078c683f26bc7aa3da2e1e91d12ef7c82ba9aae843"
+}

@@ -3,3 +3,4 @@
 .decide-week dt { color: var(--ink-soft); font-size: 11px; line-height: 1.35; }
 .decide-week dd { margin: 4px 0 0; color: var(--ink); font-size: 20px; font-weight: 760; letter-spacing: -.02em; }
 .decide-off p { color: var(--muted); }
+.about-fact p.decide-holds-to { margin-top: 2px; color: var(--ink-soft); font-size: 13px; }

@@ -952,3 +952,126 @@ async fn cores_own_watches_are_polled_paced_and_listed_like_a_skills() {
         errors::BAD_RESULT
     );
 }
+
+/// A rule the user states can be about a kind core has never heard of: what
+/// can be matched is read from what the skill declared.
+#[tokio::test]
+async fn a_stated_rule_can_be_about_a_skills_own_kind_one_watch_and_one_person() {
+    use crate::proactive::matching;
+    use crate::proactive::rules;
+    let app = test_app().await;
+    let db = &app.state.db;
+    let (fixture, tool, watcher) = ledger(&app).await;
+    fixture.set_up(&app).await;
+    fixture.looked_before(&app).await;
+    let source_id = fixture.source_id(&app, &watcher).await.unwrap();
+    let kind = fixture.kind(0);
+
+    // The Selu is shown the kind in the skill's own words, and that it can
+    // be narrowed to a person and to one watched thing.
+    let shown = matching::what_can_be_matched(db, &app.user_id, "en")
+        .await
+        .unwrap();
+    let listed = shown["kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["kind"] == kind.as_str())
+        .expect("the skill's kind can be matched");
+    assert_eq!(listed["label"], fixture.text("/signals/0/label/en"));
+    assert_eq!(listed["can_be_narrowed_to"], json!(["person", "watch"]));
+    assert!(
+        listed.get("where").is_none(),
+        "it declares no fields to ask a value of"
+    );
+    assert_eq!(shown["watches"][0]["id"], source_id.as_str());
+
+    // "Tell me every time something comes in there."
+    let stated = matching::read(
+        db,
+        &app.user_id,
+        "en",
+        &json!({ "kinds": [kind], "watch": source_id }),
+        true,
+        false,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let rule = rules::state_rule(
+        db,
+        &app.user_id,
+        "always_tell",
+        "every booking",
+        Some(&stated),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(rule.matches.as_ref().unwrap().summary.starts_with(&format!(
+        "Every time: {}",
+        fixture.text("/signals/0/label/en")
+    )));
+    // And one that fits nobody who is there: narrowed to another person.
+    sqlx::query("INSERT INTO people (id, user_id, name, source) VALUES ('p-else', ?, 'Somebody Else', 'test')")
+        .bind(&app.user_id)
+        .execute(db)
+        .await
+        .unwrap();
+    let other = matching::read(
+        db,
+        &app.user_id,
+        "en",
+        &json!({ "kinds": [fixture.kind(0)], "person": "somebody else" }),
+        false,
+        false,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(other.person_id.as_deref(), Some("p-else"));
+    rules::state_rule(
+        db,
+        &app.user_id,
+        "never_tell",
+        "nothing from them",
+        Some(&other),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    fixture
+        .fake
+        .respond(
+            &tool,
+            json!({ "bookings": [booking("b-1", "Rent December")], "newest": "b-1" }),
+        )
+        .await;
+    let later = Utc::now() + Duration::days(2);
+    assert_eq!(
+        tick(&app, later)
+            .await
+            .iter()
+            .map(|report| report.new)
+            .sum::<usize>(),
+        1
+    );
+    crate::proactive::triage::run_tier0(db, later)
+        .await
+        .unwrap();
+    let passed_on: (String, Option<String>, Option<String>) =
+        sqlx::query_as("SELECT status, reason, rule_id FROM signals WHERE source_id = ? AND title LIKE '%Rent December%'")
+            .bind(&source_id)
+            .fetch_one(db)
+            .await
+            .unwrap();
+    assert_eq!(
+        passed_on,
+        (
+            "escalated".to_string(),
+            Some("you asked to be told: every booking".to_string()),
+            Some(rule.id)
+        )
+    );
+}

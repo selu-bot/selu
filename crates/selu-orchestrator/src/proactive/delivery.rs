@@ -136,7 +136,24 @@ pub struct DeliveryState {
     /// The user asked for exactly this at exactly this time (a reminder).
     /// Set by core from where the wake-up came from, never by a model.
     pub user_request: bool,
+    /// The card is about something a rule the user stated asks to be told
+    /// about. Set by core from the rule that passed the signal on, never by
+    /// a model.
+    pub stated: Option<Stated>,
 }
+
+/// What the user's rule says about how to tell.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stated {
+    /// Each time gets its own notification: nothing is merged.
+    pub each_time: bool,
+    /// Tell at once in quiet hours and while a Focus is on as well.
+    pub even_in_quiet_hours: bool,
+}
+
+/// Why a card the user asked for was kept for the morning.
+pub const STATED_HELD: &str =
+    "held: quiet hours; you asked to be told, so it is in your morning summary";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
@@ -196,6 +213,30 @@ pub fn route(proposal: &Proposal, state: &DeliveryState, policy: &Policy) -> Rou
     if state.user_request {
         return card(Decision::Notify, None);
     }
+    let quiet_hours = policy.in_quiet_hours(state.local_minute);
+    // What a rule of the user asks to be told about is told: how important
+    // or urgent a model finds it does not come into it. Only the hour does,
+    // unless the rule says "even at night". Something the Selu needs an
+    // answer to, or did, keeps its own way below.
+    if let (Some(stated), false) = (
+        state.stated,
+        matches!(proposal.kind.as_str(), "approval" | "question" | "done"),
+    ) {
+        if let (false, Some(card_id)) = (stated.each_time, &state.same_topic_card) {
+            return Route::Merge {
+                card_id: card_id.clone(),
+            };
+        }
+        let critical = stated.even_in_quiet_hours
+            || (proposal.urgency == "now" && proposal.importance >= policy.critical_from);
+        return if quiet_hours && !critical {
+            card(Decision::Digest, Some(STATED_HELD))
+        } else if state.focus_on && !critical {
+            quietly("delivered without a sound: you asked not to be disturbed")
+        } else {
+            card(Decision::Notify, None)
+        };
+    }
     if proposal.importance < policy.drop_below {
         return Route::Drop {
             note: "not important enough to mention",
@@ -206,7 +247,6 @@ pub fn route(proposal: &Proposal, state: &DeliveryState, policy: &Policy) -> Rou
             card_id: card_id.clone(),
         };
     }
-    let quiet_hours = policy.in_quiet_hours(state.local_minute);
     match proposal.kind.as_str() {
         // Something the Selu needs from the user is always delivered.
         "approval" | "question" => return card(Decision::Ask, None),
@@ -320,6 +360,7 @@ pub async fn load_state(
         audio_route,
         digest_run: false,
         user_request: false,
+        stated: None,
     })
 }
 
@@ -792,5 +833,102 @@ mod tests {
         for hour in 0..24 {
             assert!(!held(&never, hour, 0), "hour {hour}");
         }
+    }
+
+    #[test]
+    fn what_a_stated_rule_asks_for_is_told_whatever_a_model_thinks_of_it() {
+        let policy = balanced();
+        let stated = |hour, how: Stated| DeliveryState {
+            stated: Some(how),
+            ..at(hour)
+        };
+        let default = Stated::default();
+        let every_time = Stated {
+            each_time: true,
+            ..default
+        };
+        let at_night_too = Stated {
+            even_in_quiet_hours: true,
+            ..default
+        };
+        // Importance and urgency a model would never notify with.
+        let trivial = proposal("heads_up", 0, "whenever");
+
+        // By day: told.
+        assert_eq!(
+            decision(route(&trivial, &stated(14, default), &policy)),
+            (Decision::Notify, None)
+        );
+        // In quiet hours: it waits for the morning — unless the rule says
+        // "even at night", or it is critical by the usual measure.
+        assert_eq!(
+            decision(route(&trivial, &stated(23, default), &policy)),
+            (Decision::Digest, Some(STATED_HELD))
+        );
+        assert_eq!(
+            decision(route(&trivial, &stated(23, at_night_too), &policy)),
+            (Decision::Notify, None)
+        );
+        assert_eq!(
+            decision(route(
+                &proposal("heads_up", 95, "now"),
+                &stated(23, default),
+                &policy
+            )),
+            (Decision::Notify, None)
+        );
+        // While a Focus is on: shown without a sound, or told all the same.
+        let focused = |how| DeliveryState {
+            focus_on: true,
+            ..stated(14, how)
+        };
+        assert!(matches!(
+            route(&trivial, &focused(default), &policy),
+            Route::Card {
+                decision: Decision::Notify,
+                passive: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            route(&trivial, &focused(at_night_too), &policy),
+            Route::Card {
+                decision: Decision::Notify,
+                passive: false,
+                ..
+            }
+        ));
+
+        // The same thing said earlier today: merged, unless the rule asks
+        // for every time.
+        let said_before = |how| DeliveryState {
+            same_topic_card: Some("card-1".into()),
+            ..stated(14, how)
+        };
+        assert_eq!(
+            route(&trivial, &said_before(default), &policy),
+            Route::Merge {
+                card_id: "card-1".into()
+            }
+        );
+        assert_eq!(
+            decision(route(&trivial, &said_before(every_time), &policy)),
+            (Decision::Notify, None)
+        );
+
+        // Something the Selu needs an answer to keeps its own way.
+        assert_eq!(
+            decision(route(
+                &proposal("question", 50, "whenever"),
+                &stated(23, default),
+                &policy
+            )),
+            (Decision::Ask, None)
+        );
+        // Without a rule the same proposal is not worth a card.
+        assert!(matches!(
+            route(&trivial, &at(14), &policy),
+            Route::Drop { .. }
+        ));
     }
 }

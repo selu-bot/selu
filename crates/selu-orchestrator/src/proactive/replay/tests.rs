@@ -167,11 +167,13 @@ fn small_fixture(now: &str) -> Value {
 }
 
 async fn replay_small(now: &str, options: Options) -> Report {
+    replay_fixture(small_fixture(now), options).await
+}
+
+async fn replay_fixture(fixture: Value, options: Options) -> Report {
     let path =
         crate::test_scratch::root().join(format!("selu-replay-fixture-{}.json", Uuid::new_v4()));
-    tokio::fs::write(&path, small_fixture(now).to_string())
-        .await
-        .unwrap();
+    tokio::fs::write(&path, fixture.to_string()).await.unwrap();
     let report = run(
         &config(),
         &Options {
@@ -249,6 +251,50 @@ async fn closer_looks_are_played_and_delivery_decides_without_sending() {
         night
             .render(false)
             .contains("held for the briefing (held: quiet hours)")
+    );
+}
+
+/// A rule that says what it matches decides in a replay as it does live:
+/// the rule tier passes the signal on, and when the closer look says nothing
+/// the card is made from the signal alone.
+#[tokio::test]
+async fn a_stated_rule_with_a_match_decides_in_a_replay_too() {
+    let fixture = |now: &str| {
+        let mut fixture = small_fixture(now);
+        fixture["users"]["ada"]["rules"] = json!([{
+            "text": "every card payment", "effect": "always_tell",
+            "match": { "kinds": ["skill:ledger.entry"], "each_time": true },
+        }]);
+        // The bakery: marked unimportant by its source, dropped without the rule.
+        let mut bakery = fixture["signals"][1].clone();
+        // The closer look finds nothing in it. That is not its call.
+        bakery["closer_look"] = json!({ "stay_quiet": "Routine." });
+        fixture["signals"] = json!([bakery]);
+        fixture
+    };
+    let day = replay_fixture(fixture("2030-03-05T11:00:00+00:00"), Options::default()).await;
+    assert_eq!(
+        (day.signals[0].tier, day.signals[0].decision.as_str()),
+        (0, "escalate")
+    );
+    assert_eq!(
+        day.signals[0].reason,
+        "you asked to be told: every card payment"
+    );
+    assert_eq!(
+        day.looks[0].cards,
+        vec![(
+            "Card payment: bakery 3.20".to_string(),
+            "notify".to_string(),
+            None
+        )]
+    );
+    assert_eq!(day.looks[0].ended, "told you: Card payment: bakery 3.20");
+
+    let night = replay_fixture(fixture("2030-03-05T03:00:00+00:00"), Options::default()).await;
+    assert_eq!(
+        night.looks[0].cards[0].2.as_deref(),
+        Some(crate::proactive::delivery::STATED_HELD)
     );
 }
 

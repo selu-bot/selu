@@ -18,7 +18,7 @@ const messages = defineTranslations({
   add: 'Add', addTitle: 'What should I keep in mind?', about: 'What is it about?', aboutHint: 'In your own words, for example “mail from school” or “football results”.', required: 'Say in a few words what this is about.',
   effect: 'What should I do with it?',
   always_tell: 'Always tell me', never_tell: 'Never tell me', digest_only: 'Only in the daily summary', boost: 'More of this', damp: 'Less of this',
-  sentence_always_tell: 'Always tell you: {text}', sentence_never_tell: 'Never tell you: {text}', sentence_digest_only: 'Only in the daily summary: {text}', sentence_boost: 'More of this: {text}', sentence_damp: 'Less of this: {text}', sentence_other: '{text}',
+  sentence_always_tell: 'Always tell you: {text}', sentence_never_tell: 'Never tell you: {text}', sentence_digest_only: 'Only in the daily summary: {text}', sentence_boost: 'More of this: {text}', sentence_damp: 'Less of this: {text}', sentence_other: '{text}', sentence_own_words: '“{text}”',
   origin_stated: 'You said so', origin_feedback: 'From what you answered on a card', origin_learned: 'I noticed this myself', since: '{origin} · {date}',
   asking: 'I asked you about this', askingHint: 'Answer on the card under Today.', off: 'Switched off',
   switchOff: 'Switch off', switchOn: 'Switch on', remove: 'Remove', cancel: 'Cancel', close: 'Close', save: 'Save',
@@ -40,7 +40,7 @@ const messages = defineTranslations({
   add: 'Hinzufügen', addTitle: 'Was soll ich mir merken?', about: 'Worum geht es?', aboutHint: 'In deinen Worten, zum Beispiel „Mails von der Schule“ oder „Fußballergebnisse“.', required: 'Sag in ein paar Worten, worum es geht.',
   effect: 'Was soll ich damit tun?',
   always_tell: 'Immer Bescheid sagen', never_tell: 'Nie Bescheid sagen', digest_only: 'Nur in der täglichen Zusammenfassung', boost: 'Mehr davon', damp: 'Weniger davon',
-  sentence_always_tell: 'Immer Bescheid sagen: {text}', sentence_never_tell: 'Nie Bescheid sagen: {text}', sentence_digest_only: 'Nur in der täglichen Zusammenfassung: {text}', sentence_boost: 'Mehr davon: {text}', sentence_damp: 'Weniger davon: {text}', sentence_other: '{text}',
+  sentence_always_tell: 'Immer Bescheid sagen: {text}', sentence_never_tell: 'Nie Bescheid sagen: {text}', sentence_digest_only: 'Nur in der täglichen Zusammenfassung: {text}', sentence_boost: 'Mehr davon: {text}', sentence_damp: 'Weniger davon: {text}', sentence_other: '{text}', sentence_own_words: '„{text}“',
   origin_stated: 'Das hast du gesagt', origin_feedback: 'Aus deiner Antwort auf einer Karte', origin_learned: 'Das ist mir selbst aufgefallen', since: '{origin} · {date}',
   asking: 'Dazu habe ich dich gefragt', askingHint: 'Antworte auf der Karte unter Heute.', off: 'Ausgeschaltet',
   switchOff: 'Ausschalten', switchOn: 'Einschalten', remove: 'Entfernen', cancel: 'Abbrechen', close: 'Schließen', save: 'Speichern',
@@ -77,6 +77,15 @@ export function ruleSentence(copy: Pick<Copy, `sentence_${RuleEffect}` | 'senten
  * first, then what applies, then what is switched off. A state this version
  * does not know is left out rather than shown as if it applied.
  */
+/**
+ * A rule that says what it matches: the person's own words, and under them what it holds to, as the server wrote it.
+ * A rule in words only has no second line.
+ */
+export function ruleLines(copy: Pick<Copy, `sentence_${RuleEffect}` | 'sentence_other' | 'sentence_own_words'>, rule: Pick<Rule, 'effect' | 'text' | 'match'>): { words: string; holdsTo: string | null } {
+  const holdsTo = rule.match?.summary.trim() || null
+  return holdsTo ? { words: copy.sentence_own_words.replace('{text}', rule.text), holdsTo } : { words: ruleSentence(copy, rule), holdsTo: null }
+}
+
 export function ruleGroups(rules: Rule[]): { asking: Rule[]; on: Rule[]; off: Rule[] } {
   return { asking: rules.filter((rule) => rule.state === 'proposed'), on: rules.filter((rule) => rule.state === 'active'), off: rules.filter((rule) => rule.state === 'off') }
 }
@@ -147,7 +156,8 @@ export function HowIDecide() {
             <div>
               {rule.state === 'proposed' && <StatusBadge tone="info">{copy.asking}</StatusBadge>}
               {rule.state === 'off' && <StatusBadge tone="neutral">{copy.off}</StatusBadge>}
-              <p>{ruleSentence(copy, rule)}</p>
+              <p>{ruleLines(copy, rule).words}</p>
+              {ruleLines(copy, rule).holdsTo && <p className="decide-holds-to">{ruleLines(copy, rule).holdsTo}</p>}
               <small>{rule.state === 'proposed' ? copy.askingHint : origin(rule)}</small>
             </div>
             {rule.state !== 'proposed' && <div className="about-fact-actions">

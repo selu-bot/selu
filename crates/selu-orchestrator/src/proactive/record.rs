@@ -123,7 +123,7 @@ async fn user_part(
     .fetch_all(db)
     .await?;
     let rules: Vec<Value> = sqlx::query!(
-        r#"SELECT effect as "effect!", rule_text as "rule_text!", topic_key, cel_filter
+        r#"SELECT effect as "effect!", rule_text as "rule_text!", topic_key, cel_filter, match_json
            FROM attention_rules WHERE user_id = ? AND state = 'active' ORDER BY created_at"#,
         user_id
     )
@@ -131,8 +131,15 @@ async fn user_part(
     .await?
     .into_iter()
     .map(|row| {
+        // What a stated rule matches goes along as it is stored. One
+        // narrowed to a person or a watched thing names them by an id of
+        // this database, which a replay does not have: there it fits nothing.
+        let stated_match = row
+            .match_json
+            .and_then(|stored| serde_json::from_str::<Value>(&stored).ok());
         json!({ "text": row.rule_text, "effect": row.effect,
-                "topic_key": row.topic_key, "cel_filter": row.cel_filter })
+                "topic_key": row.topic_key, "cel_filter": row.cel_filter,
+                "match": stated_match })
     })
     .collect();
 
@@ -369,6 +376,18 @@ mod tests {
         .await
         .unwrap();
 
+        sqlx::query(
+            "INSERT INTO attention_rules (id, user_id, effect, rule_text, origin, match_json, created_at)
+             VALUES ('r1', ?1, 'boost', 'anything from school', 'stated', NULL, '2026-01-01T00:00:00Z'),
+                    ('r2', ?1, 'always_tell', 'every new appointment', 'stated',
+                     '{\"kinds\":[\"event.added\"],\"each_time\":true,\"even_in_quiet_hours\":false}',
+                     '2026-01-02T00:00:00Z')",
+        )
+        .bind(&app.user_id)
+        .execute(db)
+        .await
+        .unwrap();
+
         let made = fixture(db, None, now - Duration::days(14), now)
             .await
             .unwrap();
@@ -391,6 +410,17 @@ mod tests {
         assert!(by_rule.get("recorded").is_none(), "rules decide again");
         let user = &made["users"][new["user"].as_str().unwrap()];
         assert!(user["now"].as_str().is_some());
+        // A rule goes along with what it matches; one in words only has none.
+        assert_eq!(
+            user["rules"],
+            json!([
+                { "text": "anything from school", "effect": "boost", "topic_key": null,
+                  "cel_filter": null, "match": null },
+                { "text": "every new appointment", "effect": "always_tell", "topic_key": null,
+                  "cel_filter": null,
+                  "match": { "kinds": ["event.added"], "each_time": true, "even_in_quiet_hours": false } },
+            ])
+        );
         assert!(made["kinds"].get("event.added").is_some());
 
         assert!(fixture(db, Some("nobody-here"), now, now).await.is_err());

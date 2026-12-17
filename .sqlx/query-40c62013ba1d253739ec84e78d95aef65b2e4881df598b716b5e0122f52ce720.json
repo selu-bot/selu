@@ -1,10 +1,10 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT effect, rule_text, topic_key, cel_filter FROM attention_rules\n         WHERE user_id = ? AND active = 1 ORDER BY created_at LIMIT ?",
+  "query": "SELECT effect as \"effect!\", rule_text as \"rule_text!\", topic_key, cel_filter, match_json\n           FROM attention_rules WHERE user_id = ? AND state = 'active' ORDER BY created_at",
   "describe": {
     "columns": [
       {
-        "name": "effect",
+        "name": "effect!",
         "ordinal": 0,
         "type_info": "Text",
         "origin": {
@@ -15,7 +15,7 @@
         }
       },
       {
-        "name": "rule_text",
+        "name": "rule_text!",
         "ordinal": 1,
         "type_info": "Text",
         "origin": {
@@ -46,17 +46,29 @@
             "name": "cel_filter"
           }
         }
+      },
+      {
+        "name": "match_json",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attention_rules",
+            "name": "match_json"
+          }
+        }
       }
     ],
     "parameters": {
-      "Right": 2
+      "Right": 1
     },
     "nullable": [
       false,
       false,
       true,
+      true,
       true
     ]
   },
-  "hash": "9be3af65dbaf3cd3c2d26a5777f4d41fb976db22d726da73f154d3efd0411e2a"
+  "hash": "40c62013ba1d253739ec84e78d95aef65b2e4881df598b716b5e0122f52ce720"
 }

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { choiceLine, ruleGroups, ruleSentence, weekNumbers } from './HowIDecide'
+import { choiceLine, ruleGroups, ruleLines, ruleSentence, weekNumbers } from './HowIDecide'
 import type { Rule, Week } from './rulesApi'
 
 const rule = (id: string, state: string, changes: Partial<Rule> = {}): Rule => ({ id, effect: 'never_tell', text: 'football results', origin: 'stated', state, card_id: null, created_at: '2026-12-10 10:00:00', ...changes })
-const sentences = { sentence_always_tell: 'Always: {text}', sentence_never_tell: 'Never: {text}', sentence_digest_only: 'Summary: {text}', sentence_boost: 'More: {text}', sentence_damp: 'Less: {text}', sentence_other: '{text}' }
+const sentences = { sentence_own_words: '“{text}”', sentence_always_tell: 'Always: {text}', sentence_never_tell: 'Never: {text}', sentence_digest_only: 'Summary: {text}', sentence_boost: 'More: {text}', sentence_damp: 'Less: {text}', sentence_other: '{text}' }
 const labels = { told: 'Told', opened: 'Opened', acted: 'Acted', putAside: 'Aside', notLookedAt: 'Unseen', useful: 'Useful', lessLikeThis: 'Less' }
 const week = (changes: Partial<Week> = {}): Week => ({ told: 0, opened: 0, acted: 0, put_aside: 0, not_looked_at: 0, useful: 0, less_like_this: 0, ...changes })
 
@@ -11,6 +11,17 @@ describe('how the Selu decides', () => {
   it('says a rule as one sentence', () => {
     expect(ruleSentence(sentences, rule('a', 'active'))).toBe('Never: football results')
     expect(ruleSentence(sentences, rule('a', 'active', { effect: 'boost', text: 'mail from school' }))).toBe('More: mail from school')
+  })
+
+  it('shows a rule that says what it matches in the person\'s words, with what it holds to under them', () => {
+    const summary = 'Every time: Arriving at a place, Leaving a place · Place: Home · During quiet hours it waits for the morning'
+    const stated = rule('a', 'active', { effect: 'always_tell', text: 'message me every time I arrive at or leave Home', match: { summary, each_time: true, even_in_quiet_hours: false } })
+    expect(ruleLines(sentences, stated)).toEqual({ words: '“message me every time I arrive at or leave Home”', holdsTo: summary })
+  })
+
+  it('shows a rule in words only as before, with no second line', () => {
+    expect(ruleLines(sentences, rule('a', 'active'))).toEqual({ words: 'Never: football results', holdsTo: null })
+    expect(ruleLines(sentences, rule('a', 'active', { match: null }))).toEqual({ words: 'Never: football results', holdsTo: null })
   })
 
   it('shows the words alone for an effect it does not know', () => {

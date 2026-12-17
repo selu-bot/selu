@@ -39,6 +39,7 @@ use sqlx::SqlitePool;
 use crate::agents::model::{ModelRole, resolve_model_for_role};
 use crate::llm::provider::{CallOptions, ChatMessage, LlmProvider, LlmResponse, ReasoningEffort};
 use crate::llm::usage::{UsageContext, metered, purpose};
+use crate::proactive::matching::{Matched, RuleMatch};
 use crate::proactive::rules_cel::{self, CelSignal};
 use crate::proactive::user_time_zone;
 use crate::services::timestamps::to_rfc3339_utc;
@@ -61,6 +62,12 @@ const MAX_RECALL_LINES: usize = 3;
 const AWAITING_LOOP_KINDS: &[&str] = &["waiting_on", "watch", "follow_up"];
 /// The provider id of signals that time itself raises.
 const TIME_PROVIDER: &str = crate::proactive::planner::TIME_PROVIDER;
+/// The same thing, told under a rule that asks for every time, is not told
+/// again within this long: a source that flaps (a phone at the edge of a
+/// place) must not ring ten times in a minute.
+pub const EVERY_TIME_FLOOR_SECONDS: i64 = 120;
+const ASKED_ALWAYS: &str = "you asked to always hear about this";
+const TOLD_A_MOMENT_AGO: &str = "the same thing was told a moment ago";
 
 // ── What a provider declared about a kind ────────────────────────────────────
 
@@ -294,8 +301,12 @@ pub struct SignalFacts {
     pub may_interrupt: bool,
     /// The provider's own view: `low`, `normal` or `high`.
     pub hint_importance: Option<String>,
-    /// Effects of the user's rules that match this signal by topic key or filter.
+    /// Effects of the user's rules that match this signal by what they say
+    /// they match, by topic key or by filter.
     pub rule_effects: Vec<String>,
+    /// A rule that asks for every time already told exactly this within
+    /// [`EVERY_TIME_FLOOR_SECONDS`].
+    pub told_a_moment_ago: bool,
     pub recall: Vec<RecallHit>,
     pub people: Vec<NamedPerson>,
 }
@@ -318,10 +329,13 @@ pub fn tier0(facts: &SignalFacts, now: DateTime<Utc>) -> Verdict {
         return Verdict::Dropped("there was nothing to look at");
     }
     let rule = |effect: &str| facts.rule_effects.iter().any(|found| found == effect);
+    if facts.told_a_moment_ago {
+        return Verdict::Dropped(TOLD_A_MOMENT_AGO);
+    }
     // Missing something the user asked for is worse than one message too
     // many, so "always" is asked before "never".
     if rule("always_tell") {
-        return Verdict::Escalated("you asked to always hear about this");
+        return Verdict::Escalated(ASKED_ALWAYS);
     }
     if rule("never_tell") {
         return Verdict::Dropped("you asked not to hear about this");
@@ -390,17 +404,26 @@ pub fn topic_keys(kind: &str, people_json: &str, refs_json: &str) -> Vec<String>
 /// One of the user's rules.
 #[derive(Debug, Clone)]
 pub struct Rule {
+    pub id: String,
     pub effect: String,
     pub rule_text: String,
     pub topic_key: Option<String>,
     pub cel_filter: Option<String>,
+    /// What the user's stated rule says it matches.
+    pub stated_match: Option<RuleMatch>,
 }
 
 impl Rule {
     /// Whether the rule applies to a signal without asking a model. A rule
-    /// with neither a topic key nor a filter is words only and is left to
-    /// the cheap model.
-    fn applies(&self, keys: &[String], signal: &CelSignal<'_>) -> bool {
+    /// that says what it matches applies to exactly that. One with neither
+    /// that nor a topic key nor a filter is words only and is left to the
+    /// cheap model.
+    fn applies(&self, keys: &[String], signal: &CelSignal<'_>, matched: &Matched<'_>) -> bool {
+        if let Some(stated) = &self.stated_match {
+            // Only a rule that tells takes a person on their name alone.
+            let sure_of_person = !matches!(self.effect.as_str(), "always_tell" | "boost");
+            return stated.fits(matched, sure_of_person);
+        }
         if self.topic_key.is_none() && self.cel_filter.is_none() {
             return false;
         }
@@ -418,8 +441,10 @@ impl Rule {
 
 async fn load_rules(db: &SqlitePool, user_id: &str) -> Result<Vec<Rule>> {
     let rows = sqlx::query!(
-        "SELECT effect, rule_text, topic_key, cel_filter FROM attention_rules
-         WHERE user_id = ? AND active = 1 ORDER BY created_at LIMIT ?",
+        r#"SELECT id as "id!", effect, rule_text, topic_key, cel_filter, match_json
+           FROM attention_rules
+           WHERE user_id = ? AND active = 1
+           ORDER BY (match_json IS NULL), created_at LIMIT ?"#,
         user_id,
         MAX_RULES
     )
@@ -428,10 +453,12 @@ async fn load_rules(db: &SqlitePool, user_id: &str) -> Result<Vec<Rule>> {
     Ok(rows
         .into_iter()
         .map(|row| Rule {
+            id: row.id,
             effect: row.effect,
             rule_text: row.rule_text,
             topic_key: row.topic_key.filter(|key| !key.is_empty()),
             cel_filter: row.cel_filter.filter(|filter| !filter.trim().is_empty()),
+            stated_match: RuleMatch::from_stored(row.match_json.as_deref()),
         })
         .collect())
 }
@@ -508,6 +535,7 @@ pub async fn run_tier0(db: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
     let rows = sqlx::query!(
         r#"SELECT g.id as "id!", g.user_id, g.provider_id, g.kind, g.title, g.people_json, g.refs_json,
                   g.hint_importance, g.recall_json, g.expires_at, g.payload_json, g.sensitivity,
+                  g.source_id, g.occurred_at,
                   (g.source_id IS NOT NULL AND (s.id IS NULL OR s.enabled = 0 OR s.stopped_by_user = 1)) AS "unwatched!: bool"
            FROM signals g LEFT JOIN sources s ON s.id = g.source_id
            WHERE g.status = 'new' AND g.tier IS NULL ORDER BY g.received_at LIMIT 500"#
@@ -534,11 +562,42 @@ pub async fn run_tier0(db: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
             title: &row.title,
             payload: &payload,
         };
-        let rule_effects = rules_by_user[&row.user_id]
+        let matched = Matched {
+            kind: &row.kind,
+            payload: &payload,
+            people_json: &row.people_json,
+            source_id: row.source_id.as_deref(),
+        };
+        let applying: Vec<&Rule> = rules_by_user[&row.user_id]
             .iter()
-            .filter(|rule| rule.applies(&keys, &cel_signal))
-            .map(|rule| rule.effect.clone())
+            .filter(|rule| rule.applies(&keys, &cel_signal, &matched))
             .collect();
+        let rule_effects = applying.iter().map(|rule| rule.effect.clone()).collect();
+        // The stated rule that asks to be told about exactly this, if any:
+        // it decides, and what becomes of the signal is told under it.
+        let asked = applying
+            .iter()
+            .find(|rule| rule.effect == "always_tell" && rule.stated_match.is_some());
+        let told_a_moment_ago = match asked {
+            Some(rule) if rule.stated_match.as_ref().is_some_and(|m| m.each_time) => {
+                sqlx::query_scalar!(
+                    r#"SELECT COUNT(*) as "n!: i64" FROM signals
+                       WHERE user_id = ?1 AND rule_id = ?2 AND kind = ?3 AND title = ?4 AND id <> ?5
+                         AND ABS(julianday(occurred_at) - julianday(?6)) * 86400.0 < ?7"#,
+                    row.user_id,
+                    rule.id,
+                    row.kind,
+                    row.title,
+                    row.id,
+                    row.occurred_at,
+                    EVERY_TIME_FLOOR_SECONDS
+                )
+                .fetch_one(db)
+                .await?
+                    > 0
+            }
+            _ => false,
+        };
         let facts = SignalFacts {
             source_unwatched: row.unwatched,
             expires_at: row.expires_at,
@@ -550,6 +609,7 @@ pub async fn run_tier0(db: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
             may_interrupt: kinds.get(&row.kind).is_some_and(|kind| kind.may_interrupt),
             hint_importance: row.hint_importance,
             rule_effects,
+            told_a_moment_ago,
             recall: read_recall(row.recall_json.as_deref()),
             people: named_people(db, &row.user_id, &row.people_json).await?,
         };
@@ -559,25 +619,45 @@ pub async fn run_tier0(db: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
             Verdict::Escalated(reason) => ("escalated", Some(reason)),
             Verdict::Tier1 => ("new", None),
         };
+        // Passed on because the user asked for it: the signal carries the
+        // rule, and from here on no model decides whether it is told.
+        let rule_id = asked
+            .filter(|_| status == "escalated" && reason == Some(ASKED_ALWAYS))
+            .map(|rule| rule.id.clone());
         // Private things are not shown to a model on someone else's
         // servers: what the rules did not settle waits, unread, and is
         // counted in the next briefing.
-        let (status, reason) =
-            if row.sensitivity == "private" && matches!(status, "new" | "escalated") {
-                if private_ok.is_none() {
-                    private_ok = Some(private_readable(db).await);
-                }
-                match private_ok {
-                    Some(true) => (status, reason),
-                    _ => ("held", Some(KEPT_PRIVATE)),
-                }
-            } else {
-                (status, reason)
-            };
+        let (status, reason) = if row.sensitivity == "private"
+                && matches!(status, "new" | "escalated")
+                // What the user asked to be told is told from the signal
+                // alone when no model may read it.
+                && rule_id.is_none()
+        {
+            if private_ok.is_none() {
+                private_ok = Some(private_readable(db).await);
+            }
+            match private_ok {
+                Some(true) => (status, reason),
+                _ => ("held", Some(KEPT_PRIVATE)),
+            }
+        } else {
+            (status, reason)
+        };
+        let reason = match asked.filter(|_| rule_id.is_some()) {
+            Some(rule) => Some(
+                format!("you asked to be told: {}", rule.rule_text)
+                    .chars()
+                    .take(300)
+                    .collect::<String>(),
+            ),
+            None => reason.map(str::to_string),
+        };
         sqlx::query!(
-            "UPDATE signals SET status = ?, tier = 0, reason = ? WHERE id = ? AND status = 'new' AND tier IS NULL",
+            "UPDATE signals SET status = ?, tier = 0, reason = ?, rule_id = ?
+             WHERE id = ? AND status = 'new' AND tier IS NULL",
             status,
             reason,
+            rule_id,
             row.id
         )
         .execute(db)

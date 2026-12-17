@@ -1,21 +1,21 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT effect as \"effect!\", rule_text as \"rule_text!\", topic_key, cel_filter\n           FROM attention_rules WHERE user_id = ? AND state = 'active' ORDER BY created_at",
+  "query": "SELECT id as \"id!\", rule_text, match_json FROM attention_rules\n           WHERE id = ? AND user_id = ? AND active = 1 AND effect = 'always_tell'",
   "describe": {
     "columns": [
       {
-        "name": "effect!",
+        "name": "id!",
         "ordinal": 0,
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "attention_rules",
-            "name": "effect"
+            "name": "id"
           }
         }
       },
       {
-        "name": "rule_text!",
+        "name": "rule_text",
         "ordinal": 1,
         "type_info": "Text",
         "origin": {
@@ -26,37 +26,25 @@
         }
       },
       {
-        "name": "topic_key",
+        "name": "match_json",
         "ordinal": 2,
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "attention_rules",
-            "name": "topic_key"
-          }
-        }
-      },
-      {
-        "name": "cel_filter",
-        "ordinal": 3,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "attention_rules",
-            "name": "cel_filter"
+            "name": "match_json"
           }
         }
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 2
     },
     "nullable": [
-      false,
-      false,
       true,
+      false,
       true
     ]
   },
-  "hash": "b706528b436ab56a267e4c7c64daeb317481363eebb4758c2350444287e0f02d"
+  "hash": "5a9b8d747ea5302d973f5414afa7438ddb0920983538ea2e656bf355900ec66a"
 }

@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT DISTINCT CAST(json_extract(payload_json, ?) AS TEXT) as \"value?: String\"\n           FROM signals WHERE user_id = ? AND kind = ?\n           ORDER BY received_at DESC LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "value?: String",
+        "ordinal": 0,
+        "type_info": "Null",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "07a29e56d222ef4ed5dad5c3de3e55099f3a7dfa58c356e0a9cef34d76f7f5a5"
+}

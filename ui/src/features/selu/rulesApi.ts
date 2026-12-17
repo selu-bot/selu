@@ -16,6 +16,16 @@ export type Rule = {
   state: 'active' | 'off' | 'proposed' | (string & {})
   card_id: string | null
   created_at: string
+  /** What the rule matches, when it says so: then it holds every time. `null`: words only. */
+  match?: RuleMatch | null
+}
+
+/** What a rule matches, in words the server wrote in the person's language. */
+export type RuleMatch = {
+  /** One line: "Every time: Arriving at a place, Leaving a place · Place: Home · During quiet hours it waits for the morning". */
+  summary: string
+  each_time: boolean
+  even_in_quiet_hours: boolean
 }
 
 /** What became of what the Selu said in the last seven days. */

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT g.id as \"id!\", g.kind, g.title, g.provider_id, g.payload_json, g.reason, g.recall_json,\n                  g.people_json, s.name AS \"source_name?\"\n           FROM signals g LEFT JOIN sources s ON s.id = g.source_id\n           WHERE g.user_id = ? AND g.status = 'escalated' AND g.run_id IS NULL\n           ORDER BY g.received_at LIMIT ?",
+  "query": "SELECT id as \"id!\", effect, rule_text, shown_text, origin, state, card_id, created_at,\n                  match_json\n           FROM attention_rules\n           WHERE user_id = ? AND state IN ('active', 'off', 'proposed')\n           ORDER BY created_at DESC, id LIMIT ?",
   "describe": {
     "columns": [
       {
@@ -9,96 +9,96 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "signals",
+            "table": "attention_rules",
             "name": "id"
           }
         }
       },
       {
-        "name": "kind",
+        "name": "effect",
         "ordinal": 1,
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "signals",
-            "name": "kind"
+            "table": "attention_rules",
+            "name": "effect"
           }
         }
       },
       {
-        "name": "title",
+        "name": "rule_text",
         "ordinal": 2,
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "signals",
-            "name": "title"
+            "table": "attention_rules",
+            "name": "rule_text"
           }
         }
       },
       {
-        "name": "provider_id",
+        "name": "shown_text",
         "ordinal": 3,
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "signals",
-            "name": "provider_id"
+            "table": "attention_rules",
+            "name": "shown_text"
           }
         }
       },
       {
-        "name": "payload_json",
+        "name": "origin",
         "ordinal": 4,
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "signals",
-            "name": "payload_json"
+            "table": "attention_rules",
+            "name": "origin"
           }
         }
       },
       {
-        "name": "reason",
+        "name": "state",
         "ordinal": 5,
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "signals",
-            "name": "reason"
+            "table": "attention_rules",
+            "name": "state"
           }
         }
       },
       {
-        "name": "recall_json",
+        "name": "card_id",
         "ordinal": 6,
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "signals",
-            "name": "recall_json"
+            "table": "attention_rules",
+            "name": "card_id"
           }
         }
       },
       {
-        "name": "people_json",
+        "name": "created_at",
         "ordinal": 7,
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "signals",
-            "name": "people_json"
+            "table": "attention_rules",
+            "name": "created_at"
           }
         }
       },
       {
-        "name": "source_name?",
+        "name": "match_json",
         "ordinal": 8,
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "sources",
-            "name": "name"
+            "table": "attention_rules",
+            "name": "match_json"
           }
         }
       }
@@ -110,13 +110,13 @@
       true,
       false,
       false,
-      false,
-      false,
       true,
+      false,
+      false,
       true,
       false,
       true
     ]
   },
-  "hash": "6d55f46bce0aa1036a06183a6ef130883d13b99042ad81070e6869230b27317c"
+  "hash": "6c135c58dee443721302b0796b458ff7937a468f19df3025470d231c75e8b106"
 }
