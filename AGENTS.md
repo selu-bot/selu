@@ -233,19 +233,19 @@ Append to the `DOCS_IMPACT.yaml` file in the repo root. Each entry needs enough 
 
 Valid `docs_sections` values map to the docs site structure:
 
-- `getting-started/*` — Installation, quick start, first conversation
-- `user-guide/channels/*` — Web chat, iMessage, Telegram
-- `user-guide/agents/*` — Installing, sessions, subscriptions
-- `user-guide/personality` — Personality and memory
-- `user-guide/llm-providers/*` — Anthropic, OpenAI, Bedrock, a model on your own machine
-- `user-guide/security/*` — Credentials, tool policies
-- `user-guide/self-hosting/*` — Docker, env vars, updating
-- `developer-guide/agent-format/*` — Package structure, agent.yaml, agent.md, routing
+- `getting-started/*` — Installation, quick start (the first steps), first conversation
+- `user-guide/selu/*` — Your Selu, the chat, Today, notifications, approvals, activity, what it knows, what it watches, how it decides
+- `user-guide/channels/*` — Web chat, the iPhone app (`ios`), iMessage, Telegram
+- `user-guide/skills/*` — Installing and using skills
+- `user-guide/llm-providers/*` — Anthropic, OpenAI, Bedrock, a model on your own machine (`local`)
+- `user-guide/security/*` — Sign-in, private details, tool policies
+- `user-guide/self-hosting/*` — Docker, settings, updating, reaching Selu away from home (`remote-access`)
+- `developer-guide/agent-format/*` — Skill package structure, agent.yaml, agent.md
 - `developer-guide/building-your-first-agent/*` — Tutorial, testing locally
-- `developer-guide/capabilities/*` — Manifests, gRPC, containers, examples
-- `developer-guide/built-in-tools/*` — emit_event, delegate_to_agent
+- `developer-guide/capabilities/*` — Manifests, gRPC, containers, proactivity (watches, listeners)
+- `developer-guide/built-in-tools` — The tools every Selu has
 - `developer-guide/publishing/*` — Marketplace, release pipeline, versioning
-- `reference/*` — Schemas, API, proto, env vars
+- `reference/*` — Schemas, API, proto, settings, push relay, the inbound door
 
 CI will block the PR if docs-relevant files changed but neither `DOCS_IMPACT.yaml` was updated nor the `docs-impact: none` label was added. After merge, a workflow automatically reads new entries and creates a docs update PR in `selu-site`.
 
