@@ -194,6 +194,11 @@ fn connector_error(operation: &'static str, failure: domain::ConnectorError) -> 
                 "telegram_https_required",
                 "Telegram needs Selu to use a secure https web address.",
             ),
+            "web_chat_cannot_be_removed" => error(
+                StatusCode::CONFLICT,
+                "web_chat_cannot_be_removed",
+                "Everybody has a web chat, so it can't be removed.",
+            ),
             "sender_already_added" => error(
                 StatusCode::CONFLICT,
                 "sender_already_added",
@@ -708,6 +713,31 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(web_chats, 1);
+
+        // And the one they have cannot be removed.
+        let web_chat: String =
+            sqlx::query_scalar("SELECT id FROM pipes WHERE user_id = ? AND transport = 'web'")
+                .bind(&app.user_id)
+                .fetch_one(&app.state.db)
+                .await
+                .unwrap();
+        let (status, body) = call(
+            &app,
+            "DELETE",
+            &format!("/api/v1/connectors/{web_chat}"),
+            &session,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"]["code"], "web_chat_cannot_be_removed");
+        let still_there: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM pipes WHERE id = ? AND active = 1")
+                .bind(&web_chat)
+                .fetch_one(&app.state.db)
+                .await
+                .unwrap();
+        assert_eq!(still_there, 1);
 
         // The retired kinds have no way in.
         for gone in [

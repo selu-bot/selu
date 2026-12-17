@@ -7960,3 +7960,25 @@ entries:
       iMessage, and "in a messenger" / "in einem Messenger" for a kind
       the client does not know). A missing `channel_kind` (older server)
       is treated as `web`.
+
+  - id: 2026-12-17-the-web-chat-stays
+    date: 2026-12-17
+    pr:
+    area: channels
+    type: changed
+    audience: both
+    summary: "A person's web chat cannot be removed"
+    affected_files:
+      - crates/selu-orchestrator/src/api/connectors.rs
+      - crates/selu-orchestrator/src/api/connectors/domain.rs
+      - ui/src/features/connectors/ConnectorsPage.tsx
+    docs_sections:
+      - user-guide/channels/web-chat
+      - reference/api
+    details: |
+      System > Messaging: a web chat's sheet has no Remove button.
+      `DELETE /api/v1/connectors/{pipe_id}` on a web chat answers 409
+      `web_chat_cannot_be_removed` and changes nothing; Telegram and
+      iMessage connections are removed as before. The web chat is where
+      the Selu chat and every conversation in the browser and the app
+      live.

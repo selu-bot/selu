@@ -316,7 +316,8 @@ pub async fn remove_person(
 pub async fn remove_connector(state: &AppState, pipe_id: &str) -> Result<(), ConnectorError> {
     let row = sqlx::query(
         "SELECT bc.id AS imessage_id, bc.server_url, bc.server_password_encrypted, \
-                bc.bb_webhook_id, tc.id AS telegram_id, tc.bot_token_encrypted \
+                bc.bb_webhook_id, tc.id AS telegram_id, tc.bot_token_encrypted, \
+                p.transport \
          FROM pipes p \
          LEFT JOIN bluebubbles_configs bc ON bc.pipe_id = p.id AND bc.active = 1 \
          LEFT JOIN telegram_configs tc ON tc.pipe_id = p.id AND tc.active = 1 \
@@ -328,6 +329,15 @@ pub async fn remove_connector(state: &AppState, pipe_id: &str) -> Result<(), Con
     .context("load connector for removal")
     .map_err(ConnectorError::internal)?
     .ok_or(ConnectorError::NotFound)?;
+
+    // Everybody has one web chat; it is where the Selu chat and every
+    // conversation in the browser and the app live.
+    if row
+        .try_get::<String, _>("transport")
+        .is_ok_and(|kind| kind == "web")
+    {
+        return Err(ConnectorError::Conflict("web_chat_cannot_be_removed"));
+    }
 
     let imessage_id: Option<String> = row.try_get("imessage_id").ok().flatten();
     let telegram_id: Option<String> = row.try_get("telegram_id").ok().flatten();
