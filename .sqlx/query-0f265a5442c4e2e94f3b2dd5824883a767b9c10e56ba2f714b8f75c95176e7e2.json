@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT\n             COALESCE(SUM(status = 'dropped'), 0) as \"nothing!: i64\",\n             COALESCE(SUM(status = 'escalated' OR (status = 'handled' AND tier = 2)), 0) as \"closer!: i64\",\n             COALESCE(SUM(status = 'held' OR (status = 'handled' AND COALESCE(tier, 0) < 2)), 0) as \"kept!: i64\"\n           FROM signals\n           WHERE user_id = ? AND provider_id <> ? AND received_at >= ?",
+  "query": "SELECT\n             COALESCE(SUM(status = 'dropped'), 0) as \"nothing!: i64\",\n             COALESCE(SUM(status = 'escalated' OR (status = 'handled' AND tier = 2)), 0) as \"closer!: i64\",\n             COALESCE(SUM(status = 'held' OR (status = 'handled' AND COALESCE(tier, 0) < 2)), 0) as \"kept!: i64\"\n           FROM signals\n           WHERE user_id = ? AND provider_id <> ? AND received_at >= ?\n             AND COALESCE(reason, '') <> ?",
   "describe": {
     "columns": [
       {
@@ -23,7 +23,7 @@
       }
     ],
     "parameters": {
-      "Right": 3
+      "Right": 4
     },
     "nullable": [
       false,
@@ -31,5 +31,5 @@
       false
     ]
   },
-  "hash": "a40e7358271ce6f68c85a5b913e3037987936a431099ccb0ddf4cd6952b1ddad"
+  "hash": "0f265a5442c4e2e94f3b2dd5824883a767b9c10e56ba2f714b8f75c95176e7e2"
 }

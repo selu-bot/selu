@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id as \"id!\", kind, title, hint_importance, hint_urgency, people_json, recall_json\n               FROM signals WHERE user_id = ? AND status = 'new' AND tier = 0\n               ORDER BY (hint_urgency = 'now') DESC, received_at LIMIT ?",
+  "query": "SELECT id as \"id!\", kind, title, hint_importance, hint_urgency, people_json, recall_json,\n                      sensitivity\n               FROM signals WHERE user_id = ? AND status = 'new' AND tier = 0\n               ORDER BY (hint_urgency = 'now') DESC, received_at LIMIT ?",
   "describe": {
     "columns": [
       {
@@ -79,6 +79,17 @@
             "name": "recall_json"
           }
         }
+      },
+      {
+        "name": "sensitivity",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "sensitivity"
+          }
+        }
       }
     ],
     "parameters": {
@@ -91,8 +102,9 @@
       true,
       true,
       false,
-      true
+      true,
+      false
     ]
   },
-  "hash": "1190fe8731db915c47e892c92d113106c0cc7e2749539d17b7aae480b3301666"
+  "hash": "4f5eae5db0d74d37d8855dd40bb01bcd2f7bb454fc9168d54cfb1cc3b091dd9c"
 }

@@ -546,10 +546,13 @@ pub async fn note_looked(
              COALESCE(SUM(status = 'escalated' OR (status = 'handled' AND tier = 2)), 0) as "closer!: i64",
              COALESCE(SUM(status = 'held' OR (status = 'handled' AND COALESCE(tier, 0) < 2)), 0) as "kept!: i64"
            FROM signals
-           WHERE user_id = ? AND provider_id <> ? AND received_at >= ?"#,
+           WHERE user_id = ? AND provider_id <> ? AND received_at >= ?
+             AND COALESCE(reason, '') <> ?"#,
         user_id,
         TIME_PROVIDER,
-        since
+        since,
+        // What was there before watching began did not come in today.
+        crate::providers::ingest::ALREADY_THERE
     )
     .fetch_one(db)
     .await?;

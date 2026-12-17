@@ -92,6 +92,8 @@ async fn a_skill_core_has_never_heard_of_is_noticed_matched_acted_on_and_remembe
     // ── One pass of the engine: polled, in the envelope, matched, judged ─
     let now = Utc::now();
     watch::reconcile(&app.state).await.unwrap();
+    // The first look only takes stock; this is a later one.
+    skill.looked_before(&app).await;
     watching::refresh(db, &app.user_id, chrono_tz::UTC, now)
         .await
         .unwrap();

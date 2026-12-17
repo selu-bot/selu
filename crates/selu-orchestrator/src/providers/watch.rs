@@ -475,13 +475,23 @@ async fn run(
                 items: items.len(),
                 ..PollReport::default()
             };
+            // The first look of a skill's watch only takes stock: what is
+            // there already is the starting point, not news. Core's own
+            // page and feed watches set their starting point themselves.
+            let look = if row.cursor_json.is_none()
+                && !crate::providers::core::is_own_watch(&row.provider_id)
+            {
+                ingest::Look::First
+            } else {
+                ingest::Look::Later
+            };
             for item in items.iter().take(MAX_ITEMS_PER_BATCH) {
-                match ingest::ingest_item(db, source, &kind, item, tz, now).await {
+                match ingest::ingest_item(db, source, &kind, item, tz, now, look).await {
                     Ok(ingest::ItemOutcome::New { held_back }) => {
                         report.new += 1;
                         report.held_back += usize::from(held_back);
                     }
-                    Ok(ingest::ItemOutcome::Known) => {}
+                    Ok(ingest::ItemOutcome::Known | ingest::ItemOutcome::AlreadyThere) => {}
                     Ok(ingest::ItemOutcome::Unreadable) => report.skipped += 1,
                     Err(error) => {
                         tracing::error!(source_id = %source.id, "Could not take an item: {error:#}");

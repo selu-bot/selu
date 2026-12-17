@@ -530,7 +530,12 @@ async fn take_chunk(
     let mut new = 0;
     for item in items.iter().take(MAX_ITEMS_PER_BATCH) {
         if let ingest::ItemOutcome::New { .. } =
-            ingest::ingest_item(db, &target, kind, item, tz, now).await?
+            // A listener reports what happens while it listens, so every
+            // item is news: there is no first look to take stock with. (A
+            // listener that is opened without a position starts at "now" —
+            // that is its side of the contract.)
+            ingest::ingest_item(db, &target, kind, item, tz, now, ingest::Look::Later)
+                    .await?
         {
             new += 1;
         }

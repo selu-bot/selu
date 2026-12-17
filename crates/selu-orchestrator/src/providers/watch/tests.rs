@@ -114,8 +114,66 @@ async fn a_set_up_skill_is_watched_with_no_user_action() {
         .await
         .unwrap();
 
-    // Set up: watched from the next tick on, at the pace core chose.
+    // Set up: watched from the next tick on, at the pace core chose. The
+    // first look only takes stock: what is there already is not news.
     fixture.set_up(&app).await;
+    fixture
+        .fake
+        .respond(
+            &tool,
+            json!({ "bookings": [booking("b-0", "Rent November")], "newest": "b-0" }),
+        )
+        .await;
+    let first = now;
+    let reports = tick(&app, first).await;
+    assert_eq!(
+        reports,
+        vec![PollReport {
+            items: 1,
+            new: 0,
+            ..PollReport::default()
+        }]
+    );
+    let source_id = fixture.source_id(&app, &watcher).await.unwrap();
+    assert_eq!(
+        source_field(&app, &source_id, "pace").await.unwrap(),
+        "slow"
+    );
+    // It is kept as known and left out, with its own reason: not judged,
+    // not told, and not something a briefing counts.
+    let known: Vec<(String, Option<i64>, Option<String>)> =
+        sqlx::query_as("SELECT status, tier, reason FROM signals WHERE source_id = ?")
+            .bind(&source_id)
+            .fetch_all(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(
+        known,
+        vec![(
+            "dropped".to_string(),
+            Some(0),
+            Some(ingest::ALREADY_THERE.to_string())
+        )]
+    );
+    crate::proactive::triage::run_tier0(&app.state.db, first)
+        .await
+        .unwrap();
+    let waiting: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM signals WHERE source_id = ? AND status IN ('new', 'held', 'escalated')",
+    )
+    .bind(&source_id)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(waiting, 0);
+    // Nor does the day's "looked through" line count it as having come in.
+    assert!(
+        !crate::activity::note_looked(&app.state, &app.user_id, chrono_tz::UTC, first)
+            .await
+            .unwrap()
+    );
+
+    // From the second look on, what is new is news.
     fixture
         .fake
         .respond(
@@ -123,25 +181,22 @@ async fn a_set_up_skill_is_watched_with_no_user_action() {
             json!({ "bookings": [booking("b-1", "Rent December"), booking("b-2", "Water")], "newest": "b-2" }),
         )
         .await;
+    let now = first + Duration::hours(2);
     let reports = tick(&app, now).await;
-    assert_eq!(reports.len(), 1);
     assert_eq!(
-        reports[0],
-        PollReport {
+        reports,
+        vec![PollReport {
             items: 2,
             new: 2,
             ..PollReport::default()
-        }
-    );
-    let source_id = fixture.source_id(&app, &watcher).await.unwrap();
-    assert_eq!(
-        source_field(&app, &source_id, "pace").await.unwrap(),
-        "slow"
+        }]
     );
 
-    // The call ran as the user: their credentials, nothing in the cursor yet.
+    // The calls ran as the user: their credentials, nothing in the cursor
+    // at first, then what the first look gave.
     let calls = fixture.fake.calls_of(&tool).await;
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].args, json!({ "after": "b-0" }));
     assert_eq!(calls[0].args, json!({}));
     assert_eq!(
         calls[0].config[fixture.capability_id.as_str()]
@@ -162,7 +217,7 @@ async fn a_set_up_skill_is_watched_with_no_user_action() {
         String,
     ) = sqlx::query_as(
         "SELECT kind, title, people_json, refs_json, topic_text, hint_importance, payload_json
-             FROM signals WHERE source_id = ? ORDER BY title LIMIT 1",
+             FROM signals WHERE source_id = ? AND status != 'dropped' ORDER BY title LIMIT 1",
     )
     .bind(&source_id)
     .fetch_one(&app.state.db)
@@ -197,13 +252,13 @@ async fn a_set_up_skill_is_watched_with_no_user_action() {
         }]
     );
     let calls = fixture.fake.calls_of(&tool).await;
-    assert_eq!(calls[1].args, json!({ "after": "b-2" }));
+    assert_eq!(calls[2].args, json!({ "after": "b-2" }));
     let signals: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM signals WHERE source_id = ?")
         .bind(&source_id)
         .fetch_one(&app.state.db)
         .await
         .unwrap();
-    assert_eq!(signals, 2);
+    assert_eq!(signals, 3);
 
     // Each poll is a job that finished.
     let jobs: Vec<(String,)> =
@@ -213,7 +268,7 @@ async fn a_set_up_skill_is_watched_with_no_user_action() {
             .fetch_all(&app.state.db)
             .await
             .unwrap();
-    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs.len(), 3);
     assert!(
         jobs.iter().all(|(status,)| status == "succeeded"),
         "{jobs:?}"
@@ -537,6 +592,7 @@ async fn a_source_that_floods_is_held_for_the_briefing() {
     let app = test_app().await;
     let (fixture, tool, watcher) = ledger(&app).await;
     fixture.set_up(&app).await;
+    fixture.looked_before(&app).await;
     let many: Vec<Value> = (0..HOURLY_CEILING + 15)
         .map(|n| booking(&format!("b-{n}"), "Coffee"))
         .collect();
@@ -627,6 +683,7 @@ async fn one_malformed_watcher_is_dropped_while_the_other_keeps_running() {
     let app = test_app().await;
     let fixture = install_fixture(&app, "half-right").await;
     fixture.set_up(&app).await;
+    fixture.looked_before(&app).await;
     let good = fixture.text("/watchers/0/id");
     let tool = fixture.text("/watchers/0/tool");
     fixture

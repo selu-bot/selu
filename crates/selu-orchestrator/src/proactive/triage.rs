@@ -1133,9 +1133,36 @@ pub async fn users_ready_for_tier1(db: &SqlitePool, now: DateTime<Utc>) -> Resul
     Ok(users)
 }
 
-/// The utility model (the main model while none is chosen), metered as triage.
-async fn triage_model(state: &AppState, user_id: &str) -> Result<Arc<dyn LlmProvider>> {
-    let resolved = resolve_model_for_role(&state.db, ModelRole::Utility).await?;
+/// Which model judges a batch. Usually the utility model (the main model
+/// while none is chosen). A batch that holds something a skill declared
+/// private is judged by a model on the user's own machine when one of the
+/// two is: the utility model if it is local, else the main model if that
+/// is. With no local model the utility model judges it like anything else
+/// — the declaration is a wish, not a ban.
+pub(crate) async fn triage_role(db: &SqlitePool, prefers_local: bool) -> ModelRole {
+    if !prefers_local {
+        return ModelRole::Utility;
+    }
+    let local = |role: ModelRole| async move {
+        match resolve_model_for_role(db, role).await {
+            Ok(model) => crate::llm::registry::runs_on_own_machine(db, &model.provider_id).await,
+            Err(_) => false,
+        }
+    };
+    if !local(ModelRole::Utility).await && local(ModelRole::Main).await {
+        ModelRole::Main
+    } else {
+        ModelRole::Utility
+    }
+}
+
+/// The model for `role`, metered as triage.
+async fn triage_model(
+    state: &AppState,
+    user_id: &str,
+    role: ModelRole,
+) -> Result<Arc<dyn LlmProvider>> {
+    let resolved = resolve_model_for_role(&state.db, role).await?;
     let provider = state
         .provider_cache
         .get_or_load(
@@ -1145,7 +1172,7 @@ async fn triage_model(state: &AppState, user_id: &str) -> Result<Arc<dyn LlmProv
             &state.credentials,
         )
         .await?;
-    let usage = UsageContext::new(&resolved, ModelRole::Utility, purpose::TRIAGE).user(user_id);
+    let usage = UsageContext::new(&resolved, role, purpose::TRIAGE).user(user_id);
     Ok(metered(provider, &state.db, usage))
 }
 
@@ -1172,11 +1199,12 @@ pub async fn run_tier1_for_user(
         .await?
         .unwrap_or_else(|| "en".to_string());
     let mut report = Tier1Report::default();
-    let mut model: Option<Arc<dyn LlmProvider>> = None;
+    let mut models: HashMap<ModelRole, Arc<dyn LlmProvider>> = HashMap::new();
     loop {
         let limit = MAX_BATCH as i64;
         let rows = sqlx::query!(
-            r#"SELECT id as "id!", kind, title, hint_importance, hint_urgency, people_json, recall_json
+            r#"SELECT id as "id!", kind, title, hint_importance, hint_urgency, people_json, recall_json,
+                      sensitivity
                FROM signals WHERE user_id = ? AND status = 'new' AND tier = 0
                ORDER BY (hint_urgency = 'now') DESC, received_at LIMIT ?"#,
             user_id,
@@ -1187,6 +1215,9 @@ pub async fn run_tier1_for_user(
         if rows.is_empty() {
             break;
         }
+        let prefers_local = rows
+            .iter()
+            .any(|row| row.sensitivity == crate::providers::ingest::PREFERS_LOCAL);
         let mut batch = Vec::with_capacity(rows.len());
         for row in rows {
             batch.push(Tier1Signal {
@@ -1202,11 +1233,12 @@ pub async fn run_tier1_for_user(
         let kind_names: Vec<String> = batch.iter().map(|signal| signal.kind.clone()).collect();
         let kinds = load_kinds(db, kind_names.clone(), &language).await?;
         let (picture, loop_ids) = load_picture(db, user_id, &kind_names, now).await?;
-        let model = match &model {
+        let role = triage_role(db, prefers_local).await;
+        let model = match models.get(&role) {
             Some(model) => model.clone(),
             None => {
-                let loaded = triage_model(state, user_id).await?;
-                model = Some(loaded.clone());
+                let loaded = triage_model(state, user_id, role).await?;
+                models.insert(role, loaded.clone());
                 loaded
             }
         };

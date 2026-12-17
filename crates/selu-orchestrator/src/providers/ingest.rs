@@ -279,29 +279,56 @@ pub async fn write_signal(
     Ok(id)
 }
 
-/// Write a signal a provider's declared kind reported. `private` marks it
-/// as something only a model on the user's machine should read, whatever the
-/// source says; `held_reason` keeps it for the next briefing without asking
-/// any model (a source that is very busy right now).
+/// What a kind *declared* private is marked with: a wish, not a ban. Core
+/// reads it with a model on the user's machine when there is one and with
+/// the chosen AI service when there is not. Only the user's own choices —
+/// "Only on my machine" on a watch, or for everything — are strict, and
+/// those are `private`.
+pub const PREFERS_LOCAL: &str = "prefers_local";
+
+/// Why something that was there on the first look is not passed on.
+pub const ALREADY_THERE: &str = "it was already there when watching began";
+
+/// What happens to a declared signal the moment it is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settled<'a> {
+    /// It goes on to triage like anything new.
+    No,
+    /// It waits for the next briefing without any model being asked (a
+    /// source that is very busy right now).
+    Held(&'a str),
+    /// It is only remembered as known: never judged, never in a briefing.
+    Dropped(&'a str),
+}
+
+/// Write a signal a provider's declared kind reported. `prefers_local`
+/// says the kind was declared private (see [`PREFERS_LOCAL`]); a source the
+/// user marked "Only on my machine" stays strictly private either way.
 pub async fn write_declared_signal(
     db: &SqlitePool,
     source: &Source,
     envelope: &SignalEnvelope,
-    private: bool,
-    held_reason: Option<&str>,
+    prefers_local: bool,
+    settled: Settled<'_>,
 ) -> Result<Option<String>> {
     if !source.is_watched() {
         return Ok(None);
     }
     let mut tx = db.begin().await?;
     let mut target = source.target();
-    if private {
-        target.sensitivity = "private";
+    if prefers_local && target.sensitivity != "private" {
+        target.sensitivity = PREFERS_LOCAL;
     }
     let id = insert_signal(&mut tx, target, envelope).await?;
-    if let (Some(id), Some(reason)) = (&id, held_reason) {
+    let outcome = match settled {
+        Settled::No => None,
+        Settled::Held(reason) => Some(("held", reason)),
+        Settled::Dropped(reason) => Some(("dropped", reason)),
+    };
+    if let (Some(id), Some((status, reason))) = (&id, outcome) {
         sqlx::query!(
-            "UPDATE signals SET status = 'held', tier = 0, reason = ? WHERE id = ?",
+            "UPDATE signals SET status = ?, tier = 0, reason = ? WHERE id = ?",
+            status,
             reason,
             id
         )
@@ -322,6 +349,18 @@ pub enum ItemOutcome {
     Known,
     /// The item lacks the declared id or title.
     Unreadable,
+    /// It was there on the first look: remembered as known, not passed on.
+    AlreadyThere,
+}
+
+/// Whether an item arrived while the Selu was watching, or was simply there
+/// when it first looked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    /// The first successful look of a watch: what it finds is the starting
+    /// point, not news. Nobody is told about fifty old things at once.
+    First,
+    Later,
 }
 
 /// Take one item of a declared kind: read it into the envelope by the kind's
@@ -334,6 +373,7 @@ pub async fn ingest_item(
     item: &Value,
     tz: Tz,
     now: DateTime<Utc>,
+    look: Look,
 ) -> Result<ItemOutcome> {
     let Some(mut envelope) = kind.read(&source.provider_id, &source.id, item, tz, now) else {
         return Ok(ItemOutcome::Unreadable);
@@ -362,16 +402,29 @@ pub async fn ingest_item(
         &envelope.people,
     )
     .await?;
+    let prefers_local = kind.declared.sensitivity == "private";
+    if look == Look::First {
+        let written = write_declared_signal(
+            db,
+            source,
+            &envelope,
+            prefers_local,
+            Settled::Dropped(ALREADY_THERE),
+        )
+        .await?;
+        return Ok(match written {
+            Some(_) => ItemOutcome::AlreadyThere,
+            None => ItemOutcome::Known,
+        });
+    }
     let very_busy = crate::providers::watch::is_very_busy(db, &source.id, now).await?;
     let held_back = very_busy && !kind.declared.may_interrupt;
-    let written = write_declared_signal(
-        db,
-        source,
-        &envelope,
-        kind.declared.sensitivity == "private",
-        held_back.then_some("a lot is coming in from there right now"),
-    )
-    .await?;
+    let settled = if held_back {
+        Settled::Held("a lot is coming in from there right now")
+    } else {
+        Settled::No
+    };
+    let written = write_declared_signal(db, source, &envelope, prefers_local, settled).await?;
     Ok(match written {
         Some(_) => ItemOutcome::New { held_back },
         None => ItemOutcome::Known,
@@ -1100,6 +1153,12 @@ pub(crate) mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(sensitivity(before).await, "normal");
+        // A kind its skill declared private: a wish for a local model.
+        let wished = write_declared_signal(&db, &source, &envelope("wished"), true, Settled::No)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sensitivity(wished).await, PREFERS_LOCAL);
 
         sqlx::query("INSERT INTO selu_persona (user_id, private_mode) VALUES (?, 1)")
             .bind(&source.user_id)
@@ -1111,6 +1170,12 @@ pub(crate) mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(sensitivity(watched).await, "private");
+        // The user's own choice is the strict one, whatever the skill said.
+        let strict = write_declared_signal(&db, &source, &envelope("strict"), true, Settled::No)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sensitivity(strict).await, "private");
         let own = write_core_signal(&db, &source.user_id, "core:time", &envelope("c"))
             .await
             .unwrap()

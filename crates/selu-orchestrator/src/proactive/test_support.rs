@@ -447,6 +447,23 @@ impl Fixture {
         }
     }
 
+    /// The skill's watches exist and have had their first look, which only
+    /// takes stock: from here on what a poll returns is news.
+    pub async fn looked_before(&self, app: &TestApp) {
+        crate::providers::watch::reconcile(&app.state)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE sources SET cursor_json = '{}'
+             WHERE user_id = ? AND provider_id = ? AND cursor_json IS NULL",
+        )
+        .bind(&app.user_id)
+        .bind(&self.provider_id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    }
+
     /// The user's source for one declared watcher or feed.
     pub async fn source_id(&self, app: &TestApp, decl_id: &str) -> Option<String> {
         sqlx::query_scalar(

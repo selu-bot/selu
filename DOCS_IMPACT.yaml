@@ -7775,3 +7775,54 @@ entries:
 
       Nothing here was tried on a real device or a real home before this
       entry was written.
+
+  - id: 2026-12-17-first-look-is-silent-and-private-kinds-prefer-local
+    date: 2026-12-17
+    pr:
+    area: proactive
+    type: changed
+    audience: both
+    summary: "The first look of a skill's watch only takes stock, and a kind a skill declares private is read by a model on the user's machine when there is one, otherwise by the usual one"
+    affected_files:
+      - crates/selu-orchestrator/src/providers/ingest.rs
+      - crates/selu-orchestrator/src/providers/watch.rs
+      - crates/selu-orchestrator/src/providers/listen.rs
+      - crates/selu-orchestrator/src/proactive/triage.rs
+      - crates/selu-orchestrator/src/activity/mod.rs
+    docs_sections:
+      - user-guide/selu/what-i-watch
+      - user-guide/llm-providers/local
+      - developer-guide/capabilities/proactivity
+      - reference/manifest-yaml-schema
+    details: |
+      First look. The first successful poll of a watcher a skill declares
+      (the one made while the watch has no stored position yet) records
+      every item it returns as known and nothing more: status `dropped`,
+      tier 0, reason "it was already there when watching began". None of it
+      is judged, told, counted in a briefing, or counted in the day's
+      "Looked through …" line under Activity. From the second poll on,
+      what is new is news. The position the first poll returned is stored
+      as usual. A skill author returns what is there and need not filter by
+      "unseen"; a later poll that returns an item core already knows is
+      not news either. Core's own page and feed watches set their starting
+      point themselves, as before. Listeners are unchanged on purpose: a
+      listener only reports what happens while it listens, and starting at
+      "now" when it is given no position is the listener's side of the
+      contract. The iCloud skill's inbox watch no longer asks for unread
+      mail only, so a mail read on the phone before the next look still
+      reaches the Selu.
+
+      Private kinds. `sensitivity: private` on a declared kind is a
+      preference, not a ban. Its items are stored with `sensitivity`
+      `prefers_local`. When they are judged, a model on the user's own
+      machine is used if one of the two is local (the background model if
+      it is, else the main model if that is); with no local model the
+      usual background model reads them like anything else. Only the
+      user's own choice is strict — "Only on my machine" on a watched
+      thing, or the same switch for everything: those items are stored
+      `private`, are read only when both the background and the main model
+      run on the user's machine, and are otherwise kept unread (rules
+      still apply) with the reason "only a model on your own machine may
+      read this, and there is none". The user's choice wins over what the
+      skill declared. A closer look (the main model) at a `prefers_local`
+      item uses the main model whether or not it is local.

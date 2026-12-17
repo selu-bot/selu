@@ -22,7 +22,7 @@ struct Ledger {
 async fn ledger(app: &TestApp) -> Ledger {
     let fixture = install_fixture(app, "ledger").await;
     fixture.set_up(app).await;
-    watch::reconcile(&app.state).await.unwrap();
+    fixture.looked_before(app).await;
     let source_id = fixture
         .source_id(app, &fixture.text("/watchers/0/id"))
         .await
@@ -632,6 +632,71 @@ async fn what_is_private_gets_the_rules_only_while_no_model_runs_on_the_users_ma
         .unwrap()
         .render();
     assert!(shown.contains("Sehr geheim"), "{shown}");
+}
+
+/// What a skill declares private is a wish for a model on the user's own
+/// machine, not a ban: with none there, the usual model reads it. Only the
+/// user's own "Only on my machine" keeps it from every model elsewhere.
+#[tokio::test]
+async fn what_a_skill_calls_private_is_read_by_the_usual_model_while_none_is_local() {
+    let app = test_app().await;
+    let ledger = ledger(&app).await;
+    let db = &app.state.db;
+    let signal = arrive(
+        &app,
+        &ledger,
+        booking(
+            "b-1",
+            "Arztrechnung",
+            "Praxis Lindner",
+            "praxis@lindner.example",
+        ),
+    )
+    .await;
+    sqlx::query("UPDATE signals SET sensitivity = ? WHERE id = ?")
+        .bind(crate::providers::ingest::PREFERS_LOCAL)
+        .bind(&signal)
+        .execute(db)
+        .await
+        .unwrap();
+
+    // No model runs on the user's machine: it is judged like anything else.
+    assert!(!triage::private_readable(db).await);
+    let (status, tier, reason, _) = judged(&app, &signal).await;
+    assert_eq!((status.as_str(), tier), ("new", Some(0)));
+    assert_ne!(reason.as_deref(), Some(KEPT_PRIVATE));
+    assert_eq!(
+        triage::triage_role(db, true).await,
+        crate::agents::model::ModelRole::Utility
+    );
+
+    age_signals(&app).await;
+    app.model
+        .push(LlmResponse::Text(
+            json!({ "results": [
+                { "id": "s1", "score": 20, "decision": "hold", "reason": "a bill, nothing pressing" }
+            ]})
+            .to_string(),
+        ))
+        .await;
+    triage::run_tier1_for_user(&app.state, &app.user_id, Utc::now())
+        .await
+        .unwrap();
+    let calls = app.model.calls().await;
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].text().contains("Arztrechnung"));
+
+    // With the cheap model on the user's own machine, that one reads it.
+    sqlx::query(
+        "INSERT INTO llm_providers (id, display_name, base_url) VALUES ('scripted', 'Local', 'http://localhost:8090')",
+    )
+    .execute(db)
+    .await
+    .unwrap();
+    assert_eq!(
+        triage::triage_role(db, true).await,
+        crate::agents::model::ModelRole::Utility
+    );
 }
 
 #[tokio::test]

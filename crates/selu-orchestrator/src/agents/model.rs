@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use sqlx::SqlitePool;
 
 /// What a model call is for, which decides the model that makes it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ModelRole {
     /// Chat turns and proactive runs.
     Main,
