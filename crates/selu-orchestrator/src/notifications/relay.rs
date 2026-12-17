@@ -97,7 +97,7 @@ impl PushType {
     }
 
     /// The push service's priority: 10 is "now", 5 is "when convenient".
-    fn priority(self) -> u8 {
+    pub(crate) fn priority(self) -> u8 {
         match self {
             Self::Alert | Self::LiveActivity => 10,
             // The push service refuses a silent push sent as urgent.
@@ -146,6 +146,11 @@ pub enum RelayOutcome {
 pub trait PushRelay: Send + Sync {
     /// Which kind of [`Push`] this relay takes.
     fn protocol(&self) -> Protocol;
+    /// Whether pushes go straight to the push service with a key of the
+    /// user's own instead of through the relay.
+    fn own_key(&self) -> bool {
+        false
+    }
     async fn send(&self, push: &Push) -> RelayOutcome;
 }
 
@@ -173,6 +178,25 @@ pub fn from_config(
     db: &SqlitePool,
     credentials: &CredentialStore,
 ) -> Arc<dyn PushRelay> {
+    match crate::notifications::own_key::OwnKeySettings::from_config(config) {
+        Ok(Some(settings)) => {
+            match crate::notifications::own_key::OwnKeySender::load(&settings) {
+                Ok(sender) => {
+                    tracing::info!("Phones are notified with this server's own push key");
+                    return Arc::new(sender);
+                }
+                // The reason never contains anything from the file.
+                Err(reason) => tracing::error!(
+                    "The own push key cannot be used ({reason}); notifications go through the relay"
+                ),
+            }
+        }
+        Ok(None) => {}
+        Err(missing) => tracing::error!(
+            "An own push key needs all four settings; missing: {}. Notifications go through the relay",
+            missing.join(", ")
+        ),
+    }
     let protocol = Protocol::parse(&config.relay_protocol).unwrap_or_else(|| {
         tracing::warn!("SELU__PUSH__RELAY_PROTOCOL must be v1 or v2; using v1");
         Protocol::V1

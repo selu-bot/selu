@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Copy, KeyRound, LockKeyhole, Smartphone } from 'lucide-react'
+import { Copy, KeyRound, LockKeyhole, Route, Smartphone } from 'lucide-react'
 import { defineTranslations, useLanguage, useTranslations } from '../../i18n'
 import { useNotices, useQueryErrorNotice } from '../../notices'
 import { Button, EmptyState, Field, SecretField, StatusBadge } from '../../shared/ui'
@@ -8,6 +8,7 @@ import { ManagementSheet, OverviewCard, OverviewGrid } from '../management/Manag
 import { settingsApi, type PairingToken } from './api'
 import { MobilePairingQr } from './MobilePairingQr'
 import { parseMobilePairingTimestamp } from './mobilePairing'
+import { ReachSheet, reachMessages } from './ReachSheet'
 import { SecretsSheet } from './SecretsSheet'
 import './SettingsPage.css'
 
@@ -17,7 +18,7 @@ const messages = defineTranslations({
   account: 'Passwort', accountBody: 'Ändere dein Passwort und melde dich überall sonst ab.', changePassword: 'Passwort ändern', mobile: 'Handy', mobileBody: 'Verbinde dein Handy mit einem einmaligen Code, der fünf Minuten gilt.', pair: 'Handy verbinden', privateDetails: 'Deine privaten Angaben', privateBody: 'Schlüssel und Anmeldedaten, die nur du verwendest. Selu kann sie nutzen, ohne sie je anzuzeigen.', manage: 'Verwalten', savedCount: '{count} gespeichert', currentPassword: 'Aktuelles Passwort', newPassword: 'Neues Passwort', confirmPassword: 'Neues Passwort wiederholen', passwordHint: 'Verwende mindestens 8 Zeichen.', passwordMismatch: 'Die neuen Passwörter stimmen nicht überein.', passwordSaved: 'Passwort geändert', sessionsRevoked: '{count} weitere Sitzungen wurden abgemeldet.', savePassword: 'Passwort ändern', pairingTitle: 'Mobile App verbinden', pairingDescription: 'Erstelle einen Code und gib ihn innerhalb von fünf Minuten in der Selu-App ein.', scanCode: 'Scanne diesen QR-Code mit der mobilen Selu-App.', scanCodeHint: 'Der QR-Code läuft zusammen mit dem einmaligen Code nach fünf Minuten ab und kann nur einmal verwendet werden.', qrCode: 'QR-Code zum Verbinden der mobilen Selu-App', expiresIn: 'Läuft ab in', pairingExpired: 'Dieser Verbindungscode ist abgelaufen.', regenerating: 'Neuer Code wird erstellt…', createCode: 'Verbindungscode erstellen', newCode: 'Neuen Code erstellen', code: 'Einmaliger Code', server: 'Selu-Adresse', expires: 'Gültig bis {date}', copied: 'Kopiert', copy: 'Kopieren', copyFailed: 'Kopieren nicht möglich', copyFailedBody: 'Markiere den Wert und kopiere ihn manuell.', pairingPrivate: 'Jede Person mit diesem Code könnte sich in den nächsten fünf Minuten verbinden. Halte ihn privat.', cancel: 'Abbrechen', close: 'Bereich schließen', required: 'Fülle alle erforderlichen Felder aus.', show: 'Wert anzeigen', hide: 'Wert ausblenden', loadError: 'Deine Einstellungen konnten nicht geladen werden', saveError: 'Deine Änderung wurde nicht gespeichert',
 })
 type Messages = { [K in keyof typeof messages.en]: string }
-type Sheet = 'password' | 'mobile' | 'secrets' | null
+type Sheet = 'password' | 'mobile' | 'reach' | 'secrets' | null
 
 /**
  * The settings every person has: pair a phone, change the password, and their
@@ -25,7 +26,7 @@ type Sheet = 'password' | 'mobile' | 'secrets' | null
  * can sit inside any page.
  */
 export function PersonalSettings() {
-  const copy = useTranslations(messages), language = useLanguage(), notices = useNotices(), cache = useQueryClient()
+  const copy = useTranslations(messages), reachCopy = useTranslations(reachMessages), language = useLanguage(), notices = useNotices(), cache = useQueryClient()
   const secrets = useQuery({ queryKey: ['secrets', 'user'], queryFn: settingsApi.userSecrets })
   useQueryErrorNotice(secrets.error, copy.loadError)
   const [sheet, setSheet] = useState<Sheet>(null), [pairing, setPairing] = useState<PairingToken | null>(null)
@@ -34,11 +35,13 @@ export function PersonalSettings() {
   return <>
     <OverviewGrid>
       <OverviewCard icon={<Smartphone />} title={copy.mobile} description={copy.mobileBody} actions={<Button size="sm" onClick={() => setSheet('mobile')}>{copy.pair}</Button>} />
+      <OverviewCard icon={<Route />} title={reachCopy.card} description={reachCopy.cardBody} actions={<Button size="sm" aria-label={`${reachCopy.open}: ${reachCopy.card}`} onClick={() => setSheet('reach')}>{reachCopy.open}</Button>} />
       <OverviewCard icon={<LockKeyhole />} title={copy.account} description={copy.accountBody} actions={<Button size="sm" onClick={() => setSheet('password')}>{copy.changePassword}</Button>} />
       <OverviewCard icon={<KeyRound />} status={secrets.data && <StatusBadge>{copy.savedCount.replace('{count}', String(secrets.data.length))}</StatusBadge>} title={copy.privateDetails} description={copy.privateBody} actions={<Button size="sm" aria-label={`${copy.manage}: ${copy.privateDetails}`} onClick={() => setSheet('secrets')}>{copy.manage}</Button>} />
     </OverviewGrid>
     <PasswordSheet open={sheet === 'password'} copy={copy} onClose={close} />
     <MobileSheet open={sheet === 'mobile'} copy={copy} pairing={pairing} busy={pair.isPending} onCreate={() => pair.mutate()} onClose={close} language={language} />
+    <ReachSheet open={sheet === 'reach'} onClose={close} />
     <SecretsSheet open={sheet === 'secrets'} shared={false} items={secrets.data ?? []} onClose={close} onChanged={() => void cache.invalidateQueries({ queryKey: ['secrets', 'user'] })} />
   </>
 }
@@ -78,7 +81,7 @@ function MobileSheet({ open, copy, pairing, busy, onCreate, onClose, language }:
       <div className="settings-pairing__scan">
         <p className="settings-pairing__scan-title">{copy.scanCode}</p>
         <p className="management-muted">{copy.scanCodeHint}</p>
-        <MobilePairingQr serverUrl={pairing.server_url} token={pairing.token} expiresAt={pairing.expires_at} labels={{ qrCode: copy.qrCode, expiresIn: copy.expiresIn, expired: copy.pairingExpired, regenerate: copy.newCode, regenerating: copy.regenerating }} onRegenerate={onCreate} isRegenerating={busy} />
+        <MobilePairingQr serverUrl={pairing.server_url} otherServerUrls={pairing.other_server_urls} token={pairing.token} expiresAt={pairing.expires_at} labels={{ qrCode: copy.qrCode, expiresIn: copy.expiresIn, expired: copy.pairingExpired, regenerate: copy.newCode, regenerating: copy.regenerating }} onRegenerate={onCreate} isRegenerating={busy} />
       </div>
       <Field label={copy.code}><div className="settings-copy"><code>{pairing.token}</code><Button size="sm" leadingIcon={<Copy />} onClick={() => void copyValue(pairing.token)}>{copy.copy}</Button></div></Field>
       <Field label={copy.server}><div className="settings-copy"><code>{pairing.server_url}</code><Button size="sm" leadingIcon={<Copy />} onClick={() => void copyValue(pairing.server_url)}>{copy.copy}</Button></div></Field>

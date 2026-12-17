@@ -36,6 +36,9 @@ struct InstanceResponse {
     /// `POST /api/v1/conversations` picks when no `pipe_id` is sent and the
     /// Selu chat (`GET /api/v1/conversations/main`) is on. Made on first use.
     chat_pipe_id: String,
+    /// Further addresses this Selu can be reached at, as the administrator
+    /// listed them. A phone adds them to the ones it tries.
+    addresses: Vec<String>,
 }
 
 async fn instance(principal: ApiPrincipal, State(db): State<SqlitePool>) -> Response {
@@ -61,6 +64,7 @@ async fn instance(principal: ApiPrincipal, State(db): State<SqlitePool>) -> Resp
         push_enabled: crate::notifications::settings::push_enabled(&db).await,
         timezone: principal.timezone.clone(),
         chat_pipe_id,
+        addresses: crate::devices::addresses::extra(&db).await,
     })
     .into_response()
 }
@@ -124,6 +128,11 @@ mod tests {
         assert_eq!(body["push_enabled"], true);
         assert_eq!(body["timezone"], "UTC");
         assert_eq!(body["chat_pipe_id"], "pipe-web");
+        assert_eq!(body["addresses"], serde_json::json!([]));
+        crate::devices::addresses::set_extra(&db, vec!["https://mini.tail1234.ts.net".into()])
+            .await
+            .unwrap()
+            .unwrap();
 
         sqlx::query(
             "INSERT OR REPLACE INTO instance_meta (key, value) VALUES ('push_enabled', '0')",
@@ -145,6 +154,10 @@ mod tests {
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["push_enabled"], false);
+        assert_eq!(
+            body["addresses"],
+            serde_json::json!(["https://mini.tail1234.ts.net"])
+        );
 
         // Someone who has no channel yet gets one, and it is the one their
         // Selu chat is then on.

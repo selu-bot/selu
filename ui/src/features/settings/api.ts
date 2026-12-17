@@ -1,7 +1,7 @@
 import { apiRequest } from '../../api'
 
 export type PasswordReceipt = { status: string; other_sessions_revoked: number }
-export type PairingToken = { token: string; server_url: string; expires_at: string }
+export type PairingToken = { token: string; server_url: string; other_server_urls?: string[]; expires_at: string }
 export type SecretMetadata = { scope: 'system' | 'user'; capability_id: string; name: string; user_id?: string; expires_at?: string; created_at: string }
 export type CacheVolume = { id: string; capability: string; owner_display_name?: string; last_used: string; size_bytes?: number; state: string }
 const json = (method: string, body: unknown): RequestInit => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })

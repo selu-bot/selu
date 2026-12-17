@@ -59,6 +59,21 @@ pub struct PushConfig {
     /// Set via `SELU__PUSH__SYNC_HINTS_PER_HOUR`.
     #[serde(default = "default_sync_hints_per_hour")]
     pub sync_hints_per_hour: u32,
+    /// For people who build the phone app themselves: the path of their
+    /// push key (`.p8`). With this and the three settings below, phones are
+    /// notified straight from this server and the relay is not used.
+    /// Set via `SELU__PUSH__APNS_KEY_PATH`.
+    #[serde(default)]
+    pub apns_key_path: Option<String>,
+    /// The key's id (ten characters). `SELU__PUSH__APNS_KEY_ID`.
+    #[serde(default)]
+    pub apns_key_id: Option<String>,
+    /// The developer team's id. `SELU__PUSH__APNS_TEAM_ID`.
+    #[serde(default)]
+    pub apns_team_id: Option<String>,
+    /// The bundle id of the self-built app. `SELU__PUSH__APNS_TOPIC`.
+    #[serde(default)]
+    pub apns_topic: Option<String>,
 }
 
 impl Default for PushConfig {
@@ -67,6 +82,10 @@ impl Default for PushConfig {
             relay_url: default_push_relay_url(),
             relay_protocol: default_push_relay_protocol(),
             sync_hints_per_hour: default_sync_hints_per_hour(),
+            apns_key_path: None,
+            apns_key_id: None,
+            apns_team_id: None,
+            apns_topic: None,
         }
     }
 }
@@ -92,6 +111,24 @@ impl AppConfig {
             Some(p) => p.trim_end_matches('/'),
             None => "",
         }
+    }
+}
+
+impl AppConfig {
+    /// A line like `SELU__EXTERNAL_URL=` in `.env` means "not set", not
+    /// "the address is empty".
+    fn forget_empty_settings(&mut self) {
+        let given = |value: &mut Option<String>| {
+            if value.as_deref().is_some_and(|text| text.trim().is_empty()) {
+                *value = None;
+            }
+        };
+        given(&mut self.external_url);
+        given(&mut self.base_path);
+        given(&mut self.push.apns_key_path);
+        given(&mut self.push.apns_key_id);
+        given(&mut self.push.apns_team_id);
+        given(&mut self.push.apns_topic);
     }
 }
 
@@ -128,6 +165,54 @@ impl AppConfig {
             )
             .build()?;
 
-        Ok(cfg.try_deserialize()?)
+        let mut cfg: Self = cfg.try_deserialize()?;
+        cfg.forget_empty_settings();
+        Ok(cfg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_line_in_the_settings_file_means_not_set() {
+        let mut config = AppConfig {
+            server: ServerConfig {
+                host: "127.0.0.1".into(),
+                port: 3000,
+            },
+            database: DatabaseConfig {
+                url: "sqlite::memory:".into(),
+            },
+            marketplace_url: String::new(),
+            installed_agents_dir: String::new(),
+            encryption_key: String::new(),
+            egress_proxy_addr: String::new(),
+            external_url: Some("  ".into()),
+            base_path: Some(String::new()),
+            release_metadata_url: String::new(),
+            updater_url: String::new(),
+            updater_shared_secret: String::new(),
+            updater_request_timeout_secs: 30,
+            push: PushConfig {
+                apns_key_path: Some(String::new()),
+                apns_topic: Some("com.example.selu".into()),
+                ..PushConfig::default()
+            },
+        };
+        config.forget_empty_settings();
+        assert_eq!(config.external_url, None);
+        assert_eq!(config.base_path, None);
+        assert_eq!(config.base_path(), "");
+        assert_eq!(config.push.apns_key_path, None);
+        assert_eq!(config.push.apns_topic.as_deref(), Some("com.example.selu"));
+
+        config.external_url = Some("https://selu.example.com".into());
+        config.forget_empty_settings();
+        assert_eq!(
+            config.external_url.as_deref(),
+            Some("https://selu.example.com")
+        );
     }
 }

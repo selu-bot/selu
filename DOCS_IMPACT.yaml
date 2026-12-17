@@ -7581,3 +7581,148 @@ entries:
       open loop) and the command-line helpers. `push.md` and
       `CONVERSATION_MIGRATION_ROLLOUT.md` are deleted; `future-ideas.md` is now
       a short list of what waits.
+
+  - id: 2026-12-17-reaching-selu-away-from-home
+    date: 2026-12-17
+    pr:
+    area: devices
+    type: added
+    audience: both
+    summary: "Extra addresses for away from home, a phone's connection check shown in the web app, a Tailscale guide, and an optional push key of one's own"
+    affected_files:
+      - crates/selu-orchestrator/src/devices/addresses.rs
+      - crates/selu-orchestrator/src/api/reach.rs
+      - crates/selu-orchestrator/src/api/instance.rs
+      - crates/selu-orchestrator/src/api/accounts.rs
+      - crates/selu-orchestrator/src/notifications/own_key.rs
+      - crates/selu-orchestrator/src/config/mod.rs
+      - crates/selu-orchestrator/migrations/0119_reaching_home.sql
+      - ui/src/features/settings/ReachSheet.tsx
+      - ui/src/features/settings/reach.ts
+    docs_sections:
+      - user-guide/self-hosting/remote-access
+      - user-guide/channels/ios-app
+      - user-guide/self-hosting/env-vars
+      - reference/api
+      - reference/env-vars
+    details: |
+      Your Selu → "Away from home" (web) shows: the addresses a phone tries
+      (the one in use plus up to five more an administrator adds, each marked
+      "Works at home" or "Works anywhere"), what each of the person's phones
+      found the last time it checked (per address: reached with milliseconds,
+      or not reached; a verdict: "Has not checked yet", "Works at home only",
+      "Ready for away from home", "Nothing answered"), four steps for
+      Tailscale (install on machine and phone with the same account, look up
+      the machine's name, add `http://<name>:<port>` as another address, open
+      the app), and how notifications travel. The docs need a new page
+      "Reaching Selu away from home" with the same steps; an own HTTPS
+      address behind a reverse proxy is the alternative. Nothing is exposed
+      to the internet by Selu itself and there is no hosted tunnel.
+
+      API: `GET /api/v1/reach` → `{ main, addresses: [..], may_change,
+      phones: [{ id, name, last_seen_at, tested_at, results: [{ address, ok,
+      ms? }] }], notifications: "relay" | "sealed_relay" | "own_key" | "off" }`.
+      `PUT /api/v1/reach/addresses { addresses: [..] }` (administrator, browser
+      session) → `{ addresses }`; `422 reach.invalid_address` for something
+      that is not an http(s) address, `422 reach.too_many_addresses` above
+      five. `PUT /api/v1/devices/{id}/reach { results: [{ address, ok, ms? }] }`
+      (the phone) → `204`, `404 device.not_found`. `GET /api/v1/instance` now
+      also returns `addresses` (the extra ones); the pairing response
+      (`POST /api/v1/users/me/mobile-pairing-tokens`) returns
+      `other_server_urls`, and the pairing code then carries them as `urls`
+      beside `url` and `token`.
+
+      The phone app (Connection in its settings) has "Check the connection":
+      it tries every address it knows (`GET <address>/api/health`), shows the
+      result and sends it to the server; it adds addresses the administrator
+      listed by itself.
+
+      Optional, for people who build the phone app themselves: with
+      `SELU__PUSH__APNS_KEY_PATH` (path of the `.p8` file),
+      `SELU__PUSH__APNS_KEY_ID`, `SELU__PUSH__APNS_TEAM_ID` and
+      `SELU__PUSH__APNS_TOPIC` (the app's bundle id) the server sends
+      notifications straight to Apple and does not use the relay. All four
+      are needed; with only some, or a file that is not a key, the server
+      says so in its log (never the key) and keeps using the relay. The
+      payloads are the sealed ones of relay protocol v2, so widgets, Lock
+      Screen and silent sync work. In Docker the key file must be mounted
+      into the container.
+
+  - id: 2026-12-17-first-steps-in-the-web-app
+    date: 2026-12-17
+    pr:
+    area: web
+    type: added
+    audience: users
+    summary: "After creating the first account, the web app leads through first steps: AI service, meet your Selu, pair a phone"
+    affected_files:
+      - ui/src/features/welcome/WelcomePage.tsx
+      - ui/src/features/welcome/welcome.ts
+      - ui/src/features/auth/AuthPages.tsx
+      - ui/src/app/router.tsx
+    docs_sections:
+      - getting-started/quick-start
+      - getting-started/first-conversation
+    details: |
+      Creating the first account now opens `/app/welcome` instead of the
+      start screen. Steps (the account counts as step 1 and is ticked):
+      "AI service" — choose a service (or "A model on your own machine"),
+      paste the access key or the server address, "Connect and check", then
+      choose the model to think with; "Later" skips it and says that the
+      Selu cannot answer until one is connected (System → AI services).
+      "Your Selu" — its name and how often it speaks up (Quiet / Balanced /
+      Eager). "Your phone" — a code to scan with the Selu app (the page
+      notices when the phone has connected), a link to connect Telegram or
+      iMessage instead, and the plain sentence that without either the Selu
+      can only tell things in the open browser page. "Start" opens the start
+      screen. People who are not administrators get the last two steps when
+      they open `/app/welcome`; the page can be opened again by its address
+      at any time. The quick-start docs should follow these steps and their
+      wording (English and German).
+
+  - id: 2026-12-17-phone-app-surfaces
+    date: 2026-12-17
+    pr:
+    area: ios
+    type: added
+    audience: users
+    summary: "The phone app gained How I decide, widgets, the Selu's own Lock Screen activities, Shortcuts and a Focus filter, From Selu in the car, places, and handing things over from other apps"
+    affected_files:
+      - crates/selu-orchestrator/src/devices/registry.rs
+      - crates/selu-orchestrator/src/devices/sync.rs
+      - crates/selu-orchestrator/src/api/shares.rs
+    docs_sections:
+      - user-guide/channels/ios-app
+      - user-guide/personality
+      - user-guide/security/tool-policies
+    details: |
+      All of this is in the `selu-ios` repository; the server parts are
+      described in `2026-12-17-phone-surfaces-server`,
+      `2026-12-17-learned-habits-and-rules` and
+      `2026-12-17-trust-is-asked-not-assumed`. For the user guide:
+
+      - Your Selu → "How I decide": the rules with a switch and Remove, how
+        often it speaks up and how much it does by itself (each with
+        examples), the week in numbers, and the lessons.
+      - Widgets: "Selu now" on the Home Screen and one line on the Lock
+        Screen, with the card's own button and "Got it"; a Control to talk
+        to the Selu. They refresh when something new is waiting (relay
+        protocol v2 needed).
+      - Lock Screen and Dynamic Island: the Selu can show a countdown to
+        when to leave and something it is keeping an eye on. Not during
+        quiet hours or do-not-disturb when it starts them by itself.
+      - Siri and Shortcuts: "Ask Selu", "Bring Selu up to date", "Pass on to
+        Selu"; a Focus filter (quiet / as usual) that the Selu respects; a
+        screen that explains automations for arriving, leaving and CarPlay.
+      - In the car: a "From <name>" button on the voice screen reads what is
+        waiting aloud when tapped — never by itself. Questions that need a
+        yes or no are only announced ("answer on your iPhone when parked").
+      - Places (off until switched on, under "On this device"): Home, Work
+        and own places; only the name of the place is shared, never where it
+        is. The Selu notices arriving and leaving.
+      - Sharing from other apps: links, text, text files and PDFs can be
+        handed to the Selu "to look at later" without opening a
+        conversation; photos keep going into a conversation.
+
+      None of these were tried on a real device before this entry was
+      written; screenshots have to be taken once they are.

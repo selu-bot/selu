@@ -8,6 +8,7 @@ pub mod activity;
 pub mod crypto;
 pub mod lock_screen;
 pub mod outbox;
+pub mod own_key;
 pub mod payload;
 pub mod reach;
 pub mod relay;

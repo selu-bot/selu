@@ -381,6 +381,9 @@ async fn delete_my_profile_fact(
 struct MobilePairingResponse {
     token: String,
     server_url: String,
+    /// Further addresses of this Selu, for when the first cannot be reached
+    /// (away from home). The phone tries them in this order.
+    other_server_urls: Vec<String>,
     expires_at: String,
 }
 
@@ -395,6 +398,11 @@ async fn create_mobile_pairing_token(
             [(header::CACHE_CONTROL, "no-store")],
             Json(MobilePairingResponse {
                 token: pairing.token,
+                other_server_urls: crate::devices::addresses::extra(&state.db)
+                    .await
+                    .into_iter()
+                    .filter(|address| *address != server_url)
+                    .collect(),
                 server_url,
                 expires_at: pairing.expires_at,
             }),

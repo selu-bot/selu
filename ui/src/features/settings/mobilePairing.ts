@@ -5,13 +5,15 @@ export interface MobilePairingExpiration {
 }
 
 /**
- * Encodes the payload expected by the legacy mobile-app QR scanner.
+ * Encodes the payload the mobile app's QR scanner expects.
  *
  * Keep the server URL and token in this in-memory payload only. Callers must not
  * place either value in navigation URLs, persistent storage, or logs.
  */
-export function encodeMobilePairingPayload(server_url: string, token: string): string {
-  return JSON.stringify({ url: server_url, token });
+export function encodeMobilePairingPayload(server_url: string, token: string, other_server_urls: string[] = []): string {
+  // Further addresses of the same Selu (for away from home) ride along as
+  // `urls`; the app tries `url` first.
+  return JSON.stringify(other_server_urls.length ? { url: server_url, token, urls: other_server_urls } : { url: server_url, token });
 }
 
 /**

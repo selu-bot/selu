@@ -22,6 +22,7 @@ pub mod jobs;
 pub mod lessons;
 pub mod memories;
 pub mod provider_admin;
+pub mod reach;
 pub mod rules;
 pub mod selu;
 pub mod shares;
@@ -46,6 +47,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(home::router())
         .merge(devices::router())
         .merge(instance::router())
+        .merge(reach::router())
         .merge(memories::router())
         .merge(selu::router())
         .merge(shares::router())

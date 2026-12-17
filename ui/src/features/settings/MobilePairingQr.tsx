@@ -21,6 +21,8 @@ export interface MobilePairingQrLabels {
 
 export interface MobilePairingQrProps {
   serverUrl: string;
+  /** Further addresses of the same Selu, tried when the first does not answer. */
+  otherServerUrls?: string[];
   token: string;
   expiresAt: string;
   labels: MobilePairingQrLabels;
@@ -42,6 +44,7 @@ function formatRemainingTime(remainingMs: number): string {
 
 export function MobilePairingQr({
   serverUrl,
+  otherServerUrls,
   token,
   expiresAt,
   labels,
@@ -49,8 +52,8 @@ export function MobilePairingQr({
   isRegenerating = false,
 }: MobilePairingQrProps) {
   const payload = useMemo(
-    () => encodeMobilePairingPayload(serverUrl, token),
-    [serverUrl, token],
+    () => encodeMobilePairingPayload(serverUrl, token, otherServerUrls),
+    [serverUrl, token, otherServerUrls],
   );
   const [expiration, setExpiration] = useState<MobilePairingExpiration>(() =>
     readExpiration(expiresAt),

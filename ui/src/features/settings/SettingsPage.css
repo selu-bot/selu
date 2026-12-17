@@ -33,3 +33,20 @@
   .settings-pairing__scan, .mobile-pairing-qr { padding: 12px; }
   .mobile-pairing-qr__code { padding: 10px; }
 }
+.reach { display: grid; gap: 26px; }
+.reach section { display: grid; gap: 10px; min-width: 0; }
+.reach h3 { margin: 0; color: var(--ink); font-size: 13px; font-weight: 720; }
+.reach code { overflow-wrap: anywhere; color: var(--ink); font: 600 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.reach-addresses, .reach-phone ul { display: grid; margin: 0; padding: 0; list-style: none; }
+.reach-addresses li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.reach-addresses li > span { display: grid; min-width: 0; flex: 1 1 180px; gap: 2px; }
+.reach-addresses small, .reach-phone small { color: var(--muted); font-size: 10px; }
+.reach-phone { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
+.reach-phone header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.reach-phone header svg { width: 17px; color: var(--coral-deep); }
+.reach-phone header strong { min-width: 0; flex: 1; font-size: 12px; }
+.reach-phone li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 5px 0; }
+.reach-phone li svg, .reach-phone__when svg { width: 15px; height: 15px; vertical-align: -3px; }
+.reach-phone li .is-ok { color: var(--success, #2f855a); }
+.reach-phone li .is-off { color: var(--muted); }
+.reach-steps { display: grid; gap: 8px; margin: 0; padding-left: 20px; color: var(--ink); font-size: 12px; line-height: 1.5; }

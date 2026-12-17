@@ -64,6 +64,8 @@ cargo sqlx prepare --workspace        # after any query or migration change
 
 ## 2. First start
 
+The web app leads through these (`/app/welcome` after the account exists):
+
 1. The web app asks for the first account. That person is the administrator.
 2. Connect an AI service (Anthropic, OpenAI, Amazon Bedrock) or a model on your
    own machine — any server that speaks the OpenAI protocol, such as Ollama or
@@ -83,10 +85,18 @@ itself. Away from home, give Selu an address the phone can reach:
 - **Your own HTTPS address** behind a reverse proxy. Set `SELU__EXTERNAL_URL`
   (and `SELU__BASE_PATH` when Selu lives under a sub-path).
 
+The web app shows what each phone found when it tried its addresses, and the
+Tailscale steps, under Your Selu → "Away from home". An administrator adds
+further addresses there; phones pick them up by themselves.
+
 Notifications do not need either: they travel through the relay
 (`SELU__PUSH__RELAY_URL`). With `SELU__PUSH__RELAY_PROTOCOL=v2` the relay only
 sees sealed envelopes; title and text are readable on the phone alone. Widgets,
 the Lock Screen and silent sync need v2.
+
+If you build the phone app yourself, its notifications need a push key from
+your own developer account: set the four `SELU__PUSH__APNS_*` settings (see
+`.env.example`) and this machine sends straight to Apple, without the relay.
 
 ## 4. How it is put together
 
