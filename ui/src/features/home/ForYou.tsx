@@ -11,7 +11,7 @@ import { Button, ConfirmDialog, Field, Input } from '../../shared/ui'
 import { ManagementSheet } from '../management/Management'
 import { CardView, useCardControls } from './CardView'
 import { MAIN_CONVERSATION_KEY, seluApi } from '../selu/api'
-import { HOME_KEY, WAITING_APPROVALS_KEY, forYouApi, inOrder, openCardEvents, readApprovalsAgain, showCardEverywhere, type CreatedDoor, type InboundDoor } from './forYouApi'
+import { HOME_KEY, WAITING_APPROVALS_KEY, forYouApi, inOrder, isApprovalCard, openCardEvents, readApprovalsAgain, showCardEverywhere, type Card, type CreatedDoor, type InboundDoor } from './forYouApi'
 import { QuietLine } from './QuietLine'
 import './ForYou.css'
 
@@ -54,6 +54,7 @@ const messages = defineTranslations(
     done: 'Done',
     another: 'Create another',
     askedInConversation: 'Asked in a conversation',
+    askedInNamed: 'Asked in “{title}”',
     askedInSeluChat: 'Asked in your chat with Selu',
     showWhereAsked: 'Show where this was asked',
     answerError: 'Couldn’t pass on your answer',
@@ -96,6 +97,7 @@ const messages = defineTranslations(
     done: 'Fertig',
     another: 'Weitere erstellen',
     askedInConversation: 'In einer Unterhaltung gefragt',
+    askedInNamed: 'In „{title}“ gefragt',
     askedInSeluChat: 'In deinem Chat mit Selu gefragt',
     showWhereAsked: 'Zeigen, wo das gefragt wurde',
     answerError: 'Deine Antwort konnte nicht weitergegeben werden',
@@ -151,6 +153,13 @@ export function ForYou({ timezone, onReply }: { timezone: string; onReply: (card
     onError: (error) => { notices.error(error, copy.answerError); readApprovalsAgain(cache) },
   })
 
+  const shown = (card: Card) => <CardView
+    key={card.id}
+    card={card}
+    controls={controls}
+    time={formatInTimeZone(card.created_at, locale, timezone, { hour: 'numeric', minute: '2-digit' })}
+  />
+
   return <section className="for-you" aria-labelledby="for-you-title">
     <header className="today-section-heading">
       <div className="today-heading-copy">
@@ -162,6 +171,8 @@ export function ForYou({ timezone, onReply }: { timezone: string; onReply: (card
       </button>
     </header>
     <div className="for-you-list" aria-live="polite" aria-busy={home.isPending || undefined}>
+      {/* What needs an okay leads, then what conversations wait for, then the rest: as the phone has it. */}
+      {items.filter(isApprovalCard).map(shown)}
       {asked.map((approval) => {
         const inSeluChat = approval.conversation_id !== null && approval.conversation_id === main.data?.id
         return <ApprovalCard
@@ -170,19 +181,14 @@ export function ForYou({ timezone, onReply }: { timezone: string; onReply: (card
           busy={decide.isPending && decide.variables?.approval.id === approval.id}
           onDecision={(approved) => decide.mutate({ approval, approved })}
           extra={approval.conversation_id && <p className="approval-where">
-            {inSeluChat ? copy.askedInSeluChat : copy.askedInConversation}{' · '}
+            {whereAsked(approval, inSeluChat, copy)}{' · '}
             {inSeluChat
               ? <Link to="/app/selu" className="text-link">{copy.showWhereAsked}</Link>
               : <Link to="/app/conversations/$conversationId" params={{ conversationId: approval.conversation_id }} className="text-link">{copy.showWhereAsked}</Link>}
           </p>}
         />
       })}
-      {items.map((card) => <CardView
-        key={card.id}
-        card={card}
-        controls={controls}
-        time={formatInTimeZone(card.created_at, locale, timezone, { hour: 'numeric', minute: '2-digit' })}
-      />)}
+      {items.filter((card) => !isApprovalCard(card)).map(shown)}
       {home.isError && items.length === 0 && asked.length === 0 && <p className="for-you-quiet" role="status">
         {copy.loadError} <button type="button" className="text-link" onClick={() => void home.refetch()}>{copy.retry}</button>
       </p>}
@@ -317,6 +323,18 @@ function CopyValue({ label, value, copyLabel, onCopy }: { label: string; value: 
  */
 export function askedInConversations(approvals: WaitingApproval[] | undefined): WaitingApproval[] {
   return (approvals ?? []).filter((approval) => approval.status === 'pending' && approval.mode !== 'proactive' && !approval.card_id)
+    .sort((left, right) => serverTime(left.created_at).localeCompare(serverTime(right.created_at)) || left.id.localeCompare(right.id))
+}
+
+/** The line that says where a question was asked: the Selu chat, the conversation by its title, or just "a conversation". */
+export function whereAsked(
+  approval: Pick<WaitingApproval, 'conversation_title'>,
+  inSeluChat: boolean,
+  copy: { askedInSeluChat: string; askedInConversation: string; askedInNamed: string },
+): string {
+  if (inSeluChat) return copy.askedInSeluChat
+  const title = approval.conversation_title?.trim()
+  return title ? copy.askedInNamed.replace('{title}', title) : copy.askedInConversation
 }
 
 /** The server writes these times as UTC without a zone ("2026-12-14 09:30:00"). */

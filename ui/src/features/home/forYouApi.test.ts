@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { afterEach, vi } from 'vitest'
 import { applyCard, cardFromEvent, forYouApi, inOrder, isOpenCard, oldestWaitingApproval, type Card } from './forYouApi'
-import { askedInConversations } from './ForYou'
+import { askedInConversations, whereAsked } from './ForYou'
 import { EVENT_TYPES, api, type WaitingApproval } from '../../api'
 
 const card = (id: string, created_at: string, status: Card['status'] = 'pending'): Card => ({
@@ -96,17 +96,28 @@ describe('what waits for the person’s okay', () => {
 
   it('lists what a conversation waits for, and leaves what is on a card to its card', () => {
     const list = [
-      waiting({ id: 'chat' }),
-      // Asked in a messenger: no conversation to show, and it waits here all the same.
-      waiting({ id: 'messenger', conversation_id: null }),
+      waiting({ id: 'chat', created_at: '2026-12-14 09:00:00' }),
+      // Asked in a messenger: it carries that conversation, and it asked first.
+      waiting({ id: 'messenger', conversation_id: 'conversation-telegram', created_at: '2026-12-14 08:00:00' }),
+      // Nothing to show where it was asked: it waits here all the same.
+      waiting({ id: 'nowhere', conversation_id: null, created_at: '2026-12-14 10:00:00' }),
       waiting({ id: 'on-card', mode: 'proactive', card_id: 'card-1' }),
       // The Selu asked on its own and the card is not made yet: the card will show it.
       waiting({ id: 'card-to-come', mode: 'proactive', card_id: null }),
       waiting({ id: 'answered', status: 'approved' }),
     ]
-    expect(askedInConversations(list).map((approval) => approval.id)).toEqual(['chat', 'messenger'])
+    expect(askedInConversations(list).map((approval) => approval.id)).toEqual(['messenger', 'chat', 'nowhere'])
     expect(EVENT_TYPES).toContain('approval.requested')
     expect(askedInConversations(undefined)).toEqual([])
+  })
+
+  it('names the conversation a question was asked in, when it has a title', () => {
+    const copy = { askedInSeluChat: 'chat', askedInConversation: 'a conversation', askedInNamed: 'Asked in “{title}”' }
+    expect(whereAsked({ conversation_title: 'Trip to Lisbon' }, false, copy)).toBe('Asked in “Trip to Lisbon”')
+    expect(whereAsked({ conversation_title: '  ' }, false, copy)).toBe('a conversation')
+    expect(whereAsked({ conversation_title: null }, false, copy)).toBe('a conversation')
+    expect(whereAsked({}, false, copy)).toBe('a conversation')
+    expect(whereAsked({ conversation_title: 'Trip to Lisbon' }, true, copy)).toBe('chat')
   })
 
   it('tells the server the answer was given in the browser', async () => {

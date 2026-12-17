@@ -6722,7 +6722,7 @@ entries:
           event: approval.decided
           data: {
             "id": 4711, "conversation_id": "<thread id>", "run_id": null,
-            "event_type": "approval.decided", "entity_id": "<approval id>",
+            "type": "approval.decided", "entity_id": "<approval id>",
             "payload": {
               "approval_id": "<approval id>",
               "status": "approved",          // approved | denied | expired
@@ -6731,9 +6731,10 @@ entries:
                 "id": "<approval id>", "status": "approved", "mode": "chat",
                 "tool_name": "Add an entry", "summary": "Put \"Dentist\" in the diary",
                 "risk": "write", "arguments": { "title": "Dentist" },
-                "conversation_id": null, "run_id": null, "card_id": null,
+                "conversation_id": "<thread id>", "conversation_title": "Family",
+                "run_id": null, "card_id": null,
                 "created_at": "2026-12-17T09:00:00.000Z",
-                "expires_at": "2026-12-20T09:00:00.000Z",
+                "expires_at": "2026-12-24T09:00:00.000Z",
                 "decided_at": "2026-12-17T09:01:00.000Z", "decided_via": "channel",
                 "outcome": null
               }
@@ -6806,7 +6807,7 @@ entries:
 
              event: activity.updated
              data: { "id": 4712, "conversation_id": "<main thread id>",
-                     "event_type": "activity.updated", "entity_id": "<entry id>",
+                     "type": "activity.updated", "entity_id": "<entry id>",
                      "payload": { "entry": { "id": "<entry id>", "kind": "did",
                                   "summary": "Done: Wrote down: Milk", "can_undo": false,
                                   "undo": "underway", "undone_at": null, … } },
@@ -6975,11 +6976,14 @@ entries:
               "summary": "Add to your calendar: Dentist",  // one plain sentence
               "risk": "write",                // read | write | external | destructive
               "arguments": { "title": "Dentist" },
-              "conversation_id": "<thread id>",      // null when asked on a channel only
+              "conversation_id": "<thread id>",      // also for a question asked in a messenger:
+                                              // that conversation. null only when no
+                                              // conversation asked.
+              "conversation_title": "Trip to Lisbon", // that conversation's title, or null
               "run_id": "<run id>",                  // or null
               "card_id": null,                       // set for mode proactive
               "created_at": "2026-12-17T09:00:00.000Z",
-              "expires_at": "2026-12-20T09:00:00.000Z",
+              "expires_at": "2026-12-24T09:00:00.000Z",   // 7 days after created_at
               "decided_at": null, "decided_via": null,   // app | notification | web | channel
               "outcome": null                 // done | failed once it was carried out
           } ] }
@@ -7851,3 +7855,44 @@ entries:
       chat, or adding it in the add sheet, starts it again. Removing what
       is already gone answers 404 / "not removed" as before. Only a
       suggestion the Selu withdraws itself is still deleted.
+
+  - id: 2026-12-17-waiting-questions-name-their-conversation
+    date: 2026-12-17
+    pr:
+    area: approvals
+    type: changed
+    audience: both
+    summary: "A question a conversation waits on names that conversation, messenger questions carry their conversation, and For you on the web has the phone's order"
+    affected_files:
+      - crates/selu-orchestrator/src/permissions/approvals.rs
+      - crates/selu-orchestrator/src/api/approvals.rs
+      - ui/src/features/home/ForYou.tsx
+      - ui/src/api.ts
+    docs_sections:
+      - user-guide/selu/today
+      - user-guide/selu/approvals
+      - user-guide/channels/ios
+      - reference/api
+    details: |
+      API. Each entry of `GET /api/v1/approvals` and the `approval` object
+      in the events `approval.requested` and `approval.decided` has a new
+      field `conversation_title`: the title of the conversation named by
+      `conversation_id`, trimmed, or `null` when it has none (yet) or when
+      there is no conversation. `conversation_id` is set for a question
+      asked in a messenger too (Telegram, iMessage): it is that messenger
+      conversation, which `GET /api/v1/conversations/{id}` returns like
+      any other. It is `null` only when no conversation asked. Earlier
+      entries in this file that said "null when asked on a channel" were
+      wrong and are corrected, as are two examples that showed the
+      stream's event name as `event_type` (it is `type`) and an
+      `expires_at` three days after `created_at` (it is seven).
+
+      Clients. The row says `Asked in “{title}”` / `In „{title}“ gefragt`
+      when there is a title, "Asked in a conversation" / "In einer
+      Unterhaltung gefragt" when there is none, and keeps "Asked in your
+      chat with Selu" for the Selu chat. "Show where this was asked" is
+      hidden only when `conversation_id` is null.
+
+      Web, "For you": cards that need an okay come first, then the
+      questions conversations wait on (oldest first), then the other
+      cards (questions, then the newest) — the order the phone has.

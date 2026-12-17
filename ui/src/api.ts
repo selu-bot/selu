@@ -55,7 +55,10 @@ export type WaitingApproval = {
   summary: string
   risk: string
   arguments?: unknown
+  /** The conversation it was asked in; a question asked in a messenger carries that conversation. Null only when no conversation asked. */
   conversation_id: string | null
+  /** That conversation's title, when it has one. */
+  conversation_title?: string | null
   run_id: string | null
   card_id: string | null
   created_at: string

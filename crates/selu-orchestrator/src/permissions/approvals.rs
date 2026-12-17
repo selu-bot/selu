@@ -171,6 +171,8 @@ pub struct Approval {
     pub user_id: String,
     pub run_id: Option<String>,
     pub thread_id: Option<String>,
+    /// The title of the conversation it was asked in, when it has one.
+    pub thread_title: Option<String>,
     pub pipe_id: Option<String>,
     pub mode: String,
     pub capability_id: String,
@@ -209,6 +211,9 @@ pub struct ApprovalView {
     pub arguments: Value,
     /// The conversation it was asked in, when there is one.
     pub conversation_id: Option<String>,
+    /// That conversation's title, when it has one: what the question is
+    /// shown under.
+    pub conversation_title: Option<String>,
     pub run_id: Option<String>,
     /// The card it waits on, when the Selu asked on its own.
     pub card_id: Option<String>,
@@ -247,6 +252,7 @@ impl Approval {
             risk: self.risk.clone(),
             arguments: public_args(&self.args),
             conversation_id: self.thread_id.clone(),
+            conversation_title: self.thread_title.clone(),
             run_id: self.run_id.clone(),
             card_id: self.card_id.clone(),
             created_at: self.created_at.clone(),
@@ -273,6 +279,7 @@ struct Row {
     user_id: String,
     run_id: Option<String>,
     thread_id: Option<String>,
+    thread_title: Option<String>,
     pipe_id: Option<String>,
     mode: String,
     capability_id: String,
@@ -300,6 +307,10 @@ impl From<Row> for Approval {
             user_id: row.user_id,
             run_id: row.run_id,
             thread_id: row.thread_id,
+            thread_title: row
+                .thread_title
+                .map(|title| title.trim().to_string())
+                .filter(|title| !title.is_empty()),
             pipe_id: row.pipe_id,
             mode: row.mode,
             capability_id: row.capability_id,
@@ -367,7 +378,9 @@ pub async fn create(
 pub async fn get(db: &SqlitePool, user_id: &str, id: &str) -> Result<Option<Approval>> {
     let row = sqlx::query_as!(
         Row,
-        r#"SELECT id as "id!", user_id, run_id, thread_id, pipe_id, mode, capability_id, tool_name,
+        r#"SELECT id as "id!", user_id, run_id, thread_id,
+                  (SELECT title FROM threads WHERE threads.id = approvals.thread_id) as "thread_title?: String",
+                  pipe_id, mode, capability_id, tool_name,
                   call_name, args_json, tool_label, summary, risk, status, decided_via, card_id,
                   result_json, error_code, executed_at, expires_at, created_at, decided_at
            FROM approvals WHERE id = ? AND user_id = ?"#,
@@ -385,7 +398,9 @@ pub async fn list(db: &SqlitePool, user_id: &str, statuses: &[&str]) -> Result<V
     let statuses = serde_json::to_string(statuses)?;
     let rows = sqlx::query_as!(
         Row,
-        r#"SELECT id as "id!", user_id, run_id, thread_id, pipe_id, mode, capability_id, tool_name,
+        r#"SELECT id as "id!", user_id, run_id, thread_id,
+                  (SELECT title FROM threads WHERE threads.id = approvals.thread_id) as "thread_title?: String",
+                  pipe_id, mode, capability_id, tool_name,
                   call_name, args_json, tool_label, summary, risk, status, decided_via, card_id,
                   result_json, error_code, executed_at, expires_at, created_at, decided_at
            FROM approvals
@@ -403,7 +418,9 @@ pub async fn list(db: &SqlitePool, user_id: &str, statuses: &[&str]) -> Result<V
 pub async fn on_card(db: &SqlitePool, user_id: &str, card_id: &str) -> Result<Vec<Approval>> {
     let rows = sqlx::query_as!(
         Row,
-        r#"SELECT id as "id!", user_id, run_id, thread_id, pipe_id, mode, capability_id, tool_name,
+        r#"SELECT id as "id!", user_id, run_id, thread_id,
+                  (SELECT title FROM threads WHERE threads.id = approvals.thread_id) as "thread_title?: String",
+                  pipe_id, mode, capability_id, tool_name,
                   call_name, args_json, tool_label, summary, risk, status, decided_via, card_id,
                   result_json, error_code, executed_at, expires_at, created_at, decided_at
            FROM approvals WHERE user_id = ? AND card_id = ?
@@ -424,7 +441,9 @@ pub async fn of_run_without_card(
 ) -> Result<Vec<Approval>> {
     let rows = sqlx::query_as!(
         Row,
-        r#"SELECT id as "id!", user_id, run_id, thread_id, pipe_id, mode, capability_id, tool_name,
+        r#"SELECT id as "id!", user_id, run_id, thread_id,
+                  (SELECT title FROM threads WHERE threads.id = approvals.thread_id) as "thread_title?: String",
+                  pipe_id, mode, capability_id, tool_name,
                   call_name, args_json, tool_label, summary, risk, status, decided_via, card_id,
                   result_json, error_code, executed_at, expires_at, created_at, decided_at
            FROM approvals

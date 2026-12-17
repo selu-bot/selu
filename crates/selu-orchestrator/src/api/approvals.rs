@@ -94,12 +94,20 @@ mod tests {
     async fn the_list_shows_what_waits_without_the_tools_internal_name() {
         let app = test_app().await;
         let args = json!({ "to": "anna@example.test", "_approval_message": "May I send it?" });
+        let pipe_id = crate::proactive::deliberate::home_pipe(&app.state.db, &app.user_id)
+            .await
+            .unwrap();
+        let thread =
+            crate::agents::thread::create_thread(&app.state.db, &pipe_id, &app.user_id, None)
+                .await
+                .unwrap();
+        let thread_id = thread.id.to_string();
         let approval = approvals::create(
             &app.state.db,
             &NewApproval {
                 user_id: &app.user_id,
                 run_id: Some("run-1"),
-                thread_id: Some("thread-1"),
+                thread_id: Some(&thread_id),
                 pipe_id: None,
                 mode: Mode::Chat,
                 capability_id: "fixture-cap",
@@ -114,6 +122,14 @@ mod tests {
         )
         .await
         .unwrap();
+
+        // A conversation nobody named yet: the entry has no title.
+        assert_eq!(approval.view().conversation_title, None);
+        sqlx::query("UPDATE threads SET title = ' Trip to Lisbon ' WHERE id = ?")
+            .bind(&thread_id)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
 
         let listed = body(
             list(
@@ -130,7 +146,8 @@ mod tests {
                 "id": approval.id, "status": "pending", "mode": "chat",
                 "tool_name": "Send it", "summary": "May I send it?", "risk": "external",
                 "arguments": { "to": "anna@example.test" },
-                "conversation_id": "thread-1", "run_id": "run-1", "card_id": null,
+                "conversation_id": thread_id, "conversation_title": "Trip to Lisbon",
+                "run_id": "run-1", "card_id": null,
                 "created_at": approval.created_at, "expires_at": approval.expires_at,
                 "decided_at": null, "decided_via": null, "outcome": null
             }])
