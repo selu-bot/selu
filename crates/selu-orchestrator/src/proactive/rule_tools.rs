@@ -168,23 +168,21 @@ async fn attention_rule_set(
             }));
         };
         let promise = matches!(effect, "always_tell" | "never_tell");
-        let found = match args.get("match").filter(|given| given.is_object()) {
+        let stated = match args.get("match").filter(|given| given.is_object()) {
             Some(given) => {
-                let tell = effect == "always_tell";
-                match matching::read(
-                    db,
-                    user_id,
-                    &language,
+                let stating = rules::Stating {
+                    effect,
+                    text: Some(rule),
                     given,
-                    tell && flag("each_time"),
-                    tell && flag("even_in_quiet_hours"),
-                )
-                .await?
-                {
-                    Ok(found) => Some(found),
-                    Err(problem) => {
+                    each_time: flag("each_time"),
+                    even_in_quiet_hours: flag("even_in_quiet_hours"),
+                };
+                match rules::state_matching(db, user_id, &language, &stating).await? {
+                    Ok(stated) => Ok(stated),
+                    Err(rules::NotKept::Match(problem)) => {
                         return done(json!({ "error": problem, "written_down": false }));
                     }
+                    Err(rules::NotKept::Rule(error)) => Err(error),
                 }
             }
             None if promise && !flag("words_only") => {
@@ -193,9 +191,9 @@ async fn attention_rule_set(
                     "written_down": false,
                 }));
             }
-            None => None,
+            None => rules::state_rule(db, user_id, effect, rule, None).await?,
         };
-        return match rules::state_rule(db, user_id, effect, rule, found.as_ref()).await? {
+        return match stated {
             Ok(stated) => match &stated.matches {
                 Some(kept) => done(json!({
                     "written_down": line(&stated),

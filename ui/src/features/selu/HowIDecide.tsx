@@ -6,7 +6,7 @@ import { useNotices } from '../../notices'
 import { Button, ConfirmDialog, Field, Input, StatusBadge } from '../../shared/ui'
 import { ManagementSection, ManagementSheet } from '../management/Management'
 import { ApiError } from '../../api'
-import { CHOICES_KEY, LESSONS_KEY, RULES_KEY, rulesApi, type Lesson, type Rule, type RuleEffect, type StandingChoice, type Week } from './rulesApi'
+import { CHOICES_KEY, LESSONS_KEY, MATCHABLE_KEY, RULES_KEY, rulesApi, type Lesson, type NewRule, type Offered, type OfferedField, type OfferedKind, type Rule, type RuleEffect, type StandingChoice, type Week } from './rulesApi'
 import './Activity.css'
 import './WhatIKnow.css'
 import './HowIDecide.css'
@@ -17,6 +17,13 @@ const messages = defineTranslations({
   noRules: 'Nothing written down yet', noRulesBody: 'Say “less like this” on something I tell you, or add what you always or never want to hear about.',
   add: 'Add', addTitle: 'What should I keep in mind?', about: 'What is it about?', aboutHint: 'In your own words, for example “mail from school” or “football results”.', required: 'Say in a few words what this is about.',
   effect: 'What should I do with it?',
+  how: 'How will I know it?', pick: 'Pick what it is about', pickHint: 'I keep this every time, without having to judge it.', words: 'Describe it in your own words', wordsHint: 'I’ll try to follow it, but I can’t promise it: I have to judge each time whether it fits.',
+  what: 'What happens?', whatRequired: 'Pick at least one thing.', fromSkill: 'From {skill}', any: 'Any', typeOne: 'Leave empty for any', nothingToChoose: 'There is nothing to choose from yet.',
+  person: 'Only about', anyone: 'Anyone', watch: 'Only in', anything: 'Anything I watch',
+  eachTime: 'Every single time', eachTimeHint: 'Also when I told you about the same thing earlier today.', evenAtNight: 'Even at night', evenAtNightHint: 'Also during your quiet hours and when you don’t want to be disturbed.',
+  ownWords: 'In your own words (optional)', ownWordsHint: 'Shown in the list so you recognise it.',
+  wish: 'A wish', wishHint: 'I try to follow this, but I can’t promise it. Add it again and pick what it is about, and I keep it every time.', missing: 'Something is missing',
+  pickLoadError: 'I couldn’t load what you can pick from.',
   always_tell: 'Always tell me', never_tell: 'Never tell me', digest_only: 'Only in the daily summary', boost: 'More of this', damp: 'Less of this',
   sentence_always_tell: 'Always tell you: {text}', sentence_never_tell: 'Never tell you: {text}', sentence_digest_only: 'Only in the daily summary: {text}', sentence_boost: 'More of this: {text}', sentence_damp: 'Less of this: {text}', sentence_other: '{text}', sentence_own_words: '“{text}”',
   origin_stated: 'You said so', origin_feedback: 'From what you answered on a card', origin_learned: 'I noticed this myself', since: '{origin} · {date}',
@@ -39,6 +46,13 @@ const messages = defineTranslations({
   noRules: 'Noch nichts notiert', noRulesBody: 'Sag „weniger davon“ bei etwas, das ich dir erzähle, oder füge hinzu, wovon du immer oder nie hören möchtest.',
   add: 'Hinzufügen', addTitle: 'Was soll ich mir merken?', about: 'Worum geht es?', aboutHint: 'In deinen Worten, zum Beispiel „Mails von der Schule“ oder „Fußballergebnisse“.', required: 'Sag in ein paar Worten, worum es geht.',
   effect: 'Was soll ich damit tun?',
+  how: 'Woran erkenne ich es?', pick: 'Auswählen, worum es geht', pickHint: 'Daran halte ich mich jedes Mal, ohne es einschätzen zu müssen.', words: 'In deinen eigenen Worten beschreiben', wordsHint: 'Ich versuche, mich daran zu halten, kann es aber nicht versprechen: Ich muss jedes Mal einschätzen, ob es passt.',
+  what: 'Was passiert?', whatRequired: 'Wähle mindestens eine Sache aus.', fromSkill: 'Von {skill}', any: 'Egal', typeOne: 'Leer lassen für egal', nothingToChoose: 'Hier gibt es noch nichts zur Auswahl.',
+  person: 'Nur bei', anyone: 'Egal wer', watch: 'Nur in', anything: 'Alles, worauf ich achte',
+  eachTime: 'Jedes einzelne Mal', eachTimeHint: 'Auch wenn ich dir heute schon von derselben Sache erzählt habe.', evenAtNight: 'Auch nachts', evenAtNightHint: 'Auch in deiner Ruhezeit und wenn du nicht gestört werden möchtest.',
+  ownWords: 'In deinen eigenen Worten (optional)', ownWordsHint: 'Steht in der Liste, damit du es wiedererkennst.',
+  wish: 'Ein Wunsch', wishHint: 'Ich versuche, mich daran zu halten, kann es aber nicht versprechen. Füge es noch einmal hinzu und wähle aus, worum es geht – dann halte ich mich jedes Mal daran.', missing: 'Etwas fehlt',
+  pickLoadError: 'Ich konnte nicht laden, was du auswählen kannst.',
   always_tell: 'Immer Bescheid sagen', never_tell: 'Nie Bescheid sagen', digest_only: 'Nur in der täglichen Zusammenfassung', boost: 'Mehr davon', damp: 'Weniger davon',
   sentence_always_tell: 'Immer Bescheid sagen: {text}', sentence_never_tell: 'Nie Bescheid sagen: {text}', sentence_digest_only: 'Nur in der täglichen Zusammenfassung: {text}', sentence_boost: 'Mehr davon: {text}', sentence_damp: 'Weniger davon: {text}', sentence_other: '{text}', sentence_own_words: '„{text}“',
   origin_stated: 'Das hast du gesagt', origin_feedback: 'Aus deiner Antwort auf einer Karte', origin_learned: 'Das ist mir selbst aufgefallen', since: '{origin} · {date}',
@@ -86,6 +100,47 @@ export function ruleLines(copy: Pick<Copy, `sentence_${RuleEffect}` | 'sentence_
   return holdsTo ? { words: copy.sentence_own_words.replace('{text}', rule.text), holdsTo } : { words: ruleSentence(copy, rule), holdsTo: null }
 }
 
+/** "Always" or "never" in words only is a wish: nothing but the Selu's judgement decides whether it fits. */
+export function isWish(rule: Pick<Rule, 'effect' | 'match'>): boolean {
+  return (rule.effect === 'always_tell' || rule.effect === 'never_tell') && !rule.match
+}
+
+/** "Always" and "never" are the two things that can be promised. */
+export const isPromise = (effect: RuleEffect) => effect === 'always_tell' || effect === 'never_tell'
+
+/**
+ * What the picked things have in common: a detail can only be asked for, and a rule only narrowed to a person or to
+ * something watched, when every one of them has it. Nothing here knows what any of them is.
+ */
+export function sharedChoices(kinds: OfferedKind[], picked: string[]): { fields: OfferedField[]; person: boolean; watch: boolean } {
+  const chosen = kinds.filter((kind) => picked.includes(kind.kind))
+  if (chosen.length === 0) return { fields: [], person: false, watch: false }
+  const fields = chosen[0].fields.filter((field) => chosen.every((kind) => kind.fields.some((other) => other.field === field.field)))
+  return { fields, person: chosen.every((kind) => kind.person), watch: chosen.every((kind) => kind.watch) }
+}
+
+export type RuleForm = { effect: RuleEffect; picking: boolean; text: string; kinds: string[]; where: Record<string, string>; person: string; watch: string; eachTime: boolean; evenAtNight: boolean }
+export const EMPTY_RULE_FORM: RuleForm = { effect: 'always_tell', picking: true, text: '', kinds: [], where: {}, person: '', watch: '', eachTime: true, evenAtNight: false }
+
+/**
+ * What is sent for the sheet as it stands, or which part is still missing. Only what the picked things have in common
+ * is sent, so a detail chosen before the selection changed is not carried along.
+ */
+export function newRule(form: RuleForm, offered: Offered | undefined): { rule: NewRule } | { missing: 'text' | 'kinds' } {
+  const text = form.text.trim()
+  if (!isPromise(form.effect) || !form.picking || !offered) return text ? { rule: { effect: form.effect, text } } : { missing: 'text' }
+  const kinds = offered.kinds.map((kind) => kind.kind).filter((kind) => form.kinds.includes(kind))
+  if (kinds.length === 0) return { missing: 'kinds' }
+  const shared = sharedChoices(offered.kinds, kinds)
+  const where = Object.fromEntries(shared.fields.map((field) => [field.field, (form.where[field.field] ?? '').trim()] as const).filter(([, value]) => value))
+  const tell = form.effect === 'always_tell'
+  return { rule: {
+    effect: form.effect, ...(text ? { text } : {}),
+    match: { kinds, ...(Object.keys(where).length > 0 ? { where } : {}), ...(shared.person && form.person ? { person: form.person } : {}), ...(shared.watch && form.watch ? { watch: form.watch } : {}) },
+    ...(tell ? { each_time: form.eachTime, even_in_quiet_hours: form.evenAtNight } : {}),
+  } }
+}
+
 export function ruleGroups(rules: Rule[]): { asking: Rule[]; on: Rule[]; off: Rule[] } {
   return { asking: rules.filter((rule) => rule.state === 'proposed'), on: rules.filter((rule) => rule.state === 'active'), off: rules.filter((rule) => rule.state === 'off') }
 }
@@ -118,7 +173,12 @@ export function HowIDecide() {
   const refreshRules = () => cache.invalidateQueries({ queryKey: RULES_KEY })
   const refreshLessons = () => cache.invalidateQueries({ queryKey: LESSONS_KEY })
   const failed = (error: unknown) => notices.error(error, copy.saveError)
-  const add = useMutation({ mutationFn: (input: { effect: RuleEffect; text: string }) => rulesApi.add(input.effect, input.text), onSuccess: () => { setAdding(false); void refreshRules(); notices.success(copy.added) }, onError: failed })
+  const add = useMutation({
+    mutationFn: rulesApi.add,
+    onSuccess: () => { setAdding(false); void refreshRules(); notices.success(copy.added) },
+    // Something picked is gone in the meantime: the sheet reads again what there is.
+    onError: (error) => { if (error instanceof ApiError && error.code === 'rule.match_invalid') void cache.invalidateQueries({ queryKey: MATCHABLE_KEY }); failed(error) },
+  })
   const flip = useMutation({ mutationFn: (input: { id: string; on: boolean }) => rulesApi.switch(input.id, input.on), onSuccess: () => void refreshRules(), onError: failed })
   const remove = useMutation({ mutationFn: rulesApi.remove, onSuccess: () => { setRemoving(null); void refreshRules(); notices.success(copy.removed) }, onError: failed })
   const refreshChoices = () => cache.invalidateQueries({ queryKey: CHOICES_KEY })
@@ -156,8 +216,11 @@ export function HowIDecide() {
             <div>
               {rule.state === 'proposed' && <StatusBadge tone="info">{copy.asking}</StatusBadge>}
               {rule.state === 'off' && <StatusBadge tone="neutral">{copy.off}</StatusBadge>}
+              {rule.state !== 'proposed' && isWish(rule) && <StatusBadge tone="neutral" dot={false}>{copy.wish}</StatusBadge>}
+              {rule.match?.no_longer_there && <StatusBadge tone="warning">{copy.missing}</StatusBadge>}
               <p>{ruleLines(copy, rule).words}</p>
               {ruleLines(copy, rule).holdsTo && <p className="decide-holds-to">{ruleLines(copy, rule).holdsTo}</p>}
+              {rule.state !== 'proposed' && isWish(rule) && <p className="decide-holds-to">{copy.wishHint}</p>}
               <small>{rule.state === 'proposed' ? copy.askingHint : origin(rule)}</small>
             </div>
             {rule.state !== 'proposed' && <div className="about-fact-actions">
@@ -220,18 +283,75 @@ export function HowIDecide() {
 
 function lessonStatus(copy: Copy, lesson: Lesson) { return lesson.status === 'active' ? copy.following : lesson.status === 'paused' ? copy.paused : copy.notSure }
 
-function RuleSheet({ open, copy, busy, onClose, onSave }: { open: boolean; copy: Copy; busy: boolean; onClose: () => void; onSave: (input: { effect: RuleEffect; text: string }) => void }) {
-  const [effect, setEffect] = useState<RuleEffect>('always_tell'), [text, setText] = useState(''), [error, setError] = useState('')
-  useEffect(() => { if (open) { setEffect('always_tell'); setText(''); setError('') } }, [open])
-  const submit = (event: FormEvent) => { event.preventDefault(); if (!text.trim()) { setError(copy.required); return } onSave({ effect, text: text.trim() }) }
-  return <ManagementSheet open={open} title={copy.addTitle} closeLabel={copy.close} onClose={onClose} busy={busy} actions={<><Button onClick={onClose} disabled={busy}>{copy.cancel}</Button><Button variant="primary" loading={busy} type="submit" form="decide-rule-form">{copy.save}</Button></>}>
+function RuleSheet({ open, copy, busy, onClose, onSave }: { open: boolean; copy: Copy; busy: boolean; onClose: () => void; onSave: (input: NewRule) => void }) {
+  const [form, setForm] = useState<RuleForm>(EMPTY_RULE_FORM), [error, setError] = useState<'text' | 'kinds' | null>(null)
+  const offered = useQuery({ queryKey: MATCHABLE_KEY, queryFn: rulesApi.matchable, enabled: open })
+  useEffect(() => { if (open) { setForm(EMPTY_RULE_FORM); setError(null) } }, [open])
+  const change = (changes: Partial<RuleForm>) => { setForm((current) => ({ ...current, ...changes })); setError(null) }
+  const promise = isPromise(form.effect), picking = promise && form.picking
+  const shared = sharedChoices(offered.data?.kinds ?? [], form.kinds)
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    // Still loading or not loaded: nothing can be picked yet, so nothing is sent as if it had been.
+    if (picking && !offered.data) return
+    const result = newRule(form, offered.data)
+    if ('missing' in result) setError(result.missing)
+    else onSave(result.rule)
+  }
+  return <ManagementSheet open={open} title={copy.addTitle} closeLabel={copy.close} onClose={onClose} busy={busy} actions={<><Button onClick={onClose} disabled={busy}>{copy.cancel}</Button><Button variant="primary" loading={busy} disabled={picking && !offered.data} type="submit" form="decide-rule-form">{copy.save}</Button></>}>
     <form id="decide-rule-form" className="management-form" onSubmit={submit}>
-      <Field label={copy.about} hint={copy.aboutHint} error={error}><Input autoFocus value={text} maxLength={200} onChange={(event) => { setText(event.target.value); setError('') }} /></Field>
       <Field label={copy.effect}>
-        <select className="selu-ui-control selu-ui-select" value={effect} onChange={(event) => setEffect(event.target.value as RuleEffect)}>
+        <select className="selu-ui-control selu-ui-select" autoFocus value={form.effect} onChange={(event) => change({ effect: event.target.value as RuleEffect })}>
           {EFFECTS.map((value) => <option key={value} value={value}>{copy[value]}</option>)}
         </select>
       </Field>
+      {promise && <fieldset className="decide-fieldset">
+        <legend>{copy.how}</legend>
+        <div className="management-choice-list">
+          <label className="management-choice"><input type="radio" name="decide-how" checked={form.picking} onChange={() => change({ picking: true })} /><span>{copy.pick}<small>{copy.pickHint}</small></span></label>
+          <label className="management-choice"><input type="radio" name="decide-how" checked={!form.picking} onChange={() => change({ picking: false })} /><span>{copy.words}<small>{copy.wordsHint}</small></span></label>
+        </div>
+      </fieldset>}
+      {picking && offered.isError && !offered.data && <p className="activity-note" role="status">{copy.pickLoadError} <button type="button" className="activity-retry" onClick={() => void offered.refetch()}>{copy.retry}</button></p>}
+      {picking && offered.data && <>
+        <fieldset className="decide-fieldset" aria-describedby={error === 'kinds' ? 'decide-kinds-error' : undefined}>
+          <legend>{copy.what}</legend>
+          <div className="management-choice-list decide-kinds">
+            {offered.data.kinds.map((kind) => <label className="management-choice" key={kind.kind}>
+              <input type="checkbox" checked={form.kinds.includes(kind.kind)} onChange={(event) => change({ kinds: event.target.checked ? [...form.kinds, kind.kind] : form.kinds.filter((other) => other !== kind.kind) })} />
+              <span>{kind.label}{kind.from && <small>{copy.fromSkill.replace('{skill}', kind.from)}</small>}</span>
+            </label>)}
+          </div>
+          {error === 'kinds' && <p id="decide-kinds-error" className="management-inline-error" role="alert">{copy.whatRequired}</p>}
+        </fieldset>
+        {shared.fields.map((field) => <Field key={field.field} label={field.label} hint={field.values ? (field.values.length === 0 ? copy.nothingToChoose : undefined) : copy.typeOne}>
+          {field.values
+            ? <select className="selu-ui-control selu-ui-select" value={form.where[field.field] ?? ''} onChange={(event) => change({ where: { ...form.where, [field.field]: event.target.value } })}>
+              <option value="">{copy.any}</option>
+              {field.values.map((value) => <option key={value} value={value}>{value}</option>)}
+            </select>
+            : <><Input list={`decide-seen-${field.field}`} value={form.where[field.field] ?? ''} maxLength={80} onChange={(event) => change({ where: { ...form.where, [field.field]: event.target.value } })} />
+              <datalist id={`decide-seen-${field.field}`}>{field.seen_lately.map((value) => <option key={value} value={value} />)}</datalist></>}
+        </Field>)}
+        {shared.person && offered.data.people.length > 0 && <Field label={copy.person}>
+          <select className="selu-ui-control selu-ui-select" value={form.person} onChange={(event) => change({ person: event.target.value })}>
+            <option value="">{copy.anyone}</option>
+            {offered.data.people.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}
+          </select>
+        </Field>}
+        {shared.watch && offered.data.watches.length > 0 && <Field label={copy.watch}>
+          <select className="selu-ui-control selu-ui-select" value={form.watch} onChange={(event) => change({ watch: event.target.value })}>
+            <option value="">{copy.anything}</option>
+            {offered.data.watches.map((watch) => <option key={watch.id} value={watch.id}>{watch.name}</option>)}
+          </select>
+        </Field>}
+        {form.effect === 'always_tell' && <div className="management-choice-list">
+          <label className="management-choice"><input type="checkbox" checked={form.eachTime} onChange={(event) => change({ eachTime: event.target.checked })} /><span>{copy.eachTime}<small>{copy.eachTimeHint}</small></span></label>
+          <label className="management-choice"><input type="checkbox" checked={form.evenAtNight} onChange={(event) => change({ evenAtNight: event.target.checked })} /><span>{copy.evenAtNight}<small>{copy.evenAtNightHint}</small></span></label>
+        </div>}
+        <Field label={copy.ownWords} hint={copy.ownWordsHint}><Input value={form.text} maxLength={200} onChange={(event) => change({ text: event.target.value })} /></Field>
+      </>}
+      {!picking && <Field label={copy.about} hint={copy.aboutHint} error={error === 'text' ? copy.required : ''}><Input value={form.text} maxLength={200} onChange={(event) => change({ text: event.target.value })} /></Field>}
     </form>
   </ManagementSheet>
 }

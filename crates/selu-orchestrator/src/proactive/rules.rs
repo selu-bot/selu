@@ -173,6 +173,76 @@ pub async fn state_rule(
     Ok(get(db, user_id, &id).await?.ok_or(RuleError::NotFound))
 }
 
+/// Why a rule that says what it matches was not written down.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NotKept {
+    Rule(RuleError),
+    /// What was given cannot be matched, in words for whoever built it:
+    /// a kind that is not declared, a place no phone has, …
+    Match(String),
+}
+
+/// A rule that says what it matches, as it is asked for.
+#[derive(Debug, Clone, Copy)]
+pub struct Stating<'a> {
+    pub effect: &'a str,
+    /// The user's own words, if they gave any.
+    pub text: Option<&'a str>,
+    /// `{ kinds, where?, person?, watch? }`.
+    pub given: &'a serde_json::Value,
+    pub each_time: bool,
+    pub even_in_quiet_hours: bool,
+}
+
+/// Write down a rule that says what it matches: the one way in for the
+/// chat tool and for the sheet in the apps. `given` is `{ kinds, where?,
+/// person?, watch? }`, checked against what is declared. Without words
+/// of the user's own the rule is named after what it matches.
+pub async fn state_matching(
+    db: &SqlitePool,
+    user_id: &str,
+    language: &str,
+    stating: &Stating<'_>,
+) -> Result<Result<RuleView, NotKept>> {
+    let Stating {
+        effect,
+        text,
+        given,
+        each_time,
+        even_in_quiet_hours,
+    } = *stating;
+    if !EFFECTS.contains(&effect) {
+        return Ok(Err(NotKept::Rule(RuleError::Invalid)));
+    }
+    // "Every time" and "even at night" are about telling; they mean
+    // nothing for a rule that keeps things back.
+    let tell = effect == "always_tell";
+    let found = match matching::read(
+        db,
+        user_id,
+        language,
+        given,
+        tell && each_time,
+        tell && even_in_quiet_hours,
+    )
+    .await?
+    {
+        Ok(found) => found,
+        Err(problem) => return Ok(Err(NotKept::Match(problem))),
+    };
+    let text = match text.and_then(clean) {
+        Some(text) => text,
+        None => {
+            matching::described(db, user_id, language, effect, &found)
+                .await?
+                .about
+        }
+    };
+    Ok(state_rule(db, user_id, effect, &text, Some(&found))
+        .await?
+        .map_err(NotKept::Rule))
+}
+
 /// What can be changed about a rule. `None` leaves a thing as it is.
 #[derive(Debug, Default)]
 pub struct Change<'a> {

@@ -405,42 +405,85 @@ async fn seen_values(
     Ok(rows.into_iter().flatten().collect())
 }
 
-/// Everything the Selu can build a match from, for the chat tool.
-pub async fn what_can_be_matched(db: &SqlitePool, user_id: &str, language: &str) -> Result<Value> {
+/// A field of a kind as a client offers it to pick from.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct OfferedField {
+    pub field: String,
+    pub label: String,
+    /// Every value there is; only one of these can be picked. `null`: any
+    /// value can be given, and `seen_lately` are ones that came in lately.
+    pub values: Option<Vec<String>>,
+    pub seen_lately: Vec<String>,
+}
+
+/// A kind as a client offers it to pick from.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct OfferedKind {
+    pub kind: String,
+    /// In the user's language.
+    pub label: String,
+    /// The skill it comes from, in the user's language; `null` for what
+    /// the Selu notices itself.
+    pub from: Option<String>,
+    /// What this kind of thing is, in its skill's words for a model.
+    #[serde(skip)]
+    pub means: String,
+    pub fields: Vec<OfferedField>,
+    /// It can be narrowed to one person.
+    pub person: bool,
+    /// It can be narrowed to one watched thing.
+    pub watch: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct OfferedPerson {
+    pub id: String,
+    pub name: String,
+    #[serde(skip)]
+    pub relation: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct OfferedWatch {
+    pub id: String,
+    pub name: String,
+}
+
+/// Everything a rule of this user can be built from.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Offered {
+    pub kinds: Vec<OfferedKind>,
+    pub people: Vec<OfferedPerson>,
+    pub watches: Vec<OfferedWatch>,
+}
+
+/// What a rule can be built from: for the chat tool and for the sheet in
+/// the apps, so both offer the same and neither knows a kind.
+pub async fn offered(db: &SqlitePool, user_id: &str, language: &str) -> Result<Offered> {
     let mut kinds = Vec::new();
     for kind in matchable(db, user_id, language).await? {
         let mut fields = Vec::new();
         for field in &kind.fields {
-            let mut entry = json!({ "field": field.name, "label": field.label });
-            match &field.values {
-                // Every value there is: nothing else can be asked for.
-                Some(values) => entry["values"] = json!(values),
-                None => {
-                    entry["seen_lately"] =
-                        json!(seen_values(db, user_id, &kind.kind, &field.name).await?)
-                }
-            }
-            fields.push(entry);
+            fields.push(OfferedField {
+                field: field.name.clone(),
+                label: field.label.clone(),
+                // Where every value is known, what came in lately adds nothing.
+                seen_lately: match &field.values {
+                    Some(_) => Vec::new(),
+                    None => seen_values(db, user_id, &kind.kind, &field.name).await?,
+                },
+                values: field.values.clone(),
+            });
         }
-        let mut entry = json!({ "kind": kind.kind, "label": kind.label });
-        if !kind.reported_by.is_empty() {
-            entry["from"] = json!(kind.reported_by);
-        }
-        if !kind.description.is_empty() {
-            entry["means"] = json!(kind.description);
-        }
-        if !fields.is_empty() {
-            entry["where"] = json!(fields);
-        }
-        let mut narrow = Vec::new();
-        if kind.names_people {
-            narrow.push("person");
-        }
-        if kind.from_watches {
-            narrow.push("watch");
-        }
-        entry["can_be_narrowed_to"] = json!(narrow);
-        kinds.push(entry);
+        kinds.push(OfferedKind {
+            kind: kind.kind,
+            label: kind.label,
+            from: Some(kind.reported_by).filter(|from| !from.is_empty()),
+            means: kind.description,
+            fields,
+            person: kind.names_people,
+            watch: kind.from_watches,
+        });
     }
     let people = sqlx::query!(
         r#"SELECT id as "id!", name, relation FROM people
@@ -459,12 +502,67 @@ pub async fn what_can_be_matched(db: &SqlitePool, user_id: &str, language: &str)
     )
     .fetch_all(db)
     .await?;
+    Ok(Offered {
+        kinds,
+        people: people
+            .into_iter()
+            .map(|person| OfferedPerson {
+                id: person.id,
+                name: person.name,
+                relation: person.relation,
+            })
+            .collect(),
+        watches: watches
+            .into_iter()
+            .map(|watch| OfferedWatch {
+                id: watch.id,
+                name: watch.name,
+            })
+            .collect(),
+    })
+}
+
+/// Everything the Selu can build a match from, for the chat tool.
+pub async fn what_can_be_matched(db: &SqlitePool, user_id: &str, language: &str) -> Result<Value> {
+    let offered = offered(db, user_id, language).await?;
+    let mut kinds = Vec::new();
+    for kind in &offered.kinds {
+        let mut fields = Vec::new();
+        for field in &kind.fields {
+            let mut entry = json!({ "field": field.field, "label": field.label });
+            match &field.values {
+                // Every value there is: nothing else can be asked for.
+                Some(values) => entry["values"] = json!(values),
+                None => entry["seen_lately"] = json!(field.seen_lately),
+            }
+            fields.push(entry);
+        }
+        let mut entry = json!({ "kind": kind.kind, "label": kind.label });
+        if let Some(from) = &kind.from {
+            entry["from"] = json!(from);
+        }
+        if !kind.means.is_empty() {
+            entry["means"] = json!(kind.means);
+        }
+        if !fields.is_empty() {
+            entry["where"] = json!(fields);
+        }
+        let mut narrow = Vec::new();
+        if kind.person {
+            narrow.push("person");
+        }
+        if kind.watch {
+            narrow.push("watch");
+        }
+        entry["can_be_narrowed_to"] = json!(narrow);
+        kinds.push(entry);
+    }
     Ok(json!({
         "kinds": kinds,
-        "people": people.iter().map(|person| json!({
+        "people": offered.people.iter().map(|person| json!({
             "id": person.id, "name": person.name, "relation": person.relation,
         })).collect::<Vec<_>>(),
-        "watches": watches.iter().map(|watch| json!({ "id": watch.id, "name": watch.name })).collect::<Vec<_>>(),
+        "watches": offered.watches.iter().map(|watch| json!({ "id": watch.id, "name": watch.name })).collect::<Vec<_>>(),
         "note": "A rule can only be kept for what is listed here. `kinds` are the things that can \
                  happen; `where` are the fields of a kind a value can be asked of. A field with `values` \
                  can only be asked for one of those: they are all there are (the places the user \
@@ -699,6 +797,7 @@ pub async fn read(
 /// What a rule matches, as the user is shown it and as the Selu is told to
 /// confirm it: "Every time: Arriving at a place, Leaving a place · Place:
 /// Home · During quiet hours it waits for the morning".
+#[cfg(test)]
 pub async fn in_words(
     db: &SqlitePool,
     user_id: &str,
@@ -715,6 +814,10 @@ pub async fn in_words(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Described {
     pub summary: String,
+    /// What it is about without how it is told: "Arriving at a place,
+    /// Leaving a place: Home". Stands in for the user's words when a rule
+    /// was picked from lists and they gave none.
+    pub about: String,
     /// Something the rule names is gone: a place that is no longer on any
     /// phone (removed or renamed there), a person, a watched thing, a kind
     /// whose skill was removed. The rule stays and fits nothing until it
@@ -758,6 +861,8 @@ pub async fn described(
         _ => say(language, "When", "Wenn"),
     };
     let mut parts = vec![format!("{lead}: {what}")];
+    // The values, the person and the watched thing by name alone.
+    let mut named: Vec<String> = found.fields.values().cloned().collect();
     for (field, value) in &found.fields {
         let declared = known
             .iter()
@@ -788,7 +893,10 @@ pub async fn described(
         .fetch_optional(db)
         .await?;
         parts.push(match name {
-            Some(name) => format!("{}: {name}", say(language, "Person", "Person")),
+            Some(name) => {
+                named.push(name.clone());
+                format!("{}: {name}", say(language, "Person", "Person"))
+            }
             None => {
                 gone = true;
                 say(
@@ -809,7 +917,10 @@ pub async fn described(
         .fetch_optional(db)
         .await?;
         parts.push(match name {
-            Some(name) => format!("{}: {name}", say(language, "In", "In")),
+            Some(name) => {
+                named.push(name.clone());
+                format!("{}: {name}", say(language, "In", "In"))
+            }
             None => {
                 gone = true;
                 say(
@@ -840,6 +951,10 @@ pub async fn described(
         );
     }
     Ok(Described {
+        about: match named.is_empty() {
+            true => what.clone(),
+            false => format!("{what}: {}", named.join(", ")),
+        },
         summary: parts.join(" · "),
         no_longer_there: gone,
     })

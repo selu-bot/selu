@@ -12,12 +12,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::auth::{ApiPrincipal, internal_error, json_error_in};
 use crate::proactive::learning::{self, Week};
-use crate::proactive::rules::{self, Change, RuleError, RuleView};
+use crate::proactive::matching;
+use crate::proactive::rules::{self, Change, NotKept, RuleError, RuleView};
 use crate::state::AppState;
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/rules", get(list).post(state_rule))
+        .route("/api/v1/rules/matchable", get(matchable))
         .route("/api/v1/rules/{id}", patch(change).delete(remove))
 }
 
@@ -75,30 +77,77 @@ fn refused(language: &str, error: RuleError) -> Response {
     }
 }
 
+/// `GET /api/v1/rules/matchable` — what a rule that is kept every time
+/// can be built from: the things that can happen, what each can be
+/// narrowed to, the people and the watched things. The same the Selu
+/// looks up in the chat.
+async fn matchable(principal: ApiPrincipal, State(state): State<AppState>) -> Response {
+    let language = crate::i18n::user_language(&state.db, &principal.user_id).await;
+    match matching::offered(&state.db, &principal.user_id, &language).await {
+        Ok(offered) => Json(offered).into_response(),
+        Err(error) => {
+            tracing::error!("Could not read what a rule can match: {error:#}");
+            internal_error()
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct NewRule {
     effect: String,
+    /// The user's words. Can be left out with `match`: the rule is then
+    /// named after what it matches.
+    #[serde(default)]
     text: String,
+    /// `{ kinds, where?, person?, watch? }`, picked from
+    /// `GET /api/v1/rules/matchable`. Left out: a rule in words only.
+    #[serde(default, rename = "match")]
+    matches: Option<serde_json::Value>,
+    #[serde(default)]
+    each_time: bool,
+    #[serde(default)]
+    even_in_quiet_hours: bool,
 }
 
-/// `POST /api/v1/rules` — write down what the user wants to be told, in
-/// their words. Answers 201 with the rule.
+/// `POST /api/v1/rules` — write down what the user wants to be told: in
+/// their words alone, or with what it matches, which is then kept every
+/// time. Answers 201 with the rule.
 async fn state_rule(
     principal: ApiPrincipal,
     State(state): State<AppState>,
     Json(input): Json<NewRule>,
 ) -> Response {
-    match rules::state_rule(
-        &state.db,
-        &principal.user_id,
-        &input.effect,
-        &input.text,
-        None,
-    )
-    .await
-    {
+    let db = &state.db;
+    let stated = match input.matches.as_ref().filter(|given| !given.is_null()) {
+        Some(given) => {
+            let language = crate::i18n::user_language(db, &principal.user_id).await;
+            let stating = rules::Stating {
+                effect: &input.effect,
+                text: Some(input.text.as_str()),
+                given,
+                each_time: input.each_time,
+                even_in_quiet_hours: input.even_in_quiet_hours,
+            };
+            rules::state_matching(db, &principal.user_id, &language, &stating).await
+        }
+        None => rules::state_rule(db, &principal.user_id, &input.effect, &input.text, None)
+            .await
+            .map(|stated| stated.map_err(NotKept::Rule)),
+    };
+    match stated {
         Ok(Ok(rule)) => (StatusCode::CREATED, Json(rule)).into_response(),
-        Ok(Err(error)) => refused(&principal.language, error),
+        Ok(Err(NotKept::Rule(error))) => refused(&principal.language, error),
+        Ok(Err(NotKept::Match(problem))) => {
+            // The words are for whoever built the match, not for the user.
+            tracing::debug!(problem, "A rule's match was refused");
+            json_error_in(
+                &principal.language,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "rule.match_invalid",
+                "Something you picked is no longer there. Close this and try again.",
+                "Etwas, das du ausgewählt hast, gibt es nicht mehr. Schließ das hier und versuch es noch einmal.",
+            )
+        }
         Err(error) => {
             tracing::error!("Could not write down a rule: {error:#}");
             internal_error()
@@ -191,6 +240,157 @@ mod tests {
             status,
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         )
+    }
+
+    #[tokio::test]
+    async fn a_rule_picked_from_what_can_be_matched_is_kept_and_words_alone_stay_a_wish() {
+        let app = test_app().await;
+        let db = &app.state.db;
+        let session = crate::services::auth::create_session(db, &app.user_id)
+            .await
+            .unwrap();
+        let session = Some(session.as_str());
+        let phone = crate::notifications::outbox::tests::pair_phone(&app, "push-token").await;
+        sqlx::query("UPDATE devices SET place_names_json = '[\"Home\",\"Work\"]' WHERE id = ?")
+            .bind(&phone)
+            .execute(db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO people (id, user_id, name, source) VALUES ('p-anna', ?, 'Anna', 'test')",
+        )
+        .bind(&app.user_id)
+        .execute(db)
+        .await
+        .unwrap();
+
+        // What the sheet offers to pick from.
+        let (status, _) = call(&app, "GET", "/api/v1/rules/matchable", None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, offered) = call(&app, "GET", "/api/v1/rules/matchable", session, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            offered["kinds"][0],
+            json!({
+                "kind": "place.arrived", "label": "Arriving at a place", "from": null,
+                "fields": [{ "field": "place", "label": "Place", "values": ["Home", "Work"], "seen_lately": [] }],
+                "person": false, "watch": false,
+            })
+        );
+        let appointment = offered["kinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|kind| kind["kind"] == "event.added")
+            .unwrap();
+        assert_eq!(appointment["fields"], json!([]));
+        assert_eq!(appointment["person"], true);
+        assert_eq!(
+            offered["people"],
+            json!([{ "id": "p-anna", "name": "Anna" }])
+        );
+        assert_eq!(offered["watches"], json!([]));
+
+        // Picked: kept every time, named after what it matches when the
+        // person gave no words of their own.
+        let (status, rule) = call(
+            &app,
+            "POST",
+            "/api/v1/rules",
+            session,
+            Some(json!({
+                "effect": "always_tell",
+                "match": { "kinds": ["place.arrived", "place.left"], "where": { "place": "home" } },
+                "each_time": true, "even_in_quiet_hours": true,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(rule["text"], "Arriving at a place, Leaving a place: Home");
+        assert_eq!(
+            rule["match"],
+            json!({
+                "summary": "Every time: Arriving at a place, Leaving a place · Place: Home · At once, during quiet hours too",
+                "each_time": true, "even_in_quiet_hours": true, "no_longer_there": false,
+            })
+        );
+        // The same row the chat tool writes: the rule tier reads it.
+        let stored: String =
+            sqlx::query_scalar("SELECT match_json FROM attention_rules WHERE id = ?")
+                .bind(rule["id"].as_str().unwrap())
+                .fetch_one(db)
+                .await
+                .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&stored).unwrap(),
+            json!({ "kinds": ["place.arrived", "place.left"], "where": { "place": "Home" },
+                    "each_time": true, "even_in_quiet_hours": true })
+        );
+
+        // With words of their own and a person; "every time" means nothing
+        // for a rule that keeps things back.
+        let (status, rule) = call(
+            &app,
+            "POST",
+            "/api/v1/rules",
+            session,
+            Some(json!({
+                "effect": "never_tell", "text": "  nothing new from Anna's calendar ",
+                "match": { "kinds": ["event.added"], "person": "p-anna" }, "each_time": true,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(rule["text"], "nothing new from Anna's calendar");
+        assert_eq!(
+            rule["match"]["summary"],
+            "Never: A new appointment · Person: Anna"
+        );
+        assert_eq!(rule["match"]["each_time"], false);
+
+        // What cannot be matched is refused in plain words, nothing written.
+        for refused in [
+            json!({ "kinds": ["place.arrived"], "where": { "place": "Gym" } }),
+            json!({ "kinds": ["weather.rain"] }),
+            json!({ "kinds": [] }),
+            json!("place.arrived"),
+        ] {
+            let (status, body) = call(
+                &app,
+                "POST",
+                "/api/v1/rules",
+                session,
+                Some(json!({ "effect": "always_tell", "text": "x", "match": refused })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+            assert_eq!(body["error"]["code"], "rule.match_invalid");
+            let message = body["error"]["message"].as_str().unwrap();
+            assert!(message.starts_with("Something you picked"), "{message}");
+        }
+        let (status, body) = call(
+            &app,
+            "POST",
+            "/api/v1/rules",
+            session,
+            Some(json!({ "effect": "shout", "match": { "kinds": ["place.arrived"] } })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["code"], "rule.invalid");
+
+        // The old body still works and makes a rule in words only; `match:
+        // null` is the same.
+        for body in [
+            json!({ "effect": "always_tell", "text": "mail from school" }),
+            json!({ "effect": "always_tell", "text": "mail from the club", "match": null }),
+        ] {
+            let (status, rule) = call(&app, "POST", "/api/v1/rules", session, Some(body)).await;
+            assert_eq!(status, StatusCode::CREATED);
+            assert_eq!(rule["match"], Value::Null);
+        }
+        let (_, body) = call(&app, "GET", "/api/v1/rules", session, None).await;
+        assert_eq!(body["rules"].as_array().unwrap().len(), 4);
     }
 
     #[tokio::test]

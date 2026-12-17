@@ -8637,3 +8637,118 @@ entries:
         der nicht mehr bekannt ist", "Something that is no longer watched"
         / "Etwas, worauf nicht mehr geachtet wird".
       - The person removes the rule or states it again with the new name.
+
+  - id: 2026-12-17-add-sheet-keeps-its-promises
+    date: 2026-12-17
+    pr:
+    area: proactive
+    type: changed
+    audience: both
+    summary: "Adding a rule on the web lets the person pick what it matches, so it is kept every time; a rule in words only is labelled as a wish; the API to add such a rule"
+    affected_files:
+      - crates/selu-orchestrator/src/api/rules.rs
+      - crates/selu-orchestrator/src/proactive/rules.rs
+      - crates/selu-orchestrator/src/proactive/matching.rs
+      - crates/selu-orchestrator/src/proactive/rule_tools.rs
+      - ui/src/features/selu/HowIDecide.tsx
+      - ui/src/features/selu/rulesApi.ts
+    docs_sections:
+      - user-guide/selu/how-i-decide
+      - reference/api
+    details: |
+      Web: Your Selu → How I decide → Add ("What should I keep in mind?")
+      - First field: "What should I do with it?" (Always tell me / Never
+        tell me / Only in the daily summary / More of this / Less of
+        this), as before.
+      - For "Always tell me" and "Never tell me" the sheet now asks "How
+        will I know it?" with two choices:
+        1. "Pick what it is about" - "I keep this every time, without
+           having to judge it." (default)
+        2. "Describe it in your own words" - "I'll try to follow it, but
+           I can't promise it: I have to judge each time whether it fits."
+      - Picking: "What happens?" is a list of tick boxes with everything
+        that can be matched (arriving at a place, leaving a place, a new /
+        changed / cancelled appointment, a new task, a task that was done,
+        and what the person's skills report, each with "From <skill>").
+        Several can be ticked.
+      - What the ticked things have in common can be narrowed: "Place"
+        (a list of the person's places from their phone, or "Any"; while
+        no phone has sent its places, a text box, empty for any), "Only
+        about" (a person, or "Anyone"), "Only in" (one watched thing, or
+        "Anything I watch"). A choice is only offered when every ticked
+        thing has it.
+      - For "Always tell me" two switches: "Every single time" ("Also
+        when I told you about the same thing earlier today.", on by
+        default) and "Even at night" ("Also during your quiet hours and
+        when you don't want to be disturbed.", off by default).
+      - "In your own words (optional)": shown in the list so the person
+        recognises the rule. Left empty, the rule is named after what it
+        matches, e.g. "Arriving at a place, Leaving a place: Home".
+      - "Only in the daily summary", "More of this" and "Less of this"
+        are added in words as before.
+      - German: "Woran erkenne ich es?", "Auswählen, worum es geht" /
+        "Daran halte ich mich jedes Mal, ohne es einschätzen zu müssen.",
+        "In deinen eigenen Worten beschreiben" / "Ich versuche, mich daran
+        zu halten, kann es aber nicht versprechen: Ich muss jedes Mal
+        einschätzen, ob es passt.", "Was passiert?", "Nur bei", "Egal
+        wer", "Nur in", "Alles, worauf ich achte", "Jedes einzelne Mal",
+        "Auch nachts", "In deinen eigenen Worten (optional)".
+
+      The list ("What you want to hear about")
+      - An "Always tell me" / "Never tell me" rule in words only carries
+        the badge "A wish" ("Ein Wunsch") and the line "I try to follow
+        this, but I can't promise it. Add it again and pick what it is
+        about, and I keep it every time." This also applies to such rules
+        added before this change; they are not converted.
+      - A rule whose place, person or watched thing is gone carries the
+        badge "Something is missing" ("Etwas fehlt"); the line under the
+        rule says what (see 2026-12-17-place-names-from-the-phone).
+
+      API
+      - `GET /api/v1/rules/matchable` (signed in): what a rule that is
+        kept can be built from, in the person's language:
+          { "kinds": [ { "kind": "place.arrived",
+                         "label": "Arriving at a place",
+                         "from": null,
+                         "fields": [ { "field": "place", "label": "Place",
+                                       "values": ["Home", "Work"],
+                                       "seen_lately": [] } ],
+                         "person": false, "watch": false } ],
+            "people":  [ { "id": "...", "name": "Anna" } ],
+            "watches": [ { "id": "...", "name": "Inbox" } ] }
+        `from`: the skill a kind comes from, `null` for what the Selu
+        notices itself. `fields[].values`: every value there is (only one
+        of them can be sent); `null` means any text is accepted and
+        `seen_lately` holds values that came in lately as suggestions.
+        `person` / `watch`: the kind can be narrowed to one person / one
+        watched thing. At most 60 kinds, 60 people, 60 watches.
+      - `POST /api/v1/rules` body:
+          { "effect": "always_tell" | "never_tell" | "digest_only" |
+                      "boost" | "damp",
+            "text": "the person's words",          // optional with match
+            "match": { "kinds": ["place.arrived", "place.left"],  // 1 to 8
+                       "where": { "place": "Home" },   // optional
+                       "person": "<people id>",        // optional
+                       "watch": "<watches id>" },      // optional
+            "each_time": true,                // optional, default false
+            "even_in_quiet_hours": false }    // optional, default false
+        - Without `match` (or `match: null`) the body is the old one:
+          `effect` and `text` are required and the rule is in words only.
+        - With `match`: `text` may be left out or empty; the rule is then
+          named after what it matches. `where` keys must be fields every
+          kind in `kinds` has; `person` / `watch` are only allowed when
+          every kind can be narrowed that way. `each_time` and
+          `even_in_quiet_hours` only count for `always_tell` and are
+          stored as `false` otherwise.
+        - Answers `201` with the rule, as before, including `match`.
+        - Errors: `422 rule.invalid` (unknown effect, or no words and no
+          match), `422 rule.match_invalid` ("Something you picked is no
+          longer there. Close this and try again." / "Etwas, das du
+          ausgewählt hast, gibt es nicht mehr. Schließ das hier und
+          versuch es noch einmal.": a kind that is not offered, a field a
+          kind does not have, a value that is not among `values`, an
+          unknown person or watch, no kinds or more than 8), `409
+          rule.too_many`.
+      - The chat tool `attention_rule_set` and this endpoint write the
+        rule through the same function; a rule made either way is the
+        same row and is decided by the rule tier.
