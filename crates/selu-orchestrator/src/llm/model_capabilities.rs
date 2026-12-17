@@ -158,7 +158,7 @@ mod tests {
         assert_eq!(reasoning_control("openai", "gpt-4o"), None);
         // Servers that only speak the same protocol are left alone.
         assert_eq!(reasoning_control("grok", "grok-4"), None);
-        assert_eq!(reasoning_control("pico", "gpt-5-local"), None);
+        assert_eq!(reasoning_control("local", "gpt-5-local"), None);
     }
 
     #[test]

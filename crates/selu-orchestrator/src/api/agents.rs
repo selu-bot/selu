@@ -1471,7 +1471,7 @@ fn builtin_tools(
 fn provider_is_configured(provider_id: &str, has_key: bool, has_url: bool) -> bool {
     match provider_id {
         "bedrock" => has_key && has_url,
-        "pico" => has_url,
+        "local" => has_url,
         _ => has_key,
     }
 }
@@ -1661,7 +1661,7 @@ mod tests {
         assert!(!provider_is_configured("bedrock", false, true));
         assert!(!provider_is_configured("bedrock", true, false));
         assert!(provider_is_configured("bedrock", true, true));
-        assert!(provider_is_configured("pico", false, true));
+        assert!(provider_is_configured("local", false, true));
     }
 
     #[tokio::test]
@@ -1736,7 +1736,7 @@ mod tests {
         let response = set_defaults(
             admin(),
             State(app.state.clone()),
-            Json(request(Some("pico"), Some("small-local"))),
+            Json(request(Some("local"), Some("small-local"))),
         )
         .await;
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
@@ -1746,7 +1746,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             (utility.provider_id.as_str(), utility.model_id.as_str()),
-            ("pico", "small-local")
+            ("local", "small-local")
         );
         // The main model is a different row and stays as it was.
         let main = model::get_global_default(&app.state.db)
@@ -1758,7 +1758,7 @@ mod tests {
         let half = set_defaults(
             admin(),
             State(app.state.clone()),
-            Json(request(Some("pico"), None)),
+            Json(request(Some("local"), None)),
         )
         .await;
         assert_eq!(half.status(), StatusCode::BAD_REQUEST);

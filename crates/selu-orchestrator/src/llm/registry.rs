@@ -210,15 +210,12 @@ async fn load_provider_from_db(
                 .unwrap_or_else(|| "us-east-1".into());
             Arc::new(BedrockProvider::new(api_key, region, model_id))
         }
-        "pico" => {
-            let url = base_url.unwrap_or_else(|| "http://localhost:8090".into());
-            let url = url.trim_end_matches('/').to_string();
-            let effective_model = if model_id.is_empty() || model_id == "pico" {
-                String::new() // Pico will use its default loaded model
-            } else {
-                model_id.to_string()
-            };
-            Arc::new(OpenAiProvider::pico(url, effective_model))
+        "local" => {
+            let url = base_url
+                .filter(|url| !url.trim().is_empty())
+                .ok_or_else(|| anyhow!("The model on this machine has no address yet"))?;
+            // Without a model the server answers with whatever it has loaded.
+            Arc::new(OpenAiProvider::local(api_key, local_base(&url), model_id))
         }
         other => return Err(anyhow!("Unknown LLM provider: {}", other)),
     };
@@ -243,9 +240,20 @@ pub async fn runs_on_own_machine(db: &sqlx::SqlitePool, provider_id: &str) -> bo
     };
     match row.base_url.as_deref().map(str::trim) {
         Some(address) if !address.is_empty() => is_own_address(address),
-        // The one provider that is looked for on this machine by default.
-        _ => provider_id == "pico",
+        // Nothing without an address is known to be on this machine.
+        _ => false,
     }
+}
+
+/// The address of a server that speaks the OpenAI chat API, as people paste
+/// it: with or without a trailing slash and with or without `/v1`.
+pub fn local_base(address: &str) -> String {
+    let address = address.trim().trim_end_matches('/');
+    address
+        .strip_suffix("/v1")
+        .unwrap_or(address)
+        .trim_end_matches('/')
+        .to_string()
 }
 
 fn is_own_address(address: &str) -> bool {
@@ -297,5 +305,22 @@ mod own_machine_tests {
         ] {
             assert!(!is_own_address(other), "{other}");
         }
+    }
+
+    #[test]
+    fn a_local_address_is_taken_as_people_paste_it() {
+        use super::local_base;
+        for pasted in [
+            "http://localhost:11434",
+            "http://localhost:11434/",
+            "http://localhost:11434/v1",
+            " http://localhost:11434/v1/ ",
+        ] {
+            assert_eq!(local_base(pasted), "http://localhost:11434", "{pasted}");
+        }
+        assert_eq!(
+            local_base("http://mini.local:1234/api/v1"),
+            "http://mini.local:1234/api"
+        );
     }
 }

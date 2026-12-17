@@ -106,8 +106,8 @@ const PROVIDERS: &[ProviderMeta] = &[
         default_base_url: "us-east-1",
     },
     ProviderMeta {
-        id: "pico",
-        display_name: "Pico AI Server",
+        id: "local",
+        display_name: "Model on your own machine",
         kind: ProviderKind::Local,
         requires_api_key: false,
         requires_base_url: true,
@@ -397,9 +397,13 @@ async fn check_provider_access(
                 .send()
                 .await
         }
-        "pico" => {
-            let base = configured_base_url.trim_end_matches('/');
-            client.get(format!("{base}/v1/models")).send().await
+        "local" => {
+            let base = crate::llm::registry::local_base(configured_base_url);
+            let mut request = client.get(format!("{base}/v1/models"));
+            if !api_key.trim().is_empty() {
+                request = request.bearer_auth(api_key);
+            }
+            request.send().await
         }
         _ => return Err(ServiceError::UnknownProvider),
     }
@@ -737,14 +741,19 @@ mod tests {
     fn provider_requirements_match_supported_backends() {
         let openai = provider_meta("openai").unwrap();
         let bedrock = provider_meta("bedrock").unwrap();
-        let pico = provider_meta("pico").unwrap();
+        let local = provider_meta("local").unwrap();
 
         assert!(configured(openai, true, true, None));
         assert!(!configured(openai, true, false, None));
         assert!(!configured(bedrock, true, true, None));
         assert!(configured(bedrock, true, true, Some("us-east-1")));
-        assert!(configured(pico, true, false, Some("http://localhost:8090")));
-        assert!(!configured(pico, true, false, None));
+        assert!(configured(
+            local,
+            true,
+            false,
+            Some("http://localhost:8090")
+        ));
+        assert!(!configured(local, true, false, None));
     }
 
     #[tokio::test]
@@ -786,7 +795,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pico_requires_url_without_mutating_the_database() {
+    async fn a_local_model_requires_an_address_without_mutating_the_database() {
         let db = test_db().await;
         let credentials = CredentialStore::new(db.clone(), [0x42; 32]);
         let cache = ProviderCache::new();
@@ -795,7 +804,7 @@ mod tests {
             &db,
             &credentials,
             &cache,
-            "pico",
+            "local",
             ProviderConfigurationInput {
                 api_key: None,
                 base_url: None,
@@ -803,7 +812,7 @@ mod tests {
         )
         .await;
         assert!(matches!(result, Err(ServiceError::Validation(_))));
-        assert!(!get_provider(&db, "pico").await.unwrap().active);
+        assert!(!get_provider(&db, "local").await.unwrap().active);
     }
 
     #[tokio::test]

@@ -1,3 +1,4 @@
+import { serviceName } from './serviceName'
 import type { ModelDefaultsInput, ModelSelection, UsageCounts, UsagePeriod } from './api'
 
 /** Everything the AI read plus everything it wrote. */
@@ -48,7 +49,7 @@ export function modelRows(period: Pick<UsagePeriod, 'totals' | 'by_model'>, serv
   const whole = totalTokens(period.totals)
   return period.by_model.map((item) => ({
     key: `${item.provider_id}:${item.model_id}`,
-    service: services.find((service) => service.id === item.provider_id)?.display_name ?? item.provider_id,
+    service: ((found) => found ? serviceName(found) : item.provider_id)(services.find((service) => service.id === item.provider_id)),
     model: item.model_id,
     calls: item.calls,
     tokens: totalTokens(item),

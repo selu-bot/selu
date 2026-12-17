@@ -91,7 +91,7 @@ async fn fetch_live(
         "grok" => fetch_grok(&api_key, &base_url).await,
         "anthropic" => fetch_anthropic(&api_key).await,
         "bedrock" => fetch_bedrock(&api_key, &base_url).await,
-        "pico" => fetch_pico(&base_url).await,
+        "local" => fetch_local(&api_key, &base_url).await,
         _ => Ok(vec![]),
     }
 }
@@ -455,34 +455,39 @@ async fn fetch_bedrock(api_key: &str, region: &str) -> Result<Vec<ModelInfo>> {
     Ok(models)
 }
 
-/// Pico AI Server: GET /v1/models (OpenAI-compatible)
-async fn fetch_pico(base_url: &str) -> Result<Vec<ModelInfo>> {
-    if base_url.is_empty() {
-        return Err(anyhow::anyhow!("No base URL configured for Pico AI Server"));
+/// A model server on the user's machine: GET /v1/models (OpenAI-compatible).
+async fn fetch_local(api_key: &str, base_url: &str) -> Result<Vec<ModelInfo>> {
+    if base_url.trim().is_empty() {
+        return Err(anyhow::anyhow!(
+            "No address configured for the model on this machine"
+        ));
     }
 
-    let url = base_url.trim_end_matches('/');
+    let url = crate::llm::registry::local_base(base_url);
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()?;
 
-    let resp = client.get(format!("{url}/v1/models")).send().await?;
+    let mut request = client.get(format!("{url}/v1/models"));
+    if !api_key.trim().is_empty() {
+        request = request.bearer_auth(api_key);
+    }
+    let resp = request.send().await?;
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
         return Err(anyhow::anyhow!(
-            "Pico /v1/models returned HTTP {status}: {body}"
+            "The local model server answered /v1/models with HTTP {status}"
         ));
     }
 
     #[derive(Deserialize)]
     struct ListResp {
-        data: Vec<PicoModel>,
+        data: Vec<LocalModel>,
     }
     #[derive(Deserialize)]
-    struct PicoModel {
+    struct LocalModel {
         id: String,
     }
 

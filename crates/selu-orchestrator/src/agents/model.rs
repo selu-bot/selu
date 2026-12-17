@@ -286,14 +286,14 @@ mod tests {
         set_global_default(&db, "anthropic", "claude-main", 0.7)
             .await
             .unwrap();
-        set_utility_default(&db, "pico", "small-local")
+        set_utility_default(&db, "local", "small-local")
             .await
             .unwrap();
 
         let utility = resolve_model_for_role(&db, ModelRole::Utility)
             .await
             .unwrap();
-        assert_eq!(utility.provider_id, "pico");
+        assert_eq!(utility.provider_id, "local");
         assert_eq!(utility.model_id, "small-local");
 
         let main = resolve_model_for_role(&db, ModelRole::Main).await.unwrap();

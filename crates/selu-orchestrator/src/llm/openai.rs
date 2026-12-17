@@ -46,8 +46,14 @@ impl OpenAiProvider {
         }
     }
 
-    /// Construct a Pico AI Server provider (OpenAI-compatible API)
-    pub fn pico(base_url: impl Into<String>, model: impl Into<String>) -> Self {
+    /// A server on the user's own machine or network that speaks the OpenAI
+    /// chat API: Ollama, LM Studio, llama.cpp, Pico. Most need no key.
+    pub fn local(
+        api_key: impl Into<String>,
+        base_url: impl Into<String>,
+        model: impl Into<String>,
+    ) -> Self {
+        let api_key = api_key.into();
         Self {
             client: Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(10))
@@ -55,8 +61,13 @@ impl OpenAiProvider {
                 .pool_idle_timeout(std::time::Duration::from_secs(90))
                 .build()
                 .expect("Failed to build HTTP client"),
-            provider_id: "pico",
-            api_key: "pico".into(), // Pico doesn't need a real key
+            provider_id: "local",
+            // Some servers refuse a request without any key at all.
+            api_key: if api_key.trim().is_empty() {
+                "local".into()
+            } else {
+                api_key
+            },
             base_url: base_url.into(),
             default_model: model.into(),
             strip_think_tags: true,
@@ -123,7 +134,7 @@ impl OpenAiProvider {
             body["tools"] = json!(tools_to_openai(tools));
         }
 
-        // Disable reasoning/thinking for Pico models
+        // Local models: no thinking out loud (servers that do not know the field ignore it)
         if self.strip_think_tags {
             body["think"] = json!(false);
         }
@@ -548,7 +559,7 @@ mod tests {
         let not_streaming =
             OpenAiProvider::new("k", "gpt-4o").build_body(&messages, &[], 0.7, false);
         assert!(not_streaming.get("stream_options").is_none());
-        let pico = OpenAiProvider::pico("http://localhost:8090", "m").build_body(
+        let pico = OpenAiProvider::local("", "http://localhost:8090", "m").build_body(
             &messages,
             &[],
             0.7,

@@ -219,6 +219,13 @@ pub(crate) async fn insert_signal(
     envelope: &SignalEnvelope,
 ) -> Result<Option<String>> {
     let id = Uuid::new_v4().to_string();
+    // "Only a model on my own machine": everything that comes from something
+    // watched is private then, whatever its source says. What core raises
+    // itself (a moment that came due, something the user handed over) is not
+    // from a source. Decided inside the one statement that writes: a read
+    // first would make this transaction a reader that has to become a
+    // writer, which fails when another signal is written in between.
+    let from_a_source = target.source_id.is_some();
     let title = clip(&envelope.title, MAX_TITLE_CHARS);
     let people_json = envelope.people.to_string();
     let refs_json = envelope.refs.to_string();
@@ -227,7 +234,10 @@ pub(crate) async fn insert_signal(
     let result = sqlx::query!(
         "INSERT INTO signals (id, user_id, source_id, provider_id, kind, dedup_key, title, people_json, refs_json,
                               topic_text, hint_importance, hint_urgency, sensitivity, payload_json, occurred_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+                 CASE WHEN ?17 AND COALESCE((SELECT private_mode FROM selu_persona WHERE user_id = ?2), 0) <> 0
+                      THEN 'private' ELSE ?13 END,
+                 ?14, ?15, ?16)
          ON CONFLICT(user_id, dedup_key) DO NOTHING",
         id,
         target.user_id,
@@ -244,7 +254,8 @@ pub(crate) async fn insert_signal(
         target.sensitivity,
         payload_json,
         occurred_at,
-        envelope.expires_at
+        envelope.expires_at,
+        from_a_source
     )
     .execute(&mut **tx)
     .await
@@ -1055,6 +1066,56 @@ pub(crate) mod tests {
             }
         };
         assert_eq!(keys(&phone).await, keys(&made_up).await);
+    }
+
+    #[tokio::test]
+    async fn in_private_mode_everything_watched_is_private_and_what_core_raises_itself_is_not() {
+        let db = fixtures::test_db().await;
+        let source = seeded_source(&db, &phone_descriptor()).await;
+        let envelope = |key: &str| SignalEnvelope {
+            kind: "core:inbound.note".into(),
+            dedup_key: key.into(),
+            title: "A letter arrived".into(),
+            people: json!([]),
+            refs: json!([]),
+            topic: None,
+            hint_importance: None,
+            hint_urgency: None,
+            payload: json!({}),
+            occurred_at: observed(),
+            expires_at: None,
+        };
+        let sensitivity = |id: String| {
+            let db = db.clone();
+            async move {
+                sqlx::query_scalar::<_, String>("SELECT sensitivity FROM signals WHERE id = ?")
+                    .bind(id)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap()
+            }
+        };
+        let before = write_signal(&db, &source, &envelope("a"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sensitivity(before).await, "normal");
+
+        sqlx::query("INSERT INTO selu_persona (user_id, private_mode) VALUES (?, 1)")
+            .bind(&source.user_id)
+            .execute(&db)
+            .await
+            .unwrap();
+        let watched = write_signal(&db, &source, &envelope("b"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sensitivity(watched).await, "private");
+        let own = write_core_signal(&db, &source.user_id, "core:time", &envelope("c"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sensitivity(own).await, "normal");
     }
 
     #[tokio::test]

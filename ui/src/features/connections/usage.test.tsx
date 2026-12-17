@@ -12,7 +12,7 @@ const today: UsagePeriod = {
   since: '2026-12-14T00:00:00Z',
   totals: counts(3, 1540, 158, 800, 400),
   by_role: [{ role: 'main', ...counts(2, 1500, 150, 800, 400) }, { role: 'utility', ...counts(1, 40, 8) }],
-  by_model: [{ provider_id: 'anthropic', model_id: 'big', ...counts(2, 1500, 150, 800, 400) }, { provider_id: 'pico', model_id: 'small', ...counts(1, 40, 8) }],
+  by_model: [{ provider_id: 'anthropic', model_id: 'big', ...counts(2, 1500, 150, 800, 400) }, { provider_id: 'local', model_id: 'small', ...counts(1, 40, 8) }],
 }
 const empty: UsagePeriod = { since: '2026-12-14T00:00:00Z', totals: counts(0, 0, 0), by_role: [{ role: 'main', ...counts(0, 0, 0) }, { role: 'utility', ...counts(0, 0, 0) }], by_model: [] }
 const services = [{ id: 'anthropic', display_name: 'Anthropic' }]
@@ -67,7 +67,7 @@ describe('usage breakdowns', () => {
   it('names the service of each model and falls back to its id', () => {
     expect(modelRows(today, services)).toEqual([
       { key: 'anthropic:big', service: 'Anthropic', model: 'big', calls: 2, tokens: 1650, percent: 97 },
-      { key: 'pico:small', service: 'pico', model: 'small', calls: 1, tokens: 48, percent: 3 },
+      { key: 'local:small', service: 'local', model: 'small', calls: 1, tokens: 48, percent: 3 },
     ])
   })
 })
@@ -110,13 +110,13 @@ describe('choosing models', () => {
   it('lets the background and picture model be left empty, but not half chosen', () => {
     expect(canSaveModel('utility', '', '')).toBe(true)
     expect(canSaveModel('image', '', '')).toBe(true)
-    expect(canSaveModel('utility', 'pico', '')).toBe(false)
-    expect(canSaveModel('utility', 'pico', 'small')).toBe(true)
+    expect(canSaveModel('utility', 'local', '')).toBe(false)
+    expect(canSaveModel('utility', 'local', 'small')).toBe(true)
   })
 
   it('sends only the fields of the slot being changed', () => {
     expect(modelDefaultsInput('main', 'anthropic', 'big', 0.4)).toEqual({ provider_id: 'anthropic', model_id: 'big', temperature: 0.4 })
-    expect(modelDefaultsInput('utility', 'pico', 'small', 0.4)).toEqual({ utility_provider_id: 'pico', utility_model_id: 'small' })
+    expect(modelDefaultsInput('utility', 'local', 'small', 0.4)).toEqual({ utility_provider_id: 'local', utility_model_id: 'small' })
     expect(modelDefaultsInput('image', 'openai', 'pictures', 0.4)).toEqual({ image_provider_id: 'openai', image_model_id: 'pictures' })
   })
 

@@ -38,6 +38,7 @@ export const translations = {
     messageNotSent: 'Your message wasn’t sent', notifications: 'Notifications',
     helpful: 'Helpful', notHelpful: 'Not helpful', feedbackNotSaved: 'Your feedback wasn’t saved',
     commands: 'Commands', commandsHint: 'Type / for commands',
+    localModel: 'A model on your own machine',
     errorFeedbackUnavailable: 'This reply can’t be rated yet. Give Selu a moment and try again.',
     yourSelu: 'Your Selu', system: 'System',
     home: 'Home', today: 'Today', 
@@ -130,6 +131,7 @@ export const translations = {
     errorTooManyWatched: 'Mehr geht gerade nicht. Entferne zuerst etwas, das du nicht mehr brauchst.',
     errorCannotRemoveWatched: 'Das gehört zu etwas, das du verbunden hast, und lässt sich hier nicht entfernen. Du kannst es stattdessen stoppen.',
     errorChoiceGone: 'Diese Auswahl gibt es nicht mehr. Wähle etwas aus der Liste.',
+    localModel: 'Ein Modell auf deinem eigenen Rechner',
   },
 } as const
 

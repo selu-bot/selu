@@ -6,6 +6,7 @@ import { useNotices, useQueryErrorNotice } from '../../notices'
 import { Button, Field, Input, Select, StatusBadge } from '../../shared/ui'
 import { ManagementLoading, ManagementSection, ManagementSheet, OverviewCard, OverviewGrid } from '../management/Management'
 import { connectionsApi, type ModelDefaults, type ModelSelection } from './api'
+import { serviceName } from './serviceName'
 import { canSaveModel, isChosen, isValidCreativity, modelDefaultsInput, type ModelSlot } from './usage'
 
 const messages = defineTranslations({
@@ -100,7 +101,7 @@ export function ModelsSection() {
       {!defaults.data.providers.length && <div className="final-callout">{copy.connectFirst}</div>}
       <OverviewGrid>{slots.map((item) => {
         const selection = selectionOf(defaults.data, item.slot), chosen = isChosen(selection)
-        const service = defaults.data.providers.find((provider) => provider.id === selection.provider_id)?.display_name ?? selection.provider_id
+        const service = ((found) => found ? serviceName(found) : selection.provider_id)(defaults.data.providers.find((provider) => provider.id === selection.provider_id))
         return <OverviewCard
           key={item.slot}
           icon={item.icon}
@@ -155,7 +156,7 @@ function ModelSheet({ slot, defaults, copy, onClose, onSaved }: { slot: ModelSlo
       <Field label={copy.service}>
         <Select value={service} onChange={(event) => { setService(event.target.value); setModel('') }}>
           <option value="" disabled={slot === 'main'}>{slot === 'main' ? copy.pickService : slot === 'utility' ? copy.sameAsMain : copy.none}</option>
-          {defaults.providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.display_name}</option>)}
+          {defaults.providers.map((provider) => <option key={provider.id} value={provider.id}>{serviceName(provider)}</option>)}
           {service && !defaults.providers.some((provider) => provider.id === service) && <option value={service}>{service}</option>}
         </Select>
       </Field>

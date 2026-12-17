@@ -71,7 +71,7 @@ const messages = defineTranslations(
     independenceCareful: 'Careful', independenceCarefulBody: 'Asks you before it changes anything for you.',
     independenceBalanced: 'Balanced', independenceBalancedBody: 'Does what only concerns you and can be taken back — a reminder, an entry in your calendar — and tells you. Asks before anything other people see.',
     independenceTrusted: 'Trusted', independenceTrustedBody: 'Also sends and shares for you, and tells you. Still asks before it deletes anything, spends money or does anything else that can’t be taken back.',
-    quietHours: 'Quiet hours',
+    privateMode: 'Who reads what it watches', privateModeOff: 'Your AI service', privateModeOffBody: 'What comes in from the things it watches is read by the AI service you chose.', privateModeOn: 'Only your own machine', privateModeOnBody: 'Only a model running on your own machine reads what comes in. Without one, new things are kept unread and counted in your briefing. Conversations you start still use your AI service.', quietHours: 'Quiet hours',
     quietHoursHint: 'In this time it keeps things for later instead of notifying you.',
     quietFrom: 'From', quietTo: 'Until',
     briefing: 'Morning summary',
@@ -136,7 +136,7 @@ const messages = defineTranslations(
     independenceCareful: 'Vorsichtig', independenceCarefulBody: 'Fragt dich, bevor es etwas für dich verändert.',
     independenceBalanced: 'Ausgewogen', independenceBalancedBody: 'Erledigt selbst, was nur dich betrifft und sich zurücknehmen lässt – eine Erinnerung, einen Kalendereintrag – und sagt es dir. Fragt, bevor andere etwas davon sehen.',
     independenceTrusted: 'Vertraut', independenceTrustedBody: 'Verschickt und teilt auch für dich und sagt es dir. Fragt weiterhin, bevor es etwas löscht, Geld ausgibt oder sonst etwas tut, das sich nicht zurücknehmen lässt.',
-    quietHours: 'Ruhezeit',
+    privateMode: 'Wer liest, worauf es achtet', privateModeOff: 'Dein KI-Dienst', privateModeOffBody: 'Was bei den Dingen ankommt, auf die es achtet, liest der KI-Dienst, den du gewählt hast.', privateModeOn: 'Nur dein eigener Rechner', privateModeOnBody: 'Nur ein Modell auf deinem eigenen Rechner liest, was ankommt. Ohne ein solches Modell bleibt Neues ungelesen und wird in deiner Zusammenfassung gezählt. Gespräche, die du beginnst, nutzen weiterhin deinen KI-Dienst.', quietHours: 'Ruhezeit',
     quietHoursHint: 'In dieser Zeit hebt es Dinge für später auf, statt dich zu benachrichtigen.',
     quietFrom: 'Von', quietTo: 'Bis',
     briefing: 'Zusammenfassung am Morgen',
@@ -316,6 +316,11 @@ export function YourSeluPage() {
             </fieldset>
             <ChoiceRow label={copy.briefing} value={data.briefing_mode} onChange={(briefing_mode) => change({ briefing_mode })}
               options={[{ value: 'always', label: copy.briefingAlways }, { value: 'when_useful', label: copy.briefingWhenUseful }, { value: 'never', label: copy.briefingNever }]} />
+            <ChoiceRow<'service' | 'own'> label={copy.privateMode} value={data.private_mode ? 'own' : 'service'} onChange={(value) => change({ private_mode: value === 'own' })} cards
+              options={[
+                { value: 'service', label: copy.privateModeOff, description: copy.privateModeOffBody },
+                { value: 'own', label: copy.privateModeOn, description: copy.privateModeOnBody },
+              ]} />
             <Field label={copy.reach} hint={data.reach_options.length ? copy.reachHint : copy.reachNoneAvailable}>
               <select className="selu-ui-control selu-ui-select" value={data.reach_pipe_id ?? ''} disabled={data.reach_options.length === 0}
                 onChange={(event) => change({ reach_pipe_id: event.target.value || null })}>

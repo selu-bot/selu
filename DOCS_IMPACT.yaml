@@ -7417,3 +7417,114 @@ entries:
       then shows how a changed threshold or prompt would have judged the
       same days. The file contains what the signals said — it is personal
       data and should stay on the machine.
+
+  - id: 2026-12-17-phone-surfaces-server
+    date: 2026-12-17
+    pr:
+    area: devices
+    type: added
+    audience: both
+    summary: "Server side of the phone's new surfaces: widget refresh, things on the Lock Screen, arriving and leaving, a Focus marked 'normal', and sharing to the Selu"
+    affected_files:
+      - crates/selu-orchestrator/src/notifications/widgets.rs
+      - crates/selu-orchestrator/src/notifications/lock_screen.rs
+      - crates/selu-orchestrator/src/proactive/lock_screen_tools.rs
+      - crates/selu-orchestrator/src/devices/sync.rs
+      - crates/selu-orchestrator/src/devices/registry.rs
+      - crates/selu-orchestrator/src/api/shares.rs
+      - crates/selu-orchestrator/src/api/home.rs
+      - crates/selu-orchestrator/migrations/0116_surfaces.sql
+    docs_sections:
+      - user-guide/channels/iphone
+      - reference/api
+    details: |
+      Widgets. `PATCH /api/v1/devices/{id}` takes `widget_push_token` (an
+      empty text forgets it); a device in the list has
+      `has_widget_push_token`. Whenever a card of the user changes, the
+      server sends a push of type `widgets` with the body
+      `{"aps": {"content-changed": true}}` through the relay (v2 only) — at
+      most one at once and one more a minute later. `GET
+      /api/v1/home?compact=true` answers home in small: `{selu, cards:
+      [{id, kind, title, urgency, status, created_at, expires_at}],
+      next_event, as_of}`, the same object each sync response carries as
+      `home`.
+
+      On the Lock Screen. The Selu has two new built-in tools,
+      `live_activity_start {kind, title, detail?, until?, card_id?}` and
+      `live_activity_update {activity_id, title?, detail?, until?, end?}`.
+      `kind` is `leave_by` (count down to the moment to leave; `until`
+      required) or `watching` (something under way). They need no approval:
+      they only show the user something on their own phone. The server
+      starts the activity with a push to the phone's start token
+      (`attributes-type` `SeluActivityAttributes`, attributes `{activityId,
+      kind, cardId}`, content state `{title, detail, until, endedAt}`,
+      times in seconds since 1970). The phone hands the activity's own token
+      over as it does for a run (`live_activity: {run_id: <activityId>,
+      token}`), and updates and the end go through it. An activity ends 20
+      minutes after `until`, after eight hours at the latest, or when the
+      Selu ends it; at most two at once. Needs the signed relay (v2) and a
+      phone that gave a start token.
+
+      Where the phone is. A sync upload may carry `context.place = {label,
+      since}` — a name the user gave a place ("home", "work"), never
+      coordinates; anything else in the block is dropped. The server keeps
+      the name on the device and, when it changes, raises the signals
+      `place.left` and `place.arrived`. They are judged only while something
+      is open that could wait for that moment ("remind me when I get home");
+      otherwise they are dropped unread.
+
+      Focus. `context.focus = {active, level}`: `level` `normal` means this
+      Focus should not hold anything back (the user chose that for it on
+      the phone); anything else holds what is not critical, as before. When
+      "do not disturb" begins or ends, a `focus.changed` signal is raised
+      (unimportant by itself).
+
+      Sharing to the Selu. `POST /api/v1/shares {title?, text?, url?, note?,
+      file_name?}` → 201 `{id}`; at least a text or an http(s) link is
+      needed (`share.empty`, 422); texts are cut at 20 000 characters. It
+      opens no conversation: it becomes a `share.received` signal, the Selu
+      looks at it and tells the user if there is something to say.
+
+  - id: 2026-12-17-local-model-and-private-mode
+    date: 2026-12-17
+    pr:
+    area: llm
+    type: changed
+    audience: both
+    summary: "'Pico AI Server' becomes 'A model on your own machine' (any OpenAI-compatible server), and 'Only your own machine' keeps everything the Selu watches away from hosted AI services"
+    affected_files:
+      - crates/selu-orchestrator/src/llm/registry.rs
+      - crates/selu-orchestrator/src/llm/openai.rs
+      - crates/selu-orchestrator/src/llm/models.rs
+      - crates/selu-orchestrator/src/services/provider_admin.rs
+      - crates/selu-orchestrator/src/providers/ingest.rs
+      - crates/selu-orchestrator/migrations/0117_local_provider.sql
+      - ui/src/features/connections/ConnectionsPage.tsx
+      - ui/src/features/selu/YourSeluPage.tsx
+    docs_sections:
+      - user-guide/llm-providers/pico
+      - user-guide/security/credentials
+      - reference/api
+    details: |
+      The AI service with the id `pico` is now `local` ("A model on your own
+      machine" / "Ein Modell auf deinem eigenen Rechner"). It takes the
+      address of any server that speaks the OpenAI chat API — Ollama
+      (http://localhost:11434), LM Studio (http://localhost:1234), a
+      llama.cpp server, Pico — with or without a trailing `/v1`. A key is
+      optional and only sent when one is saved. Models are listed from the
+      server's `/v1/models`. Existing set-ups are carried over by the
+      migration (`pico` → `local` in the service, the chosen models and the
+      usage numbers). The docs page for Pico should become a page for local
+      models; API examples that name `pico` must say `local`.
+
+      Your Selu → "When it speaks up" has a new choice, "Who reads what it
+      watches": "Your AI service" (default) or "Only your own machine"
+      (`private_mode` on `PATCH /api/v1/selu`). With the second, everything
+      that comes in from something watched is treated as private: it is
+      only read when both the small model and the main model run on the
+      user's own machine or network (localhost, a private network address
+      or a `.local` name). Otherwise the rule tier still applies and the
+      rest is kept unread and counted in the next briefing. Conversations
+      the user starts still use the chosen AI service. The recommended
+      private set-up: a local model for both roles; with a hosted main
+      model, private things are counted but not read.
