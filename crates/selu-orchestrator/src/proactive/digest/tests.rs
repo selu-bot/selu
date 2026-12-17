@@ -524,3 +524,99 @@ async fn while_a_device_reports_do_not_disturb_an_urgent_card_arrives_quietly() 
     assert!(all[1..].iter().all(|row| row.starts_with("active:")));
     assert_eq!(messenger.said.lock().await.len(), 1);
 }
+
+/// One look that ends by saying what it did.
+async fn report_done(app: &TestApp, title: &str) {
+    let id = uuid::Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO signals (id, user_id, provider_id, kind, dedup_key, title, payload_json, occurred_at, status, tier)
+         VALUES (?, ?, 'skill:ledger', 'skill:ledger.entry', ?, ?, '{}', '2026-01-01T00:00:00.000Z', 'escalated', 1)",
+    )
+    .bind(&id).bind(&app.user_id).bind(&id).bind(title).execute(&app.state.db).await.unwrap();
+    age_signals(app).await;
+    app.model
+        .push_tool_call(
+            PROPOSE_CARD,
+            serde_json::json!({
+                "kind": "done", "title": title, "body_md": "It is done.", "why": "You allowed it.",
+                "importance": 99, "urgency": "now"
+            }),
+        )
+        .await;
+    run_for_user(&app.state, &app.user_id)
+        .await
+        .unwrap()
+        .unwrap();
+    crate::notifications::outbox::drain(&app.state).await;
+}
+
+/// What the Selu did is shown, not announced: the card is `silent`, a phone
+/// lists it without a sound (with Undo), no messenger hears of it, and in
+/// quiet hours or through a relay that can only ring nothing is sent at all.
+#[tokio::test]
+async fn what_the_selu_did_reaches_the_phone_without_a_sound_and_only_in_the_daytime() {
+    let mut app = test_app().await;
+    let fake = crate::notifications::outbox::tests::with_relay_v2(&mut app).await;
+    pair_phone(&app, "push-token").await;
+    // The user chose to be reached on a messenger as well.
+    let (pipe_id, messenger) = connect_messenger_pipe(&app, "telegram").await;
+    crate::persona::update(
+        &app.state.db,
+        &app.user_id,
+        &serde_json::json!({ "reach_pipe_id": pipe_id }),
+        crate::persona::Scope::Settings,
+    )
+    .await
+    .unwrap();
+    let db = app.state.db.clone();
+    let sent = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT category || ':' || interruption || ':' || channel || ':' || status
+             FROM notification_outbox ORDER BY created_at, rowid",
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap()
+    };
+    let decisions = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT title || ':' || kind || ':' || decision FROM cards ORDER BY created_at, rowid",
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap()
+    };
+
+    // In the daytime: one notification, the quietest kind, on the phone.
+    set_local_hour(&app, 14).await;
+    report_done(&app, "Moved the gym session").await;
+    assert_eq!(sent().await, vec!["SELU_DONE:passive:apns_alert:sent"]);
+    let accepted = fake.accepted.lock().await.clone();
+    assert_eq!(accepted.len(), 1);
+    assert_eq!(accepted[0].body["category"], "SELU_DONE");
+    assert_eq!(accepted[0].body["interruption_level"], "passive");
+    assert!(messenger.said.lock().await.is_empty());
+
+    // In quiet hours: the card is there, nothing is sent.
+    set_local_hour(&app, 3).await;
+    report_done(&app, "Set a reminder").await;
+    assert_eq!(sent().await.len(), 1);
+
+    // Through the relay that rings for everything: nothing is sent either.
+    let ringing = RecordingRelay::failing(0);
+    app.state.push_relay = ringing.clone();
+    set_local_hour(&app, 14).await;
+    report_done(&app, "Added milk to the list").await;
+    assert_eq!(sent().await.len(), 1);
+    assert!(ringing.all.lock().await.is_empty());
+
+    assert_eq!(
+        decisions().await,
+        vec![
+            "Moved the gym session:done:silent",
+            "Set a reminder:done:silent",
+            "Added milk to the list:done:silent",
+        ]
+    );
+    assert!(messenger.said.lock().await.is_empty());
+}

@@ -87,7 +87,8 @@ pub async fn announce_again(state: &AppState, user_id: &str, card: &Card, decisi
 
 /// As `announce`, for a card the policy wants shown without a sound: it
 /// reaches the user's phones as a passive notification and no messenger —
-/// a message there cannot arrive quietly.
+/// a message there cannot arrive quietly. A report of what was done comes
+/// this way, with the way to take it back.
 pub async fn announce_quietly(state: &AppState, user_id: &str, card: &Card) {
     announce_with(state, user_id, card, Decision::Notify, true).await
 }
@@ -262,7 +263,11 @@ async fn reach_pipe(
 async fn enqueue(state: &AppState, user_id: &str, card: &Card, passive: bool) -> Result<usize> {
     let db = &state.db;
     let persona = crate::persona::load_or_default(db, user_id).await;
-    let phones = if crate::notifications::settings::push_enabled(&state.db).await {
+    // The relay as it runs today rings for everything it forwards. A report
+    // of what was done must never ring, so it only goes out through the
+    // relay that can deliver without a sound.
+    let would_ring = card.kind == "done" && state.push_relay.protocol() != Protocol::V2;
+    let phones = if !would_ring && crate::notifications::settings::push_enabled(&state.db).await {
         devices::push_targets(db, user_id).await?
     } else {
         Vec::new()

@@ -171,7 +171,9 @@ pub enum Route {
     Card {
         decision: Decision,
         note: Option<&'static str>,
-        /// Shown on the phone without sound or lighting up the screen.
+        /// Shown on the phone without sound or lighting up the screen. With
+        /// `Decision::Silent` (a report of what was done) that is all that
+        /// happens beyond the card; without it such a card reaches no phone.
         passive: bool,
     },
 }
@@ -208,8 +210,18 @@ pub fn route(proposal: &Proposal, state: &DeliveryState, policy: &Policy) -> Rou
     match proposal.kind.as_str() {
         // Something the Selu needs from the user is always delivered.
         "approval" | "question" => return card(Decision::Ask, None),
-        // An action already taken is shown, not announced.
-        "done" => return card(Decision::Silent, None),
+        // An action already taken is shown, not announced: the card is
+        // `silent`, never sounds, never lights a screen and never goes to
+        // a messenger. In the daytime a phone lists it without a sound,
+        // with the way to take it back; in quiet hours it only waits in
+        // the chat.
+        "done" => {
+            return Route::Card {
+                decision: Decision::Silent,
+                note: None,
+                passive: !quiet_hours,
+            };
+        }
         // A briefing is the digest: it goes out at its moment. Only a
         // digest run can make one; anywhere else it is an ordinary card.
         "briefing" if state.digest_run => {
@@ -612,6 +624,57 @@ mod tests {
                 card_id: "card-1".into()
             }
         );
+    }
+
+    /// The plan's two sentences about a finished action, both kept: it is
+    /// `silent` ("shown, not announced"), and its notification is the
+    /// quietest there is ("passive for done reports").
+    #[test]
+    fn what_was_done_is_listed_on_the_phone_without_a_sound_and_not_at_night() {
+        let quietly = |hour: u32, state: DeliveryState, policy: &Policy| match route(
+            &proposal("done", 99, "now"),
+            &DeliveryState {
+                local_minute: hour * 60,
+                ..state
+            },
+            policy,
+        ) {
+            Route::Card {
+                decision: Decision::Silent,
+                note: None,
+                passive,
+            } => passive,
+            other => panic!("a finished action is always a silent card, got {other:?}"),
+        };
+        // However important and urgent the run called it, and however
+        // readily this Selu speaks up: never more than without a sound.
+        for proactivity in ["quiet", "balanced", "eager"] {
+            let policy = with(proactivity, "22:00", "07:00");
+            assert!(quietly(14, DeliveryState::default(), &policy));
+            // In quiet hours not even that: the card waits in the chat.
+            assert!(!quietly(3, DeliveryState::default(), &policy));
+            assert!(!quietly(22, DeliveryState::default(), &policy));
+        }
+        // A phone that does not want to be disturbed holds back what
+        // arrives without a sound by itself.
+        let focused = DeliveryState {
+            focus_on: true,
+            ..DeliveryState::default()
+        };
+        assert!(quietly(14, focused, &balanced()));
+        // Too unimportant to mention, or said already: no card, no word.
+        assert!(matches!(
+            route(&proposal("done", 10, "now"), &at(14), &balanced()),
+            Route::Drop { .. }
+        ));
+        let said = DeliveryState {
+            same_topic_card: Some("card-1".into()),
+            ..at(14)
+        };
+        assert!(matches!(
+            route(&proposal("done", 99, "now"), &said, &balanced()),
+            Route::Merge { .. }
+        ));
     }
 
     #[test]
