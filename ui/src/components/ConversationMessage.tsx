@@ -1,5 +1,5 @@
 import { Check, ChevronDown, Copy, ShieldCheck, Sparkles, ThumbsDown, ThumbsUp, Wrench } from 'lucide-react'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Approval, Message, MessageAttachment, TurnRating } from '../api'
@@ -172,7 +172,7 @@ export function StreamingMessage({ parts, text }: { parts: string[], text: strin
   </article>
 }
 
-export function ApprovalCard({ approval, busy, onDecision }: { approval: Approval; busy: boolean; onDecision: (approved: boolean) => void }) {
+export function ApprovalCard({ approval, busy, onDecision, extra }: { approval: Approval; busy: boolean; onDecision: (approved: boolean) => void; /** A line of its own under the question, e.g. where it was asked. */ extra?: ReactNode }) {
   return <section className="approval-card" aria-labelledby={`approval-${approval.approval_id}`}>
     <div className="approval-icon"><ShieldCheck aria-hidden="true" /></div>
     <div className="approval-copy">
@@ -183,6 +183,7 @@ export function ApprovalCard({ approval, busy, onDecision }: { approval: Approva
         <summary>{t('approvalDetails')}<ChevronDown aria-hidden="true" /></summary>
         <pre>{JSON.stringify(approval.arguments, null, 2)}</pre>
       </details>}
+      {extra}
       <div className="approval-actions">
         <button disabled={busy} onClick={() => onDecision(false)}>{t('deny')}</button>
         <button className="is-primary" disabled={busy} onClick={() => onDecision(true)}>{t('allow')}</button>

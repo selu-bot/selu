@@ -15,6 +15,11 @@
   .activity-icon { display: grid; width: 34px; height: 34px; place-items: center; border-radius: 11px; color: var(--ink-soft); background: color-mix(in srgb, var(--ink) 5%, var(--panel-solid)); }
   .activity-icon svg { width: 16px; height: 16px; }
   .activity-entry.is-told .activity-icon { color: var(--coral-deep); background: color-mix(in srgb, var(--coral) 12%, var(--panel-solid)); }
+  .activity-entry.is-did .activity-icon { color: #2f8f5b; background: color-mix(in srgb, #63bf8d 16%, var(--panel-solid)); }
+  .activity-entry.is-asked .activity-icon { color: var(--coral-deep); background: color-mix(in srgb, var(--amber) 16%, var(--panel-solid)); }
+  .activity-entry.is-failed .activity-icon { color: color-mix(in srgb, var(--amber) 62%, var(--ink)); background: color-mix(in srgb, var(--amber) 14%, var(--panel-solid)); }
+  .activity-undo { margin-top: 5px; }
+  .activity-undone { width: max-content; max-width: 100%; margin-top: 3px; color: var(--muted); font-size: 11px; font-weight: 700; }
   .activity-entry.is-held .activity-icon { color: color-mix(in srgb, var(--amber) 62%, var(--ink)); background: color-mix(in srgb, var(--amber) 14%, var(--panel-solid)); }
   .activity-copy { display: grid; min-width: 0; gap: 3px; padding-top: 2px; }
   .activity-copy p { margin: 0; color: var(--ink); font-size: 13px; font-weight: 620; line-height: 1.45; overflow-wrap: anywhere; }

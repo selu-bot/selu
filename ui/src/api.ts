@@ -45,6 +45,25 @@ export type AuthState = { status: 'setup_required' | 'anonymous' | 'authenticate
 export type LoginInput = { username: string; password: string }
 export type SetupInput = { display_name: string; username: string; password: string; language: 'en' | 'de' }
 export type Approval = { approval_id: string; tool_name: string; message?: string; arguments?: unknown }
+/** Something that waits for a yes or no, as `GET /api/v1/approvals` lists it. */
+export type WaitingApproval = {
+  id: string
+  status: 'pending' | 'approved' | 'denied' | 'expired'
+  /** `chat`: asked in a conversation. `proactive`: the Selu asks on its own, on a card. */
+  mode: 'chat' | 'proactive' | (string & {})
+  tool_name: string
+  summary: string
+  risk: string
+  arguments?: unknown
+  conversation_id: string | null
+  run_id: string | null
+  card_id: string | null
+  created_at: string
+  expires_at: string
+  decided_at: string | null
+  decided_via: string | null
+  outcome: 'done' | 'failed' | null
+}
 export type TurnRating = 1 | -1
 export type SlashCommand = { command: string; label: string; description: string; argument_hint: string | null }
 export type Snapshot = { conversation: Conversation; messages: Message[]; runs: Run[]; pending_approval: Approval | null; latest_turn_rating: number | null; event_cursor: number }
@@ -133,8 +152,10 @@ export const api = {
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, client_message_id: clientMessageId, ...(attachments.length ? { attachments } : {}) }) },
   ),
   decideApproval: (id: string, approved: boolean) => apiRequest<void>(`/api/v1/approvals/${id}/decision`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ approved }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ approved, via: 'web' }),
   }),
+  /** What still waits for a yes or no, oldest first. */
+  waitingApprovals: () => apiRequest<{ approvals: WaitingApproval[] }>('/api/v1/approvals?status=pending'),
   commands: (lang: string) => apiRequest<{ commands: SlashCommand[] }>(`/api/v1/commands?lang=${encodeURIComponent(lang)}`),
   rateLatestTurn: (id: string, rating: TurnRating) => apiRequest<void>(`/api/v1/conversations/${id}/feedback`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rating }),
@@ -142,11 +163,14 @@ export const api = {
   events: openEvents,
 }
 
+/** Every kind of event the stream sends that the web acts on. */
+export const EVENT_TYPES = ['run.created', 'run.updated', 'run.progress', 'message.created', 'message.text_delta', 'message.part_finished', 'message.artifacts', 'approval.requested', 'approval.decided', 'run.output_finished', 'run.error', 'conversation.changed', 'conversation.deleted', 'card.created', 'card.updated'] as const
+
 export function openEvents(after: number, onEvent: (event: ConversationEvent) => void, onGap: () => void): EventSource {
   const source = new EventSource(appPath(`/api/v1/events?after=${after}`), { withCredentials: true })
   source.onmessage = () => undefined
   source.onerror = () => onGap()
-  for (const type of ['run.created', 'run.updated', 'run.progress', 'message.created', 'message.text_delta', 'message.part_finished', 'message.artifacts', 'approval.requested', 'run.output_finished', 'run.error', 'conversation.changed', 'conversation.deleted', 'card.created', 'card.updated']) {
+  for (const type of EVENT_TYPES) {
     source.addEventListener(type, (raw) => onEvent(JSON.parse((raw as MessageEvent).data) as ConversationEvent))
   }
   return source

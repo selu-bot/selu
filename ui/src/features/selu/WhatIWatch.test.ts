@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { asLine, declaredThings, providerNotice, watchLines } from './WhatIWatch'
-import { withChangedItem, type WatchGroup, type WatchItem } from './watchingApi'
+import { destinationChoices, withChangedItem, type WatchGroup, type WatchItem } from './watchingApi'
 
 const copy = { stoppedByYou: 'You stopped this.', notWatching: 'Not looking here.', pausedLine: 'Taking a break.' }
 const item = (changes: Partial<WatchItem> = {}): WatchItem => ({
@@ -74,5 +74,23 @@ describe('after a change', () => {
     expect(changed.watching[0].items.map((row) => [row.id, row.state])).toEqual([['s-1', 'watching'], ['s-2', 'stopped']])
     expect(changed.watching[1]).toEqual(list.watching[1])
     expect(withChangedItem(undefined, item())).toBeUndefined()
+  })
+})
+
+describe('where new things go', () => {
+  const phone = { provider_id: 'device:calendar', name: 'Calendar', on_device: true }
+  const skill = { provider_id: 'skill:diary', name: 'Diary', on_device: false }
+
+  it('only asks where more than one place could take something new', () => {
+    const choices = destinationChoices([
+      { concept: 'event', chosen: null, options: [skill, phone] },
+      { concept: 'task', chosen: 'device:calendar', options: [phone] },
+    ])
+    expect(choices.map((entry) => entry.concept)).toEqual(['event'])
+    expect(destinationChoices(undefined)).toEqual([])
+  })
+
+  it('leaves out a kind of thing it has no words for', () => {
+    expect(destinationChoices([{ concept: 'thing', chosen: null, options: [skill, phone] }])).toEqual([])
   })
 })

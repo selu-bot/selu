@@ -9,7 +9,7 @@ const card = (extra: Partial<Card>): Card => ({
   decision: 'notify', status: 'delivered', actions: [], created_at: '2026-12-14T08:00:00.000Z', delivered_at: null, seen_at: null,
   feedback: null, snoozed_until: null, ...extra,
 })
-const copy = { comesBack: 'back {time}', statusActed: 'acted', statusDismissed: 'dismissed', statusExpired: 'expired' }
+const copy = { comesBack: 'back {time}', statusActed: 'acted', statusDismissed: 'dismissed', statusExpired: 'expired', statusAllowed: 'allowed', statusNotAllowed: 'not now', statusAskedTooLong: 'ran out' }
 
 describe('what a card offers', () => {
   it('keeps the buttons the server sent, three at most', () => {
@@ -20,6 +20,25 @@ describe('what a card offers', () => {
       { id: 'a4', kind: 'tool', label: 'One too many' },
     ] as Card['actions']
     expect(cardActions(card({ actions })).map((action) => action.id)).toEqual(['a1', 'a2', 'a3'])
+  })
+
+  it('gives a card that asks its yes and its no, the yes first, and nothing else', () => {
+    const actions = [
+      { id: 'a2', kind: 'deny', label: 'Not now' },
+      { id: 'a1', kind: 'approve', label: 'Allow' },
+      { id: 'a3', kind: 'tool', label: 'Something a model added' },
+    ] as Card['actions']
+    expect(cardActions(card({ kind: 'approval', actions })).map((action) => action.kind)).toEqual(['approve', 'deny'])
+    // On any other card a yes or a no means nothing.
+    expect(cardActions(card({ actions })).map((action) => action.id)).toEqual(['a3'])
+  })
+
+  it('says how a card that asked was answered', () => {
+    const time = (value: string) => value
+    expect(closedLine(card({ kind: 'approval', status: 'acted' }), copy, time)).toBe('allowed')
+    expect(closedLine(card({ kind: 'approval', status: 'dismissed' }), copy, time)).toBe('not now')
+    expect(closedLine(card({ kind: 'approval', status: 'expired' }), copy, time)).toBe('ran out')
+    expect(closedLine(card({ kind: 'approval', status: 'pending' }), copy, time)).toBeNull()
   })
 
   it('ignores anything that is not a button it knows', () => {

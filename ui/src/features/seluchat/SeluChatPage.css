@@ -18,6 +18,12 @@
   .selu-chat-card { width: min(650px, calc(100% - 46px)); margin-left: 46px; scroll-margin: 24px; }
   .pinned-approval { width: min(830px, calc(100% - 48px)); margin: 0 auto; padding-top: 8px; }
   .pinned-approval .approval-card { width: 100%; margin-left: 0; }
+  .approval-body { max-height: 132px; margin-top: 4px; overflow-y: auto; color: var(--ink-soft); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+  .approval-body > :first-child { margin-top: 0; }
+  .approval-body > :last-child { margin-bottom: 0; }
+  .approval-show { padding: 0; border: 0; color: inherit; background: none; font: inherit; text-align: left; cursor: pointer; }
+  .approval-show:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .approval-show:focus-visible { border-radius: 6px; outline: 2px solid var(--coral); outline-offset: 2px; }
 }
 
 @layer responsive {

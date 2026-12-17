@@ -18,6 +18,8 @@ type ThreadViewProps = {
   renderMessage?: (message: Message) => ReactNode
   /** Keep an open approval pinned above the composer instead of at the end of the messages. */
   pinApproval?: boolean
+  /** Something else that stays above the composer until it is dealt with (a card that asks for the person's okay). */
+  pinned?: ReactNode
   /** Moves the keyboard into the composer when this changes. */
   focusComposerKey?: string | null
   /** The id of an element among the messages to open at, instead of the latest message. */
@@ -25,7 +27,7 @@ type ThreadViewProps = {
 }
 
 /** The messages of a conversation, what is happening right now, and the composer. */
-export function ConversationThreadView({ thread, language, timezone, supportsPhotoUploads, commands, intro, renderMessage, pinApproval = false, focusComposerKey, openAtId }: ThreadViewProps) {
+export function ConversationThreadView({ thread, language, timezone, supportsPhotoUploads, commands, intro, renderMessage, pinApproval = false, pinned, focusComposerKey, openAtId }: ThreadViewProps) {
   const viewport = useRef<HTMLDivElement>(null)
   const openedAt = useRef<string | null>(null)
   const [showJump, setShowJump] = useState(false)
@@ -63,7 +65,8 @@ export function ConversationThreadView({ thread, language, timezone, supportsPho
       <StreamingMessage parts={thread.streamedParts} text={thread.streamedText} />
     </div></div>
     {showJump && <button className="jump-to-latest" onClick={() => { viewport.current?.scrollTo({ top: viewport.current.scrollHeight, behavior: 'smooth' }); setShowJump(false) }}><ArrowDown />{t('jumpToLatest')}</button>}
-    {pinApproval && approvalCard && <div className="pinned-approval">{approvalCard}</div>}
+    {/* What the conversation itself waits for comes first; a card that asks follows once that is answered. */}
+    {pinApproval && approvalCard ? <div className="pinned-approval">{approvalCard}</div> : pinned && <div className="pinned-approval">{pinned}</div>}
     <Composer
       value={thread.draft}
       photos={thread.photos}

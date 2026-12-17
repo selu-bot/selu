@@ -11,8 +11,8 @@ import { formatInTimeZone } from '../../shared/dateTime'
 import { Button, EmptyState } from '../../shared/ui'
 import { ConversationThreadView } from '../chat/ConversationThreadView'
 import { useConversationThread } from '../chat/useConversationThread'
-import { CardView, useCardControls } from '../home/CardView'
-import { ALL_CARDS_KEY, HOME_KEY, forYouApi, isOpenCard, type Card } from '../home/forYouApi'
+import { CardView, PinnedApprovalCard, useCardControls } from '../home/CardView'
+import { ALL_CARDS_KEY, HOME_KEY, forYouApi, isOpenCard, oldestWaitingApproval, type Card } from '../home/forYouApi'
 import { formatWhen, quietEntry } from '../home/QuietLine'
 import { MAIN_CONVERSATION_KEY, seluApi } from '../selu/api'
 import { isQuietTime } from '../selu/quietHours'
@@ -136,6 +136,8 @@ export function SeluChatPage({ cardId }: { cardId: string | null }) {
     return () => window.clearInterval(timer)
   }, [])
   const pendingApproval = Boolean(thread.snapshot.data?.pending_approval)
+  // What the Selu asked on its own stays above the composer until it is answered.
+  const waitingCard = oldestWaitingApproval(openCards)
   const state = resolveSeluState({
     streamDown: thread.streamDown,
     quietHours: persona.data ? isQuietTime(now, persona.data.quiet_start_local, persona.data.quiet_end_local, timezone) : false,
@@ -204,6 +206,8 @@ export function SeluChatPage({ cardId }: { cardId: string | null }) {
           </div>}
           renderMessage={renderMessage}
           pinApproval
+          pinned={waitingCard && <PinnedApprovalCard card={waitingCard} controls={controls}
+            onShow={() => document.getElementById(cardElementId(waitingCard.id))?.scrollIntoView({ behavior: 'smooth', block: 'center' })} />}
           focusComposerKey={replyTo}
           openAtId={cardId ? cardElementId(cardId) : null}
         />}

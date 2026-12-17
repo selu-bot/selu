@@ -1,9 +1,31 @@
 import { describe, expect, it } from 'vitest'
 import type { ActivityEntry } from '../home/forYouApi'
-import { groupActivityByDay } from './Activity'
+import { groupActivityByDay, undoState, withEntry } from './Activity'
 import { shareState, sharedThings } from './OnYourPhone'
 
 const entry = (id: string, created_at: string, kind = 'looked'): ActivityEntry => ({ id, kind, summary: `Entry ${id}`, why: null, run_id: null, card_id: null, created_at })
+
+describe('taking back what the Selu did', () => {
+  const did = (extra: Partial<ActivityEntry> = {}): ActivityEntry => ({ ...entry('a', '2026-12-17T08:00:00.000Z', 'did'), can_undo: true, undone_at: null, ...extra })
+
+  it('offers Undo only where the server says it can be taken back', () => {
+    expect(undoState(did(), new Set())).toBe('offered')
+    expect(undoState(did({ can_undo: false }), new Set())).toBeNull()
+    expect(undoState(entry('b', '2026-12-17T08:00:00.000Z', 'told'), new Set())).toBeNull()
+  })
+
+  it('says so while a phone still has to do it, and once it is taken back', () => {
+    expect(undoState(did(), new Set(['a']))).toBe('underway')
+    expect(undoState(did({ can_undo: false, undone_at: '2026-12-17T09:00:00.000Z' }), new Set(['a']))).toBe('undone')
+  })
+
+  it('puts the server’s answer in place of the entry it is about', () => {
+    const pages = { pageParams: [''], pages: [{ entries: [did(), did({ id: 'b' })], next_before: null }] }
+    const after = withEntry(pages, did({ can_undo: false, undone_at: '2026-12-17T09:00:00.000Z' }))
+    expect(after?.pages[0].entries.map((item) => [item.id, item.undone_at ?? null])).toEqual([['a', '2026-12-17T09:00:00.000Z'], ['b', null]])
+    expect(withEntry(undefined, did())).toBeUndefined()
+  })
+})
 
 describe('the activity list', () => {
   it('groups by the person’s own day and keeps the newest first', () => {

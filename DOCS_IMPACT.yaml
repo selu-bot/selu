@@ -6486,3 +6486,70 @@ entries:
       body, or with any other value, it counts as `"app"` as before.
       `POST /api/v1/approvals/{id}/decision` already took
       `{"approved": bool, "via": "app" | "notification" | "web"}`.
+
+  - id: 2026-12-17-web-approvals-activity-undo
+    date: 2026-12-17
+    pr:
+    area: ui
+    type: added
+    audience: users
+    summary: "Web: what the Selu asks comes first under \"For you\" and stays above the composer; Activity shows what it did, with Undo; choose where new things go"
+    affected_files:
+      - ui/src/features/home/CardView.tsx
+      - ui/src/features/home/ForYou.tsx
+      - ui/src/features/home/forYouApi.ts
+      - ui/src/features/seluchat/SeluChatPage.tsx
+      - ui/src/features/chat/useConversationThread.ts
+      - ui/src/features/selu/Activity.tsx
+      - ui/src/features/selu/WhatIWatch.tsx
+      - ui/src/features/selu/YourSeluPage.tsx
+      - ui/src/api.ts
+      - ui/src/notices.tsx
+    docs_sections:
+      - user-guide/channels/web-chat
+      - user-guide/security/tool-policies
+      - user-guide/personality
+    details: |
+      Everything here is the web side of what the server and the phone
+      already do; no endpoint changed.
+
+      When your Selu needs your okay:
+      - A card that asks ("Your okay is needed") is first under "For you" on
+        Today and stays above the message box in the Selu chat until it is
+        answered. It has exactly two buttons, the server's own "Allow" and
+        "Not now". It cannot be rated, put away for later, dismissed or
+        replied to. Once answered it reads "You allowed this", "You said
+        not now" or, when nobody answered in time, "Nobody answered in
+        time, so nothing was done".
+      - What a conversation is waiting for (you were writing with Selu and
+        it stopped to ask) is also listed first under "For you", with Allow
+        and Not now and a link to where it was asked. In the conversation
+        itself it looks and works as before.
+      - An answer given anywhere else - on the phone, on a notification, in
+        Telegram or iMessage - makes the question disappear in the browser
+        at once.
+      - Answers given in the browser are recorded as given on the web.
+
+      Activity (Your Selu):
+      - Besides what the Selu looked at, told you and held back, the list
+        now shows what it did for you, what it asked you, what it took back
+        and what did not work, each with its own symbol.
+      - Where something can be taken back there is an "Undo" button. If a
+        phone has to do it and cannot be reached, the entry reads "Being
+        taken back..." and it happens as soon as the phone is reachable.
+        Afterwards the entry reads "Taken back".
+      - If it cannot be taken back, was already taken back, is already on
+        its way or failed, a short notice says so in plain words.
+
+      Where new things go (Your Selu, under "What I watch"): only when more
+      than one place can take new calendar entries or new reminders - for
+      example the calendar on your phone and a calendar skill - a small
+      section lets you pick one, or "Ask me each time".
+
+      How much it does by itself: the three choices (Careful, Balanced,
+      Trusted) are unchanged; their descriptions now say what each really
+      means. Careful asks before it changes anything. Balanced does what
+      only concerns you and can be taken back, tells you, and asks before
+      anything other people see. Trusted also sends and shares for you and
+      tells you, and still asks before deleting, spending money or
+      anything else that cannot be taken back.

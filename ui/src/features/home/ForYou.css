@@ -24,6 +24,13 @@
 .for-you-card-why p { margin: 4px 0 0; }
 .for-you-card.is-closed { background: transparent; }
 .for-you-card.is-highlighted { border-color: var(--coral); box-shadow: var(--focus); }
+.for-you-card.is-asking { border-color: color-mix(in srgb, var(--amber) 38%, var(--line)); background: linear-gradient(145deg, color-mix(in srgb, var(--amber) 10%, var(--panel-solid)), var(--panel-solid)); }
+.for-you-card.is-asking.is-closed { border-color: var(--line); background: transparent; }
+.for-you-card.is-asking:not(.is-closed) .for-you-card-icon { color: var(--coral-deep); background: color-mix(in srgb, var(--amber) 18%, var(--canvas-elevated)); }
+.for-you-card-copy .for-you-card-kind { display: block; margin: 1px 0 -2px; color: var(--coral-deep); }
+.for-you-list .approval-card { width: 100%; margin-left: 0; box-shadow: none; }
+.approval-where { margin: 10px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.approval-where .text-link { display: inline; min-height: 0; color: var(--coral-deep); font-size: 11px; }
 .for-you-card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 .for-you-card-actions .selu-ui-button { max-width: 100%; white-space: normal; text-align: left; line-height: 1.25; padding-block: 8px; }
 .for-you-card-copy > footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--line); }

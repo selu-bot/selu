@@ -1,9 +1,12 @@
 // What the web reads about what the Selu did (`/api/v1/activity`) and about
-// the person's paired phones (`/api/v1/devices`). Both are read-only here.
+// the person's paired phones (`/api/v1/devices`). The phones are read-only
+// here; something the Selu did can be taken back where the server says so.
 import { apiRequest } from '../../api'
 import type { ActivityEntry } from '../home/forYouApi'
 
 export type ActivityPage = { entries: ActivityEntry[]; next_before: string | null }
+/** `done`: it is taken back. `queued`: it will be as soon as the phone that has to do it can be reached. */
+export type UndoResult = { status: 'done' | 'queued'; entry: ActivityEntry }
 
 export type PairedDevice = {
   id: string
@@ -37,5 +40,6 @@ export const activityApi = {
     if (before) params.set('before', before)
     return apiRequest<ActivityPage>(`/api/v1/activity?${params}`)
   },
+  undo: (id: string) => apiRequest<UndoResult>(`/api/v1/activity/${encodeURIComponent(id)}/undo`, { method: 'POST' }),
   devices: () => apiRequest<{ devices: PairedDevice[]; current_device_id: string | null }>('/api/v1/devices'),
 }

@@ -1,12 +1,12 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Check, Clock3, Reply, Sparkles, ThumbsDown, ThumbsUp, X } from 'lucide-react'
+import { Check, Clock3, Reply, ShieldCheck, Sparkles, ThumbsDown, ThumbsUp, X } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { defineTranslations, useLanguage, useTranslations } from '../../i18n'
 import { useNotices } from '../../notices'
 import { formatInTimeZone } from '../../shared/dateTime'
 import { Button, Menu } from '../../shared/ui'
-import { HOME_KEY, cardActions, forYouApi, isOpenCard, showCardEverywhere, type ActionDone, type Card, type CardAction, type CardFeedback } from './forYouApi'
+import { cardActions, forYouApi, isApprovalCard, isOpenCard, readApprovalsAgain, showCardEverywhere, type ActionDone, type Card, type CardAction, type CardFeedback } from './forYouApi'
 import { snoozeChoices, type SnoozeChoice } from './snooze'
 import './ForYou.css'
 
@@ -35,6 +35,13 @@ const messages = defineTranslations(
     statusActed: 'Taken care of',
     statusDismissed: 'Dismissed',
     statusExpired: 'No longer current',
+    okayNeeded: 'Your okay is needed',
+    statusAllowed: 'You allowed this',
+    statusNotAllowed: 'You said not now',
+    statusAskedTooLong: 'Nobody answered in time, so nothing was done',
+    answerError: 'Couldn’t pass on your answer',
+    allowed: 'Thanks — I’m on it.',
+    notAllowed: 'Okay — I’ll leave it.',
   },
   {
     why: 'Warum du das siehst',
@@ -60,6 +67,13 @@ const messages = defineTranslations(
     statusActed: 'Erledigt',
     statusDismissed: 'Ausgeblendet',
     statusExpired: 'Nicht mehr aktuell',
+    okayNeeded: 'Deine Zustimmung ist nötig',
+    statusAllowed: 'Du hast das erlaubt',
+    statusNotAllowed: 'Du hast „Jetzt nicht“ gesagt',
+    statusAskedTooLong: 'Niemand hat rechtzeitig geantwortet, deshalb ist nichts passiert',
+    answerError: 'Deine Antwort konnte nicht weitergegeben werden',
+    allowed: 'Danke – ich kümmere mich darum.',
+    notAllowed: 'In Ordnung – ich lasse es.',
   },
 )
 
@@ -76,7 +90,16 @@ export function feedbackSide(feedback: Card['feedback']): 'useful' | 'less' | nu
 }
 
 /** The one line a card that is no longer open carries instead of its buttons. */
-export function closedLine(card: Card, copy: Pick<Copy, 'comesBack' | 'statusActed' | 'statusDismissed' | 'statusExpired'>, formatTime: (value: string) => string): string | null {
+export function closedLine(card: Card, copy: Pick<Copy, 'comesBack' | 'statusActed' | 'statusDismissed' | 'statusExpired' | 'statusAllowed' | 'statusNotAllowed' | 'statusAskedTooLong'>, formatTime: (value: string) => string): string | null {
+  // A card that asked says how it was answered.
+  if (isApprovalCard(card)) {
+    switch (card.status) {
+      case 'acted': return copy.statusAllowed
+      case 'dismissed': return copy.statusNotAllowed
+      case 'expired': return copy.statusAskedTooLong
+      default: return null
+    }
+  }
   switch (card.status) {
     case 'acted': return copy.statusActed
     case 'dismissed': return copy.statusDismissed
@@ -108,10 +131,7 @@ export function useCardControls({ timezone, inChat, onReply, onStarted }: {
   const cache = useQueryClient()
   const notices = useNotices()
   // Someone else, or another device, may have got there first.
-  const readAgain = () => {
-    void cache.invalidateQueries({ queryKey: ['cards'] })
-    void cache.invalidateQueries({ queryKey: HOME_KEY })
-  }
+  const readAgain = () => readApprovalsAgain(cache)
   const formatBackAt = (value: string | Date) => formatInTimeZone(value, locale, timezone, BACK_AT)
 
   const setState = useMutation({
@@ -141,10 +161,14 @@ export function useCardControls({ timezone, inChat, onReply, onStarted }: {
     mutationFn: ({ card, action }: { card: Card; action: CardAction }) => forYouApi.performAction(card.id, action.id),
     onSuccess: (done, { action }) => {
       showCardEverywhere(cache, done.card)
-      if (action.kind === 'reply') onReply(done.card.id)
+      if (action.kind === 'approve' || action.kind === 'deny') {
+        // The answer is given; what the Selu makes of it follows by itself.
+        void cache.invalidateQueries({ queryKey: ['approvals'] })
+        notices.info(action.kind === 'approve' ? copy.allowed : copy.notAllowed)
+      } else if (action.kind === 'reply') onReply(done.card.id)
       else onStarted(done)
     },
-    onError: (error) => { notices.error(error, copy.actionError); readAgain() },
+    onError: (error, { action }) => { notices.error(error, action.kind === 'approve' || action.kind === 'deny' ? copy.answerError : copy.actionError); readAgain() },
   })
   const busyId = [setState, snooze, act].find((mutation) => mutation.isPending)?.variables?.card.id ?? null
 
@@ -169,16 +193,19 @@ export function CardView({ card, controls, time, highlighted = false }: { card: 
   const isNew = card.status === 'pending' || card.status === 'delivered'
   const open = isOpenCard(card)
   const busy = controls.busyId === card.id
+  const asks = isApprovalCard(card)
   const actions = open ? cardActions(card) : []
-  const offersReply = actions.some((action) => action.kind === 'reply')
+  // A card that asks is answered with its yes or its no, not by writing back.
+  const offersReply = asks || actions.some((action) => action.kind === 'reply')
   const side = feedbackSide(card.feedback)
   const closed = open ? null : closedLine(card, copy, controls.formatBackAt)
   // The first thing the card offers leads; a question is answered by replying.
   const leading = actions[0]?.id ?? (card.kind === 'question' ? 'reply' : null)
 
-  return <article className={`for-you-card${isNew ? ' is-new' : ''}${open ? '' : ' is-closed'}${highlighted ? ' is-highlighted' : ''}`} aria-labelledby={`card-${card.id}`}>
-    <span className="for-you-card-icon" aria-hidden="true"><Sparkles /></span>
+  return <article className={`for-you-card${isNew ? ' is-new' : ''}${open ? '' : ' is-closed'}${highlighted ? ' is-highlighted' : ''}${asks ? ' is-asking' : ''}`} aria-labelledby={`card-${card.id}`}>
+    <span className="for-you-card-icon" aria-hidden="true">{asks ? <ShieldCheck /> : <Sparkles />}</span>
     <div className="for-you-card-copy">
+      {asks && <span className="eyebrow for-you-card-kind">{copy.okayNeeded}</span>}
       <header>
         <h3 id={`card-${card.id}`}>{card.title}</h3>
         <time dateTime={card.created_at}>{time}</time>
@@ -194,7 +221,7 @@ export function CardView({ card, controls, time, highlighted = false }: { card: 
           leadingIcon={action.kind === 'reply' ? <Reply /> : undefined} disabled={busy} onClick={() => controls.act(card, action)}>{action.label}</Button>)}
         {!offersReply && <Button size="sm" variant={leading === 'reply' ? 'primary' : 'secondary'} leadingIcon={<Reply />} disabled={busy} onClick={() => controls.reply(card.id)}>{copy.reply}</Button>}
       </div>}
-      <footer>
+      {asks ? closed && <footer><span className="for-you-card-closed">{closed}</span></footer> : <footer>
         <div className="for-you-card-feedback" role="group" aria-label={copy.feedbackLabel}>
           <button type="button" className="for-you-card-vote" aria-pressed={side === 'useful'} onClick={() => side !== 'useful' && controls.feedback(card, 'useful')}><ThumbsUp aria-hidden="true" />{copy.useful}</button>
           <button type="button" className="for-you-card-vote" aria-pressed={side === 'less'} onClick={() => side !== 'less' && controls.feedback(card, 'less_like_this')}><ThumbsDown aria-hidden="true" />{copy.lessLikeThis}</button>
@@ -213,7 +240,33 @@ export function CardView({ card, controls, time, highlighted = false }: { card: 
           <Button size="sm" variant="ghost" leadingIcon={<X />} disabled={busy} onClick={() => controls.dismiss(card)}>{copy.dismiss}</Button>
         </div> : closed && <span className="for-you-card-closed">{closed}</span>}
         <p className="for-you-card-thanks" role="status">{side === 'useful' ? copy.thanksUseful : side === 'less' ? copy.thanksLess : ''}</p>
-      </footer>
+      </footer>}
     </div>
   </article>
+}
+
+/**
+ * A card that asks for the person's okay, kept above the composer in the Selu
+ * chat until it is answered: what is asked, the no and the yes. It looks like
+ * the question a conversation asks, because it is the same kind of question.
+ */
+export function PinnedApprovalCard({ card, controls, onShow }: { card: Card; controls: CardControls; /** Bring the card into view where it arrived in the chat. */ onShow?: () => void }) {
+  const { copy } = controls
+  const busy = controls.busyId === card.id
+  const actions = cardActions(card)
+  return <section className="approval-card" aria-labelledby={`pinned-card-${card.id}`}>
+    <div className="approval-icon"><ShieldCheck aria-hidden="true" /></div>
+    <div className="approval-copy">
+      <span className="eyebrow">{copy.okayNeeded}</span>
+      <h2 id={`pinned-card-${card.id}`}>{onShow ? <button type="button" className="approval-show" onClick={onShow}>{card.title}</button> : card.title}</h2>
+      <div className="approval-body">
+        <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={{
+          a: ({ href, children }) => <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>,
+        }}>{card.body_md}</ReactMarkdown>
+      </div>
+      <div className="approval-actions">
+        {[...actions].reverse().map((action) => <button key={action.id} type="button" className={action.kind === 'approve' ? 'is-primary' : undefined} disabled={busy} onClick={() => controls.act(card, action)}>{action.label}</button>)}
+      </div>
+    </div>
+  </section>
 }

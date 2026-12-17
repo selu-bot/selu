@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { applyCard, cardFromEvent, isOpenCard, type Card } from './forYouApi'
+import { afterEach, vi } from 'vitest'
+import { applyCard, cardFromEvent, forYouApi, inOrder, isOpenCard, oldestWaitingApproval, type Card } from './forYouApi'
+import { askedInConversations } from './ForYou'
+import { EVENT_TYPES, api, type WaitingApproval } from '../../api'
 
 const card = (id: string, created_at: string, status: Card['status'] = 'pending'): Card => ({
   id, kind: 'heads_up', title: `Card ${id}`, body_md: 'Body', why: 'Why', importance: 70, urgency: 'now',
@@ -60,5 +63,54 @@ describe('times the server writes without a zone', () => {
     expect(serverTime('2026-12-14 09:30:00')).toBe('2026-12-14T09:30:00Z')
     expect(serverTime('2026-12-14T09:30:00.000Z')).toBe('2026-12-14T09:30:00.000Z')
     expect(serverTime('2026-12-14T09:30:00+01:00')).toBe('2026-12-14T09:30:00+01:00')
+  })
+})
+
+describe('what waits for the person’s okay', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  const asking = (id: string, created_at: string, status: Card['status'] = 'pending'): Card => ({ ...card(id, created_at, status), kind: 'approval' })
+  const waiting = (extra: Partial<WaitingApproval>): WaitingApproval => ({
+    id: 'p1', status: 'pending', mode: 'chat', tool_name: 'Send it', summary: 'May I send it?', risk: 'external', conversation_id: 'c1', run_id: 'r1',
+    card_id: null, created_at: '2026-12-17T08:00:00Z', expires_at: '2026-12-18T08:00:00Z', decided_at: null, decided_via: null, outcome: null, ...extra,
+  })
+
+  it('comes first under "For you", before a question and before anything newer', () => {
+    const question: Card = { ...card('q', '2026-12-14T09:30:00.000Z'), kind: 'question' }
+    const cards = inOrder([card('new', '2026-12-14T10:00:00.000Z'), question, asking('ask', '2026-12-14T08:00:00.000Z')])
+    expect(cards.map((item) => item.id)).toEqual(['ask', 'q', 'new'])
+    expect(applyCard([card('new', '2026-12-14T10:00:00.000Z')], asking('ask', '2026-12-14T08:00:00.000Z')).map((item) => item.id)).toEqual(['ask', 'new'])
+  })
+
+  it('keeps the one that has waited longest above the composer, and none once all are answered', () => {
+    const cards = [asking('later', '2026-12-14T10:00:00.000Z'), asking('first', '2026-12-14T08:00:00.000Z'), asking('done', '2026-12-14T07:00:00.000Z', 'acted'), card('other', '2026-12-14T06:00:00.000Z')]
+    expect(oldestWaitingApproval(cards)?.id).toBe('first')
+    expect(oldestWaitingApproval([asking('done', '2026-12-14T07:00:00.000Z', 'dismissed'), card('other', '2026-12-14T06:00:00.000Z')])).toBeNull()
+  })
+
+  it('goes away the moment it was answered somewhere else', () => {
+    // The card closes on the stream, and the event that says so is listened for.
+    expect(applyCard([asking('ask', '2026-12-14T08:00:00.000Z')], asking('ask', '2026-12-14T08:00:00.000Z', 'acted'))).toEqual([])
+    expect(EVENT_TYPES).toContain('approval.decided')
+    expect(EVENT_TYPES).not.toContain('approval.queued')
+  })
+
+  it('lists what a conversation waits for, and leaves what is on a card to its card', () => {
+    const list = [waiting({ id: 'chat' }), waiting({ id: 'on-card', mode: 'proactive', card_id: 'card-1' }), waiting({ id: 'answered', status: 'approved' })]
+    expect(askedInConversations(list).map((approval) => approval.id)).toEqual(['chat'])
+    expect(askedInConversations(undefined)).toEqual([])
+  })
+
+  it('tells the server the answer was given in the browser', async () => {
+    const fetch = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(null, { status: 204 }))
+    vi.stubGlobal('document', { querySelector: () => null })
+    vi.stubGlobal('fetch', fetch)
+    await api.decideApproval('p1', true)
+    expect(String(fetch.mock.calls[0]?.[0])).toContain('/api/v1/approvals/p1/decision')
+    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({ approved: true, via: 'web' })
+
+    fetch.mockImplementationOnce(async () => new Response(JSON.stringify({ card: asking('ask', '2026-12-14T08:00:00.000Z', 'acted'), conversation_id: 'main', run: null }), { status: 200 }))
+    await forYouApi.performAction('ask', 'a1')
+    expect(String(fetch.mock.calls[1]?.[0])).toContain('/api/v1/cards/ask/actions/a1')
+    expect(JSON.parse(String(fetch.mock.calls[1]?.[1]?.body))).toEqual({ via: 'web' })
   })
 })

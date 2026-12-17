@@ -10,7 +10,7 @@ import { Button, ConfirmDialog, StatusBadge } from '../../shared/ui'
 import { serverTime } from '../home/ForYou'
 import { ManagementSection } from '../management/Management'
 import { MEMORIES_KEY, memoriesApi } from './memoriesApi'
-import { WATCHING_KEY, watchingApi, withChangedItem, type WatchGroup, type WatchItem, type WatchList } from './watchingApi'
+import { DESTINATIONS_KEY, WATCHING_KEY, destinationChoices, watchingApi, withChangedItem, type Destination, type WatchGroup, type WatchItem, type WatchList } from './watchingApi'
 import '../management/final-management.css'
 import './Activity.css'
 import './WhatIWatch.css'
@@ -62,6 +62,14 @@ const messages = defineTranslations(
     forgotOne: 'Forgot one thing I noticed there',
     forgotMany: 'Forgot {count} things I noticed there',
     forgotNone: 'There was nothing I had noticed there',
+    whereTitle: 'Where new things go',
+    whereBody: 'More than one place can take these. Choose where I put new ones — or let me ask you.',
+    whereEvent: 'New calendar entries',
+    whereTask: 'New reminders',
+    whereAsk: 'Ask me each time',
+    whereOnPhone: '{name} (on your phone)',
+    whereChoose: 'Where do they go: {thing}',
+    whereError: 'Couldn’t save your choice',
   },
   {
     title: 'Worauf ich achte',
@@ -109,6 +117,14 @@ const messages = defineTranslations(
     forgotOne: 'Eine Sache vergessen, die mir dort aufgefallen ist',
     forgotMany: '{count} Dinge vergessen, die mir dort aufgefallen sind',
     forgotNone: 'Dort war mir nichts aufgefallen',
+    whereTitle: 'Wohin Neues kommt',
+    whereBody: 'Dafür gibt es mehr als einen Ort. Wähle, wo ich Neues ablege – oder lass mich nachfragen.',
+    whereEvent: 'Neue Termine',
+    whereTask: 'Neue Erinnerungen',
+    whereAsk: 'Frag mich jedes Mal',
+    whereOnPhone: '{name} (auf deinem Handy)',
+    whereChoose: 'Wohin damit: {thing}',
+    whereError: 'Deine Auswahl konnte nicht gespeichert werden',
   },
 )
 
@@ -206,6 +222,16 @@ export function WhatIWatch() {
     || (notice === 'newer' ? copy.needsNewer : notice === 'unreadable' ? copy.unreadable : notice === 'partial' ? copy.partial : notice === 'not_set_up' ? copy.notSetUp : copy.nothingHere)
   const busyId = change.isPending ? change.variables.id : null
 
+  // "New events go to …": only shown where there is something to choose.
+  const destinations = useQuery({ queryKey: DESTINATIONS_KEY, queryFn: watchingApi.destinations })
+  const choices = destinationChoices(destinations.data)
+  const choose = useMutation({
+    mutationFn: ({ concept, providerId }: { concept: string; providerId: string | null }) => watchingApi.chooseDestination(concept, providerId),
+    onSuccess: (all) => cache.setQueryData<Destination[]>(DESTINATIONS_KEY, all),
+    onError: (error) => { notices.error(error, copy.whereError); void cache.invalidateQueries({ queryKey: DESTINATIONS_KEY }) },
+  })
+  const conceptName = (concept: string) => concept === 'event' ? copy.whereEvent : copy.whereTask
+
   return <ManagementSection title={copy.title} description={copy.description}>
     <div aria-busy={list.isPending || undefined}>
       {list.isError && groups.length === 0 && <p className="activity-note" role="status">
@@ -266,6 +292,20 @@ export function WhatIWatch() {
         <p className="watch-footnote">{copy.onlyMineHint}</p>
       </div>}
     </div>
+    {choices.length > 0 && <section className="watch-group watch-destinations" aria-labelledby="watch-destinations-title">
+      <header><h3 id="watch-destinations-title">{copy.whereTitle}</h3></header>
+      <p className="watch-destinations-hint">{copy.whereBody}</p>
+      <ul>
+        {choices.map((entry) => <li key={entry.concept} className="watch-row">
+          <div className="watch-copy"><div className="watch-head"><strong>{conceptName(entry.concept)}</strong></div></div>
+          <select className="selu-ui-control selu-ui-select watch-destination-select" value={entry.chosen ?? ''} aria-label={copy.whereChoose.replace('{thing}', conceptName(entry.concept))}
+            disabled={choose.isPending} onChange={(event) => choose.mutate({ concept: entry.concept, providerId: event.target.value || null })}>
+            <option value="">{copy.whereAsk}</option>
+            {entry.options.map((option) => <option key={option.provider_id} value={option.provider_id}>{option.on_device ? copy.whereOnPhone.replace('{name}', option.name) : option.name}</option>)}
+          </select>
+        </li>)}
+      </ul>
+    </section>}
     <ConfirmDialog open={Boolean(stopping)} title={copy.stopTitle.replace('{thing}', stopping?.name ?? '')} message={copy.stopBody} confirmLabel={copy.stopConfirm} cancelLabel={copy.cancel} busy={stop.isPending}
       onCancel={() => setStopping(null)} onConfirm={() => stopping && stop.mutate({ id: stopping.id, alsoForget: forget })}>
       <label className="watch-forget">

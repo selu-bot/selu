@@ -1,13 +1,17 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { Copy, DoorOpen, Trash2 } from 'lucide-react'
-import { defineTranslations, useLanguage, useTranslations } from '../../i18n'
+import { api, type WaitingApproval } from '../../api'
+import { ApprovalCard } from '../../components/ConversationMessage'
+import { defineTranslations, t, useLanguage, useTranslations } from '../../i18n'
 import { useNotices } from '../../notices'
 import { formatInTimeZone } from '../../shared/dateTime'
 import { Button, ConfirmDialog, Field, Input } from '../../shared/ui'
 import { ManagementSheet } from '../management/Management'
 import { CardView, useCardControls } from './CardView'
-import { HOME_KEY, forYouApi, openCardEvents, showCardEverywhere, type CreatedDoor, type InboundDoor } from './forYouApi'
+import { MAIN_CONVERSATION_KEY, seluApi } from '../selu/api'
+import { HOME_KEY, WAITING_APPROVALS_KEY, forYouApi, inOrder, openCardEvents, readApprovalsAgain, showCardEverywhere, type CreatedDoor, type InboundDoor } from './forYouApi'
 import { QuietLine } from './QuietLine'
 import './ForYou.css'
 
@@ -49,6 +53,10 @@ const messages = defineTranslations(
     close: 'Close',
     done: 'Done',
     another: 'Create another',
+    askedInConversation: 'Asked in a conversation',
+    askedInSeluChat: 'Asked in your chat with Selu',
+    showWhereAsked: 'Show where this was asked',
+    answerError: 'Couldn’t pass on your answer',
   },
   {
     eyebrow: 'Für dich bemerkt',
@@ -87,6 +95,10 @@ const messages = defineTranslations(
     close: 'Schließen',
     done: 'Fertig',
     another: 'Weitere erstellen',
+    askedInConversation: 'In einer Unterhaltung gefragt',
+    askedInSeluChat: 'In deinem Chat mit Selu gefragt',
+    showWhereAsked: 'Zeigen, wo das gefragt wurde',
+    answerError: 'Deine Antwort konnte nicht weitergegeben werden',
   },
 )
 
@@ -109,15 +121,33 @@ export function ForYou({ timezone, onReply }: { timezone: string; onReply: (card
     const source = openCardEvents(
       cursor,
       (card) => showCardEverywhere(cache, card),
-      () => void cache.invalidateQueries({ queryKey: HOME_KEY }),
+      () => { void cache.invalidateQueries({ queryKey: HOME_KEY }); void cache.invalidateQueries({ queryKey: ['approvals'] }) },
+      // Answered on the phone or in a messenger: it leaves this list at once.
+      () => readApprovalsAgain(cache),
     )
     return () => source.close()
   }, [cache, cursor])
 
   // A button the Selu carries out continues in the Selu chat, like a reply.
   const controls = useCardControls({ timezone, inChat: false, onReply, onStarted: (done) => onReply(done.card.id) })
-  const items = home.data?.cards ?? []
+  const items = inOrder(home.data?.cards ?? [])
   const locale = language === 'de' ? 'de-DE' : 'en-US'
+
+  // What a conversation is waiting for. A question on a card is answered on
+  // its card; these were asked while the person was writing with the Selu.
+  const notices = useNotices()
+  const waiting = useQuery({ queryKey: WAITING_APPROVALS_KEY, queryFn: api.waitingApprovals })
+  const main = useQuery({ queryKey: MAIN_CONVERSATION_KEY, queryFn: seluApi.mainConversation, staleTime: Infinity, retry: 1 })
+  const asked = askedInConversations(waiting.data?.approvals)
+  const decide = useMutation({
+    mutationFn: ({ approval, approved }: { approval: WaitingApproval; approved: boolean }) => api.decideApproval(approval.id, approved),
+    onSuccess: (_result, { approval, approved }) => {
+      readApprovalsAgain(cache)
+      if (approval.conversation_id) void cache.invalidateQueries({ queryKey: ['conversation', approval.conversation_id] })
+      notices.info(approved ? t('approvalGranted') : t('approvalDenied'))
+    },
+    onError: (error) => { notices.error(error, copy.answerError); readApprovalsAgain(cache) },
+  })
 
   return <section className="for-you" aria-labelledby="for-you-title">
     <header className="today-section-heading">
@@ -130,16 +160,31 @@ export function ForYou({ timezone, onReply }: { timezone: string; onReply: (card
       </button>
     </header>
     <div className="for-you-list" aria-live="polite" aria-busy={home.isPending || undefined}>
+      {asked.map((approval) => {
+        const inSeluChat = approval.conversation_id !== null && approval.conversation_id === main.data?.id
+        return <ApprovalCard
+          key={approval.id}
+          approval={{ approval_id: approval.id, tool_name: approval.tool_name, message: approval.summary, arguments: approval.arguments }}
+          busy={decide.isPending && decide.variables?.approval.id === approval.id}
+          onDecision={(approved) => decide.mutate({ approval, approved })}
+          extra={approval.conversation_id && <p className="approval-where">
+            {inSeluChat ? copy.askedInSeluChat : copy.askedInConversation}{' · '}
+            {inSeluChat
+              ? <Link to="/app/selu" className="text-link">{copy.showWhereAsked}</Link>
+              : <Link to="/app/conversations/$conversationId" params={{ conversationId: approval.conversation_id }} className="text-link">{copy.showWhereAsked}</Link>}
+          </p>}
+        />
+      })}
       {items.map((card) => <CardView
         key={card.id}
         card={card}
         controls={controls}
         time={formatInTimeZone(card.created_at, locale, timezone, { hour: 'numeric', minute: '2-digit' })}
       />)}
-      {home.isError && items.length === 0 && <p className="for-you-quiet" role="status">
+      {home.isError && items.length === 0 && asked.length === 0 && <p className="for-you-quiet" role="status">
         {copy.loadError} <button type="button" className="text-link" onClick={() => void home.refetch()}>{copy.retry}</button>
       </p>}
-      {home.data && items.length === 0 && <QuietLine home={home.data} timezone={timezone} fallback={copy.empty} />}
+      {home.data && items.length === 0 && asked.length === 0 && <QuietLine home={home.data} timezone={timezone} fallback={copy.empty} />}
     </div>
     <InboundDoorSheet open={doorOpen} copy={copy} locale={locale} timezone={timezone} onClose={() => setDoorOpen(false)} />
   </section>
@@ -261,6 +306,14 @@ function CopyValue({ label, value, copyLabel, onCopy }: { label: string; value: 
       <Button size="sm" leadingIcon={<Copy />} onClick={() => onCopy(value)}>{copyLabel}</Button>
     </div>
   </Field>
+}
+
+/**
+ * What still waits for a yes or no and was asked in a conversation, oldest
+ * first. A question on a card is left out: its card is under "For you" already.
+ */
+export function askedInConversations(approvals: WaitingApproval[] | undefined): WaitingApproval[] {
+  return (approvals ?? []).filter((approval) => approval.status === 'pending' && !approval.card_id)
 }
 
 /** The server writes these times as UTC without a zone ("2026-12-14 09:30:00"). */

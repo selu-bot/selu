@@ -14,7 +14,7 @@ export type Card = {
   urgency: string
   decision: string
   status: CardStatus
-  /** Up to three buttons. `tool`: the Selu does what the label says. `reply`: the person answers in the Selu chat. */
+  /** Up to three buttons. `tool`: the Selu does what the label says. `reply`: the person answers in the Selu chat. A card of kind `approval` has exactly a yes (`approve`) and a no (`deny`). */
   actions: CardAction[]
   created_at: string
   delivered_at: string | null
@@ -25,13 +25,14 @@ export type Card = {
   snoozed_until?: string | null
 }
 
-export type CardAction = { id: string; kind: 'tool' | 'reply'; label: string }
+/** `approve` / `deny`: the two answers of a card that asks for the person's okay. */
+export type CardAction = { id: string; kind: 'tool' | 'reply' | 'approve' | 'deny'; label: string }
 export type CardFeedback = 'useful' | 'not_useful' | 'less_like_this' | 'more_like_this'
 export type CardList = { cards: Card[]; event_cursor: number }
 /** What using one of a card's buttons led to. `run` is set when the Selu carries it out in its chat. */
 export type ActionDone = { card: Card; conversation_id: string; run: Run | null }
 
-export type ActivityKind = 'looked' | 'stayed_quiet' | 'told' | 'held'
+export type ActivityKind = 'looked' | 'stayed_quiet' | 'told' | 'held' | 'did' | 'asked' | 'undone' | 'failed'
 /** One line of what the Selu did. `kind` may be one this version does not know yet. */
 export type ActivityEntry = {
   id: string
@@ -40,6 +41,12 @@ export type ActivityEntry = {
   why: string | null
   run_id: string | null
   card_id: string | null
+  command_id?: string | null
+  approval_id?: string | null
+  /** What the entry says was done can be taken back. */
+  can_undo?: boolean
+  /** When it was taken back. */
+  undone_at?: string | null
   created_at: string
 }
 
@@ -85,19 +92,21 @@ export const forYouApi = {
   giveFeedback: (id: string, feedback: CardFeedback) =>
     apiRequest<Card>(`/api/v1/cards/${encodeURIComponent(id)}/feedback`, json('POST', { feedback })),
   performAction: (id: string, actionId: string) =>
-    apiRequest<ActionDone>(`/api/v1/cards/${encodeURIComponent(id)}/actions/${encodeURIComponent(actionId)}`, { method: 'POST' }),
+    apiRequest<ActionDone>(`/api/v1/cards/${encodeURIComponent(id)}/actions/${encodeURIComponent(actionId)}`, json('POST', { via: 'web' })),
   doors: () => apiRequest<{ sources: InboundDoor[] }>('/api/v1/sources'),
   createDoor: (name: string) => apiRequest<CreatedDoor>('/api/v1/sources', json('POST', { name, mode: 'inbound' })),
   removeDoor: (id: string) => apiRequest<void>(`/api/v1/sources/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 }
 
 const CARD_EVENTS = ['card.created', 'card.updated']
+/** Something started or stopped waiting for a yes or no — here, on the phone or in a messenger. */
+const APPROVAL_EVENTS = ['approval.requested', 'approval.decided']
 
 /**
  * Listen for cards on the events stream, starting after the cursor the cards
  * list was read at, so nothing is missed between the list and the stream.
  */
-export function openCardEvents(after: number, onCard: (card: Card) => void, onGap: () => void): EventSource {
+export function openCardEvents(after: number, onCard: (card: Card) => void, onGap: () => void, onApprovalChanged?: () => void): EventSource {
   const source = new EventSource(appPath(`/api/v1/events?after=${after}`), { withCredentials: true })
   source.onerror = () => onGap()
   for (const type of CARD_EVENTS) {
@@ -106,6 +115,7 @@ export function openCardEvents(after: number, onCard: (card: Card) => void, onGa
       if (card) onCard(card)
     })
   }
+  if (onApprovalChanged) for (const type of APPROVAL_EVENTS) source.addEventListener(type, () => onApprovalChanged())
   return source
 }
 
@@ -125,8 +135,10 @@ export function isOpenCard(card: Card) {
   return OPEN.includes(card.status)
 }
 
-/** A card that waits for an answer; those come first. */
-const needsAnswer = (card: Card) => card.kind === 'approval' || card.kind === 'question'
+/** A card that asks for the person's okay: it has a yes and a no, and nothing else. */
+export const isApprovalCard = (card: Card) => card.kind === 'approval'
+/** A card that waits for an answer comes first: what needs an okay, then a question. */
+const answerRank = (card: Card) => card.kind === 'approval' ? 2 : card.kind === 'question' ? 1 : 0
 const newestFirst = (left: Card, right: Card) => right.created_at.localeCompare(left.created_at)
 
 /**
@@ -136,19 +148,42 @@ const newestFirst = (left: Card, right: Card) => right.created_at.localeCompare(
 export function applyCard(cards: Card[], card: Card): Card[] {
   const others = cards.filter((item) => item.id !== card.id)
   if (!isOpenCard(card)) return others
-  return [...others, card].sort((left, right) => Number(needsAnswer(right)) - Number(needsAnswer(left)) || newestFirst(left, right))
+  return inOrder([...others, card])
+}
+
+/** Open cards in the order they are shown: what needs an okay, then questions, then the newest. */
+export function inOrder(cards: Card[]): Card[] {
+  return [...cards].sort((left, right) => answerRank(right) - answerRank(left) || newestFirst(left, right))
+}
+
+/** The card that has waited longest for the person's okay: the one kept above the composer in the Selu chat. */
+export function oldestWaitingApproval(cards: Card[]): Card | null {
+  return cards.filter((card) => isApprovalCard(card) && isOpenCard(card)).sort((left, right) => left.created_at.localeCompare(right.created_at))[0] ?? null
 }
 
 /** The buttons a card really offers: well-formed ones, three at most. */
 export function cardActions(card: Card): CardAction[] {
   if (!Array.isArray(card.actions)) return []
-  return card.actions.filter((action): action is CardAction => Boolean(action)
-    && typeof action.id === 'string' && typeof action.label === 'string' && action.label.trim() !== ''
-    && (action.kind === 'tool' || action.kind === 'reply')).slice(0, 3)
+  const wellFormed = card.actions.filter((action): action is CardAction => Boolean(action)
+    && typeof action.id === 'string' && typeof action.label === 'string' && action.label.trim() !== '')
+  // A card that asks has its yes and its no; the yes leads.
+  if (isApprovalCard(card)) {
+    return wellFormed.filter((action) => action.kind === 'approve' || action.kind === 'deny')
+      .sort((left, right) => Number(right.kind === 'approve') - Number(left.kind === 'approve')).slice(0, 2)
+  }
+  return wellFormed.filter((action) => action.kind === 'tool' || action.kind === 'reply').slice(0, 3)
 }
 
 export const HOME_KEY = ['home'] as const
 export const ALL_CARDS_KEY = ['cards', 'all'] as const
+export const WAITING_APPROVALS_KEY = ['approvals', 'pending'] as const
+
+/** Read again what waits for a yes or no, wherever it is shown: on a card, in a conversation, under "For you". */
+export function readApprovalsAgain(cache: QueryClient) {
+  void cache.invalidateQueries({ queryKey: ['approvals'] })
+  void cache.invalidateQueries({ queryKey: ['cards'] })
+  void cache.invalidateQueries({ queryKey: HOME_KEY })
+}
 
 /**
  * Put a card into every list that is on screen: "For you" (open cards only)
