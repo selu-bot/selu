@@ -146,7 +146,11 @@ pub struct DatabaseConfig {
 impl AppConfig {
     pub fn load() -> Result<Self> {
         dotenvy::dotenv().ok();
+        Self::from_environment(config::Environment::with_prefix("SELU"))
+    }
 
+    /// The settings as the environment gives them, over the defaults.
+    fn from_environment(environment: config::Environment) -> Result<Self> {
         let cfg = config::Config::builder()
             .set_default("server.host", "0.0.0.0")?
             .set_default("server.port", 3000)?
@@ -158,11 +162,7 @@ impl AppConfig {
             .set_default("updater_url", "http://selu-updater:8090")?
             .set_default("updater_shared_secret", "")?
             .set_default("updater_request_timeout_secs", 30)?
-            .add_source(
-                config::Environment::with_prefix("SELU")
-                    .separator("__")
-                    .try_parsing(true),
-            )
+            .add_source(environment.separator("__").try_parsing(true))
             .build()?;
 
         let mut cfg: Self = cfg.try_deserialize()?;
@@ -214,5 +214,52 @@ mod tests {
             config.external_url.as_deref(),
             Some("https://selu.example.com")
         );
+    }
+
+    /// The installer hands the four settings of an own push key to Selu
+    /// whether or not they are filled in. Each one left empty is "not set":
+    /// with all four empty the relay is used as if they were not there, and
+    /// with one empty that one is named as missing.
+    #[test]
+    fn each_setting_of_an_own_push_key_left_empty_is_not_set() {
+        use crate::notifications::own_key::OwnKeySettings;
+        const NAMES: [&str; 4] = [
+            "SELU__PUSH__APNS_KEY_PATH",
+            "SELU__PUSH__APNS_KEY_ID",
+            "SELU__PUSH__APNS_TEAM_ID",
+            "SELU__PUSH__APNS_TOPIC",
+        ];
+        let load = |empty: &[&str]| {
+            let mut given: config::Map<String, String> = config::Map::new();
+            given.insert("SELU__ENCRYPTION_KEY".into(), "k".repeat(64));
+            for name in NAMES {
+                let value = if empty.contains(&name) { "" } else { "value" };
+                given.insert(name.into(), value.into());
+            }
+            AppConfig::from_environment(
+                config::Environment::with_prefix("SELU").source(Some(given)),
+            )
+            .expect("the settings load")
+        };
+
+        let none = load(&NAMES);
+        assert_eq!(none.push.apns_key_path, None);
+        assert_eq!(none.push.apns_key_id, None);
+        assert_eq!(none.push.apns_team_id, None);
+        assert_eq!(none.push.apns_topic, None);
+        assert_eq!(OwnKeySettings::from_config(&none.push), Ok(None));
+
+        for name in NAMES {
+            let one_missing = load(&[name]);
+            assert_eq!(
+                OwnKeySettings::from_config(&one_missing.push),
+                Err(vec![name]),
+                "{name} left empty"
+            );
+        }
+        assert!(matches!(
+            OwnKeySettings::from_config(&load(&[]).push),
+            Ok(Some(_))
+        ));
     }
 }
