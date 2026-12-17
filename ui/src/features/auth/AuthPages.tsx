@@ -35,7 +35,8 @@ function AuthPage({ mode }: { mode: 'login' | 'setup' }) {
     onSuccess: async (state) => {
       cache.setQueryData(authStateQuery.queryKey, state)
       await cache.invalidateQueries({ queryKey: ['session'] })
-      await navigate({ to: '/app' })
+      // A new Selu starts with its first steps; signing in goes straight to the start screen.
+      await navigate({ to: mode === 'setup' ? '/app/welcome' : '/app' })
     },
   })
   const submit = (event: FormEvent) => {

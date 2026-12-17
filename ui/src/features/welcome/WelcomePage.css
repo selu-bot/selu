@@ -1,0 +1,35 @@
+.welcome-shell { display: grid; min-height: 100dvh; place-items: center; padding: 28px; overflow-y: auto; background: radial-gradient(circle at 75% 15%, color-mix(in srgb, var(--blush) 15%, transparent), transparent 28rem), var(--canvas); }
+.welcome-card { display: grid; width: min(560px, 100%); gap: 22px; padding: 30px; border: 1px solid var(--line); border-radius: 28px; background: color-mix(in srgb, var(--canvas-elevated) 88%, transparent); box-shadow: var(--shadow); }
+.welcome-steps { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0; padding: 0; list-style: none; color: var(--muted); font-size: 11px; font-weight: 680; }
+.welcome-steps li { display: inline-flex; align-items: center; gap: 6px; }
+.welcome-steps li b, .welcome-steps li svg { display: grid; width: 18px; height: 18px; place-items: center; border: 1px solid var(--line); border-radius: 999px; font-size: 10px; }
+.welcome-steps li svg { padding: 3px; border-color: transparent; color: var(--canvas); background: var(--coral); }
+.welcome-steps li.is-current { color: var(--ink); }
+.welcome-steps li.is-current b { border-color: var(--coral); color: var(--coral-deep); }
+.welcome-heading { display: grid; gap: 8px; }
+.welcome-heading h1 { margin: 0; color: var(--ink); font-size: 22px; line-height: 1.2; }
+.welcome-heading p, .welcome-muted { margin: 0; color: var(--ink-soft); font-size: 13px; line-height: 1.55; }
+.welcome-body { display: grid; gap: 16px; min-width: 0; }
+.welcome-body > .selu-ui-button { justify-self: start; }
+.welcome-form { display: grid; gap: 12px; }
+.welcome-form > .selu-ui-button { justify-self: start; }
+.welcome-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 0; padding: 0; border: 0; }
+.welcome-choices legend { margin-bottom: 8px; padding: 0; color: var(--ink-soft); font-size: 11px; font-weight: 680; }
+.welcome-choice { position: relative; display: grid; align-content: start; gap: 4px; padding: 13px 14px; border: 1px solid var(--line); border-radius: 16px; color: var(--ink); background: var(--canvas); font-size: 13px; font-weight: 650; cursor: pointer; }
+.welcome-choice small { color: var(--ink-soft); font-size: 11px; font-weight: 500; line-height: 1.45; }
+.welcome-choice input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.welcome-choice:hover { border-color: color-mix(in srgb, var(--coral) 45%, var(--line)); }
+.welcome-choice.is-chosen { border-color: var(--coral); background: color-mix(in srgb, var(--coral) 12%, var(--canvas)); }
+.welcome-choice:has(input:focus-visible) { outline: 2px solid var(--coral); outline-offset: 2px; }
+.welcome-figure { width: 132px; height: 132px; justify-self: center; }
+.welcome-note { margin: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px; color: var(--ink); background: var(--panel); font-size: 12px; line-height: 1.5; }
+.welcome-good { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--ink); font-size: 13px; font-weight: 650; }
+.welcome-good svg { width: 18px; height: 18px; flex: none; padding: 3px; border-radius: 999px; color: var(--canvas); background: var(--coral); }
+.welcome-muted a { color: var(--coral-deep); font-weight: 650; }
+.welcome-actions { display: flex; justify-content: flex-end; gap: 10px; }
+@media (max-width: 520px) {
+  .welcome-shell { padding: 12px; place-items: start center; }
+  .welcome-card { padding: 20px; border-radius: 22px; }
+  .welcome-actions { flex-direction: column-reverse; }
+  .welcome-actions .selu-ui-button { width: 100%; }
+}

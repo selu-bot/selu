@@ -45,6 +45,8 @@ const startRoute = createRoute({
 })
 const loginRoute = createRoute({ getParentRoute: () => appRoute, path: 'login', component: LoginPage })
 const setupRoute = createRoute({ getParentRoute: () => appRoute, path: 'setup', component: SetupPage })
+// The first minutes after the account exists: AI service, the Selu's name, a phone. Reachable again by address.
+const welcomeRoute = createRoute({ getParentRoute: () => appRoute, path: 'welcome', component: lazyRouteComponent(() => import('../features/welcome/WelcomePage'), 'WelcomePage') })
 const seluRoute = createRoute({ getParentRoute: () => appRoute, path: 'selu', validateSearch: (search: Record<string, unknown>): { card?: string } => typeof search.card === 'string' && search.card ? { card: search.card } : {}, component: SeluChatRoute })
 const todayRoute = createRoute({ getParentRoute: () => appRoute, path: 'today', component: TodayPage })
 const conversationsRoute = createRoute({ getParentRoute: () => appRoute, path: 'conversations', component: () => <ChatPage conversationId={null} /> })
@@ -76,7 +78,7 @@ function SeluChatRoute() {
 
 export const routeTree = rootRoute.addChildren([
   appRoute.addChildren([
-    startRoute, loginRoute, setupRoute, seluRoute, todayRoute, conversationsRoute, conversationRoute,
+    startRoute, loginRoute, setupRoute, welcomeRoute, seluRoute, todayRoute, conversationsRoute, conversationRoute,
     yourSeluRoute, feedbackRoute, systemRoute, skillsRoute, aiServicesRoute, peopleRoute, messagingRoute,
     updatesRoute, settingsRoute, characterPreviewRoute,
   ]),
