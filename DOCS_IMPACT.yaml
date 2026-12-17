@@ -6819,3 +6819,36 @@ entries:
       - "Being taken back…" / "Wird zurückgenommen …" is now also shown
         after the page was reloaded, for as long as the phone has not done
         it yet. If the phone could not do it, Undo is offered again.
+
+  - id: 2026-12-17-sources-already-watched
+    date: 2026-12-17
+    pr:
+    area: api
+    type: changed
+    audience: developers
+    summary: "POST /api/v1/sources says in its body whether the address was already watched"
+    affected_files:
+      - crates/selu-orchestrator/src/api/sources.rs
+      - crates/selu-orchestrator/src/providers/core/watches.rs
+      - ui/src/features/selu/WhatIWatch.tsx
+    docs_sections:
+      - reference/api
+    details: |
+      `POST /api/v1/sources` with `{"url": "…"}` (add a page or a feed to
+      watch) answers with a new boolean `already_watched` next to `item`
+      and `kind`:
+
+          { "item": { …the row of "What I watch"… }, "kind": "page",
+            "already_watched": true }
+
+      `true` means the address was being watched before this request and
+      nothing changed. `false` means it is watched because of this request:
+      it is new, or it was only suggested by the Selu before, or the user
+      had said "No thanks" to it before (see
+      2026-12-17-declined-watch-suggestions).
+
+      The status code is unchanged (201 for a new row, 200 when a row for
+      that address existed) but no longer the way to tell: a suggestion
+      that is started by this request answers 200 with
+      `already_watched: false`. The web UI now reads the field instead of
+      comparing with its own list.

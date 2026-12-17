@@ -64,7 +64,9 @@ fn door_url(state: &AppState, door_id: &str) -> String {
 }
 
 /// `POST /api/v1/sources` with `{"url": "…"}` — add a page or a feed to
-/// watch, by hand. The answer is its row of "What I watch".
+/// watch, by hand. The answer is its row of "What I watch", which of the two
+/// it is, and `already_watched`: whether it was being watched before, so
+/// that nothing changed.
 async fn add_watch(principal: &ApiPrincipal, state: &AppState, input: &CreateInput) -> Response {
     use crate::providers::core::watches::{self, AddError, Kind, NewWatch};
 
@@ -155,7 +157,11 @@ async fn add_watch(principal: &ApiPrincipal, state: &AppState, input: &CreateInp
             };
             (
                 status,
-                Json(json!({ "item": item, "kind": added.watch.kind.as_str() })),
+                Json(json!({
+                    "item": item,
+                    "kind": added.watch.kind.as_str(),
+                    "already_watched": added.already_watched,
+                })),
             )
                 .into_response()
         }
@@ -664,6 +670,7 @@ mod tests {
         // A feed is recognised; the row comes back as "What I watch" shows it.
         let (status, body) = post(&mine, json!({ "url": site.url("/feed.xml") })).await;
         assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(body["already_watched"], false);
         assert_eq!(body["kind"], "feed");
         assert_eq!(body["item"]["name"], "Harbour & Tide News");
         assert_eq!(body["item"]["added_by"], "user");
@@ -687,6 +694,8 @@ mod tests {
         let (status, body) = post(&mine, json!({ "url": site.url("/page") })).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["item"]["id"], page_id.as_str());
+        // The answer itself says that nothing changed.
+        assert_eq!(body["already_watched"], true);
 
         // What cannot be watched is said plainly, in the user's language.
         for (input, code) in [

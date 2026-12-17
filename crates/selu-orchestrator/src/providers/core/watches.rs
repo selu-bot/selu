@@ -121,8 +121,10 @@ pub struct OwnWatch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Added {
     pub watch: OwnWatch,
-    /// It was there already; nothing was added.
+    /// It was there already — watched, or only suggested; nothing was added.
     pub existed: bool,
+    /// It was being watched before this: nothing changed at all.
+    pub already_watched: bool,
 }
 
 fn tidy_name(name: &str) -> Option<String> {
@@ -257,6 +259,7 @@ pub async fn add(
     if let Some(existing) = find_by_target(db, user_id, &url).await? {
         if existing.started || !new.start {
             return Ok(Ok(Added {
+                already_watched: existing.started,
                 watch: existing,
                 existed: true,
             }));
@@ -267,6 +270,7 @@ pub async fn add(
         return Ok(Ok(Added {
             watch,
             existed: true,
+            already_watched: false,
         }));
     }
     let (feeds, pages) = (feed_provider_id(), page_provider_id());
@@ -331,6 +335,7 @@ pub async fn add(
             .await?
             .context("the watch that was just added")?,
         existed: false,
+        already_watched: false,
     }))
 }
 

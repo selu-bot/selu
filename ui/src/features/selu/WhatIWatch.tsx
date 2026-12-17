@@ -10,7 +10,7 @@ import { Button, ConfirmDialog, Field, Input, StatusBadge } from '../../shared/u
 import { serverTime } from '../home/ForYou'
 import { ManagementSection, ManagementSheet } from '../management/Management'
 import { MEMORIES_KEY, memoriesApi } from './memoriesApi'
-import { DESTINATIONS_KEY, WATCHING_KEY, destinationChoices, isWatched, watchingApi, withChangedItem, withoutItem, type Destination, type WatchGroup, type WatchItem, type WatchList } from './watchingApi'
+import { DESTINATIONS_KEY, WATCHING_KEY, destinationChoices, watchingApi, withChangedItem, withoutItem, type Destination, type WatchGroup, type WatchItem, type WatchList } from './watchingApi'
 import '../management/final-management.css'
 import './Activity.css'
 import './WhatIWatch.css'
@@ -452,9 +452,9 @@ function AddWatchSheet({ open, copy, onClose }: { open: boolean; copy: Copy; onC
   const [problem, setProblem] = useState('')
   const add = useMutation({
     mutationFn: () => watchingApi.add(address.trim(), name.trim() || undefined),
-    onSuccess: ({ item }) => {
+    onSuccess: ({ item, already_watched }) => {
       // The same address again is not an error: it is simply there already.
-      if (isWatched(cache.getQueryData<WatchList>(WATCHING_KEY), item.id)) notices.info(copy.alreadyWatching, item.name)
+      if (already_watched) notices.info(copy.alreadyWatching, item.name)
       void cache.invalidateQueries({ queryKey: WATCHING_KEY })
       onClose()
     },

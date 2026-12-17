@@ -160,17 +160,23 @@ async fn watch_add(
                 "error": "only the user can start something you suggested; offer it on a card"
             }));
         }
-        (Some(id), _) => match watches::start(db, user_id, id).await? {
-            Some(watch) => Ok(watches::Added {
-                watch,
-                existed: true,
-            }),
-            None => {
-                return done(
-                    json!({ "error": "no page or feed has that id; call `watch_add` without arguments to see them" }),
-                );
+        (Some(id), _) => {
+            let was_watched = watches::get(db, user_id, id)
+                .await?
+                .is_some_and(|watch| watch.started);
+            match watches::start(db, user_id, id).await? {
+                Some(watch) => Ok(watches::Added {
+                    watch,
+                    existed: true,
+                    already_watched: was_watched,
+                }),
+                None => {
+                    return done(
+                        json!({ "error": "no page or feed has that id; call `watch_add` without arguments to see them" }),
+                    );
+                }
             }
-        },
+        }
         (None, Some(url)) => {
             watches::add(
                 db,
@@ -237,7 +243,7 @@ async fn watch_add(
     done(json!({
         "watching": line(watch),
         "pace": pace.as_str(),
-        "note": if added.existed { "you were watching this already; the reason and pace are updated" } else { "done; the user is told when something new appears there" },
+        "note": if added.already_watched { "you were watching this already; the reason and pace are updated" } else { "done; the user is told when something new appears there" },
     }))
 }
 

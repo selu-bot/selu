@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { addedByLine, asLine, declaredThings, liveLine, namedOnce, providerNotice, shownAddress, watchLines } from './WhatIWatch'
-import { destinationChoices, isWatched, withChangedItem, withoutItem, type WatchGroup, type WatchItem } from './watchingApi'
+import { destinationChoices, withChangedItem, withoutItem, type WatchGroup, type WatchItem } from './watchingApi'
 
 const copy = { stoppedByYou: 'You stopped this.', notWatching: 'Not looking here.', pausedLine: 'Taking a break.', suggestedLine: 'Shall I?' }
 const item = (changes: Partial<WatchItem> = {}): WatchItem => ({
@@ -134,10 +134,9 @@ describe('what the Selu watches by itself', () => {
   it('takes a removed page out of the list, and its group with it when nothing else was in it', () => {
     const pages = group({ id: 'core:page', origin: 'core', name: 'Pages' }, [item({ id: 'p-1', removable: true })])
     const list = { watching: [group({}, [item()]), group({ id: 'skill:empty' }, []), pages] }
-    expect(isWatched(list, 'p-1')).toBe(true)
     const after = withoutItem(list, 'p-1')!
     expect(after.watching.map((entry) => entry.provider.id)).toEqual(['skill:ledger', 'skill:empty'])
-    expect(isWatched(after, 'p-1')).toBe(false)
+    expect(after.watching.some((entry) => entry.items.some((row) => row.id === 'p-1'))).toBe(false)
     expect(withoutItem(undefined, 'p-1')).toBeUndefined()
   })
 })

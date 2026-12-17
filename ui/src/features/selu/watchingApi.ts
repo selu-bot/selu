@@ -65,8 +65,8 @@ export type WatchItem = {
 export type WatchGroup = { provider: WatchProvider; items: WatchItem[] }
 export type WatchList = { watching: WatchGroup[] }
 export type WatchChange = { stopped?: boolean; only_on_my_machine?: boolean }
-/** What adding a page or a feed answers with: its row, and which of the two Selu found it to be. */
-export type AddedWatch = { item: WatchItem; kind: 'feed' | 'page' | (string & {}) }
+/** What adding a page or a feed answers with: its row, which of the two Selu found it to be, and whether it was being watched already. */
+export type AddedWatch = { item: WatchItem; kind: 'feed' | 'page' | (string & {}); already_watched?: boolean }
 
 /**
  * Where new things of one kind go (`GET /api/v1/destinations`): the places
@@ -119,9 +119,4 @@ export function withoutItem(list: WatchList | undefined, id: string): WatchList 
       .map((group) => ({ ...group, items: group.items.filter((item) => item.id !== id) }))
       .filter((group, index) => group.items.length > 0 || list.watching[index].items.length === 0),
   }
-}
-
-/** Whether something is in the list already. */
-export function isWatched(list: WatchList | undefined, id: string): boolean {
-  return Boolean(list?.watching.some((group) => group.items.some((item) => item.id === id)))
 }
