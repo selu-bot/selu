@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
-use sqlx::{Row, SqlitePool};
+use sqlx::Row;
 use thiserror::Error;
 use tracing::{error, info, warn};
 use uuid::Uuid;
@@ -98,7 +98,6 @@ struct UpdateSettings {
     auto_update: bool,
     installation_telemetry_opt_out: bool,
     external_url: String,
-    push_notifications_enabled: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -169,7 +168,7 @@ pub async fn settings(state: &AppState) -> Result<SystemUpdateSettings> {
         installation_telemetry_opt_out: settings.installation_telemetry_opt_out,
         public_origin: settings.external_url,
         current_origin: String::new(),
-        push_notifications_enabled: settings.push_notifications_enabled,
+        push_notifications_enabled: crate::notifications::settings::push_enabled(&state.db).await,
         available_channels: available_channels(state).await,
     })
 }
@@ -206,7 +205,6 @@ pub async fn update_settings(
              release_channel = COALESCE(?, release_channel),
              auto_update = COALESCE(?, auto_update),
              installation_telemetry_opt_out = COALESCE(?, installation_telemetry_opt_out),
-             push_notifications_enabled = COALESCE(?, push_notifications_enabled),
              external_url = COALESCE(?, external_url),
              updated_at = datetime('now')
          WHERE id = 'global'",
@@ -214,11 +212,16 @@ pub async fn update_settings(
     .bind(release_channel)
     .bind(patch.auto_update.map(i64::from))
     .bind(patch.installation_telemetry_opt_out.map(i64::from))
-    .bind(patch.push_notifications_enabled.map(i64::from))
     .bind(public_origin.as_deref())
     .execute(&state.db)
     .await
     .context("Failed to update system update settings")?;
+
+    // Whether phones may be notified is shown with these settings but is not
+    // one of them.
+    if let Some(enabled) = patch.push_notifications_enabled {
+        crate::notifications::settings::set_push_enabled(&state.db, enabled).await?;
+    }
 
     if let Some(origin) = public_origin {
         state.public_origin_override.store(if origin.is_empty() {
@@ -1011,8 +1014,8 @@ async fn ensure_defaults(state: &AppState) -> Result<()> {
 
     sqlx::query(
         "INSERT OR IGNORE INTO system_update_settings
-         (id, release_channel, auto_check, auto_update, installation_telemetry_opt_out, external_url, push_notifications_enabled)
-         VALUES ('global', ?, 1, 1, 0, '', 1)",
+         (id, release_channel, auto_check, auto_update, installation_telemetry_opt_out, external_url)
+         VALUES ('global', ?, 1, 1, 0, '')",
     )
     .bind(&seeded_channel)
     .execute(&state.db)
@@ -1049,8 +1052,7 @@ async fn load_settings(state: &AppState) -> Result<UpdateSettings> {
                 auto_check,
                 auto_update,
                 COALESCE(installation_telemetry_opt_out, 0) AS installation_telemetry_opt_out,
-                COALESCE(external_url, '') AS external_url,
-                COALESCE(push_notifications_enabled, 0) AS push_notifications_enabled
+                COALESCE(external_url, '') AS external_url
          FROM system_update_settings
          WHERE id = 'global'",
     )
@@ -1069,28 +1071,7 @@ async fn load_settings(state: &AppState) -> Result<UpdateSettings> {
             .unwrap_or(0)
             != 0,
         external_url: row.try_get::<String, _>("external_url").unwrap_or_default(),
-        push_notifications_enabled: row
-            .try_get::<i64, _>("push_notifications_enabled")
-            .unwrap_or(0)
-            != 0,
     })
-}
-
-/// Returns whether push notifications are enabled in system settings.
-pub async fn push_notifications_enabled(state: &AppState) -> bool {
-    push_notifications_enabled_in(&state.db).await
-}
-
-pub async fn push_notifications_enabled_in(db: &SqlitePool) -> bool {
-    sqlx::query_scalar::<_, i64>(
-        "SELECT COALESCE(push_notifications_enabled, 0) FROM system_update_settings WHERE id = 'global'",
-    )
-    .fetch_optional(db)
-    .await
-    .ok()
-    .flatten()
-    .unwrap_or(0)
-        != 0
 }
 
 pub async fn hydrate_public_origin_override(state: &AppState) {

@@ -47,18 +47,29 @@ pub struct PushConfig {
     /// Set via `SELU__PUSH__RELAY_URL`.
     #[serde(default = "default_push_relay_url")]
     pub relay_url: String,
+    /// Which protocol the relay is spoken to in: `v1` (the relay as it runs
+    /// today, told title and body in the clear) or `v2` (signed requests,
+    /// encrypted notifications). Set via `SELU__PUSH__RELAY_PROTOCOL`.
+    /// `v1` until the relay's v2 endpoint is live.
+    #[serde(default = "default_push_relay_protocol")]
+    pub relay_protocol: String,
 }
 
 impl Default for PushConfig {
     fn default() -> Self {
         Self {
             relay_url: default_push_relay_url(),
+            relay_protocol: default_push_relay_protocol(),
         }
     }
 }
 
 fn default_push_relay_url() -> String {
     "https://selu.bot/api/relay".to_string()
+}
+
+fn default_push_relay_protocol() -> String {
+    "v1".to_string()
 }
 
 impl AppConfig {

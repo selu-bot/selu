@@ -460,7 +460,15 @@ impl Run {
             .context("start the run")?;
         let live = self.watch == RunWatch::Live;
         if live {
-            notify_run_started(state, &self, &input.text).await;
+            crate::notifications::activity::run_started(
+                state,
+                &self.user_id,
+                &self.pipe_id,
+                &self.thread_id,
+                &self.id,
+                &input.text,
+            )
+            .await;
         }
         let result = self.turn(state, input).await;
         if let (true, Err(error)) = (live, &result) {
@@ -472,7 +480,14 @@ impl Run {
             tracing::error!(run_id = %self.id, "Could not finish conversation run: {error:#}");
         }
         if live {
-            notify_run_finished(state, &self).await;
+            crate::notifications::activity::run_finished(
+                state,
+                &self.user_id,
+                &self.pipe_id,
+                &self.thread_id,
+                &self.id,
+            )
+            .await;
         }
         result
     }
@@ -650,74 +665,6 @@ fn persisted_user_message(
         attachments: (!attachments.is_empty()).then(|| serde_json::json!(attachments)),
         compacted: false,
         card_id: None,
-    }
-}
-
-/// A Live Activity is a delivery hint. The run snapshot and event journal stay
-/// authoritative when APNs is delayed, unavailable, or a device is offline.
-async fn notify_run_started(state: &AppState, run: &Run, text: &str) {
-    if !crate::services::system_updates::push_notifications_enabled(state).await {
-        return;
-    }
-    let Ok(instance_id) = crate::persistence::db::get_instance_id(&state.db).await else {
-        return;
-    };
-    let Ok(tokens) = crate::devices::registry::push_tokens(&state.db, &run.user_id).await else {
-        return;
-    };
-    let title: String = text.chars().take(80).collect();
-    let client = reqwest::Client::new();
-    for device_token in tokens {
-        let payload = serde_json::json!({
-            "instance_id": instance_id,
-            "pipe_id": run.pipe_id,
-            "thread_id": run.thread_id,
-            "run_id": run.id,
-            "thread_title": title,
-            "device_token": device_token,
-        });
-        if let Err(error) = client
-            .post("https://selu.bot/api/relay/start-activity")
-            .header("X-Instance-Id", &instance_id)
-            .json(&payload)
-            .send()
-            .await
-        {
-            tracing::warn!(run_id = %run.id, error = %error, "Could not start Live Activity for conversation run");
-        }
-    }
-}
-
-async fn notify_run_finished(state: &AppState, run: &Run) {
-    if !crate::services::system_updates::push_notifications_enabled(state).await {
-        return;
-    }
-    let Ok(instance_id) = crate::persistence::db::get_instance_id(&state.db).await else {
-        return;
-    };
-    let language = crate::i18n::user_language(&state.db, &run.user_id).await;
-    let body = if language.starts_with("de") {
-        "Agent ist fertig"
-    } else {
-        "Agent completed"
-    };
-    let payload = serde_json::json!({
-        "instance_id": instance_id,
-        "pipe_id": run.pipe_id,
-        "thread_id": run.thread_id,
-        "run_id": run.id,
-        "event": "end",
-        "title": "selu",
-        "body": body,
-    });
-    if let Err(error) = reqwest::Client::new()
-        .post("https://selu.bot/api/relay/push")
-        .header("X-Instance-Id", &instance_id)
-        .json(&payload)
-        .send()
-        .await
-    {
-        tracing::warn!(run_id = %run.id, error = %error, "Could not finish Live Activity for conversation run");
     }
 }
 

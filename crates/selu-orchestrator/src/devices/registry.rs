@@ -496,11 +496,14 @@ pub async fn revoke(db: &SqlitePool, user_id: &str, device_id: &str) -> Result<b
 pub struct PushTarget {
     pub device_id: String,
     pub push_token: String,
+    /// `sandbox` or `production`: which of the push service's two worlds
+    /// the token belongs to. A phone that never said is taken as production.
+    pub environment: String,
 }
 
 pub async fn push_targets(db: &SqlitePool, user_id: &str) -> Result<Vec<PushTarget>> {
     let rows = sqlx::query!(
-        r#"SELECT id as "id!", push_token as "push_token!", capabilities_json FROM devices
+        r#"SELECT id as "id!", push_token as "push_token!", push_env, capabilities_json FROM devices
            WHERE user_id = ? AND revoked_at IS NULL AND push_token IS NOT NULL AND push_token <> ''"#,
         user_id
     )
@@ -518,14 +521,36 @@ pub async fn push_targets(db: &SqlitePool, user_id: &str) -> Result<Vec<PushTarg
             targets.push(PushTarget {
                 device_id: row.id,
                 push_token: row.push_token,
+                environment: push_environment(row.push_env.as_deref()),
             });
         }
     }
     Ok(targets)
 }
 
-/// The push tokens of the user's phones that can be notified: what the run
-/// and schedule notifications are sent to.
+/// The push service's world a stored `push_env` stands for.
+pub fn push_environment(push_env: Option<&str>) -> String {
+    match push_env {
+        Some("sandbox" | "development") => "sandbox",
+        _ => "production",
+    }
+    .to_string()
+}
+
+/// The push service reported that it no longer knows this token: the app
+/// was removed. The token is forgotten; the device stays paired.
+pub async fn forget_push_token(db: &SqlitePool, device_id: &str, push_token: &str) -> Result<()> {
+    sqlx::query!(
+        "UPDATE devices SET push_token = NULL WHERE id = ? AND push_token = ?",
+        device_id,
+        push_token
+    )
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// The push tokens of the user's phones that can be notified.
 pub async fn push_tokens(db: &SqlitePool, user_id: &str) -> Result<Vec<String>> {
     Ok(push_targets(db, user_id)
         .await?

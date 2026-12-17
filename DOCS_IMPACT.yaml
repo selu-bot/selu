@@ -5731,3 +5731,46 @@ entries:
       fallback path matches that `grow`. Floppy ears move the `side_left`
       and `side_right` anchors 4 units down, so the cups show below the
       ears. The iOS app copies this file byte for byte.
+  - id: 2026-12-17-m4-s1-relay-client
+    date: 2026-12-17
+    pr:
+    area: notifications
+    type: added
+    audience: both
+    summary: "One relay client with two protocols: today's v1, and a signed, stateless v2 that the relay cannot read"
+    affected_files:
+      - crates/selu-orchestrator/src/notifications/relay.rs
+      - crates/selu-orchestrator/src/notifications/signing.rs
+      - crates/selu-orchestrator/src/notifications/settings.rs
+      - crates/selu-orchestrator/src/notifications/activity.rs
+      - crates/selu-orchestrator/src/config/mod.rs
+      - crates/selu-orchestrator/migrations/0093_push_setting.sql
+      - .env.example
+    docs_sections:
+      - user-guide/self-hosting/env-vars
+      - user-guide/channels/ios
+      - reference/env-vars
+    details: |
+      New environment variable `SELU__PUSH__RELAY_PROTOCOL`: `v1` (default)
+      or `v2`. `SELU__PUSH__RELAY_URL` is unchanged (default
+      `https://selu.bot/api/relay`). Everything this server sends towards a
+      phone's push service now goes through `notifications/relay.rs`; the
+      requests that were made directly from the run code are gone.
+
+      v1 is the relay as it runs today (`/push-device`, `/start-activity`,
+      `/push`) and behaves as before. v2 is `POST <relay url>/v2/push`:
+      each request names the phone's token and carries the finished
+      notification; it is signed with an Ed25519 key this instance makes on
+      first use (stored encrypted in `instance_meta`, never logged, never
+      returned by any API). Headers: `X-Selu-Instance`, `X-Selu-Timestamp`
+      (Unix seconds), `X-Selu-Key` (public key, base64), `X-Selu-Signature`
+      (base64 signature over the timestamp, a dot, and the body as sent).
+      The relay is expected to pin the first key it sees per instance. With
+      v2 a notification shows the Selu's name and "Something new for you" /
+      "Etwas Neues für dich" where the relay and the push service can read
+      it; a token the push service reports as unregistered (HTTP 410 from
+      the relay) is cleared from the device.
+
+      Whether phones may be notified at all is no longer stored with the
+      update settings; the switch on the System page and `push_enabled` in
+      `GET /api/v1/instance` work as before.

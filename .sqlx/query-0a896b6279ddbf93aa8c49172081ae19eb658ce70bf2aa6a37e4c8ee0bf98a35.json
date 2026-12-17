@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id as \"id!\", user_id, device_id, channel, pipe_id, card_id, payload_enc, attempts, created_at\n           FROM notification_outbox WHERE status = 'queued' ORDER BY created_at, id LIMIT 50",
+  "query": "SELECT id as \"id!\", user_id, device_id, channel, pipe_id, card_id, category, interruption,\n                  collapse_id, thread_key, payload_enc, attempts, created_at\n           FROM notification_outbox WHERE status = 'queued' ORDER BY created_at, id LIMIT 50",
   "describe": {
     "columns": [
       {
@@ -70,8 +70,52 @@
         }
       },
       {
-        "name": "payload_enc",
+        "name": "category",
         "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "notification_outbox",
+            "name": "category"
+          }
+        }
+      },
+      {
+        "name": "interruption",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "notification_outbox",
+            "name": "interruption"
+          }
+        }
+      },
+      {
+        "name": "collapse_id",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "notification_outbox",
+            "name": "collapse_id"
+          }
+        }
+      },
+      {
+        "name": "thread_key",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "notification_outbox",
+            "name": "thread_key"
+          }
+        }
+      },
+      {
+        "name": "payload_enc",
+        "ordinal": 10,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -82,7 +126,7 @@
       },
       {
         "name": "attempts",
-        "ordinal": 7,
+        "ordinal": 11,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -93,7 +137,7 @@
       },
       {
         "name": "created_at",
-        "ordinal": 8,
+        "ordinal": 12,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -113,10 +157,14 @@
       false,
       true,
       true,
+      true,
+      true,
+      true,
+      true,
       false,
       false,
       false
     ]
   },
-  "hash": "6f3f47cb4d214f4371aa459473163f080d75875e597d6f98cd28abfddb7293e0"
+  "hash": "0a896b6279ddbf93aa8c49172081ae19eb658ce70bf2aa6a37e4c8ee0bf98a35"
 }

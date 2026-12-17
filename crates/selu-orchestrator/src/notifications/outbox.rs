@@ -16,7 +16,9 @@ use uuid::Uuid;
 use crate::agents::thread as thread_mgr;
 use crate::channels::ChannelMessage;
 use crate::devices::registry as devices;
-use crate::notifications::relay::{DevicePush, RelayOutcome};
+use crate::notifications::relay::{
+    DevicePush, Legacy, Protocol, Push, PushType, RelayOutcome, SignedPush,
+};
 use crate::proactive::cards::{self, Card};
 use crate::proactive::deliberate::home_pipe;
 use crate::proactive::delivery::{Decision, Policy};
@@ -255,7 +257,7 @@ async fn reach_pipe(
 async fn enqueue(state: &AppState, user_id: &str, card: &Card, passive: bool) -> Result<usize> {
     let db = &state.db;
     let persona = crate::persona::load_or_default(db, user_id).await;
-    let phones = if crate::services::system_updates::push_notifications_enabled(state).await {
+    let phones = if crate::notifications::settings::push_enabled(&state.db).await {
         devices::push_targets(db, user_id).await?
     } else {
         Vec::new()
@@ -397,6 +399,10 @@ struct Queued {
     channel: String,
     pipe_id: Option<String>,
     card_id: Option<String>,
+    category: Option<String>,
+    interruption: Option<String>,
+    collapse_id: Option<String>,
+    thread_key: Option<String>,
     payload_enc: String,
     attempts: i64,
     created_at: String,
@@ -415,7 +421,8 @@ async fn drain_at(state: &AppState, now: DateTime<Utc>) -> Result<()> {
     let db = &state.db;
     let rows = sqlx::query_as!(
         Queued,
-        r#"SELECT id as "id!", user_id, device_id, channel, pipe_id, card_id, payload_enc, attempts, created_at
+        r#"SELECT id as "id!", user_id, device_id, channel, pipe_id, card_id, category, interruption,
+                  collapse_id, thread_key, payload_enc, attempts, created_at
            FROM notification_outbox WHERE status = 'queued' ORDER BY created_at, id LIMIT 50"#
     )
     .fetch_all(db)
@@ -519,24 +526,72 @@ async fn send_push(state: &AppState, queued: &Queued, payload: Payload) -> Attem
     else {
         return Attempt::GiveUp("device.cannot_be_notified");
     };
-    let instance_id = match crate::persistence::db::get_instance_id(&state.db).await {
-        Ok(id) => id,
-        Err(_) => return Attempt::Retry("outbox.storage"),
-    };
     let selu_name = crate::persona::load_or_default(&state.db, &queued.user_id)
         .await
         .name;
-    let push = DevicePush {
-        instance_id,
-        device_token: target.push_token,
-        pipe_id: queued.pipe_id.clone().unwrap_or_default(),
-        card_id: card_id.clone(),
-        title: signed_title(&selu_name, &payload.title),
-        body: payload.body,
+    let push = match state.push_relay.protocol() {
+        // The relay as it runs today builds the notification itself and has
+        // to be told what it says.
+        Protocol::V1 => {
+            let instance_id = match crate::persistence::db::get_instance_id(&state.db).await {
+                Ok(id) => id,
+                Err(_) => return Attempt::Retry("outbox.storage"),
+            };
+            Push::V1(Legacy::Card(DevicePush {
+                instance_id,
+                device_token: target.push_token.clone(),
+                pipe_id: queued.pipe_id.clone().unwrap_or_default(),
+                card_id: card_id.clone(),
+                title: signed_title(&selu_name, &payload.title),
+                body: payload.body,
+            }))
+        }
+        // The stateless relay forwards a finished notification that says
+        // nothing of the card: the Selu's name and a line that fits any card.
+        Protocol::V2 => {
+            let language = crate::i18n::user_language(&state.db, &queued.user_id).await;
+            Push::V2(SignedPush {
+                device_token: target.push_token.clone(),
+                environment: target.environment.clone(),
+                push_type: PushType::Alert,
+                category: queued.category.clone(),
+                interruption: queued.interruption.clone(),
+                collapse_id: queued.collapse_id.clone(),
+                payload: json!({
+                    "aps": {
+                        "alert": { "title": selu_name, "body": generic_line(&language) },
+                        "category": queued.category,
+                        "interruption-level": queued.interruption,
+                        "thread-id": queued.thread_key,
+                    },
+                    "card_id": card_id,
+                }),
+            })
+        }
     };
-    match state.push_relay.push_device(&push).await {
+    match state.push_relay.send(&push).await {
         RelayOutcome::Delivered => Attempt::Sent,
+        RelayOutcome::Unregistered => {
+            if devices::forget_push_token(&state.db, device_id, &target.push_token)
+                .await
+                .is_err()
+            {
+                return Attempt::Retry("outbox.storage");
+            }
+            Attempt::GiveUp("device.unregistered")
+        }
+        RelayOutcome::Refused(code) => Attempt::GiveUp(code),
         RelayOutcome::Failed(code) => Attempt::Retry(code),
+    }
+}
+
+/// What a notification says where the push service and the relay can read
+/// it: one line that fits any card.
+fn generic_line(language: &str) -> &'static str {
+    if language.starts_with("de") {
+        "Etwas Neues für dich"
+    } else {
+        "Something new for you"
     }
 }
 
@@ -599,8 +654,8 @@ pub(crate) mod tests {
     /// Switch notifications on and pair a phone that allows them.
     pub(crate) async fn pair_phone(app: &TestApp, push_token: &str) -> String {
         sqlx::query(
-            "INSERT INTO system_update_settings (id, push_notifications_enabled) VALUES ('global', 1)
-             ON CONFLICT(id) DO UPDATE SET push_notifications_enabled = 1",
+            "INSERT INTO instance_meta (key, value) VALUES ('push_enabled', '1')
+             ON CONFLICT(key) DO UPDATE SET value = '1'",
         )
         .execute(&app.state.db)
         .await
@@ -1172,6 +1227,95 @@ pub(crate) mod tests {
         drain(&app.state).await;
         assert!(relay.sent.lock().await.is_empty());
         assert_eq!(outbox_rows(&app.state.db).await[0].0, "dropped");
+    }
+
+    /// Speak v2 to a stand-in relay that checks signatures.
+    async fn with_relay_v2(
+        app: &mut TestApp,
+    ) -> Arc<crate::notifications::relay::tests::FakeRelayV2> {
+        let (fake, url) = crate::notifications::relay::tests::FakeRelayV2::start().await;
+        app.state.push_relay = Arc::new(crate::notifications::relay::SignedRelay::new(
+            &url,
+            app.state.db.clone(),
+            app.state.credentials.clone(),
+        ));
+        fake
+    }
+
+    #[tokio::test]
+    async fn a_captured_relay_request_contains_no_card_text() {
+        let mut app = test_app().await;
+        let fake = with_relay_v2(&mut app).await;
+        pair_phone(&app, "push-token-1").await;
+        sqlx::query("UPDATE devices SET push_env = 'sandbox'")
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        let card = new_card(&app, "Two things at 10:30").await;
+
+        announce(&app.state, &app.user_id, &card, Decision::Notify).await;
+        drain(&app.state).await;
+
+        let accepted = fake.accepted.lock().await.clone();
+        assert_eq!(accepted.len(), 1, "the relay took the signed request");
+        let (raw, body) = (&accepted[0].raw, &accepted[0].body);
+        // Nothing the card says, in any part of the request.
+        for text in [
+            "Two things",
+            "10:30",
+            "Stand-up",
+            "dentist",
+            "same time",
+            &card.title.to_lowercase(),
+        ] {
+            assert!(!raw.contains(text), "{text} in {raw}");
+        }
+        // What it does say: whom to reach, how, and a line that fits any card.
+        assert_eq!(body["device_token"], "push-token-1");
+        assert_eq!(body["environment"], "sandbox");
+        assert_eq!(body["push_type"], "alert");
+        assert_eq!(body["collapse_id"], card.id.as_str());
+        assert_eq!(body["payload"]["aps"]["alert"]["title"], "Selu");
+        assert_eq!(
+            body["payload"]["aps"]["alert"]["body"],
+            "Something new for you"
+        );
+        assert_eq!(body["payload"]["card_id"], card.id.as_str());
+        assert_eq!(outbox_rows(&app.state.db).await[0].0, "sent");
+    }
+
+    #[tokio::test]
+    async fn a_token_the_push_service_no_longer_knows_is_cleared() {
+        let mut app = test_app().await;
+        let fake = with_relay_v2(&mut app).await;
+        let device_id = pair_phone(&app, "dead").await;
+        let card = new_card(&app, "Nobody there").await;
+
+        announce(&app.state, &app.user_id, &card, Decision::Notify).await;
+        drain(&app.state).await;
+
+        assert!(fake.accepted.lock().await.is_empty());
+        let rows = outbox_rows(&app.state.db).await;
+        assert_eq!(rows[0].0, "dropped");
+        assert_eq!(rows[0].2.as_deref(), Some("device.unregistered"));
+        let token: Option<String> =
+            sqlx::query_scalar("SELECT push_token FROM devices WHERE id = ?")
+                .bind(&device_id)
+                .fetch_one(&app.state.db)
+                .await
+                .unwrap();
+        assert_eq!(token, None);
+        // The device stays paired, and the next card does not try it again.
+        assert!(
+            devices::get(&app.state.db, &app.user_id, &device_id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let next = new_card(&app, "Another one").await;
+        announce(&app.state, &app.user_id, &next, Decision::Notify).await;
+        drain(&app.state).await;
+        assert_eq!(outbox_rows(&app.state.db).await.len(), 1);
     }
 
     #[test]

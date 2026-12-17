@@ -58,7 +58,7 @@ async fn instance(principal: ApiPrincipal, State(db): State<SqlitePool>) -> Resp
     };
     Json(InstanceResponse {
         instance_id,
-        push_enabled: crate::services::system_updates::push_notifications_enabled_in(&db).await,
+        push_enabled: crate::notifications::settings::push_enabled(&db).await,
         timezone: principal.timezone.clone(),
         chat_pipe_id,
     })
@@ -125,10 +125,12 @@ mod tests {
         assert_eq!(body["timezone"], "UTC");
         assert_eq!(body["chat_pipe_id"], "pipe-web");
 
-        sqlx::query("UPDATE system_update_settings SET push_notifications_enabled = 0")
-            .execute(&db)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT OR REPLACE INTO instance_meta (key, value) VALUES ('push_enabled', '0')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
         let response = app
             .clone()
             .oneshot(

@@ -101,9 +101,7 @@ impl AppState {
         credentials: CredentialStore,
     ) -> Self {
         let base_path = config.base_path().to_string();
-        let push_relay: Arc<dyn crate::notifications::relay::PushRelay> = Arc::new(
-            crate::notifications::relay::HttpRelay::new(&config.push.relay_url),
-        );
+        let push_relay = crate::notifications::relay::from_config(&config.push, &db, &credentials);
         // Wrap each SkillDefinition in Arc for cheap cloning
         let skills: SkillMap = skills.into_iter().map(|(k, v)| (k, Arc::new(v))).collect();
         Self {
