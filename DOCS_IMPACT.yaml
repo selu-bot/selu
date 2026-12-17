@@ -7917,3 +7917,46 @@ entries:
       person) is removed and answers 405; `GET /api/v1/connectors` still
       lists each person's web chat. Every account gets its web chat when
       it is created.
+
+  - id: 2026-12-17-messenger-conversations-are-answered-in-the-messenger
+    date: 2026-12-17
+    pr:
+    area: channels
+    type: changed
+    audience: both
+    summary: "A conversation that takes place in Telegram or iMessage can be read in the web app and on the phone, but is answered in the messenger"
+    affected_files:
+      - crates/selu-orchestrator/src/api/conversations.rs
+      - crates/selu-orchestrator/src/services/conversations.rs
+      - ui/src/features/chat/ChatPage.tsx
+      - ui/src/features/chat/ConversationThreadView.tsx
+    docs_sections:
+      - user-guide/channels/telegram
+      - user-guide/channels/imessage
+      - user-guide/channels/web-chat
+      - user-guide/channels/ios
+      - reference/api
+    details: |
+      Why: what was typed into such a conversation from the web app or the
+      phone ran a turn, but neither the message nor the Selu's reply ever
+      appeared in the messenger — the reply is sent by the messenger's own
+      path, in answer to a message that arrived there.
+
+      API. Every conversation object (list, single, main, create) has
+      `channel_kind`: `web` (the browser and the app), `telegram` or
+      `imessage`. `POST /api/v1/conversations/{id}/messages` into a
+      conversation whose `channel_kind` is not `web` answers 409
+      `conversation.answer_in_messenger` and starts nothing.
+      `POST /api/v1/conversations` only creates on the person's web chat;
+      a `pipe_id` that names a messenger answers 404
+      `conversation.channel_not_found`. Reading, renaming, saving,
+      deleting and answering a waiting question (yes or no) work as
+      before.
+
+      Clients. Where the composer would be there is one line: "This
+      conversation takes place in Telegram. Write there, and your Selu
+      answers there." / "Diese Unterhaltung findet in Telegram statt.
+      Schreib dort, dann antwortet dein Selu dort." (the same with
+      iMessage, and "in a messenger" / "in einem Messenger" for a kind
+      the client does not know). A missing `channel_kind` (older server)
+      is treated as `web`.

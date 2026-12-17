@@ -3,7 +3,7 @@ import { Menu, Sparkles } from 'lucide-react'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { api, type Snapshot } from '../../api'
-import { t } from '../../i18n'
+import { defineTranslations, t, useTranslations } from '../../i18n'
 import { describeError, useNotices, useQueryErrorNotice } from '../../notices'
 import { MobileBackButton } from '../../components/AppNavigation'
 import { BrandMark } from '../../components/BrandMark'
@@ -15,12 +15,38 @@ import { useAppChrome } from '../shell/useAppChrome'
 import { ConversationThreadView } from './ConversationThreadView'
 import { useConversationThread } from './useConversationThread'
 
+const messages = defineTranslations({
+  answerInTelegram: 'This conversation takes place in Telegram. Write there, and your Selu answers there.',
+  answerInImessage: 'This conversation takes place in iMessage. Write there, and your Selu answers there.',
+  answerInMessenger: 'This conversation takes place in a messenger. Write there, and your Selu answers there.',
+}, {
+  answerInTelegram: 'Diese Unterhaltung findet in Telegram statt. Schreib dort, dann antwortet dein Selu dort.',
+  answerInImessage: 'Diese Unterhaltung findet in iMessage statt. Schreib dort, dann antwortet dein Selu dort.',
+  answerInMessenger: 'Diese Unterhaltung findet in einem Messenger statt. Schreib dort, dann antwortet dein Selu dort.',
+})
+
+/**
+ * The line that stands in for the composer when a conversation takes place
+ * in a messenger; null when it can be written into here. A conversation
+ * from a server that does not say where it takes place is written into as before.
+ */
+export function answerElsewhereLine(
+  channelKind: string | null | undefined,
+  copy: { answerInTelegram: string; answerInImessage: string; answerInMessenger: string },
+): string | null {
+  if (!channelKind || channelKind === 'web') return null
+  if (channelKind === 'telegram') return copy.answerInTelegram
+  if (channelKind === 'imessage') return copy.answerInImessage
+  return copy.answerInMessenger
+}
+
 type ConversationDialog = { kind: 'rename' } | { kind: 'delete' } | null
 
 export function ChatPage({ conversationId }: { conversationId: string | null }) {
   const cache = useQueryClient()
   const navigate = useNavigate()
   const notices = useNotices()
+  const copy = useTranslations(messages)
   const [mobileConversation, setMobileConversation] = useState(Boolean(conversationId))
   const { navigation, navCollapsed, language, openMobileNavigation, session, persona } = useAppChrome('today')
   const [dialog, setDialogState] = useState<ConversationDialog>(null)
@@ -99,6 +125,7 @@ export function ChatPage({ conversationId }: { conversationId: string | null }) 
           timezone={session.data?.timezone ?? 'UTC'}
           supportsPhotoUploads={session.data?.supports_photo_uploads === true}
           commands={commands.data?.commands ?? []}
+          answerElsewhere={answerElsewhereLine(conversation?.channel_kind, copy)}
         />
       </>}
       {dialog?.kind === 'rename' && selected && <RenameConversationDialog initialTitle={conversation?.title ?? ''} busy={renameConversation.isPending} error={renameConversation.error ? describeError(renameConversation.error).body : null} onCancel={() => setDialog(null)} onSave={(next) => renameConversation.mutate({ id: selected, title: next })} />}

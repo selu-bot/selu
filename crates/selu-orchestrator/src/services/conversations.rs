@@ -144,6 +144,9 @@ pub struct ConversationSummary {
     pub id: String,
     pub channel_id: String,
     pub channel_name: String,
+    /// Where the conversation takes place: `web` (the browser and the app),
+    /// `telegram` or `imessage`. Only a `web` one can be written into here.
+    pub channel_kind: String,
     pub title: Option<String>,
     pub status: String,
     pub kind: String,
@@ -244,7 +247,7 @@ pub async fn list_conversations(
     // Fetch one extra row to learn whether an older page exists without a
     // second COUNT query. Empty conversations are provisional: they become
     // visible only after the first message is accepted.
-    let rows = sqlx::query_as::<_, (String, String, String, Option<String>, String, String, String, String, Option<String>, Option<String>, Option<String>, i64)>(
+    let rows = sqlx::query_as::<_, (String, String, String, Option<String>, String, String, String, String, Option<String>, Option<String>, Option<String>, i64, String)>(
         r#"WITH ranked AS (
                SELECT t.id, t.pipe_id, p.name, t.title, t.status, t.thread_kind, t.created_at,
                       COALESCE((SELECT m.created_at FROM messages m WHERE m.thread_id = t.id
@@ -257,7 +260,8 @@ pub async fn list_conversations(
                        WHERE m.thread_id = t.id AND m.role IN ('user','assistant') AND TRIM(m.content) <> ''
                        ORDER BY julianday(m.created_at) DESC, m.id DESC LIMIT 1) AS preview,
                       (SELECT COUNT(*) FROM messages m
-                       WHERE m.thread_id = t.id AND m.role IN ('user','assistant') AND TRIM(m.content) <> '') AS message_count
+                       WHERE m.thread_id = t.id AND m.role IN ('user','assistant') AND TRIM(m.content) <> '') AS message_count,
+                      p.transport
                FROM threads t JOIN pipes p ON p.id = t.pipe_id
                WHERE t.user_id = ?
                  AND t.started_at IS NOT NULL
@@ -267,7 +271,7 @@ pub async fn list_conversations(
                       OR (? = 0 AND t.saved_at IS NULL))
            )
            SELECT id, pipe_id, name, title, status, thread_kind, created_at,
-                  last_activity_at, active_run_id, saved_at, preview, message_count
+                  last_activity_at, active_run_id, saved_at, preview, message_count, transport
            FROM ranked
            WHERE julianday(last_activity_at) <= julianday(?)
              AND (? IS NULL OR julianday(last_activity_at) < julianday(?)
@@ -306,6 +310,7 @@ pub async fn list_conversations(
                 saved_at: r.9,
                 preview: r.10,
                 message_count: r.11,
+                channel_kind: r.12,
             }
             .canonicalized()
         })
@@ -400,12 +405,23 @@ pub async fn conversation_owner(
         .context("load conversation owner")
 }
 
+/// Whether the conversation takes place in a messenger. What is written
+/// there is answered there; core cannot write into it from elsewhere.
+pub async fn takes_place_in_a_messenger(db: &SqlitePool, pipe_id: &str) -> Result<bool> {
+    let transport: Option<String> = sqlx::query_scalar("SELECT transport FROM pipes WHERE id = ?")
+        .bind(pipe_id)
+        .fetch_optional(db)
+        .await
+        .context("load the conversation's channel")?;
+    Ok(transport.is_some_and(|transport| transport != "web"))
+}
+
 pub async fn get_conversation(
     db: &SqlitePool,
     user_id: &str,
     conversation_id: &str,
 ) -> Result<Option<ConversationSummary>> {
-    let row = sqlx::query_as::<_, (String, String, String, Option<String>, String, String, String, String, Option<String>, Option<String>, Option<String>, i64)>(
+    let row = sqlx::query_as::<_, (String, String, String, Option<String>, String, String, String, String, Option<String>, Option<String>, Option<String>, i64, String)>(
         r#"SELECT t.id, t.pipe_id, p.name, t.title, t.status, t.thread_kind, t.created_at,
                   COALESCE((SELECT m.created_at FROM messages m WHERE m.thread_id = t.id
                             ORDER BY julianday(m.created_at) DESC, m.id DESC LIMIT 1), t.created_at) AS last_activity_at,
@@ -417,7 +433,8 @@ pub async fn get_conversation(
                    WHERE m.thread_id = t.id AND m.role IN ('user','assistant') AND TRIM(m.content) <> ''
                    ORDER BY julianday(m.created_at) DESC, m.id DESC LIMIT 1) AS preview,
                   (SELECT COUNT(*) FROM messages m
-                   WHERE m.thread_id = t.id AND m.role IN ('user','assistant') AND TRIM(m.content) <> '') AS message_count
+                   WHERE m.thread_id = t.id AND m.role IN ('user','assistant') AND TRIM(m.content) <> '') AS message_count,
+                  p.transport
            FROM threads t JOIN pipes p ON p.id = t.pipe_id
            WHERE t.user_id = ? AND t.id = ?"#,
     )
@@ -440,6 +457,7 @@ pub async fn get_conversation(
         saved_at: r.9,
         preview: r.10,
         message_count: r.11,
+        channel_kind: r.12,
     })
     .map(ConversationSummary::canonicalized)
     .transpose()

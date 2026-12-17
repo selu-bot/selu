@@ -314,7 +314,7 @@ async fn create(
 ) -> Response {
     let pipe_id = match sqlx::query_scalar!(
         r#"SELECT id AS "id!" FROM pipes
-           WHERE user_id = ? AND active = 1 AND (? IS NULL OR id = ?)
+           WHERE user_id = ? AND active = 1 AND transport = 'web' AND (? IS NULL OR id = ?)
            ORDER BY CASE WHEN transport = 'web' THEN 0 ELSE 1 END, created_at ASC
            LIMIT 1"#,
         user.user_id,
@@ -594,6 +594,20 @@ async fn send_message(
     };
     if owner_id != user.user_id {
         return not_found(&user);
+    }
+
+    // A conversation in a messenger is answered in that messenger: what is
+    // written here would not appear there, and neither would the reply.
+    match conversations::takes_place_in_a_messenger(&state.db, &pipe_id).await {
+        Ok(false) => {}
+        Ok(true) => {
+            return refused(
+                &user,
+                StatusCode::CONFLICT,
+                "conversation.answer_in_messenger",
+            );
+        }
+        Err(error) => return internal_error(&user, error),
     }
 
     // An idempotent retry wins over the active-run guard.
@@ -939,6 +953,10 @@ fn error_message(language: &str, code: &str) -> &'static str {
         "conversation.run_in_progress" => (
             "Your Selu is still busy with something. Try again in a moment.",
             "Dein Selu ist noch mit etwas beschäftigt. Versuch es gleich noch einmal.",
+        ),
+        "conversation.answer_in_messenger" => (
+            "This conversation takes place in a messenger. Write there, and your Selu answers there.",
+            "Diese Unterhaltung findet in einem Messenger statt. Schreib dort, dann antwortet dein Selu dort.",
         ),
         "conversation.invalid_message" => (
             "The message was empty or could not be read. Try sending it again.",
@@ -1328,6 +1346,71 @@ mod main_conversation_tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
+    /// A conversation in a messenger can be read here, but not written
+    /// into: what is typed here would not appear there, and neither would
+    /// the reply. Clients are told where it takes place.
+    #[tokio::test]
+    async fn a_conversation_in_a_messenger_is_read_here_and_answered_there() {
+        let app = test_app().await;
+        let session = session(&app, &app.user_id).await;
+        let telegram = uuid::Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO pipes (id, user_id, name, transport, inbound_token, outbound_url, active)
+             VALUES (?, ?, 'Telegram: Home', 'telegram', '', 'internal://telegram', 1)",
+        )
+        .bind(&telegram)
+        .bind(&app.user_id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+        let thread =
+            crate::agents::thread::create_thread(&app.state.db, &telegram, &app.user_id, None)
+                .await
+                .unwrap();
+        let path = format!("/api/v1/conversations/{}", thread.id);
+
+        let (status, body) = call(&app, "GET", &path, Some(&session), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["conversation"]["channel_kind"], "telegram");
+
+        let (status, body) = call(
+            &app,
+            "POST",
+            &format!("{path}/messages"),
+            Some(&session),
+            Some(json!({"text": "hi", "client_message_id": uuid::Uuid::new_v4().to_string()})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"]["code"], "conversation.answer_in_messenger");
+        let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM conversation_runs")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+        assert_eq!(runs, 0);
+
+        // A new conversation is always one of the web chat, whatever is asked for.
+        let (status, _) = call(
+            &app,
+            "POST",
+            "/api/v1/conversations",
+            Some(&session),
+            Some(json!({"pipe_id": telegram})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, created) = call(
+            &app,
+            "POST",
+            "/api/v1/conversations",
+            Some(&session),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(created["channel_kind"], "web");
+    }
+
     /// Every error of the conversation endpoints is the shared envelope,
     /// with a sentence in the caller's language.
     #[tokio::test]
@@ -1514,6 +1597,7 @@ mod main_conversation_tests {
             "conversation.cannot_be_saved",
             "conversation.cannot_be_deleted",
             "conversation.run_in_progress",
+            "conversation.answer_in_messenger",
             "conversation.invalid_message",
             "conversation.too_many_photos",
             "conversation.photo_too_large",
