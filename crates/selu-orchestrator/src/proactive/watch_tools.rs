@@ -276,8 +276,13 @@ async fn watch_remove(
         }));
     }
     // A run the Selu started itself only takes back what the Selu added.
-    let removed = watches::remove(&state.db, user_id, id, proactive).await?;
-    done(if removed {
+    let removed = watches::remove(&state.db, user_id, id, proactive, state.proactive.now()).await?;
+    done(if removed && !proactive {
+        json!({
+            "removed": true,
+            "note": "the user took this away: do not suggest it again by yourself; if they ask for it, add it",
+        })
+    } else if removed {
         json!({ "removed": true })
     } else if proactive {
         json!({ "removed": false, "error": "that is not a page or feed you added yourself" })

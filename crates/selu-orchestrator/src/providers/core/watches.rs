@@ -405,18 +405,24 @@ pub async fn decline(
     Ok(declined > 0)
 }
 
-/// Remove one of the user's own watches for good. With `only_selus`, only
-/// one the Selu added itself. Returns whether something was removed.
+/// Remove one of the user's own watches. With `only_selus` (a run the Selu
+/// started itself), only one the Selu added, and it is gone without a
+/// trace. When the user takes a watch away it is kept as declined, exactly
+/// like a "No thanks" to a suggestion: out of sight, never looked at, and
+/// the Selu does not suggest that address again by itself. Asking for it —
+/// in a chat or through the add sheet — starts it again. Returns whether
+/// something was removed.
 pub async fn remove(
     db: &SqlitePool,
     user_id: &str,
     source_id: &str,
     only_selus: bool,
+    now: DateTime<Utc>,
 ) -> Result<bool> {
     let Some(watch) = get(db, user_id, source_id).await? else {
         return Ok(false);
     };
-    if only_selus && !watch.added_by_selu {
+    if watch.declined || (only_selus && !watch.added_by_selu) {
         return Ok(false);
     }
     // What came from there and has not been looked at yet goes with it.
@@ -428,14 +434,30 @@ pub async fn remove(
     )
     .execute(db)
     .await?;
-    let removed = sqlx::query!(
-        "DELETE FROM sources WHERE id = ? AND user_id = ?",
-        source_id,
-        user_id
-    )
-    .execute(db)
-    .await?
-    .rows_affected();
+    let removed = if only_selus {
+        sqlx::query!(
+            "DELETE FROM sources WHERE id = ? AND user_id = ?",
+            source_id,
+            user_id
+        )
+        .execute(db)
+        .await?
+        .rows_affected()
+    } else {
+        let declined_at = crate::services::timestamps::to_rfc3339_utc(now);
+        sqlx::query!(
+            "UPDATE sources SET declined_at = ?, enabled = 0, stopped_by_user = 0,
+                    cursor_json = NULL, next_poll_at = NULL, poll_every_s = NULL,
+                    failures = 0, last_error = NULL
+             WHERE id = ? AND user_id = ?",
+            declined_at,
+            source_id,
+            user_id
+        )
+        .execute(db)
+        .await?
+        .rows_affected()
+    };
     Ok(removed > 0)
 }
 

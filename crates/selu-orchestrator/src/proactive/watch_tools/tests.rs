@@ -428,7 +428,7 @@ async fn no_thanks_is_remembered_so_the_selu_never_suggests_that_address_again_b
 }
 
 #[tokio::test]
-async fn in_a_chat_taking_a_suggestion_away_is_a_no_thanks_and_a_removed_watch_may_be_suggested_again()
+async fn in_a_chat_taking_a_suggestion_away_is_a_no_thanks_and_a_removed_watch_is_not_suggested_again()
  {
     let app = test_app().await;
     let site = StandInSite::start().await;
@@ -448,15 +448,33 @@ async fn in_a_chat_taking_a_suggestion_away_is_a_no_thanks_and_a_removed_watch_m
     let started = call(&app, false, WATCH_ADD, json!({ "id": id })).await;
     assert_eq!(started["watching"]["state"], "watched");
 
-    // A watch that ran and was then removed is gone for good — nothing is
-    // remembered about it, so the Selu may come up with the address again.
+    // A watch that ran and was then removed by the user is remembered as
+    // not wanted: nothing is fetched for it, it is not listed, and the Selu
+    // does not come up with the address again.
     let removed = call(&app, false, WATCH_REMOVE, json!({ "id": id })).await;
     assert_eq!(removed["removed"], true);
-    assert_eq!(source_rows(&app).await, 0);
-    let fresh = call(&app, true, WATCH_ADD, json!({ "url": site.url("/a") })).await;
-    assert!(
-        fresh["suggested"]["id"]
-            .as_str()
-            .is_some_and(|new| new != id)
+    assert!(listed(&app, &id).await.is_none());
+    assert_eq!(source_rows(&app).await, 1);
+    let before = site.requests().await.len();
+    tick(&app).await;
+    assert_eq!(
+        watch::poll_due(&app.state, Utc::now() + Duration::days(2))
+            .await
+            .unwrap(),
+        0
     );
+    assert_eq!(site.requests().await.len(), before);
+    let again = call(&app, true, WATCH_ADD, json!({ "url": site.url("/a") })).await;
+    assert_eq!(again["declined"]["id"], id.as_str());
+    assert!(listed(&app, &id).await.is_none());
+
+    // Taking away what is already gone changes nothing.
+    let twice = call(&app, false, WATCH_REMOVE, json!({ "id": id })).await;
+    assert_ne!(twice["removed"], true);
+
+    // The user asking for the address in a chat still starts it.
+    let asked = call(&app, false, WATCH_ADD, json!({ "url": site.url("/a") })).await;
+    assert_eq!(asked["watching"]["id"], id.as_str());
+    assert_eq!(asked["watching"]["state"], "watched");
+    assert_eq!(source_rows(&app).await, 1);
 }

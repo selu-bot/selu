@@ -236,9 +236,9 @@ async fn list(principal: ApiPrincipal, State(state): State<AppState>) -> Respons
 }
 
 /// `DELETE /api/v1/sources/{id}` — close a door, or take away a page or a
-/// feed, for good. On something the Selu only suggested this is the user's
-/// "No thanks": it leaves the list and is kept as declined, so the Selu does
-/// not suggest that address again. What a skill or a device lets the Selu
+/// feed. A page or feed — watched or only suggested — leaves the list and
+/// is kept as declined, so the Selu does not suggest that address again by
+/// itself; asking for it starts it again. What a skill or a device lets the Selu
 /// watch cannot be removed, only stopped.
 async fn remove(
     principal: ApiPrincipal,
@@ -268,7 +268,15 @@ async fn remove(
             };
         }
         Ok(Some(_)) => {
-            return match watches::remove(&state.db, &principal.user_id, &id, false).await {
+            return match watches::remove(
+                &state.db,
+                &principal.user_id,
+                &id,
+                false,
+                chrono::Utc::now(),
+            )
+            .await
+            {
                 Ok(true) => StatusCode::NO_CONTENT.into_response(),
                 Ok(false) => gone(),
                 Err(e) => failed("Could not remove what was watched", e),

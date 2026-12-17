@@ -7826,3 +7826,28 @@ entries:
       read this, and there is none". The user's choice wins over what the
       skill declared. A closer look (the main model) at a `prefers_local`
       item uses the main model whether or not it is local.
+
+  - id: 2026-12-17-a-removed-watch-is-not-suggested-again
+    date: 2026-12-17
+    pr:
+    area: proactive
+    type: changed
+    audience: both
+    summary: "A page or feed the user removed is never suggested again by the Selu; asking for it or adding it by hand still starts it"
+    affected_files:
+      - crates/selu-orchestrator/src/providers/core/watches.rs
+      - crates/selu-orchestrator/src/api/sources.rs
+      - crates/selu-orchestrator/src/proactive/watch_tools.rs
+    docs_sections:
+      - user-guide/selu/what-i-watch
+      - reference/api
+    details: |
+      `DELETE /api/v1/sources/{id}` on a page or feed, and the user asking
+      in a chat to take one away, now keep it as "not wanted" (the same
+      state as "No thanks" on a suggestion) instead of forgetting it. It
+      is gone from every list, nothing is fetched for it, and when the Selu
+      would suggest the same address on its own the answer is "declined"
+      and no suggestion is made. The user asking for the address in a
+      chat, or adding it in the add sheet, starts it again. Removing what
+      is already gone answers 404 / "not removed" as before. Only a
+      suggestion the Selu withdraws itself is still deleted.
