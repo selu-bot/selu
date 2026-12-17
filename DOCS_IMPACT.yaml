@@ -6629,3 +6629,67 @@ entries:
       "What I could watch here" of a skill that is not set up yet shows
       each name once, also when a skill names the same thing in several
       places.
+
+  - id: 2026-12-17-ios-hands-what-i-did-notification-buttons
+    date: 2026-12-17
+    pr:
+    area: channels
+    type: added
+    audience: users
+    summary: "iPhone app: the phone carries out what the Selu asks (reminders, calendar entries, a person's contact details), shows \"What I did\" with Undo, and Do it / Allow / Undo work on notifications"
+    affected_files:
+      - crates/selu-orchestrator/src/devices/commands.rs
+      - crates/selu-orchestrator/src/devices/sync.rs
+      - crates/selu-orchestrator/src/api/activity.rs
+      - crates/selu-orchestrator/src/api/cards.rs
+      - crates/selu-orchestrator/src/notifications/payload.rs
+    docs_sections:
+      - user-guide/channels/ios
+      - user-guide/security/tool-policies
+      - getting-started/first-conversation
+    details: |
+      This describes the iPhone app (repository selu-ios, commits 6028422,
+      efbd8e0 and 1d1b46e). Nothing in this repository changed for it; the
+      files listed are the server side the app works against.
+
+      The phone does things for you:
+      - Ask your Selu to "put milk on my list" or "move the dentist to
+        Thursday" and it happens in Apple's Reminders and Calendar on your
+        phone: reminders are added, changed, ticked off and removed;
+        calendar entries are added, changed and removed. When you ask for
+        someone's number or address, the phone looks it up in your
+        contacts.
+      - It happens within seconds while the app is open. If the phone
+        cannot be reached, the Selu says so and it is done the next time
+        the app checks in; the same request arriving twice is carried out
+        once.
+      - Adding and changing count as things that can be taken back;
+        removing a reminder or a calendar entry is always asked about
+        first, whatever "How much it does by itself" is set to.
+      - The permission questions for Calendar, Reminders and Contacts and
+        the "On this device" pages now say that the Selu can also add and
+        change things when you ask.
+
+      What I did (Your Selu > What I did / Was ich getan habe):
+      - Everything your Selu did for you, newest first.
+      - Where something can be taken back there is "Undo" / "Rückgängig":
+        a reminder or calendar entry the Selu added is removed again, a
+        change is put back. Afterwards the entry reads "Taken back". If
+        the phone that has to do it cannot be reached right now, it reads
+        "Being taken back..." and happens as soon as it can.
+      - The same list is under Your Selu > Activity on the web.
+
+      When your Selu needs your okay:
+      - A card that asks comes first under "For you" on Today and stays
+        above the message box in the Selu chat until you answer it, with
+        Allow and Not now.
+
+      Buttons on notifications (these need the v2 relay, see
+      2026-12-17-m5-commands-reach-the-phone):
+      - "Do it" on a notification about something to do on the phone
+        carries it out right away, also from the Lock Screen and without
+        the app being opened, and without the Selu having to be reachable
+        at that moment. "Not now" only closes the notification.
+      - "Allow" and "Not now" on a notification that asks for your okay
+        answer the question; what you allowed is then carried out.
+      - "Undo" on a notification that says what was done takes it back.
