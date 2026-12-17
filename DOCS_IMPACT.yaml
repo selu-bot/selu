@@ -7533,3 +7533,51 @@ entries:
       the user starts still use the chosen AI service. The recommended
       private set-up: a local model for both roles; with a hosted main
       model, private things are counted but not read.
+
+  - id: 2026-12-17-run-from-checkout-and-setup-guide
+    date: 2026-12-17
+    pr:
+    area: self-hosting
+    type: added
+    audience: both
+    summary: "The repository has a compose file for running a checkout, a complete settings example and a setup guide"
+    affected_files:
+      - docker-compose.yml
+      - .env.example
+      - SETUP.md
+      - README.md
+      - AGENTS.md
+      - future-ideas.md
+    docs_sections:
+      - user-guide/self-hosting/docker
+      - user-guide/self-hosting/env-vars
+      - reference/env-vars
+    details: |
+      `docker-compose.yml` in the repository builds Selu from the checkout
+      (`docker compose up -d --build`) — one service, no updater; updating is
+      `git pull` and building again. Data lives in the Docker volume named by
+      `SELU_DATA_VOLUME` (default `selu-data`); setting it to the volume of an
+      installer setup runs the checkout on that data (back the volume up first,
+      a newer Selu changes the database on start). Every `SELU__` line in `.env`
+      reaches the container. The installer from selu.bot stays the way for
+      everyone else and is unchanged.
+
+      `.env.example` now lists every setting with its default:
+      `SELU__ENCRYPTION_KEY` (required), `SELU__SERVER__HOST`,
+      `SELU__SERVER__PORT`, `SELU__EXTERNAL_URL`, `SELU__BASE_PATH`,
+      `SELU__DATABASE__URL`, `SELU__INSTALLED_AGENTS_DIR`,
+      `SELU__MARKETPLACE_URL`, `SELU__EGRESS_PROXY_ADDR`,
+      `SELU__PUSH__RELAY_URL`, `SELU__PUSH__RELAY_PROTOCOL` (`v1` | `v2`),
+      `SELU__PUSH__SYNC_HINTS_PER_HOUR`, `SELU__RELEASE_METADATA_URL`,
+      `SELU__UPDATER_URL`, `SELU__UPDATER_SHARED_SECRET`,
+      `SELU__UPDATER_REQUEST_TIMEOUT_SECS`, `SELU_RELEASE_CHANNEL`,
+      `SELU__UI_DIR`, and for development `DATABASE_URL`.
+      `SELU__MAX_TOOL_LOOP_ITERATIONS` was listed before but never read; it is
+      gone from the example.
+
+      `SETUP.md` is new: the three ways to run Selu, first start, reaching it
+      from outside the home (Tailscale or an own HTTPS address), how the parts
+      fit together, the word list (Selu, skill, card, device, watch, concept,
+      open loop) and the command-line helpers. `push.md` and
+      `CONVERSATION_MIGRATION_ROLLOUT.md` are deleted; `future-ideas.md` is now
+      a short list of what waits.

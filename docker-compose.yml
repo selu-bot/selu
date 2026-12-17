@@ -1,0 +1,47 @@
+# Runs Selu from this checkout: `docker compose up -d --build`.
+#
+# This file builds the image from source, so it is the way to run `main` or a
+# branch on your own machine. People who just want Selu should use the
+# installer from https://selu.bot instead — it writes its own compose file with
+# released images and the updater beside it.
+#
+# Before the first start:
+#   cp .env.example .env      # then set SELU__ENCRYPTION_KEY (see SETUP.md)
+
+services:
+  selu:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: selu:local
+    restart: unless-stopped
+    ports:
+      - "${SELU__SERVER__PORT:-3000}:${SELU__SERVER__PORT:-3000}"
+    # Every SELU__ setting in .env reaches Selu; the ones below win.
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - SELU__ENCRYPTION_KEY=${SELU__ENCRYPTION_KEY:?Set SELU__ENCRYPTION_KEY in .env (openssl rand -base64 32)}
+      - SELU__SERVER__HOST=0.0.0.0
+      - SELU__SERVER__PORT=${SELU__SERVER__PORT:-3000}
+      - SELU__DATABASE__URL=sqlite:///app/data/selu.db?mode=rwc
+      - SELU__INSTALLED_AGENTS_DIR=/app/installed_agents
+      - SELU__MARKETPLACE_URL=${SELU__MARKETPLACE_URL:-https://selu.bot/api/marketplace/agents}
+      - SELU__RELEASE_METADATA_URL=${SELU__RELEASE_METADATA_URL:-https://selu.bot/api/releases/selu}
+      - SELU__PUSH__RELAY_URL=${SELU__PUSH__RELAY_URL:-https://selu.bot/api/relay}
+      - SELU__PUSH__RELAY_PROTOCOL=${SELU__PUSH__RELAY_PROTOCOL:-v1}
+      - SELU__PUSH__SYNC_HINTS_PER_HOUR=${SELU__PUSH__SYNC_HINTS_PER_HOUR:-2}
+    volumes:
+      # Selu starts and stops the containers its skills run in.
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Everything Selu remembers. Back this volume up.
+      - selu-data:/app/data
+      # Skills installed from the marketplace.
+      - ./installed_agents:/app/installed_agents
+
+volumes:
+  selu-data:
+    # Set SELU_DATA_VOLUME in .env to run this checkout on the data of an
+    # existing installation (the installer names its volume there too).
+    name: ${SELU_DATA_VOLUME:-selu-data}

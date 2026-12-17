@@ -2,7 +2,7 @@
 
 ## What is Selu?
 
-Selu is a personal AI agent platform built in Rust. It makes AI agents accessible to non-technical users. The product must always feel simple, warm, and approachable — never like a developer tool.
+Selu is a personal assistant that runs on the user's own machine, built in Rust. Each person has one Selu: it knows what they are waiting for, watches what matters, and tells them when something needs them — in the web app, on their phone, or in a messenger. The product must always feel simple, warm, and approachable — never like a developer tool.
 
 Read `identity_and_design.md` for the full brand identity. Read `SETUP.md` for architecture and setup.
 
@@ -16,6 +16,7 @@ Selu is for people who are not developers. Every feature, every label, every err
 
 - Use plain language everywhere. Say "Couldn't sign you in — try again?" not "Authentication failed".
 - Avoid jargon in the UI. Technical terms belong in code comments, not in things users see.
+- **Words people never see:** agent, trigger, schedule, source, connector, plugin, signal. People have *their Selu*; it has *skills*; it shows them *cards*; it tells them *what it watches*; their phone is a *device*. The code keeps some older names (`agents/`, `agent.yaml`, `signals`) — those stay out of every string a person reads, in both languages. `SETUP.md` has the full word list.
 - When you add a new page or feature, imagine explaining it to someone who only uses their phone and a browser. If your explanation needs the word "endpoint" or "payload", simplify.
 - Error messages must tell the user what happened and what to do next. Never show raw error codes or stack traces in the UI.
 
@@ -87,16 +88,22 @@ Security is non-negotiable but must never get in the way of usability.
 ```
 crates/
   selu-core/          — Shared types and errors
+  selu-updater/       — The small updater the installer runs beside Selu
   selu-orchestrator/  — Main binary (all application logic)
     src/
       web/            — React shell serving and base-path handling
       api/            — authenticated, versioned JSON API handlers
       services/       — reusable application operations behind API and runtime callers
-      agents/         — Agent loading, routing, sessions, execution engine
-      llm/            — LLM provider abstraction (Bedrock, Anthropic, OpenAI, Pico)
+      persona/        — The one Selu each person has: name, look, voice, prompt
+      agents/         — Skill loading, sessions, the turn engine, lessons
+      proactive/      — Signals → triage → closer look → cards → delivery; rules, learning, replay
+      providers/      — The skill contract: ingest, watches, listeners, concepts, tools
+      devices/        — Paired phones: registry, sync, commands
+      notifications/  — Outbox, push relay, sealed pushes, widgets, Lock Screen
+      activity/       — What the Selu did, undo, retention
+      llm/            — LLM provider abstraction (Anthropic, OpenAI, Bedrock, local OpenAI-compatible servers)
       capabilities/   — Docker container lifecycle, gRPC, egress proxy
       permissions/    — Credential encryption, tool policies, approval queue
-      events/         — EventBus, CEL filters, subscriptions
       pipes/          — Shared handling of messages that Telegram and iMessage take in
       channels/       — Channel abstraction and routing
     migrations/       — SQLite migrations
@@ -172,7 +179,10 @@ Any change touching these directories is potentially docs-relevant:
 - `src/pipes/`, `src/channels/` — Messaging channels (Telegram, iMessage, webhooks, web chat)
 - `src/permissions/` — Security model, tool policies, credential management
 - `src/llm/` — LLM provider configuration and behavior
-- `src/events/` — EventBus, subscriptions, CEL filters
+- `src/proactive/` — What the Selu notices, when it speaks up, rules, learning
+- `src/providers/` — The skill contract: watches, listeners, concepts, the inbound door
+- `src/devices/`, `src/notifications/` — What phones send and receive
+- `src/persona/` — The Selu's name, look and voice
 - `migrations/` — Schema changes that imply feature changes
 - `.env.example` — Configuration changes
 - `agents/` — Agent package format (agent.yaml, agent.md)
@@ -227,7 +237,7 @@ Valid `docs_sections` values map to the docs site structure:
 - `user-guide/channels/*` — Web chat, iMessage, Telegram
 - `user-guide/agents/*` — Installing, sessions, subscriptions
 - `user-guide/personality` — Personality and memory
-- `user-guide/llm-providers/*` — Anthropic, OpenAI, Bedrock, Pico
+- `user-guide/llm-providers/*` — Anthropic, OpenAI, Bedrock, a model on your own machine
 - `user-guide/security/*` — Credentials, tool policies
 - `user-guide/self-hosting/*` — Docker, env vars, updating
 - `developer-guide/agent-format/*` — Package structure, agent.yaml, agent.md, routing
