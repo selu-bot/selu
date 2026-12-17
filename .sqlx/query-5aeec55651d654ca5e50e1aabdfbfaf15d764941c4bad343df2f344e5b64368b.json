@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE devices SET selu_activity_start_token = NULL WHERE id = ? AND selu_activity_start_token = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "5aeec55651d654ca5e50e1aabdfbfaf15d764941c4bad343df2f344e5b64368b"
+}

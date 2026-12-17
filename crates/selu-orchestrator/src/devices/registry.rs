@@ -56,6 +56,11 @@ pub struct DeviceUpdate {
     /// The token of one Live Activity that is running on this device.
     #[serde(default)]
     pub live_activity: Option<LiveActivityToken>,
+    /// The token the push service starts, on this device, what the Selu
+    /// shows of its own accord ("leave by", "watching"). The phone gives one
+    /// start token per kind of activity. An empty text forgets it.
+    #[serde(default)]
+    pub selu_activity_start_token: Option<String>,
     /// The token the push service refreshes this device's widgets with.
     /// An empty text forgets it.
     #[serde(default)]
@@ -465,6 +470,9 @@ pub async fn update(
     let app_version = clean(input.app_version, 40);
     let push_env = clean(input.push_env, 20);
     let la_start_token = clean(input.la_start_token, 512);
+    let selu_activity_start_token = input
+        .selu_activity_start_token
+        .map(|token| token.trim().chars().take(512).collect::<String>());
     // Kept as sent, so that an empty text can forget the token.
     let widget_push_token = input
         .widget_push_token
@@ -498,6 +506,8 @@ pub async fn update(
             la_start_token = COALESCE(?10, la_start_token),
             widget_push_token = CASE WHEN ?11 IS NULL THEN widget_push_token
                                      ELSE NULLIF(?11, '') END,
+            selu_activity_start_token = CASE WHEN ?12 IS NULL THEN selu_activity_start_token
+                                             ELSE NULLIF(?12, '') END,
             capabilities_json = CASE WHEN ?7 IS NULL THEN capabilities_json
                                      ELSE json_patch(capabilities_json, ?7) END,
             last_seen_at = datetime('now')
@@ -512,7 +522,8 @@ pub async fn update(
         device_id,
         user_id,
         la_start_token,
-        widget_push_token
+        widget_push_token,
+        selu_activity_start_token
     )
     .execute(db)
     .await?;
@@ -560,6 +571,45 @@ pub async fn activity_starter(db: &SqlitePool, device_id: &str) -> Result<Option
         la_start_token: row.la_start_token,
         environment: push_environment(row.push_env.as_deref()),
     }))
+}
+
+/// The user's devices on which the server can start what the Selu shows of
+/// its own accord. `la_start_token` carries that kind's own token here.
+pub async fn selu_activity_starters(
+    db: &SqlitePool,
+    user_id: &str,
+) -> Result<Vec<ActivityStarter>> {
+    let rows = sqlx::query!(
+        r#"SELECT id as "id!", selu_activity_start_token as "token!", push_env FROM devices
+           WHERE user_id = ? AND revoked_at IS NULL
+             AND selu_activity_start_token IS NOT NULL AND selu_activity_start_token <> ''"#,
+        user_id
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| ActivityStarter {
+            device_id: row.id,
+            la_start_token: row.token,
+            environment: push_environment(row.push_env.as_deref()),
+        })
+        .collect())
+}
+
+pub async fn forget_selu_activity_start_token(
+    db: &SqlitePool,
+    device_id: &str,
+    token: &str,
+) -> Result<()> {
+    sqlx::query!(
+        "UPDATE devices SET selu_activity_start_token = NULL WHERE id = ? AND selu_activity_start_token = ?",
+        device_id,
+        token
+    )
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 /// The user's devices whose widgets the server can ask to refresh:
@@ -642,7 +692,8 @@ pub async fn forget_activity(db: &SqlitePool, device_id: &str, run_id: &str) -> 
 /// forgotten together with signals about it that were still waiting.
 pub async fn revoke(db: &SqlitePool, user_id: &str, device_id: &str) -> Result<bool> {
     let result = sqlx::query!(
-        "UPDATE devices SET revoked_at = datetime('now'), push_token = NULL, la_start_token = NULL, widget_push_token = NULL
+        "UPDATE devices SET revoked_at = datetime('now'), push_token = NULL, la_start_token = NULL, widget_push_token = NULL,
+            selu_activity_start_token = NULL
          WHERE id = ? AND user_id = ? AND revoked_at IS NULL",
         device_id,
         user_id

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE selu_activities SET reached_at = ?1, updated_at = ?1\n         WHERE ended_at IS NULL AND reached_at IS NULL AND until_at IS NOT NULL AND until_at <= ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "6a15e08e2b3b4c47885fea660025cb596aa5f89df3a4bd7f0d71a458410cd7e0"
+}

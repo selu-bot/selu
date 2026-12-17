@@ -177,7 +177,7 @@ pub async fn start(
     {
         return Ok(Err(Refused::NoPhone));
     }
-    let starters = devices::activity_starters(&state.db, user_id).await?;
+    let starters = devices::selu_activity_starters(&state.db, user_id).await?;
     if starters.is_empty() {
         return Ok(Err(Refused::NoPhone));
     }
@@ -239,7 +239,7 @@ pub async fn start(
         {
             RelayOutcome::Delivered => shown += 1,
             RelayOutcome::Unregistered => {
-                devices::forget_la_start_token(
+                devices::forget_selu_activity_start_token(
                     &state.db,
                     &starter.device_id,
                     &starter.la_start_token,
@@ -288,8 +288,9 @@ pub async fn change(
     let now_text = to_rfc3339_utc(now);
     let ended_at = change.end.then(|| now_text.clone());
     sqlx::query!(
-        "UPDATE selu_activities SET title = ?, detail = ?, until_at = ?, ended_at = ?, updated_at = ?
-         WHERE id = ?",
+        "UPDATE selu_activities SET title = ?1, detail = ?2, until_at = ?3, ended_at = ?4, updated_at = ?5,
+                reached_at = CASE WHEN ?3 IS NOT NULL AND ?3 > ?5 THEN NULL ELSE reached_at END
+         WHERE id = ?6",
         title,
         detail,
         until_at,
@@ -315,6 +316,15 @@ pub async fn upkeep(state: &AppState, now: DateTime<Utc>) -> Result<()> {
         now_text,
         lingered,
         longest
+    )
+    .execute(&state.db)
+    .await?;
+    // Its moment has come: the phone is told once, so that what it shows
+    // can change from counting down to "time to go".
+    sqlx::query!(
+        "UPDATE selu_activities SET reached_at = ?1, updated_at = ?1
+         WHERE ended_at IS NULL AND reached_at IS NULL AND until_at IS NOT NULL AND until_at <= ?1",
+        now_text
     )
     .execute(&state.db)
     .await?;
@@ -413,7 +423,7 @@ mod tests {
             devices::update(&app.state.db, &app.user_id, &device_id, update)
         };
         give(devices::DeviceUpdate {
-            la_start_token: Some("start-1".into()),
+            selu_activity_start_token: Some("start-1".into()),
             ..Default::default()
         })
         .await
@@ -533,14 +543,25 @@ mod tests {
             .unwrap();
         assert_eq!(fake.accepted.lock().await.len(), 2);
 
+        // Its moment has come: told once more, so the phone can say "time to go".
+        upkeep(&app.state, until + Duration::seconds(5))
+            .await
+            .unwrap();
+        upkeep(&app.state, until + Duration::seconds(40))
+            .await
+            .unwrap();
+        let accepted = fake.accepted.lock().await.clone();
+        assert_eq!(accepted.len(), 3);
+        assert_eq!(accepted[2].body["payload"]["aps"]["event"], "update");
+
         // Its moment has passed: ended, the token forgotten.
         upkeep(&app.state, until + Duration::minutes(LINGER_MINUTES + 1))
             .await
             .unwrap();
         let accepted = fake.accepted.lock().await.clone();
-        assert_eq!(accepted.len(), 3);
-        assert_eq!(accepted[2].body["payload"]["aps"]["event"], "end");
-        assert!(accepted[2].body["payload"]["aps"]["content-state"]["endedAt"].is_number());
+        assert_eq!(accepted.len(), 4);
+        assert_eq!(accepted[3].body["payload"]["aps"]["event"], "end");
+        assert!(accepted[3].body["payload"]["aps"]["content-state"]["endedAt"].is_number());
         let tokens: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM live_activities")
             .fetch_one(&app.state.db)
             .await

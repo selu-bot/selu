@@ -7455,12 +7455,17 @@ entries:
       `kind` is `leave_by` (count down to the moment to leave; `until`
       required) or `watching` (something under way). They need no approval:
       they only show the user something on their own phone. The server
-      starts the activity with a push to the phone's start token
-      (`attributes-type` `SeluActivityAttributes`, attributes `{activityId,
+      starts the activity with a push to the start token the phone gave
+      for this kind of activity (`PATCH /api/v1/devices/{id}
+      {"selu_activity_start_token": "…"}`; an empty text forgets it — it is
+      a different token from `la_start_token`, which only starts "working
+      on it") (`attributes-type` `SeluActivityAttributes`, attributes `{activityId,
       kind, cardId}`, content state `{title, detail, until, endedAt}`,
       times in seconds since 1970). The phone hands the activity's own token
       over as it does for a run (`live_activity: {run_id: <activityId>,
-      token}`), and updates and the end go through it. An activity ends 20
+      token}`), and updates and the end go through it. When `until` is
+      reached the phone gets one more update, so it can say "time to go".
+      An activity ends 20
       minutes after `until`, after eight hours at the latest, or when the
       Selu ends it; at most two at once. Needs the signed relay (v2) and a
       phone that gave a start token.
