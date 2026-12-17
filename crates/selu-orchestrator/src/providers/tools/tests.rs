@@ -24,7 +24,8 @@ fn connector() -> Value {
             { "verb": "event.update", "command": "almanac.update", "risk": "write" },
             { "verb": "event.delete", "command": "almanac.delete", "risk": "destructive" },
             { "verb": "person.contact_details", "command": "almanac.look_up", "risk": "read" },
-            { "verb": "thing.set", "command": "almanac.switch", "risk": "write" }
+            { "verb": "thing.set", "command": "almanac.switch", "risk": "write" },
+            { "verb": "thing.run_scene", "command": "almanac.scene", "risk": "write" }
         ],
         "tools": [ { "name": "bookmark", "description": "Put a bookmark on a day.",
                      "command": "almanac.bookmark", "risk": "write",
@@ -273,6 +274,7 @@ async fn only_what_somebody_serves_is_offered() {
             "calendar_delete_event",
             "person_contact_details",
             "home_set",
+            "home_run_scene",
             "almanac_bookmark"
         ]
     );
@@ -804,6 +806,7 @@ async fn anything_done_to_what_secures_the_home_is_the_gravest_class() {
     };
     let lamp = switch("Desk lamp").await;
     assert_eq!(lamp.action, "almanac.switch");
+    assert!(!lamp.needs_unlock());
     assert_eq!(lamp.args, json!({ "id": "t1", "state": { "on": true } }));
     assert_eq!(
         Risk::with_floor(lamp.risk.as_deref(), lamp.floor),
@@ -815,6 +818,8 @@ async fn anything_done_to_what_secures_the_home_is_the_gravest_class() {
         Risk::with_floor(door.risk.as_deref(), door.floor),
         Some(Risk::Destructive)
     );
+    // … and the phone has to be unlocked for it.
+    assert!(door.needs_unlock());
     // However independent the Selu is, it asks.
     for level in ["careful", "balanced", "trusted"] {
         crate::proactive::test_support::set_independence(&app, level).await;
@@ -833,5 +838,50 @@ async fn anything_done_to_what_secures_the_home_is_the_gravest_class() {
         .await
         .unwrap();
         assert_eq!(judged.policy, Some(ToolPolicy::Ask), "{level}");
+    }
+}
+
+/// A scene as a sync would have stored it.
+async fn home_scene(app: &TestApp, device_id: &str, id: &str, name: &str, secures: bool) {
+    home_thing(app, device_id, id, name, secures).await;
+    sqlx::query("UPDATE context_items SET data_json = ? WHERE external_id = ?")
+        .bind(json!({ "class": "scene", "secures": secures }).to_string())
+        .bind(id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_scene_that_opens_something_or_that_nobody_has_seen_is_the_gravest_class() {
+    let (app, device_id) = app_with_phone().await;
+    home_scene(&app, &device_id, "s1", "Movie night", false).await;
+    home_scene(&app, &device_id, "s2", "Coming home", true).await;
+    // A lamp that happens to be called like a scene says nothing about one.
+    home_thing(&app, &device_id, "t9", "Bedtime", false).await;
+    let start = |name: &'static str| {
+        let app = &app;
+        async move {
+            match resolved(app, false, "home_run_scene", json!({ "name": name })).await {
+                Resolved::Command(command) => command,
+                other => panic!("the phone starts it: {other:?}"),
+            }
+        }
+    };
+    let movie = start("movie night").await;
+    assert_eq!(movie.action, "almanac.scene");
+    assert_eq!(
+        Risk::with_floor(movie.risk.as_deref(), movie.floor),
+        Some(Risk::Write)
+    );
+    assert!(!movie.needs_unlock());
+    for name in ["Coming home", "Never heard of it", "Bedtime"] {
+        let scene = start(name).await;
+        assert_eq!(
+            Risk::with_floor(scene.risk.as_deref(), scene.floor),
+            Some(Risk::Destructive),
+            "{name}"
+        );
+        assert!(scene.needs_unlock(), "{name}");
     }
 }

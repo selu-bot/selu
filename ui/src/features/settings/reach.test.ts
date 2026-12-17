@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cleanAddress, onlyAtHome, tailscaleExample, verdict, type PhoneReach } from './reach'
+import { cleanAddress, localPort, onlyAtHome, phoneCanUse, verdict, type PhoneReach } from './reach'
 import { encodeMobilePairingPayload } from './mobilePairing'
 
 const phone = (results: PhoneReach['results'], tested = true): PhoneReach => ({ id: 'd1', name: 'Phone', last_seen_at: null, tested_at: tested ? '2026-12-17 10:00:00' : null, results })
@@ -25,11 +25,14 @@ describe('reaching Selu away from home', () => {
     expect(verdict(phone([{ address: 'http://192.168.1.20:3000', ok: false }, { address: 'http://my-mac.tail1234.ts.net:3000', ok: true, ms: 80 }]))).toBe('away-ready')
   })
 
-  it('shows the Tailscale example with this Selu’s port', () => {
-    expect(tailscaleExample('http://192.168.1.20:3000')).toBe('http://my-mac.tail1234.ts.net:3000')
-    expect(tailscaleExample('http://mini.local')).toBe('http://my-mac.tail1234.ts.net')
-    expect(tailscaleExample('https://selu.example.com')).toBe('http://my-mac.tail1234.ts.net')
-    expect(tailscaleExample('nonsense')).toBe('http://my-mac.tail1234.ts.net:3000')
+  it('knows which addresses the phone app can use and which port the Tailscale command needs', () => {
+    expect(phoneCanUse('https://my-mac.tail1234.ts.net')).toBe(true)
+    expect(phoneCanUse('http://192.168.1.20:3000')).toBe(false)
+    expect(phoneCanUse('nonsense')).toBe(false)
+    expect(localPort('http://192.168.1.20:3000')).toBe('3000')
+    expect(localPort('http://mini.local')).toBe('80')
+    expect(localPort('https://selu.example.com')).toBe('443')
+    expect(localPort('nonsense')).toBe('3000')
   })
 
   it('puts further addresses into the pairing code only when there are some', () => {

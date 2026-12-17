@@ -48,12 +48,20 @@ export function verdict(phone: PhoneReach): Verdict {
   return reached.some((tried) => !onlyAtHome(tried.address)) ? 'away-ready' : 'home-only'
 }
 
-/** The example address for the Tailscale steps: the port this Selu answers on, on a made-up machine name. */
-export function tailscaleExample(main: string): string {
-  let port = '3000'
+/** The phone app only talks to secure addresses. */
+export function phoneCanUse(address: string): boolean {
+  try { return new URL(address).protocol === 'https:' } catch { return false }
+}
+
+/** The port this Selu answers on, for the Tailscale command. */
+export function localPort(main: string): string {
   try {
     const url = new URL(main)
-    port = url.port || (url.protocol === 'https:' ? '' : '80')
-  } catch { /* keep the default */ }
-  return `http://my-mac.tail1234.ts.net${port && port !== '80' ? `:${port}` : ''}`
+    return url.port || (url.protocol === 'https:' ? '443' : '80')
+  } catch {
+    return '3000'
+  }
 }
+
+/** What a secure Tailscale address looks like, for the steps and the placeholder. */
+export const TAILSCALE_EXAMPLE = 'https://my-mac.tail1234.ts.net'

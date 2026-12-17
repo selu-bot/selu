@@ -458,6 +458,42 @@ fn floor_of(tool: &VerbTool, item: Option<&routing::Item>) -> Option<Risk> {
     }
 }
 
+impl CommandCall {
+    /// Whether the phone must be unlocked for it: when the call is of the
+    /// gravest class — as declared, or because core's floor raised it
+    /// (a lock declared `write` still lets someone in).
+    pub fn needs_unlock(&self) -> bool {
+        Risk::with_floor(self.risk.as_deref(), self.floor) == Some(Risk::Destructive)
+    }
+}
+
+/// The floor for starting a scene. A scene is named, not referenced, and
+/// can open a lock: it is harmless only when the phone has told us about
+/// a scene of that name and none of that name secures the home. A scene
+/// nobody has seen is treated as one that might.
+async fn scene_floor(db: &sqlx::SqlitePool, user_id: &str, name: &str) -> Result<Option<Risk>> {
+    let name = name.trim();
+    let rows: Vec<(String,)> = sqlx::query_as(
+        "SELECT data_json FROM context_items
+         WHERE user_id = ? AND concept = 'thing' AND deleted = 0
+           AND lower(title) = lower(?)",
+    )
+    .bind(user_id)
+    .bind(name)
+    .fetch_all(db)
+    .await?;
+    let scenes: Vec<Value> = rows
+        .iter()
+        .filter_map(|(data,)| serde_json::from_str::<Value>(data).ok())
+        .filter(|data| data.get("class").and_then(Value::as_str) == Some("scene"))
+        .collect();
+    let harmless = !scenes.is_empty()
+        && scenes
+            .iter()
+            .all(|data| data.get("secures").and_then(Value::as_bool) != Some(true));
+    Ok((!harmless).then_some(Risk::Destructive))
+}
+
 fn text_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key)
         .and_then(Value::as_str)
@@ -613,7 +649,12 @@ async fn resolve_verb(
                 .await?
             {
                 Route::To(server) => {
-                    let mut resolved = call(&server, scope, None, summary, floor_of(tool, None));
+                    let floor = if tool.concept == "thing" && tool.verb == "run_scene" {
+                        scene_floor(&state.db, user_id, title).await?
+                    } else {
+                        floor_of(tool, None)
+                    };
+                    let mut resolved = call(&server, scope, None, summary, floor);
                     if tool.concept == "person" {
                         resolved = with_known_person(state, user_id, resolved, title).await?;
                     }
@@ -699,7 +740,7 @@ pub async fn run_command(
     new.approval_id = call.approval_id.as_deref();
     // Somebody asked for it: worth a tap when the phone stays silent.
     new.offer_tap = true;
-    new.needs_unlock = call.risk.as_deref() == Some("destructive");
+    new.needs_unlock = call.needs_unlock();
     let mut said = match commands::deliver(state, &new).await? {
         Delivery::Settled(command) if command.state == commands::DONE => json!({
             "status": "done",

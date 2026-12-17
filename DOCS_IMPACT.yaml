@@ -7612,9 +7612,13 @@ entries:
       found the last time it checked (per address: reached with milliseconds,
       or not reached; a verdict: "Has not checked yet", "Works at home only",
       "Ready for away from home", "Nothing answered"), four steps for
-      Tailscale (install on machine and phone with the same account, look up
-      the machine's name, add `http://<name>:<port>` as another address, open
-      the app), and how notifications travel. The docs need a new page
+      Tailscale (install on machine and phone with the same account; on the
+      machine run `tailscale serve --bg <port>` in Terminal, which gives a
+      secure address; add that `https://<name>.ts.net` address as another
+      address; open the app), and how notifications travel. The phone app
+      only uses `https://` addresses: an `http://` address is marked "Not
+      for the phone app" in the list, works in a browser, and is left out
+      by the app. The docs need a new page
       "Reaching Selu away from home" with the same steps; an own HTTPS
       address behind a reverse proxy is the alternative. Nothing is exposed
       to the internet by Selu itself and there is no hosted tunnel.
@@ -7726,3 +7730,48 @@ entries:
 
       None of these were tried on a real device before this entry was
       written; screenshots have to be taken once they are.
+
+  - id: 2026-12-17-home-and-music-on-the-phone
+    date: 2026-12-17
+    pr:
+    area: devices
+    type: added
+    audience: both
+    summary: "The phone can share the home and what is playing, and the Selu can switch things, start scenes, play music and keep playlists — with a lock on anything that secures the home"
+    affected_files:
+      - crates/selu-orchestrator/src/providers/tools.rs
+      - crates/selu-orchestrator/src/providers/concepts.rs
+    docs_sections:
+      - user-guide/channels/ios-app
+      - user-guide/security/tool-policies
+      - developer-guide/built-in-tools/concept-tools
+    details: |
+      Phone app ("On this device", both off until the person taps Connect):
+
+      - Home (Apple Home): lights, switches, locks and so on, and scenes, are
+        shared per home (one switch per home). The Selu can list them, switch
+        one (`home_set`) and start a scene (`home_run_scene`). All of it only
+        happens with the person there: the app open, or within moments of
+        tapping a notification on an unlocked phone — never unattended.
+        Switching can be taken back when the earlier state was known;
+        starting a scene cannot.
+      - Music (Apple Music): what is playing is shared; the Selu can play,
+        pause and queue (`music_play`, `music_pause`, `music_queue`,
+        `music_now_playing`), and create playlists, add to them, and rename,
+        reorder or remove songs — editing only for playlists it made itself
+        (error `not_made_by_selu` otherwise). Without an Apple Music
+        subscription only the person's own library is used (`not_in_library`
+        when something is not in it).
+
+      Server: anything done to a thing that secures the home (locks, garage
+      doors, alarms, doors, windows — the phone marks them) is always the
+      gravest risk class, so the Selu asks every time whatever its
+      independence, and the command now also requires an unlocked phone
+      (before, only a class declared `destructive` did; one raised by core's
+      floor did not). Starting a scene follows the same rule: a scene that
+      changes something that secures the home — or a scene the phone has
+      not told the server about — asks and needs an unlocked phone; a known
+      harmless scene is an ordinary `write`.
+
+      Nothing here was tried on a real device or a real home before this
+      entry was written.

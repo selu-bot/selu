@@ -79,8 +79,9 @@ The web app leads through these (`/app/welcome` after the account exists):
 The phone talks to your machine directly. On the same network that works by
 itself. Away from home, give Selu an address the phone can reach:
 
-- **Tailscale** (recommended): install it on the machine and the phone; use the
-  machine's Tailscale name as an additional address. Nothing is exposed to the
+- **Tailscale** (recommended): install it on the machine and the phone, run
+  `tailscale serve --bg 3000` on the machine, and add the `https://….ts.net`
+  address it shows as an additional address. Nothing is exposed to the
   internet.
 - **Your own HTTPS address** behind a reverse proxy. Set `SELU__EXTERNAL_URL`
   (and `SELU__BASE_PATH` when Selu lives under a sub-path).
@@ -88,6 +89,8 @@ itself. Away from home, give Selu an address the phone can reach:
 The web app shows what each phone found when it tried its addresses, and the
 Tailscale steps, under Your Selu → "Away from home". An administrator adds
 further addresses there; phones pick them up by themselves.
+
+The phone app only uses `https://` addresses.
 
 Notifications do not need either: they travel through the relay
 (`SELU__PUSH__RELAY_URL`). With `SELU__PUSH__RELAY_PROTOCOL=v2` the relay only

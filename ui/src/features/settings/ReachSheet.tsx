@@ -7,32 +7,32 @@ import { useNotices, useQueryErrorNotice } from '../../notices'
 import { Button, Field, Input, StatusBadge } from '../../shared/ui'
 import { ManagementLoading, ManagementSheet } from '../management/Management'
 import { parseMobilePairingTimestamp } from './mobilePairing'
-import { cleanAddress, onlyAtHome, reachApi, tailscaleExample, verdict, type PhoneReach, type Verdict } from './reach'
+import { TAILSCALE_EXAMPLE, cleanAddress, localPort, onlyAtHome, phoneCanUse, reachApi, verdict, type PhoneReach, type Verdict } from './reach'
 
 export const reachMessages = defineTranslations({
   card: 'Away from home', cardBody: 'See whether your phone reaches your Selu when you are not on your home network.', open: 'Show',
   title: 'Reaching your Selu away from home', description: 'Your phone talks to this machine directly. At home that just works. Away from home it needs an address that also works there.', close: 'Close panel',
   addresses: 'Addresses your phone tries', thisAddress: 'The address you are using right now', homeOnly: 'Works at home', anywhere: 'Works anywhere',
-  add: 'Add', addLabel: 'Another address', addHint: 'A full address starting with http:// or https://. Phones pick it up the next time the app is opened.', remove: 'Remove', adminOnly: 'Only an administrator can change these addresses.',
+  add: 'Add', addLabel: 'Another address', addHint: 'A full address starting with https://. Phones pick it up the next time the app is opened.', notForPhone: 'Not for the phone app', needsSecure: 'The phone app only uses secure addresses — ones that start with https://. An address that starts with http:// works in a browser, but the app leaves it out.', remove: 'Remove', adminOnly: 'Only an administrator can change these addresses.',
   invalid: 'That is not a full web address. It should start with http:// or https://.', tooMany: 'That is more than five addresses. Keep the ones you really use.', duplicate: 'That address is already in the list.', saved: 'Addresses saved', saveFailed: 'The addresses were not saved', loadError: 'This could not be loaded',
   phones: 'What your phones found', noPhones: 'No phone is connected yet. Pair one under “Phone”.', checked: 'Checked {date}', reached: 'Reached · {ms} ms', reachedPlain: 'Reached', notReached: 'Not reached',
   verdictUnchecked: 'Has not checked yet', verdictHomeOnly: 'Works at home only', verdictAwayReady: 'Ready for away from home', verdictUnreached: 'Nothing answered',
   howToCheck: 'To check: open the Selu app, go to Connection in its settings and tap “Check the connection”. Do it once at home and once on mobile data.',
   tailscale: 'The easy way: Tailscale', tailscaleBody: 'Tailscale connects your own devices privately. Nothing is opened to the internet — only your devices can use the address.',
-  step1: 'Install Tailscale on the machine your Selu runs on and on your phone. Sign in with the same account on both.', step2: 'In Tailscale on the machine, look up its name. It looks like my-mac.tail1234.ts.net.', step3: 'Add it here as another address, like this: {example}', step4: 'Open the Selu app. It learns the new address by itself and uses it whenever the home address does not answer.',
+  step1: 'Install Tailscale on the machine your Selu runs on and on your phone. Sign in with the same account on both.', step2: 'On that machine, open Terminal and type this. Tailscale then shows a secure address for your Selu: {command}', step3: 'Add that address here as another address. It looks like this: {example}', step4: 'Open the Selu app. It learns the new address by itself and uses it whenever the home address does not answer.',
   ownAddress: 'Have your own secure web address for this machine? Add it the same way.',
   notifications: 'Notifications', routeRelay: 'Notifications reach your phone even when it cannot reach this machine. They travel through the Selu relay, which can see their title and text.', routeSealed: 'Notifications reach your phone even when it cannot reach this machine. The Selu relay passes them on sealed — only your phone can read them.', routeOwnKey: 'Notifications go from this machine straight to Apple, sealed, with your own key. Only your phone can read them.', routeOff: 'Notifications to phones are switched off for this Selu.',
 }, {
   card: 'Unterwegs', cardBody: 'Sieh nach, ob dein Handy dein Selu erreicht, wenn du nicht in deinem Heimnetz bist.', open: 'Anzeigen',
   title: 'Dein Selu unterwegs erreichen', description: 'Dein Handy spricht direkt mit diesem Rechner. Zu Hause klappt das einfach so. Unterwegs braucht es eine Adresse, die auch dort funktioniert.', close: 'Bereich schließen',
   addresses: 'Adressen, die dein Handy ausprobiert', thisAddress: 'Die Adresse, die du gerade verwendest', homeOnly: 'Funktioniert zu Hause', anywhere: 'Funktioniert überall',
-  add: 'Hinzufügen', addLabel: 'Weitere Adresse', addHint: 'Eine vollständige Adresse, die mit http:// oder https:// beginnt. Handys übernehmen sie, sobald die App das nächste Mal geöffnet wird.', remove: 'Entfernen', adminOnly: 'Nur Administratoren können diese Adressen ändern.',
+  add: 'Hinzufügen', addLabel: 'Weitere Adresse', addHint: 'Eine vollständige Adresse, die mit https:// beginnt. Handys übernehmen sie, sobald die App das nächste Mal geöffnet wird.', notForPhone: 'Nicht für die Handy-App', needsSecure: 'Die Handy-App verwendet nur sichere Adressen – solche, die mit https:// beginnen. Eine Adresse mit http:// funktioniert im Browser, aber die App lässt sie weg.', remove: 'Entfernen', adminOnly: 'Nur Administratoren können diese Adressen ändern.',
   invalid: 'Das ist keine vollständige Webadresse. Sie sollte mit http:// oder https:// beginnen.', tooMany: 'Das sind mehr als fünf Adressen. Behalte die, die du wirklich nutzt.', duplicate: 'Diese Adresse steht schon in der Liste.', saved: 'Adressen gespeichert', saveFailed: 'Die Adressen wurden nicht gespeichert', loadError: 'Das konnte nicht geladen werden',
   phones: 'Was deine Handys herausgefunden haben', noPhones: 'Noch ist kein Handy verbunden. Verbinde eines unter „Handy“.', checked: 'Geprüft {date}', reached: 'Erreicht · {ms} ms', reachedPlain: 'Erreicht', notReached: 'Nicht erreicht',
   verdictUnchecked: 'Hat noch nicht geprüft', verdictHomeOnly: 'Funktioniert nur zu Hause', verdictAwayReady: 'Bereit für unterwegs', verdictUnreached: 'Nichts hat geantwortet',
   howToCheck: 'So prüfst du: Öffne die Selu-App, gehe in ihren Einstellungen zu „Verbindung“ und tippe auf „Verbindung prüfen“. Mach das einmal zu Hause und einmal mit mobilen Daten.',
   tailscale: 'Der einfache Weg: Tailscale', tailscaleBody: 'Tailscale verbindet deine eigenen Geräte privat miteinander. Nichts wird ins Internet geöffnet – nur deine Geräte können die Adresse verwenden.',
-  step1: 'Installiere Tailscale auf dem Rechner, auf dem dein Selu läuft, und auf deinem Handy. Melde dich auf beiden mit demselben Konto an.', step2: 'Sieh in Tailscale auf dem Rechner nach, wie er heißt. Der Name sieht aus wie my-mac.tail1234.ts.net.', step3: 'Füge ihn hier als weitere Adresse hinzu, so: {example}', step4: 'Öffne die Selu-App. Sie lernt die neue Adresse von selbst und verwendet sie, sobald die Adresse von zu Hause nicht antwortet.',
+  step1: 'Installiere Tailscale auf dem Rechner, auf dem dein Selu läuft, und auf deinem Handy. Melde dich auf beiden mit demselben Konto an.', step2: 'Öffne auf diesem Rechner das Terminal und gib das hier ein. Tailscale zeigt dann eine sichere Adresse für dein Selu: {command}', step3: 'Füge diese Adresse hier als weitere Adresse hinzu. Sie sieht so aus: {example}', step4: 'Öffne die Selu-App. Sie lernt die neue Adresse von selbst und verwendet sie, sobald die Adresse von zu Hause nicht antwortet.',
   ownAddress: 'Du hast eine eigene sichere Webadresse für diesen Rechner? Füge sie genauso hinzu.',
   notifications: 'Mitteilungen', routeRelay: 'Mitteilungen erreichen dein Handy auch dann, wenn es diesen Rechner nicht erreicht. Sie laufen über das Selu-Relay, das Titel und Text sehen kann.', routeSealed: 'Mitteilungen erreichen dein Handy auch dann, wenn es diesen Rechner nicht erreicht. Das Selu-Relay reicht sie versiegelt weiter – nur dein Handy kann sie lesen.', routeOwnKey: 'Mitteilungen gehen von diesem Rechner direkt an Apple, versiegelt und mit deinem eigenen Schlüssel. Nur dein Handy kann sie lesen.', routeOff: 'Mitteilungen an Handys sind für dieses Selu ausgeschaltet.',
 })
@@ -72,16 +72,17 @@ export function ReachSheet({ open, onClose }: { open: boolean; onClose: () => vo
       <section aria-labelledby="reach-addresses">
         <h3 id="reach-addresses">{copy.addresses}</h3>
         <ul className="reach-addresses">
-          <li><span><code>{data.main}</code><small>{copy.thisAddress}</small></span><StatusBadge>{onlyAtHome(data.main) ? copy.homeOnly : copy.anywhere}</StatusBadge></li>
+          <li><span><code>{data.main}</code><small>{copy.thisAddress}</small></span><AddressBadge address={data.main} copy={copy} /></li>
           {data.addresses.map((address) => <li key={address}>
             <span><code>{address}</code></span>
-            <StatusBadge>{onlyAtHome(address) ? copy.homeOnly : copy.anywhere}</StatusBadge>
+            <AddressBadge address={address} copy={copy} />
             {data.may_change && <Button size="sm" variant="ghost" leadingIcon={<Trash2 />} aria-label={`${copy.remove}: ${address}`} disabled={save.isPending} onClick={() => save.mutate(data.addresses.filter((other) => other !== address))}>{copy.remove}</Button>}
           </li>)}
         </ul>
+        {[data.main, ...data.addresses].some((address) => !phoneCanUse(address)) && <p className="management-muted">{copy.needsSecure}</p>}
         {data.may_change ? <form className="management-form" onSubmit={(event) => { event.preventDefault(); add() }}>
           {problem && <div className="management-inline-error" role="alert">{problem}</div>}
-          <Field label={copy.addLabel} hint={copy.addHint}><div className="settings-address-fields"><Input type="url" value={draft} onChange={(event) => { setDraft(event.target.value); setProblem('') }} placeholder={tailscaleExample(data.main)} /><Button size="sm" type="submit" loading={save.isPending} disabled={!draft.trim()}>{copy.add}</Button></div></Field>
+          <Field label={copy.addLabel} hint={copy.addHint}><div className="settings-address-fields"><Input type="url" value={draft} onChange={(event) => { setDraft(event.target.value); setProblem('') }} placeholder={TAILSCALE_EXAMPLE} /><Button size="sm" type="submit" loading={save.isPending} disabled={!draft.trim()}>{copy.add}</Button></div></Field>
         </form> : <p className="management-muted">{copy.adminOnly}</p>}
       </section>
 
@@ -96,8 +97,8 @@ export function ReachSheet({ open, onClose }: { open: boolean; onClose: () => vo
         <p className="management-muted">{copy.tailscaleBody}</p>
         <ol className="reach-steps">
           <li>{copy.step1}</li>
-          <li>{copy.step2}</li>
-          <li>{copy.step3.split('{example}')[0]}<code>{tailscaleExample(data.main)}</code>{copy.step3.split('{example}')[1]}</li>
+          <li>{copy.step2.split('{command}')[0]}<code>tailscale serve --bg {localPort(data.main)}</code>{copy.step2.split('{command}')[1]}</li>
+          <li>{copy.step3.split('{example}')[0]}<code>{TAILSCALE_EXAMPLE}</code>{copy.step3.split('{example}')[1]}</li>
           <li>{copy.step4}</li>
         </ol>
         <p className="management-muted">{copy.ownAddress}</p>
@@ -109,6 +110,10 @@ export function ReachSheet({ open, onClose }: { open: boolean; onClose: () => vo
       </section>
     </div>}
   </ManagementSheet>
+}
+
+function AddressBadge({ address, copy }: { address: string; copy: Copy }) {
+  return phoneCanUse(address) ? <StatusBadge>{onlyAtHome(address) ? copy.homeOnly : copy.anywhere}</StatusBadge> : <StatusBadge tone="warning">{copy.notForPhone}</StatusBadge>
 }
 
 function PhoneResult({ phone, copy, language }: { phone: PhoneReach; copy: Copy; language: string }) {
