@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { addedByLine, asLine, declaredThings, liveLine, providerNotice, shownAddress, watchLines } from './WhatIWatch'
+import { addedByLine, asLine, declaredThings, liveLine, namedOnce, providerNotice, shownAddress, watchLines } from './WhatIWatch'
 import { destinationChoices, isWatched, withChangedItem, withoutItem, type WatchGroup, type WatchItem } from './watchingApi'
 
 const copy = { stoppedByYou: 'You stopped this.', notWatching: 'Not looking here.', pausedLine: 'Taking a break.', suggestedLine: 'Shall I?' }
@@ -59,6 +59,13 @@ describe('what is said about a whole group', () => {
   it('names what a skill could watch before it is set up', () => {
     expect(declaredThings(group({ declared: [{ id: 'bookings', name: 'New bookings' }, { id: 'x', name: ' ' }] }, []))).toEqual([{ id: 'bookings', name: 'New bookings' }])
     expect(declaredThings(group({}, []))).toEqual([])
+  })
+
+  it('names what a skill reports by itself next to what is looked at, each name once', () => {
+    // The server lists watchers, what is kept up to date and listeners that stand alone.
+    const declared = [{ id: 'visits', name: 'Visits' }, { id: 'diary', name: 'Your diary' }, { id: 'doorbell', name: 'The doorbell' }, { id: 'visits_again', name: 'visits ' }]
+    expect(declaredThings(group({ declared }, [])).map((thing) => thing.id)).toEqual(['visits', 'diary', 'doorbell'])
+    expect(namedOnce([{ id: 'a', name: 'Inbox' }, { id: 'a', name: 'Inbox' }])).toHaveLength(1)
   })
 
   it('does not ask for set-up where there is nothing to set up', () => {

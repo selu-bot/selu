@@ -7,7 +7,7 @@ import { ApiError } from '../../api'
 import { useNotices } from '../../notices'
 import { Button, ConfirmDialog, EmptyState, Field, Input, SecretField, Select, StatusBadge } from '../../shared/ui'
 import { ManagementLoading, ManagementSheet } from '../management/Management'
-import { asLine, declaredThings } from '../selu/WhatIWatch'
+import { asLine, declaredThings, namedOnce } from '../selu/WhatIWatch'
 import { WATCHING_KEY, watchingApi, type WatchGroup } from '../selu/watchingApi'
 import { skillsApi, type CatalogueSkill, type Credential, type InstalledSkill, type Policy, type SkillPart, type Tool } from './api'
 import type { SkillCopy } from './messages'
@@ -385,7 +385,8 @@ function CanWatch({ groups, copy }: { groups: WatchGroup[]; copy: SkillCopy }) {
   const needsNewer = groups.some((group) => group.provider.needs_newer_selu)
   const unreadable = !needsNewer && items.length === 0 && groups.every((group) => group.provider.status === 'ignored')
   const problems = groups.flatMap((group) => group.provider.needs_newer_selu ? [] : problemsToShow(group.provider.problems))
-  const declared = groups.flatMap((group) => declaredThings(group))
+  // A skill with several parts may name the same thing in more than one of them.
+  const declared = namedOnce(groups.flatMap((group) => declaredThings(group)))
   return <Section title={copy.canWatch} description={copy.canWatchBody}>
     {needsNewer && <div className="final-callout" role="status"><strong>{copy.watchNeedsNewer}</strong><br />{copy.watchNeedsNewerBody}</div>}
     {unreadable && <div className="final-callout" role="status">{copy.watchUnreadable}</div>}

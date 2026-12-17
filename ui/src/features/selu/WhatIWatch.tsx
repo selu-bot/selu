@@ -236,9 +236,24 @@ export function providerNotice(group: WatchGroup): ProviderNotice {
   return provider.status === 'partial' ? 'partial' : null
 }
 
-/** What a provider says it can watch, for a group that watches nothing yet. */
+/**
+ * What a provider says it can watch, for a group that watches nothing yet:
+ * what it looks at on a timer, what it keeps up to date and what it reports
+ * the moment it happens. The list is of names, so each name is said once.
+ */
 export function declaredThings(group: WatchGroup) {
-  return (group.provider.declared ?? []).filter((thing) => thing.name?.trim())
+  return namedOnce(group.provider.declared ?? [])
+}
+
+/** Things with a name, each name once — the first one wins, however it is capitalised. */
+export function namedOnce<T extends { name: string }>(things: T[]): T[] {
+  const seen = new Set<string>()
+  return things.filter((thing) => {
+    const name = thing.name?.trim().toLocaleLowerCase()
+    if (!name || seen.has(name)) return false
+    seen.add(name)
+    return true
+  })
 }
 
 const TONE: Record<string, 'success' | 'neutral' | 'warning' | 'info'> = { watching: 'success', resting: 'neutral', stopped: 'neutral', paused: 'warning', busy: 'info', suggested: 'info' }

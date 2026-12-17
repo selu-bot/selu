@@ -6594,3 +6594,38 @@ entries:
         When the connection dropped, the row says Selu is connecting again
         and looks in from time to time until then; when Selu is already
         listening in as many places as it can, it says so too.
+
+  - id: 2026-12-17-watching-declared-lists-listeners
+    date: 2026-12-17
+    pr:
+    area: api
+    type: changed
+    audience: both
+    summary: "\"What it could watch\" also names what a skill reports the moment it happens; each name is shown once"
+    affected_files:
+      - crates/selu-orchestrator/src/proactive/watching.rs
+      - crates/selu-orchestrator/src/providers/listen/tests.rs
+      - ui/src/features/selu/WhatIWatch.tsx
+      - ui/src/features/skills/SkillSheet.tsx
+    docs_sections:
+      - reference/api
+      - developer-guide/capabilities/manifests
+      - user-guide/agents/subscriptions
+    details: |
+      `provider.declared` in `GET /api/v1/watching` - the list of
+      `{ id, name }` naming what a provider could watch, there before a
+      skill is set up - is built from the declaration's `watchers`,
+      `context` and `listeners`. A listener that stands alone is named
+      there with its own `label`. A listener with `instead_of` is left out:
+      it is its watcher arriving sooner, not a second thing. (This has been
+      so since listeners were added; it was not written down, and is now
+      covered by a test.)
+
+      For skill developers: give a stand-alone listener a `label` in English
+      and German that reads well in a list of things ("Visits as they
+      happen"); without one it goes by the skill's own name.
+
+      For users: under "What I watch" and in a skill's sheet, the list
+      "What I could watch here" of a skill that is not set up yet shows
+      each name once, also when a skill names the same thing in several
+      places.

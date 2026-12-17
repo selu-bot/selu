@@ -166,6 +166,34 @@ async fn row(app: &TestApp, source_id: &str) -> Value {
         .unwrap()
 }
 
+/// Before the skill is set up, "What I watch" names what it could watch:
+/// the watcher and the listeners that stand alone. The stream that stands in
+/// for the watcher is the watcher arriving sooner, not a second thing.
+#[tokio::test]
+async fn what_a_skill_could_watch_names_its_listeners_but_not_a_stand_in() {
+    let app = test_app().await;
+    let fixture = install_fixture(&app, "speaks-up").await;
+    watch::reconcile(&app.state).await.unwrap();
+    let listed = watching::list(&app.state.db, &app.user_id, Utc::now())
+        .await
+        .unwrap();
+    let provider = &listed["watching"][0]["provider"];
+    assert_eq!(provider["id"], fixture.provider_id);
+    assert_eq!(provider["problem"]["code"], "not_set_up");
+    assert_eq!(
+        fixture.text("/listeners/0/instead_of"),
+        fixture.text("/watchers/0/id")
+    );
+    assert_eq!(
+        provider["declared"],
+        json!([
+            { "id": fixture.text("/watchers/0/id"), "name": fixture.text("/watchers/0/label/en") },
+            { "id": fixture.text("/listeners/1/id"), "name": fixture.text("/listeners/1/label/en") },
+            { "id": fixture.text("/listeners/2/id"), "name": fixture.text("/listeners/2/label/en") },
+        ])
+    );
+}
+
 #[tokio::test]
 async fn something_on_an_open_stream_is_a_signal_within_two_seconds() {
     let app = test_app().await;

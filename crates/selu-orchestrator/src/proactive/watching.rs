@@ -763,9 +763,11 @@ fn provider_notice(
     Some((code, if german(language) { de } else { en }))
 }
 
-/// Everything a provider declares it can watch — what is polled and what it
-/// keeps up to date — named in `language`. Read from the declaration alone,
-/// so it is there before the skill is set up.
+/// Everything a provider declares it can watch — what is polled, what it
+/// keeps up to date and what it reports by itself the moment it happens —
+/// named in `language`. Read from the declaration alone, so it is there
+/// before the skill is set up. A stream that stands in for a watcher is not
+/// named again: it is the same thing arriving sooner.
 fn declared_things(declaration: &Value, provider_name: &str, language: &str) -> Vec<Value> {
     let lang = if german(language) { "de" } else { "en" };
     let mut declared = Vec::new();
