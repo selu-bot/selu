@@ -130,6 +130,8 @@ pub struct TestApp {
     pub state: AppState,
     pub model: Arc<ScriptedModel>,
     pub user_id: String,
+    /// The test's database and files; gone when the test is over.
+    _scratch: crate::test_scratch::Scratch,
 }
 
 /// A made-up skill with one capability: `tools` by name, and `capability_prompt`
@@ -180,10 +182,9 @@ pub fn install_skill(app: &TestApp, skill: crate::agents::loader::SkillDefinitio
 /// A full application state: migrated database, the bundled assistant, one
 /// user with a browser-chat pipe, and the scripted model as the default.
 pub async fn test_app() -> TestApp {
-    let root = std::env::var_os("KIROCREW_SCRATCH")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    let db_path = root.join(format!("selu-proactive-test-{}.db", uuid::Uuid::new_v4()));
+    let scratch = crate::test_scratch::Scratch::new("selu-proactive-test");
+    let root = scratch.path().to_path_buf();
+    let db_path = root.join("selu.db");
     let database_url = format!("sqlite://{}?mode=rwc", db_path.display());
     let db = crate::persistence::db::connect(&database_url)
         .await
@@ -262,6 +263,7 @@ pub async fn test_app() -> TestApp {
         state,
         model,
         user_id,
+        _scratch: scratch,
     }
 }
 

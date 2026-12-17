@@ -2110,9 +2110,7 @@ mod tests {
     }
 
     fn activation_test_root(label: &str) -> PathBuf {
-        let root = std::env::var_os("KIROCREW_SCRATCH")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
+        let root = crate::test_scratch::root();
         root.join(format!("selu-activation-{label}-{}", uuid::Uuid::new_v4()))
     }
 

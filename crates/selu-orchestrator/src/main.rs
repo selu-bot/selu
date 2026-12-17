@@ -25,6 +25,8 @@ mod services;
 mod state;
 mod telegram;
 mod telemetry;
+#[cfg(test)]
+mod test_scratch;
 mod updater;
 mod web;
 

@@ -428,7 +428,8 @@ mod tests {
     use tokio::fs;
 
     async fn make_manifest_dir(yaml: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("selu-manifest-test-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_scratch::root()
+            .join(format!("selu-manifest-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).await.unwrap();
         fs::write(dir.join("manifest.yaml"), yaml).await.unwrap();
         dir
@@ -557,7 +558,7 @@ tools: []
     #[tokio::test]
     async fn strict_loading_rejects_malformed_manifest_but_tolerant_loading_skips_it() {
         let agent_dir =
-            std::env::temp_dir().join(format!("selu-package-test-{}", uuid::Uuid::new_v4()));
+            crate::test_scratch::root().join(format!("selu-package-test-{}", uuid::Uuid::new_v4()));
         make_agent_capability(&agent_dir, "valid", &basic_manifest("valid-cap")).await;
         make_agent_capability(&agent_dir, "broken", "id: [not valid yaml").await;
 
@@ -576,7 +577,7 @@ tools: []
     #[tokio::test]
     async fn strict_loading_rejects_duplicate_capability_ids() {
         let agent_dir =
-            std::env::temp_dir().join(format!("selu-package-test-{}", uuid::Uuid::new_v4()));
+            crate::test_scratch::root().join(format!("selu-package-test-{}", uuid::Uuid::new_v4()));
         let manifest = basic_manifest("duplicate-cap");
         make_agent_capability(&agent_dir, "first", &manifest).await;
         make_agent_capability(&agent_dir, "second", &manifest).await;

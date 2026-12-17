@@ -1996,7 +1996,7 @@ mod tests {
         .execute(&db)
         .await
         .unwrap();
-        let root = std::env::temp_dir().join(format!(
+        let root = crate::test_scratch::root().join(format!(
             "selu-docker-storage-missing-manifest-{}",
             Uuid::new_v4()
         ));
@@ -2078,8 +2078,8 @@ mod tests {
     #[tokio::test]
     async fn queued_old_manifest_aborts_after_revision_update() {
         let db = migrated_db().await;
-        let root =
-            std::env::temp_dir().join(format!("selu-stale-capability-manifest-{}", Uuid::new_v4()));
+        let root = crate::test_scratch::root()
+            .join(format!("selu-stale-capability-manifest-{}", Uuid::new_v4()));
         let agent_dir = root.join("agent-1");
         let capability_dir = agent_dir.join("capabilities/capability-1");
         tokio::fs::create_dir_all(&capability_dir).await.unwrap();

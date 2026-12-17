@@ -210,7 +210,8 @@ mod tests {
 
     #[tokio::test]
     async fn keys_of_the_multi_agent_days_are_ignored() {
-        let dir = std::env::temp_dir().join(format!("selu-loader-test-{}", uuid::Uuid::new_v4()));
+        let dir =
+            crate::test_scratch::root().join(format!("selu-loader-test-{}", uuid::Uuid::new_v4()));
         tokio::fs::create_dir_all(&dir).await.unwrap();
         tokio::fs::write(
             dir.join("agent.yaml"),
@@ -240,7 +241,8 @@ mod tests {
 
     #[tokio::test]
     async fn staged_loading_is_strict_while_startup_loading_remains_tolerant() {
-        let dir = std::env::temp_dir().join(format!("selu-loader-test-{}", uuid::Uuid::new_v4()));
+        let dir =
+            crate::test_scratch::root().join(format!("selu-loader-test-{}", uuid::Uuid::new_v4()));
         let capability_dir = dir.join("capabilities").join("broken");
         tokio::fs::create_dir_all(&capability_dir).await.unwrap();
         tokio::fs::write(dir.join("agent.yaml"), "id: test-agent\nname: Test Agent\n")

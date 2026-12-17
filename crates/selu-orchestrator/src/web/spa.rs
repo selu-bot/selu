@@ -160,14 +160,11 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
-            let root = std::env::var_os("KIROCREW_SCRATCH")
-                .map(PathBuf::from)
-                .unwrap_or_else(std::env::temp_dir)
-                .join(format!(
-                    "selu-spa-test-{}-{}",
-                    std::process::id(),
-                    FIXTURE_ID.fetch_add(1, Ordering::Relaxed)
-                ));
+            let root = crate::test_scratch::root().join(format!(
+                "selu-spa-test-{}-{}",
+                std::process::id(),
+                FIXTURE_ID.fetch_add(1, Ordering::Relaxed)
+            ));
             fs::create_dir_all(root.join("assets")).unwrap();
             fs::write(
                 root.join("index.html"),

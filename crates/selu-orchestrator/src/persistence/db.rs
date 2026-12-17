@@ -72,9 +72,7 @@ mod tests {
 
     #[tokio::test]
     async fn every_pool_connection_uses_required_sqlite_settings() {
-        let root = std::env::var_os("KIROCREW_SCRATCH")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
+        let root = crate::test_scratch::root();
         let db_path = root.join(format!("selu-db-settings-{}.db", uuid::Uuid::new_v4()));
         let database_url = format!("sqlite://{}?mode=rwc", db_path.display());
         let pool = connect(&database_url).await.expect("connect test database");

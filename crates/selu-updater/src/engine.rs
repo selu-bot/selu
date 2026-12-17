@@ -2549,10 +2549,22 @@ mod tests {
         fn new(extra_script: &str) -> Self {
             use std::os::unix::fs::PermissionsExt;
 
-            let root = std::env::temp_dir().join(format!(
-                "selu-updater-test-{}",
-                uuid::Uuid::new_v4().simple()
-            ));
+            // Under the build folder, so nothing piles up in the system's
+            // temp folder; `KIROCREW_SCRATCH` puts it somewhere else.
+            let root = std::env::var_os("KIROCREW_SCRATCH")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| {
+                    std::env::var_os("CARGO_TARGET_DIR")
+                        .map(std::path::PathBuf::from)
+                        .unwrap_or_else(|| {
+                            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target")
+                        })
+                        .join("test-scratch")
+                })
+                .join(format!(
+                    "selu-updater-test-{}",
+                    uuid::Uuid::new_v4().simple()
+                ));
             std::fs::create_dir_all(&root).expect("fixture directory");
             let docker = root.join("docker");
             let env_file = root.join(".env");

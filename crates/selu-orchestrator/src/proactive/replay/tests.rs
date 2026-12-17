@@ -13,7 +13,7 @@ fn config() -> AppConfig {
             url: "sqlite:///nowhere/at/all/selu.db".into(),
         },
         marketplace_url: String::new(),
-        installed_agents_dir: std::env::temp_dir().display().to_string(),
+        installed_agents_dir: crate::test_scratch::root().display().to_string(),
         encryption_key: String::new(),
         egress_proxy_addr: "127.0.0.1:0".into(),
         external_url: None,
@@ -162,7 +162,8 @@ fn small_fixture(now: &str) -> Value {
 }
 
 async fn replay_small(now: &str, options: Options) -> Report {
-    let path = std::env::temp_dir().join(format!("selu-replay-fixture-{}.json", Uuid::new_v4()));
+    let path =
+        crate::test_scratch::root().join(format!("selu-replay-fixture-{}.json", Uuid::new_v4()));
     tokio::fs::write(&path, small_fixture(now).to_string())
         .await
         .unwrap();
@@ -268,7 +269,8 @@ async fn a_replay_can_be_cut_short_and_a_look_that_finds_nothing_says_why() {
     // Only the third signal is passed on: its look ends in silence.
     let mut fixture = small_fixture("2030-03-05T11:00:00+00:00");
     fixture["signals"].as_array_mut().unwrap().remove(0);
-    let path = std::env::temp_dir().join(format!("selu-replay-fixture-{}.json", Uuid::new_v4()));
+    let path =
+        crate::test_scratch::root().join(format!("selu-replay-fixture-{}.json", Uuid::new_v4()));
     tokio::fs::write(&path, fixture.to_string()).await.unwrap();
     let options = Options {
         fixture: path.clone(),
@@ -296,8 +298,8 @@ async fn a_replay_can_be_cut_short_and_a_look_that_finds_nothing_says_why() {
 #[tokio::test]
 async fn a_fixture_that_cannot_be_played_is_refused_in_plain_words() {
     let refuse = |content: String, options: Options| async move {
-        let path =
-            std::env::temp_dir().join(format!("selu-replay-fixture-{}.json", Uuid::new_v4()));
+        let path = crate::test_scratch::root()
+            .join(format!("selu-replay-fixture-{}.json", Uuid::new_v4()));
         tokio::fs::write(&path, content).await.unwrap();
         let error = run(
             &config(),
