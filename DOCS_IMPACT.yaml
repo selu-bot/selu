@@ -8206,3 +8206,48 @@ entries:
       `DELETE /api/v1/sources/{id}` still answers `404` with the code
       `source.not_found` in that case; the web app treats exactly that
       answer as "already removed".
+
+  - id: 2026-12-17-live-activity-update-priority
+    date: 2026-12-17
+    pr:
+    area: notifications
+    type: changed
+    audience: both
+    summary: "A routine update of something on the Lock Screen is sent at push priority 5; the start, the end and an update that cannot wait stay at 10"
+    affected_files:
+      - crates/selu-orchestrator/src/notifications/relay.rs
+      - crates/selu-orchestrator/src/notifications/lock_screen.rs
+      - crates/selu-orchestrator/src/notifications/own_key.rs
+    docs_sections:
+      - reference/push-relay
+      - user-guide/channels/ios
+    details: |
+      Until now every Live Activity push (`push_type: "liveactivity"`) went
+      out with `priority: 10`. The iPhone gives an app an hourly allowance
+      of priority-10 Live Activity pushes and holds further ones back when
+      it is used up; priority-5 pushes do not count towards it and are
+      delivered when it suits the phone's battery.
+
+      The `priority` of a `liveactivity` push is now:
+      - `10` for a start (`aps.event: "start"`) and an end (`"end"`);
+      - `10` for an update (`"update"`) that carries `aps.alert` (the
+        server sends none today; the rule is there for when it does);
+      - `10` for an update when the moment the activity counts down to
+        (`until`) is at most 15 minutes away or has come ("Time to go"),
+        and for an update of an activity that belongs to a card with the
+        urgency `now`;
+      - `5` for every other update.
+
+      "Working on it" for a run has only a start and an end, so nothing
+      changes there. Updates exist for what the Selu puts on the Lock
+      Screen itself (`leave_by`, `watching`).
+
+      The value is sent as `priority` in the v2 relay body and as the
+      `apns-priority` header with an own push key. The relay at selu.bot
+      forwards it unchanged. No new setting, no change for the phone app.
+      `alert` stays 10; `background` and `widgets` stay 5.
+
+      For users (phone page, "On the Lock Screen"): a change that is not
+      pressing can take a moment to appear; close to the moment to leave,
+      and for anything the Selu thinks matters right now, it is sent at
+      once.

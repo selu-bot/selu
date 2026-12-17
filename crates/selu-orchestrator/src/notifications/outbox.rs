@@ -918,6 +918,7 @@ async fn send_push(state: &AppState, queued: &Queued, payload: Payload) -> Attem
                 category: Some(category),
                 interruption: Some(interruption),
                 collapse_id: queued.collapse_id.clone(),
+                urgent: false,
                 payload: body,
             })
         }
@@ -1013,6 +1014,7 @@ async fn send_offer(state: &AppState, queued: &Queued, payload: Payload) -> Atte
         category: Some(payload::CATEGORY_DO.to_string()),
         interruption: Some(interruption),
         collapse_id: queued.collapse_id.clone(),
+        urgent: false,
         payload: body,
     });
     hand_to_relay(state, device_id, &target.push_token, &push).await

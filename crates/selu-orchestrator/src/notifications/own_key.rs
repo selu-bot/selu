@@ -204,7 +204,7 @@ impl OwnKeySender {
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header("apns-topic", self.topic_for(push.push_type))
             .header("apns-push-type", push.push_type.as_str())
-            .header("apns-priority", push.push_type.priority().to_string());
+            .header("apns-priority", push.priority().to_string());
         if let Some(collapse_id) = &push.collapse_id {
             request = request.header("apns-collapse-id", collapse_id);
         }
@@ -393,6 +393,7 @@ mod tests {
             category: None,
             interruption: None,
             collapse_id: Some("card-1".into()),
+            urgent: false,
             payload: json!({ "aps": { "mutable-content": 1 }, "selu": "sealed" }),
         })
     }
@@ -447,8 +448,34 @@ mod tests {
             RelayOutcome::Refused("own_key.token_malformed")
         );
 
+        // Something on the Lock Screen: an update that only keeps it current
+        // is sent as "when convenient", its end as "now".
+        for (event, urgent) in [("update", false), ("update", true), ("end", false)] {
+            let live = Push::V2(SignedPush {
+                device_token: "abc123".into(),
+                environment: "sandbox".into(),
+                push_type: PushType::LiveActivity,
+                category: None,
+                interruption: None,
+                collapse_id: None,
+                urgent,
+                payload: json!({ "aps": { "event": event, "content-state": {} } }),
+            });
+            assert_eq!(sender.send(&live).await, RelayOutcome::Delivered);
+        }
+
         let seen = seen.lock().await;
-        assert_eq!(seen.len(), 3);
+        assert_eq!(seen.len(), 6);
+        let priorities: Vec<_> = seen[3..]
+            .iter()
+            .map(|(_, headers, _)| headers["apns-priority"].to_str().unwrap())
+            .collect();
+        assert_eq!(priorities, ["5", "10", "10"]);
+        assert_eq!(seen[3].1["apns-push-type"], "liveactivity");
+        assert_eq!(
+            seen[3].1["apns-topic"],
+            "com.example.selu.push-type.liveactivity"
+        );
         let (token, headers, body) = &seen[0];
         assert_eq!(token, "abc123");
         assert_eq!(headers["apns-topic"], "com.example.selu");

@@ -27,6 +27,8 @@ const LONGEST_HOURS: i64 = 8;
 const LINGER_MINUTES: i64 = 20;
 /// The user is not shown more than this many at once.
 const MOST_AT_ONCE: i64 = 2;
+/// This close to its moment (and after it), a change is told at once.
+const CLOSE_MINUTES: i64 = 15;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Activity {
@@ -121,6 +123,20 @@ pub fn state_payload(activity: &Activity, now: i64) -> Value {
     json!({ "aps": aps })
 }
 
+/// Whether an update has to reach the phone at once. Most do not: they keep
+/// the picture current and may arrive when the phone finds it convenient,
+/// which also keeps them out of the hourly allowance the phone's system
+/// gives to pushes sent as "now". Two things cannot wait: a moment that is
+/// close or has come (a countdown that is off by minutes is of no use, and
+/// "time to go" is the whole point), and anything about a card the Selu
+/// judged to matter right now.
+fn cannot_wait(activity: &Activity, card_urgency: Option<&str>, now: DateTime<Utc>) -> bool {
+    let close = activity
+        .until
+        .is_some_and(|until| until - now <= Duration::minutes(CLOSE_MINUTES));
+    close || card_urgency == Some("now")
+}
+
 async fn load(db: &SqlitePool, user_id: &str, id: &str) -> Result<Option<Activity>> {
     let row = sqlx::query!(
         r#"SELECT id as "id!", kind, title, detail, until_at, card_id, ended_at, created_at
@@ -142,7 +158,13 @@ async fn load(db: &SqlitePool, user_id: &str, id: &str) -> Result<Option<Activit
     }))
 }
 
-async fn push(state: &AppState, token: &str, environment: String, payload: Value) -> RelayOutcome {
+async fn push(
+    state: &AppState,
+    token: &str,
+    environment: String,
+    urgent: bool,
+    payload: Value,
+) -> RelayOutcome {
     state
         .push_relay
         .send(&Push::V2(SignedPush {
@@ -152,6 +174,7 @@ async fn push(state: &AppState, token: &str, environment: String, payload: Value
             category: None,
             interruption: None,
             collapse_id: None,
+            urgent,
             payload,
         }))
         .await
@@ -233,6 +256,8 @@ pub async fn start(
             state,
             &starter.la_start_token,
             starter.environment,
+            // The start is always sent as "now".
+            false,
             payload.clone(),
         )
         .await
@@ -361,8 +386,15 @@ async fn tell_phones(state: &AppState, now: DateTime<Utc>) -> Result<()> {
             continue;
         };
         let environment = devices::push_environment(row.push_env.as_deref());
+        let card_urgency = match &activity.card_id {
+            Some(card_id) => crate::proactive::cards::get(&state.db, &row.user_id, card_id)
+                .await?
+                .map(|card| card.urgency),
+            None => None,
+        };
+        let urgent = cannot_wait(&activity, card_urgency.as_deref(), now);
         let payload = state_payload(&activity, now.timestamp());
-        match push(state, &row.token, environment, payload).await {
+        match push(state, &row.token, environment, urgent, payload).await {
             RelayOutcome::Delivered if activity.ended_at.is_some() => {
                 devices::forget_activity(&state.db, &row.device_id, &row.id).await?;
             }
@@ -480,6 +512,7 @@ mod tests {
         let body = &accepted[0].body;
         assert_eq!(body["device_token"], "start-1");
         assert_eq!(body["push_type"], "liveactivity");
+        assert_eq!(body["priority"], 10);
         let aps = &body["payload"]["aps"];
         assert_eq!(aps["event"], "start");
         assert_eq!(aps["attributes-type"], "SeluActivityAttributes");
@@ -533,6 +566,8 @@ mod tests {
         assert_eq!(accepted.len(), 2);
         assert_eq!(accepted[1].body["device_token"], "activity-1");
         assert_eq!(accepted[1].body["payload"]["aps"]["event"], "update");
+        // Half an hour to go: this one may arrive when convenient.
+        assert_eq!(accepted[1].body["priority"], 5);
         assert_eq!(
             accepted[1].body["payload"]["aps"]["content-state"]["detail"],
             "Traffic: 20 min by car"
@@ -553,6 +588,8 @@ mod tests {
         let accepted = fake.accepted.lock().await.clone();
         assert_eq!(accepted.len(), 3);
         assert_eq!(accepted[2].body["payload"]["aps"]["event"], "update");
+        // "Time to go" cannot wait.
+        assert_eq!(accepted[2].body["priority"], 10);
 
         // Its moment has passed: ended, the token forgotten.
         upkeep(&app.state, until + Duration::minutes(LINGER_MINUTES + 1))
@@ -561,6 +598,7 @@ mod tests {
         let accepted = fake.accepted.lock().await.clone();
         assert_eq!(accepted.len(), 4);
         assert_eq!(accepted[3].body["payload"]["aps"]["event"], "end");
+        assert_eq!(accepted[3].body["priority"], 10);
         assert!(accepted[3].body["payload"]["aps"]["content-state"]["endedAt"].is_number());
         let tokens: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM live_activities")
             .fetch_one(&app.state.db)
@@ -580,5 +618,193 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(again.unwrap_err(), Refused::NotFound);
+    }
+
+    #[test]
+    fn an_update_cannot_wait_when_the_moment_is_close_or_the_card_matters_now() {
+        let now = Utc::now();
+        let activity = |until: Option<DateTime<Utc>>| Activity {
+            id: "a".into(),
+            kind: "leave_by".into(),
+            title: "Leave".into(),
+            detail: None,
+            until,
+            card_id: None,
+            ended_at: None,
+            created_at: now,
+        };
+        let minutes = |minutes| Some(now + Duration::minutes(minutes));
+        // Nothing to count down to, or a moment far off: when convenient.
+        assert!(!cannot_wait(&activity(None), None, now));
+        assert!(!cannot_wait(
+            &activity(minutes(CLOSE_MINUTES + 1)),
+            None,
+            now
+        ));
+        assert!(!cannot_wait(&activity(minutes(90)), Some("today"), now));
+        assert!(!cannot_wait(&activity(None), Some("whenever"), now));
+        // Close, or already here.
+        assert!(cannot_wait(&activity(minutes(CLOSE_MINUTES)), None, now));
+        assert!(cannot_wait(&activity(minutes(-1)), None, now));
+        // About a card that matters right now, however far off.
+        assert!(cannot_wait(&activity(minutes(90)), Some("now"), now));
+        assert!(cannot_wait(&activity(None), Some("now"), now));
+    }
+
+    #[tokio::test]
+    async fn an_update_is_sent_when_convenient_unless_it_cannot_wait() {
+        let mut app = test_app().await;
+        let fake = with_relay_v2(&mut app).await;
+        let device_id = pair_phone(&app, "push-token-1").await;
+        let give = |update: devices::DeviceUpdate| {
+            devices::update(&app.state.db, &app.user_id, &device_id, update)
+        };
+        give(devices::DeviceUpdate {
+            selu_activity_start_token: Some("start-1".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO cards (id, user_id, kind, title, body_md, why, topic_key, importance, urgency,
+                                decision, status, signal_ids)
+             VALUES ('card-1', ?, 'heads_up', 'T', '', '', 't', 70, 'today', 'notify', 'new', '[]')",
+        )
+        .bind(&app.user_id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+
+        let now = Utc::now();
+        let (watching, _) = start(
+            &app.state,
+            &app.user_id,
+            &New {
+                kind: "watching",
+                title: "Parcel on its way",
+                detail: None,
+                until: None,
+                card_id: Some("card-1"),
+            },
+            now,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(watching.card_id.as_deref(), Some("card-1"));
+        let (leaving, _) = start(
+            &app.state,
+            &app.user_id,
+            &New {
+                card_id: None,
+                ..leave_by(now + Duration::hours(2))
+            },
+            now,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        for (activity, token) in [(&watching, "aa01"), (&leaving, "aa02")] {
+            give(devices::DeviceUpdate {
+                live_activity: Some(devices::LiveActivityToken {
+                    run_id: activity.id.clone(),
+                    token: Some(token.into()),
+                }),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        }
+
+        // What the last push said, and how it was sent.
+        let last = || async {
+            let accepted = fake.accepted.lock().await;
+            let body = &accepted.last().unwrap().body;
+            (
+                accepted.len(),
+                body["device_token"].as_str().unwrap().to_string(),
+                body["payload"]["aps"]["event"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+                body["priority"].as_u64().unwrap(),
+            )
+        };
+        let says = |activity: &Activity, detail: &'static str, at: DateTime<Utc>| {
+            let id = activity.id.clone();
+            let (state, user_id) = (&app.state, &app.user_id);
+            async move {
+                let change = Change {
+                    detail: Some(detail),
+                    ..Default::default()
+                };
+                super::change(state, user_id, &id, &change, at)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            }
+        };
+        let at = |seconds| now + Duration::seconds(seconds);
+
+        // Both starts went out as "now".
+        assert_eq!(last().await.0, 2);
+        assert!(
+            fake.accepted
+                .lock()
+                .await
+                .iter()
+                .all(|push| push.body["priority"] == 10)
+        );
+
+        // Nothing to count down to, a card for today: when convenient.
+        says(&watching, "Out for delivery", at(10)).await;
+        assert_eq!(last().await, (3, "aa01".into(), "update".into(), 5));
+        // Two hours to go: when convenient.
+        says(&leaving, "14 min by car", at(20)).await;
+        assert_eq!(last().await, (4, "aa02".into(), "update".into(), 5));
+
+        // The card now matters right now: at once.
+        sqlx::query("UPDATE cards SET urgency = 'now' WHERE id = 'card-1'")
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        says(&watching, "Two stops away", at(30)).await;
+        assert_eq!(last().await, (5, "aa01".into(), "update".into(), 10));
+
+        // The moment moved close: at once.
+        super::change(
+            &app.state,
+            &app.user_id,
+            &leaving.id,
+            &Change {
+                until: Some(at(40) + Duration::minutes(10)),
+                ..Default::default()
+            },
+            at(40),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(last().await, (6, "aa02".into(), "update".into(), 10));
+
+        // The end is always sent at once, also of what could wait before.
+        sqlx::query("UPDATE cards SET urgency = 'whenever' WHERE id = 'card-1'")
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        super::change(
+            &app.state,
+            &app.user_id,
+            &watching.id,
+            &Change {
+                end: true,
+                ..Default::default()
+            },
+            at(50),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(last().await, (7, "aa01".into(), "end".into(), 10));
     }
 }

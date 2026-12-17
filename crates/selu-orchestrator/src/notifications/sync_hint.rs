@@ -119,6 +119,7 @@ pub(crate) async fn send(state: &AppState, queued: &Queued) -> Attempt {
         category: None,
         interruption: None,
         collapse_id: queued.collapse_id.clone(),
+        urgent: false,
         payload: payload(),
     });
     match state.push_relay.send(&push).await {

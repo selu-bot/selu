@@ -377,6 +377,7 @@ async fn signed(
             category: None,
             interruption: None,
             collapse_id: None,
+            urgent: false,
             payload,
         }))
         .await
@@ -600,6 +601,7 @@ mod tests {
         assert_eq!(accepted[1].body["device_token"], "activity-token-1");
         assert_eq!(accepted[1].body["push_type"], "liveactivity");
         assert_eq!(accepted[1].body["payload"]["aps"]["event"], "end");
+        assert_eq!(accepted[1].body["priority"], 10);
         assert_eq!(
             accepted[1].body["payload"]["aps"]["content-state"]["status"],
             "Completed"

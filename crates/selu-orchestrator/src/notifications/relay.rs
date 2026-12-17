@@ -98,7 +98,9 @@ impl PushType {
     }
 
     /// The push service's priority: 10 is "now", 5 is "when convenient".
-    pub(crate) fn priority(self) -> u8 {
+    /// What a push for the Lock Screen gets depends on what it says: see
+    /// [`SignedPush::priority`].
+    fn priority(self) -> u8 {
         match self {
             Self::Alert | Self::LiveActivity => 10,
             // The push service refuses a silent push sent as urgent.
@@ -121,8 +123,30 @@ pub struct SignedPush {
     pub category: Option<String>,
     pub interruption: Option<String>,
     pub collapse_id: Option<String>,
+    /// Only read for an update of something on the Lock Screen: this one
+    /// cannot wait for a convenient moment.
+    pub urgent: bool,
     /// The complete body for the push service. Forwarded as it is.
     pub payload: Value,
+}
+
+impl SignedPush {
+    /// The push service's priority: 10 is "now", 5 is "when convenient".
+    ///
+    /// The phone's system allows only so many "now" pushes an hour for what
+    /// is on the Lock Screen and holds back an app that sends more; "when
+    /// convenient" ones do not count. So an update that only keeps the
+    /// picture current is sent as 5, and 10 is kept for what the user is
+    /// waiting to see: the start, the end, an update that alerts, and one
+    /// its sender marked `urgent`.
+    pub(crate) fn priority(&self) -> u8 {
+        if self.push_type != PushType::LiveActivity {
+            return self.push_type.priority();
+        }
+        let aps = &self.payload["aps"];
+        let routine = aps["event"] == "update" && aps.get("alert").is_none() && !self.urgent;
+        if routine { 5 } else { 10 }
+    }
 }
 
 /// One thing for the relay, in the protocol it speaks.
@@ -366,7 +390,7 @@ impl SignedRelay {
             "device_token": push.device_token,
             "environment": push.environment,
             "push_type": push.push_type.as_str(),
-            "priority": push.push_type.priority(),
+            "priority": push.priority(),
             "category": push.category,
             "interruption_level": push.interruption,
             "collapse_id": push.collapse_id,
@@ -621,8 +645,57 @@ pub(crate) mod tests {
             category: Some("SELU_HEADSUP".into()),
             interruption: Some("active".into()),
             collapse_id: Some("card-1".into()),
+            urgent: false,
             payload: json!({ "aps": { "alert": { "title": "Selu", "body": "Something new for you" } } }),
         })
+    }
+
+    #[test]
+    fn only_a_routine_update_on_the_lock_screen_is_sent_when_convenient() {
+        let push = |push_type, urgent, aps: Value| SignedPush {
+            device_token: "token".into(),
+            environment: "sandbox".into(),
+            push_type,
+            category: None,
+            interruption: None,
+            collapse_id: None,
+            urgent,
+            payload: json!({ "aps": aps }),
+        };
+        let live = |urgent, aps: Value| push(PushType::LiveActivity, urgent, aps).priority();
+        let state = json!({ "title": "Leave for the dentist" });
+
+        assert_eq!(
+            live(false, json!({ "event": "update", "content-state": state })),
+            5
+        );
+        // Marked as one that cannot wait.
+        assert_eq!(
+            live(true, json!({ "event": "update", "content-state": state })),
+            10
+        );
+        // It alerts: the user is meant to look now.
+        assert_eq!(
+            live(
+                false,
+                json!({ "event": "update", "content-state": state, "alert": { "title": "Selu", "body": "Time to go" } })
+            ),
+            10
+        );
+        // The start and the end, whatever else is said.
+        for event in ["start", "end"] {
+            assert_eq!(
+                live(false, json!({ "event": event, "content-state": state })),
+                10
+            );
+        }
+
+        // Every other kind keeps its one priority; `urgent` does not make a
+        // silent push urgent, which the push service would refuse.
+        let aps = json!({ "content-available": 1 });
+        assert_eq!(push(PushType::Alert, false, aps.clone()).priority(), 10);
+        assert_eq!(push(PushType::Background, true, aps.clone()).priority(), 5);
+        assert_eq!(push(PushType::Widgets, true, aps).priority(), 5);
     }
 
     #[tokio::test]

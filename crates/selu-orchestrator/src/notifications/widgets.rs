@@ -128,6 +128,7 @@ pub(crate) async fn send(state: &AppState, user_id: &str) -> usize {
             category: None,
             interruption: None,
             collapse_id: None,
+            urgent: false,
             payload: payload(),
         });
         match state.push_relay.send(&push).await {
