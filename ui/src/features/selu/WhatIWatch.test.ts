@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { addedByLine, asLine, declaredThings, liveLine, namedOnce, providerNotice, shownAddress, watchLines } from './WhatIWatch'
+import { ApiError } from '../../api'
+import { addedByLine, alreadyRemoved, asLine, declaredThings, liveLine, namedOnce, providerNotice, shownAddress, watchLines } from './WhatIWatch'
 import { destinationChoices, withChangedItem, withoutItem, type WatchGroup, type WatchItem } from './watchingApi'
 
 const copy = { stoppedByYou: 'You stopped this.', notWatching: 'Not looking here.', pausedLine: 'Taking a break.', suggestedLine: 'Shall I?' }
@@ -138,5 +139,14 @@ describe('what the Selu watches by itself', () => {
     expect(after.watching.map((entry) => entry.provider.id)).toEqual(['skill:ledger', 'skill:empty'])
     expect(after.watching.some((entry) => entry.items.some((row) => row.id === 'p-1'))).toBe(false)
     expect(withoutItem(undefined, 'p-1')).toBeUndefined()
+  })
+
+  it('treats a page that was already removed elsewhere as removed, and nothing else', () => {
+    expect(alreadyRemoved(new ApiError(404, 'source.not_found'))).toBe(true)
+    // The row then leaves the list exactly as after a removal that worked.
+    const list = { watching: [group({ id: 'core:page', origin: 'core' }, [item({ id: 'p-1', removable: true }), item({ id: 'p-2', removable: true })])] }
+    expect(withoutItem(list, 'p-1')!.watching[0].items.map((row) => row.id)).toEqual(['p-2'])
+    // Anything else is still said: it may not be removed, the server is down, the network is gone.
+    for (const other of [new ApiError(404, 'device.not_found'), new ApiError(404), new ApiError(409, 'source.not_found'), new ApiError(403, 'source.not_removable'), new ApiError(500), new Error('network'), null]) expect(alreadyRemoved(other)).toBe(false)
   })
 })

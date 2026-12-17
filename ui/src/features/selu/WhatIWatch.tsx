@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { AlertTriangle, Plus, Trash2 } from 'lucide-react'
-import { api } from '../../api'
+import { api, ApiError } from '../../api'
 import { defineTranslations, useLanguage, useTranslations } from '../../i18n'
 import { describeError, useNotices } from '../../notices'
 import { dateKeyInTimeZone, formatInTimeZone } from '../../shared/dateTime'
@@ -260,6 +260,11 @@ const TONE: Record<string, 'success' | 'neutral' | 'warning' | 'info'> = { watch
 const STATE_COPY: Record<string, 'watching' | 'resting' | 'stopped' | 'paused' | 'busy' | 'suggested'> = { watching: 'watching', resting: 'resting', stopped: 'stopped', paused: 'paused', busy: 'busy', suggested: 'suggested' }
 
 /** "What I watch" under Your Selu: a window on what the Selu decided to keep an eye on, generated from what the server lists. */
+/** The server no longer has what was to be removed: somebody removed it elsewhere first. */
+export function alreadyRemoved(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404 && error.code === 'source.not_found'
+}
+
 export function WhatIWatch() {
   const copy = useTranslations(messages)
   const locale = useLanguage() === 'de' ? 'de-DE' : 'en-US'
@@ -313,9 +318,12 @@ export function WhatIWatch() {
       void cache.invalidateQueries({ queryKey: WATCHING_KEY })
       if (!declined) notices.success(copy.removed, item.name)
     },
-    onError: (error, { declined }) => {
+    onError: (error, { item, declined }) => {
       setRemoving(null)
-      notices.error(error, declined ? copy.declineError : copy.removeError)
+      // Gone already — removed on the phone or in another window. That is what was asked for:
+      // the row leaves the list and nothing is called an error.
+      if (alreadyRemoved(error)) cache.setQueryData<WatchList>(WATCHING_KEY, (current) => withoutItem(current, item.id))
+      else notices.error(error, declined ? copy.declineError : copy.removeError)
       void cache.invalidateQueries({ queryKey: WATCHING_KEY })
     },
   })

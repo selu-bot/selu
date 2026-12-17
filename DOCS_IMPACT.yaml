@@ -8182,3 +8182,27 @@ entries:
         tries again with the next one. If this stays, whoever looks after
         this Selu can find the reason in its log." (German: "Die letzte
         Mitteilung ist nicht bei deinem Handy angekommen. …")
+
+  - id: 2026-12-17-web-remove-already-removed-watch
+    date: 2026-12-17
+    pr:
+    area: web
+    type: changed
+    audience: users
+    summary: "Web, What I watch: removing a page or feed that was already removed elsewhere just takes it off the list, without an error"
+    affected_files:
+      - ui/src/features/selu/WhatIWatch.tsx
+    docs_sections:
+      - user-guide/selu/what-i-watch
+    details: |
+      When a page or a feed was removed on the phone or in another browser
+      window and "Remove" (or "No thanks" on a suggestion) is then chosen
+      for the same row in a window that still shows it, the web app used to
+      say "Couldn't remove it". The row now simply leaves the list, as on
+      the phone: it is gone, which is what was asked for. No success
+      message is shown either. Any other failure is still said.
+
+      For developers: nothing changed on the server.
+      `DELETE /api/v1/sources/{id}` still answers `404` with the code
+      `source.not_found` in that case; the web app treats exactly that
+      answer as "already removed".
