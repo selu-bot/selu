@@ -6,7 +6,8 @@
 # HOW IT WORKS:
 # 1. When you make a docs-relevant change, append an entry below.
 # 2. CI checks that docs-relevant PRs include an entry (or the `docs-impact: none` label).
-# 3. After merge to main, a workflow reads new entries and creates a docs PR in selu-site.
+# 3. The docs in selu-site are written by hand, in the same session as the change.
+#    No workflow reads this file; it is the checklist of what the docs have to say.
 #
 # See AGENTS.md section "Documentation impact" for full details on when and how to add entries.
 #

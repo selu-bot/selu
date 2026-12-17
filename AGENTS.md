@@ -165,7 +165,7 @@ Use `tokio::spawn` for fire-and-forget async work (personality extraction, title
 
 ### 5. Documentation impact
 
-External user-facing documentation lives at `docs.selu.bot` (source in `selu-site/docs/`). When code changes affect what users see or what developers build against, the docs must be updated too. Stale docs erode trust faster than missing docs.
+External user-facing documentation lives at `docs.selu.bot` (source in `selu-site/docs/`). When code changes affect what users see or what developers build against, the docs are updated in the same session as the change: write the `DOCS_IMPACT.yaml` entry here and the docs pages in `selu-site`. No workflow writes docs for you. Stale docs erode trust faster than missing docs.
 
 **Docs-relevant paths:**
 
@@ -247,7 +247,7 @@ Valid `docs_sections` values map to the docs site structure:
 - `developer-guide/publishing/*` — Marketplace, release pipeline, versioning
 - `reference/*` — Schemas, API, proto, settings, push relay, the inbound door
 
-CI will block the PR if docs-relevant files changed but neither `DOCS_IMPACT.yaml` was updated nor the `docs-impact: none` label was added. After merge, a workflow automatically reads new entries and creates a docs update PR in `selu-site`.
+CI will block the PR if docs-relevant files changed but neither `DOCS_IMPACT.yaml` was updated nor the `docs-impact: none` label was added. That check is all CI does: nothing reads the entries and nothing opens a docs PR. `DOCS_IMPACT.yaml` is the checklist of what the docs have to say; the pages named under `docs_sections` are written by hand in `selu-site/docs/` (English and German) in the same session as the change.
 
 ---
 
@@ -261,4 +261,4 @@ CI will block the PR if docs-relevant files changed but neither `DOCS_IMPACT.yam
 6. Does `cargo test --workspace` pass?
 7. If you changed any `sqlx::query!` / `sqlx::query_as!` call or migration, did you run `cargo sqlx prepare --workspace` and verify the `.sqlx/` directory is staged? (The pre-commit hook does this automatically, but always run it explicitly too — do not rely on the hook alone.)
 8. If there are compile warnings -> fix them! We want to have a clean as debt free as possible codebase.
-9. Does this change affect user-facing behavior or developer-facing APIs? If yes, add an entry to `DOCS_IMPACT.yaml`. If not, add the `docs-impact: none` label to the PR. CI enforces this — PRs that touch docs-relevant paths without either will fail.
+9. Does this change affect user-facing behavior or developer-facing APIs? If yes, add an entry to `DOCS_IMPACT.yaml` **and write the docs in `selu-site` in the same session** — no workflow does it. If not, add the `docs-impact: none` label to the PR. CI enforces the entry or the label — PRs that touch docs-relevant paths without either will fail.
