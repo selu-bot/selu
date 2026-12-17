@@ -232,6 +232,44 @@ pub struct About<'a> {
     pub undo: Option<&'a serde_json::Value>,
 }
 
+/// The entry that takes back what a card says was done: what the run that
+/// made the card did itself, or what the results it was told about say was
+/// done (something the user allowed, something a device did). `None` when
+/// nothing can be taken back, or when more than one thing could — then the
+/// user picks in the activity list.
+pub async fn undoable_for_card(
+    db: &SqlitePool,
+    user_id: &str,
+    card_id: &str,
+) -> Result<Option<String>> {
+    let mut entries = sqlx::query_scalar!(
+        r#"SELECT a.id as "id!" FROM activity_log a
+           JOIN cards c ON c.user_id = a.user_id
+           WHERE c.id = ? AND a.user_id = ? AND a.kind = 'did'
+             AND a.undo_json IS NOT NULL AND a.undone_at IS NULL
+             AND ((a.run_id IS NOT NULL AND a.run_id = c.run_id)
+                  -- Only what core itself reported counts: a provider's
+                  -- signal cannot point an Undo at something else.
+                  OR EXISTS (
+                    SELECT 1 FROM json_each(c.signal_ids) i
+                    JOIN signals s ON s.id = i.value AND s.user_id = a.user_id
+                    JOIN providers p ON p.id = s.provider_id AND p.origin = 'core'
+                    WHERE json_extract(s.payload_json, '$.command_id') = a.command_id
+                       OR EXISTS (
+                         SELECT 1 FROM json_each(s.payload_json, '$.the_user_allowed') o
+                         WHERE json_extract(o.value, '$.approval_id') = a.approval_id)))
+           ORDER BY a.created_at LIMIT 2"#,
+        card_id,
+        user_id
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(match entries.len() {
+        1 => entries.pop(),
+        _ => None,
+    })
+}
+
 /// The beginning of an entry of each kind, in the user's language. What
 /// follows is the action in the words the user was shown for it.
 fn opening(kind: &str, de: bool) -> &'static str {

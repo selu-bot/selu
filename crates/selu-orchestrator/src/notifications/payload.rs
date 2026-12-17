@@ -84,7 +84,12 @@ pub fn generic_line(language: &str) -> &'static str {
 /// it is pressed: `{ "<button id>": { "method", "path", "body" } }`. Only
 /// buttons of the category that this card can answer are listed; a button
 /// that is not listed opens the app.
-fn buttons(category: &str, card: &Card) -> Map<String, Value> {
+///
+/// A card that asks for a yes or no answers through its own two buttons
+/// (`allow`, `not_now`). A card that says what was done takes it back
+/// through the activity entry that says so (`undo_entry`), when there is
+/// exactly one that can be taken back.
+fn buttons(category: &str, card: &Card, undo_entry: Option<&str>) -> Map<String, Value> {
     let known = CATEGORIES
         .iter()
         .find(|(name, _)| *name == category)
@@ -109,6 +114,26 @@ fn buttons(category: &str, card: &Card) -> Map<String, Value> {
                 request
             })
     });
+    // The card's own button of one kind, as a request.
+    let own = |kind: &str| {
+        card.actions.as_array().and_then(|actions| {
+            actions
+                .iter()
+                .find(|action| action["kind"] == kind)
+                .map(|action| {
+                    let mut request = post(
+                        format!(
+                            "{card_path}/actions/{}",
+                            action["id"].as_str().unwrap_or_default()
+                        ),
+                        // The answer is written down as given on a notification.
+                        json!({ "via": "notification" }),
+                    );
+                    request["label"] = action["label"].clone();
+                    request
+                })
+        })
+    };
     let mut on = Map::new();
     for id in known {
         let request = match *id {
@@ -120,13 +145,24 @@ fn buttons(category: &str, card: &Card) -> Map<String, Value> {
                 format!("{card_path}/state"),
                 json!({ "state": "snoozed", "for_minutes": SNOOZE_MINUTES }),
             )),
-            "not_now" => Some(post(
-                format!("{card_path}/state"),
-                json!({ "state": "dismissed" }),
-            )),
-            "primary" | "allow" | "undo" => first_tool.clone(),
+            // "No" to what the card asks; a card that asks nothing is put away.
+            "not_now" => own(crate::services::approvals::ACTION_DENY).or_else(|| {
+                Some(post(
+                    format!("{card_path}/state"),
+                    json!({ "state": "dismissed" }),
+                ))
+            }),
+            // "Yes" to what the card asks, or the first thing it offers.
+            "allow" => {
+                own(crate::services::approvals::ACTION_APPROVE).or_else(|| first_tool.clone())
+            }
+            "undo" => undo_entry
+                .map(|entry_id| post(format!("/api/v1/activity/{entry_id}/undo"), json!({})))
+                .or_else(|| first_tool.clone()),
+            "primary" => first_tool.clone(),
             // `reply` is a message to `conversation_id`; `open` opens the
-            // app; `do_it` needs a queued command, which no card carries yet.
+            // app; `do_it` belongs to a command, which is offered by itself
+            // (see [`Offer`]).
             _ => None,
         };
         if let Some(request) = request {
@@ -152,6 +188,8 @@ pub struct Notice<'a> {
     pub conversation_id: &'a str,
     /// How many cards are waiting for the user.
     pub badge: i64,
+    /// The activity entry that takes back what the card says was done.
+    pub undo_entry: Option<&'a str>,
 }
 
 impl Notice<'_> {
@@ -182,7 +220,7 @@ impl Notice<'_> {
             "body": self.body,
             "conversation_id": self.conversation_id,
             "badge": self.badge,
-            "on": buttons(self.category, self.card),
+            "on": buttons(self.category, self.card, self.undo_entry),
             "card": self.card,
         });
         // Too big with the whole card: the phone fetches it
@@ -213,6 +251,90 @@ pub fn build(notice: &Notice<'_>, key: Option<&[u8; 32]>) -> Result<Value> {
         }
     }
     Ok(notice.outer(None))
+}
+
+/// The category of a notification that offers something to do.
+pub const CATEGORY_DO: &str = "SELU_DO";
+
+/// A command offered to the user: a notification with one button that does
+/// it. The outer layer is the same as a card's and says nothing of the
+/// command; the command itself is inside `enc`, so a tap can do it on the
+/// phone without reaching this server.
+pub struct Offer<'a> {
+    pub selu_name: &'a str,
+    pub language: &'a str,
+    pub interruption: &'a str,
+    pub thread_key: &'a str,
+    pub title: &'a str,
+    /// One plain sentence: what a tap will do.
+    pub body: &'a str,
+    /// The command as a sync hands it over.
+    pub command: &'a Value,
+    pub conversation_id: &'a str,
+    pub badge: i64,
+}
+
+impl Offer<'_> {
+    fn command_id(&self) -> &Value {
+        &self.command["id"]
+    }
+
+    fn outer(&self, enc: Option<String>) -> Value {
+        let mut payload = json!({
+            "aps": {
+                "alert": { "title": self.selu_name, "body": generic_line(self.language) },
+                "mutable-content": 1,
+                "category": CATEGORY_DO,
+                "interruption-level": self.interruption,
+                "thread-id": self.thread_key,
+            },
+            "command_id": self.command_id(),
+            "v": SEALED_VERSION,
+        });
+        if let Some(enc) = enc {
+            payload["enc"] = json!(enc);
+        }
+        payload
+    }
+
+    fn sealed_forms(&self) -> Vec<Value> {
+        let full = json!({
+            "v": SEALED_VERSION,
+            "command_id": self.command_id(),
+            "title": self.title,
+            "body": self.body,
+            "conversation_id": self.conversation_id,
+            "badge": self.badge,
+            // `do_it` is done on the phone, with what is right here; what
+            // became of it is reported with the next sync. `not_now` only
+            // closes the notification: the command waits for the next sync.
+            "on": { "do_it": { "command": self.command } },
+        });
+        // Too big with the command inside: the phone syncs and is handed it.
+        let mut without_command = full.clone();
+        if let Some(fields) = without_command.as_object_mut() {
+            fields.insert("on".to_string(), json!({}));
+            fields.insert("fetch".to_string(), json!(true));
+        }
+        let bare = json!({ "v": SEALED_VERSION, "command_id": self.command_id(), "fetch": true });
+        vec![full, without_command, bare]
+    }
+}
+
+/// The notification that offers a command to one device. With no key
+/// (`None`) it is the outer layer alone: a tap opens the app, which syncs.
+pub fn build_offer(offer: &Offer<'_>, key: Option<&[u8; 32]>) -> Result<Value> {
+    let Some(key) = key else {
+        return Ok(offer.outer(None));
+    };
+    for sealed in offer.sealed_forms() {
+        let enc = crypto::seal(key, &serde_json::to_vec(&sealed)?)?;
+        let payload = offer.outer(Some(enc));
+        if serde_json::to_vec(&payload)?.len() <= MAX_PAYLOAD_BYTES {
+            return Ok(payload);
+        }
+    }
+    Ok(offer.outer(None))
 }
 
 #[cfg(test)]
@@ -252,6 +374,7 @@ mod tests {
             card,
             conversation_id: "thread-main",
             badge: 2,
+            undo_entry: None,
         }
     }
 
@@ -364,6 +487,39 @@ mod tests {
         assert_eq!(on("question", json!([])), json!({}));
         assert_eq!(on("briefing", json!([])), json!({}));
         assert!(on("heads_up", json!([])).get("primary").is_none());
+    }
+
+    #[test]
+    fn a_question_is_answered_with_its_own_buttons_and_what_was_done_is_taken_back() {
+        let key = [9u8; 32];
+        let on = |card: &Card, undo_entry: Option<&'static str>| {
+            let mut notice = notice(card, "Text");
+            notice.undo_entry = undo_entry;
+            opened(&build(&notice, Some(&key)).unwrap(), &key)["on"].clone()
+        };
+        // The card core makes for what waits for a yes or no.
+        let asks = card(
+            "approval",
+            "Text",
+            json!([
+                { "id": "a1", "kind": "approve", "label": "Allow" },
+                { "id": "a2", "kind": "deny", "label": "Not now" }
+            ]),
+        );
+        assert_eq!(
+            on(&asks, None),
+            json!({
+                "allow": { "method": "POST", "path": "/api/v1/cards/card-1/actions/a1", "body": { "via": "notification" }, "label": "Allow" },
+                "not_now": { "method": "POST", "path": "/api/v1/cards/card-1/actions/a2", "body": { "via": "notification" }, "label": "Not now" },
+            })
+        );
+        // What was done is taken back through the entry that says so.
+        let did = card("done", "Text", json!([]));
+        assert_eq!(
+            on(&did, Some("entry-7")),
+            json!({ "undo": { "method": "POST", "path": "/api/v1/activity/entry-7/undo", "body": {} } })
+        );
+        assert_eq!(on(&did, None), json!({}));
     }
 
     #[test]

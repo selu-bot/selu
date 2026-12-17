@@ -6411,3 +6411,57 @@ entries:
         (a stopped thing is no longer listened to when the call returns);
         the returned `item` reflects that. The shape is unchanged apart
         from `live`.
+
+  - id: 2026-12-17-m5-commands-reach-the-phone
+    date: 2026-12-17
+    pr:
+    area: notifications
+    type: added
+    audience: both
+    summary: "Something to do on the phone reaches it as a silent hint or a sealed notification with a button; approval and done notifications answer and take back from the Lock Screen"
+    affected_files:
+      - crates/selu-orchestrator/src/notifications/reach.rs
+      - crates/selu-orchestrator/src/notifications/payload.rs
+      - crates/selu-orchestrator/src/notifications/outbox.rs
+      - crates/selu-orchestrator/src/devices/reach.rs
+      - crates/selu-orchestrator/src/api/cards.rs
+      - crates/selu-orchestrator/src/activity/mod.rs
+    docs_sections:
+      - user-guide/channels/ios
+      - user-guide/security/tool-policies
+      - reference/api
+    details: |
+      Applies when `SELU__PUSH__RELAY_PROTOCOL=v2`. With the v1 relay nothing
+      of this is sent and something to do on the phone waits until the app
+      next checks in.
+
+      When the Selu wants something done on a phone whose app is not open,
+      the phone is first sent a silent hint to check in (at most
+      `SELU__PUSH__SYNC_HINTS_PER_HOUR` per phone, default 2). If nothing
+      comes back and it is worth a tap, the user gets a notification of the
+      category `SELU_DO` with the buttons "do it" and "not now". Readable by
+      the relay and the push service: the Selu's name, the line "Something
+      new for you" / "Etwas Neues für dich", the category, the level
+      `active`, a group key that is a digest, and `command_id`. Sealed for
+      the one phone (`enc`): `v`, `command_id`, `title` ("Tap to do this" /
+      "Unlock your phone to do this", in the user's language), `body` (one
+      sentence saying what a tap does), `conversation_id`, `badge`, and
+      `on.do_it.command` — `{ id, action, args, expires_at, needs_unlock }`,
+      the same object a sync hands over. The phone does it from there
+      without reaching the server and reports the result with its next
+      sync. `not_now` only closes the notification. When the command is too
+      big, `on` is empty and `fetch: true` tells the phone to sync. Only
+      phones that offer what is needed and allow notifications are sent one.
+
+      A notification that asks for a yes or no (`SELU_APPROVAL`) maps
+      `allow` and `not_now` to the card's own two buttons:
+      `POST /api/v1/cards/{id}/actions/a1` and `.../actions/a2`, each with
+      the body `{"via": "notification"}`. A notification that says what was
+      done (`SELU_DONE`) maps `undo` to `POST /api/v1/activity/{id}/undo`
+      when exactly one thing the card reports can be taken back.
+
+      API: `POST /api/v1/cards/{id}/actions/{action_id}` takes an optional
+      body `{"via": "notification"}`; an answer given that way is stored
+      with `decided_via: "notification"` (shown by `GET /api/v1/approvals`),
+      otherwise `"app"` as before. `GET /api/v1/cards/{id}` returns cards
+      that ask for a yes or no like any other card.

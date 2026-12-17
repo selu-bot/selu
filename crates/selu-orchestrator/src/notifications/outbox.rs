@@ -15,6 +15,8 @@ use uuid::Uuid;
 
 use crate::agents::thread as thread_mgr;
 use crate::channels::ChannelMessage;
+use crate::devices::commands;
+use crate::devices::reach::CommandOffer;
 use crate::devices::registry as devices;
 use crate::notifications::payload;
 use crate::notifications::relay::{
@@ -404,6 +406,81 @@ async fn insert_row(
     Ok(())
 }
 
+/// Offer a command to the user: one outbox row per phone that could do it
+/// and may show notifications. Returns how many were written; none means
+/// the command waits for the next sync.
+///
+/// Only the relay that forwards sealed notifications can carry a command:
+/// what a tap will do never leaves this server in words anyone can read.
+pub async fn enqueue_offer(state: &AppState, offer: &CommandOffer) -> Result<usize> {
+    let db = &state.db;
+    let (Some(command_id), Some(action)) = (
+        offer.command["id"].as_str(),
+        offer.command["action"].as_str(),
+    ) else {
+        return Ok(0);
+    };
+    if state.push_relay.protocol() != Protocol::V2
+        || !crate::notifications::settings::push_enabled(db).await
+    {
+        return Ok(0);
+    }
+    let able = commands::devices_for(
+        db,
+        &offer.user_id,
+        offer.device_id.as_deref(),
+        commands::connector_of(action),
+    )
+    .await?;
+    let phones: Vec<_> = devices::push_targets(db, &offer.user_id)
+        .await?
+        .into_iter()
+        .filter(|phone| able.contains(&phone.device_id))
+        .collect();
+    if phones.is_empty() {
+        return Ok(0);
+    }
+    let language = crate::i18n::user_language(db, &offer.user_id).await;
+    let title = crate::i18n::t(
+        &language,
+        if offer.needs_unlock {
+            "command.offer_title_unlock"
+        } else {
+            "command.offer_title"
+        },
+    );
+    let payload_enc = state
+        .credentials
+        .encrypt_raw(&serde_json::to_vec(&Payload {
+            title: title.to_string(),
+            body: shorten(&offer.summary, MAX_BODY_CHARS),
+        })?)?;
+    // Grouped by itself, under a key that says nothing.
+    let thread_key = payload::thread_key(&offer.user_id, &format!("command\n{command_id}"));
+    for phone in &phones {
+        let id = Uuid::new_v4().to_string();
+        sqlx::query!(
+            "INSERT INTO notification_outbox
+                 (id, user_id, device_id, channel, command_id, category, interruption,
+                  collapse_id, thread_key, payload_enc)
+             VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)",
+            id,
+            offer.user_id,
+            phone.device_id,
+            CHANNEL_APNS_ALERT,
+            command_id,
+            payload::CATEGORY_DO,
+            command_id,
+            thread_key,
+            payload_enc
+        )
+        .execute(db)
+        .await?;
+    }
+    send_soon(state);
+    Ok(phones.len())
+}
+
 /// When a queued row may be tried again.
 fn due_at(created_at: DateTime<Utc>, attempts: i64) -> DateTime<Utc> {
     if attempts <= 0 {
@@ -431,6 +508,8 @@ pub(crate) struct Queued {
     channel: String,
     pub(crate) pipe_id: Option<String>,
     card_id: Option<String>,
+    /// The command a row offers to do, when it is not about a card.
+    command_id: Option<String>,
     category: Option<String>,
     interruption: Option<String>,
     pub(crate) collapse_id: Option<String>,
@@ -509,8 +588,8 @@ async fn drain_at(state: &AppState, now: DateTime<Utc>) -> Result<()> {
     let db = &state.db;
     let rows = sqlx::query_as!(
         Queued,
-        r#"SELECT id as "id!", user_id, device_id, channel, pipe_id, card_id, category, interruption,
-                  collapse_id, thread_key, payload_enc, attempts, created_at
+        r#"SELECT id as "id!", user_id, device_id, channel, pipe_id, card_id, command_id, category,
+                  interruption, collapse_id, thread_key, payload_enc, attempts, created_at
            FROM notification_outbox WHERE status = 'queued' ORDER BY created_at, id LIMIT 50"#
     )
     .fetch_all(db)
@@ -603,6 +682,9 @@ async fn send(state: &AppState, queued: &Queued) -> Attempt {
         None => return Attempt::GiveUp("outbox.unreadable_payload"),
     };
     match queued.channel.as_str() {
+        CHANNEL_APNS_ALERT if queued.command_id.is_some() => {
+            send_offer(state, queued, payload).await
+        }
         CHANNEL_APNS_ALERT => send_push(state, queued, payload).await,
         CHANNEL_MESSAGING => send_message(state, queued, payload).await,
         _ => Attempt::GiveUp("outbox.unknown_channel"),
@@ -675,6 +757,16 @@ async fn send_push(state: &AppState, queued: &Queued, payload: Payload) -> Attem
                 .clone()
                 .unwrap_or_else(|| "active".into());
             let thread_key = queued.thread_key.clone().unwrap_or_default();
+            // A card that says what was done can take it back.
+            let undo_entry = if card.kind == "done" {
+                match crate::activity::undoable_for_card(&state.db, &queued.user_id, card_id).await
+                {
+                    Ok(entry) => entry,
+                    Err(_) => return Attempt::Retry("outbox.storage"),
+                }
+            } else {
+                None
+            };
             let notice = payload::Notice {
                 selu_name: &selu_name,
                 language: &language,
@@ -686,6 +778,7 @@ async fn send_push(state: &AppState, queued: &Queued, payload: Payload) -> Attem
                 card: &card,
                 conversation_id: &conversation_id,
                 badge,
+                undo_entry: undo_entry.as_deref(),
             };
             let Ok(body) = payload::build(&notice, key.as_ref()) else {
                 return Attempt::GiveUp("outbox.unsendable");
@@ -701,10 +794,21 @@ async fn send_push(state: &AppState, queued: &Queued, payload: Payload) -> Attem
             })
         }
     };
-    match state.push_relay.send(&push).await {
+    hand_to_relay(state, device_id, &target.push_token, &push).await
+}
+
+/// Send one notification for one phone and say what became of it. A token
+/// the push service no longer knows is forgotten.
+async fn hand_to_relay(
+    state: &AppState,
+    device_id: &str,
+    push_token: &str,
+    push: &Push,
+) -> Attempt {
+    match state.push_relay.send(push).await {
         RelayOutcome::Delivered => Attempt::Sent,
         RelayOutcome::Unregistered => {
-            if devices::forget_push_token(&state.db, device_id, &target.push_token)
+            if devices::forget_push_token(&state.db, device_id, push_token)
                 .await
                 .is_err()
             {
@@ -715,6 +819,75 @@ async fn send_push(state: &AppState, queued: &Queued, payload: Payload) -> Attem
         RelayOutcome::Refused(code) => Attempt::GiveUp(code),
         RelayOutcome::Failed(code) => Attempt::Retry(code),
     }
+}
+
+/// A command offered to one phone: what a tap will do and the command
+/// itself, sealed for that phone.
+async fn send_offer(state: &AppState, queued: &Queued, payload: Payload) -> Attempt {
+    let (Some(device_id), Some(command_id)) = (&queued.device_id, &queued.command_id) else {
+        return Attempt::GiveUp("outbox.incomplete");
+    };
+    if state.push_relay.protocol() != Protocol::V2 {
+        return Attempt::GiveUp("relay.cannot_offer");
+    }
+    // A device may have done it while the row waited.
+    let command = match commands::get(&state.db, &queued.user_id, command_id).await {
+        Ok(Some(command)) if !command.is_settled() => command,
+        Ok(_) => return Attempt::GiveUp("command.no_longer_open"),
+        Err(_) => return Attempt::Retry("outbox.storage"),
+    };
+    let target = match devices::push_targets(&state.db, &queued.user_id).await {
+        Ok(targets) => targets
+            .into_iter()
+            .find(|target| &target.device_id == device_id),
+        Err(_) => return Attempt::Retry("outbox.storage"),
+    };
+    let Some(target) = target else {
+        return Attempt::GiveUp("device.cannot_be_notified");
+    };
+    let selu_name = crate::persona::load_or_default(&state.db, &queued.user_id)
+        .await
+        .name;
+    let language = crate::i18n::user_language(&state.db, &queued.user_id).await;
+    let (Ok((_, conversation_id)), Ok(badge)) = (
+        main_thread(&state.db, &queued.user_id).await,
+        cards::count_open(&state.db, &queued.user_id).await,
+    ) else {
+        return Attempt::Retry("outbox.storage");
+    };
+    let key = crate::notifications::crypto::device_key(&state.db, &state.credentials, device_id)
+        .await
+        .inspect_err(|e| warn!(device_id, "Sending without the sealed part: {e:#}"))
+        .ok();
+    let interruption = queued
+        .interruption
+        .clone()
+        .unwrap_or_else(|| "active".into());
+    let thread_key = queued.thread_key.clone().unwrap_or_default();
+    let offer = payload::Offer {
+        selu_name: &selu_name,
+        language: &language,
+        interruption: &interruption,
+        thread_key: &thread_key,
+        title: &payload.title,
+        body: &payload.body,
+        command: &command.wire(),
+        conversation_id: &conversation_id,
+        badge,
+    };
+    let Ok(body) = payload::build_offer(&offer, key.as_ref()) else {
+        return Attempt::GiveUp("outbox.unsendable");
+    };
+    let push = Push::V2(SignedPush {
+        device_token: target.push_token.clone(),
+        environment: target.environment.clone(),
+        push_type: PushType::Alert,
+        category: Some(payload::CATEGORY_DO.to_string()),
+        interruption: Some(interruption),
+        collapse_id: queued.collapse_id.clone(),
+        payload: body,
+    });
+    hand_to_relay(state, device_id, &target.push_token, &push).await
 }
 
 /// The card's text through the user's messenger. Tell-only: answering a card
@@ -1461,6 +1634,172 @@ pub(crate) mod tests {
         assert_eq!(second["aps"]["thread-id"], group);
         assert!(second.get("enc").is_none());
         assert!(!accepted[1].raw.contains("Two things"));
+    }
+
+    /// What the phone reads in the one notification the relay was given.
+    async fn sealed_of_the_last(
+        fake: &crate::notifications::relay::tests::FakeRelayV2,
+    ) -> (Value, Value) {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let accepted = fake.accepted.lock().await.clone();
+        let body = accepted.last().expect("a notification").body.clone();
+        let key: [u8; 32] = STANDARD
+            .decode(TEST_PAYLOAD_KEY)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let sealed = serde_json::from_slice(
+            &crate::notifications::crypto::open(&key, body["payload"]["enc"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        (body, sealed)
+    }
+
+    #[tokio::test]
+    async fn a_question_goes_out_with_allow_and_not_now_and_what_was_done_with_undo() {
+        use crate::permissions::approvals::{self, Mode, NewApproval};
+        let mut app = test_app().await;
+        let fake = with_relay_v2(&mut app).await;
+        pair_phone(&app, "push-token-1").await;
+        let db = &app.state.db;
+
+        // A look of its own wanted to change something: one card asks.
+        let args = json!({ "to": "anna@example.test" });
+        let approval = approvals::create(
+            db,
+            &NewApproval {
+                user_id: &app.user_id,
+                run_id: Some("run-1"),
+                thread_id: None,
+                pipe_id: None,
+                mode: Mode::Proactive,
+                capability_id: "fixture-cap",
+                tool_name: "send_it",
+                call_name: "fixture-cap__send_it",
+                args: &args,
+                tool_label: "Send it",
+                summary: "Send the offer to Anna",
+                risk: "external",
+            },
+            Utc::now(),
+        )
+        .await
+        .unwrap();
+        let asks = crate::services::approvals::card_for_run(&app.state, &app.user_id, "run-1", &[])
+            .await
+            .unwrap()
+            .expect("a card that asks");
+        drain(&app.state).await;
+        let (body, sealed) = sealed_of_the_last(&fake).await;
+        assert_eq!(body["category"], "SELU_APPROVAL");
+        assert_eq!(body["payload"]["aps"]["category"], "SELU_APPROVAL");
+        assert_eq!(body["interruption_level"], "active");
+        assert!(!fake.accepted.lock().await[0].raw.contains("Anna"));
+        assert_eq!(sealed["body"], "Send the offer to Anna");
+        assert_eq!(sealed["card"]["kind"], "approval");
+        let actions = format!("/api/v1/cards/{}/actions", asks.id);
+        assert_eq!(
+            sealed["on"],
+            json!({
+                "allow": { "method": "POST", "path": format!("{actions}/a1"), "body": { "via": "notification" }, "label": "Allow" },
+                "not_now": { "method": "POST", "path": format!("{actions}/a2"), "body": { "via": "notification" }, "label": "Not now" },
+            })
+        );
+
+        // It was done, and how to take it back was written down. The card
+        // of the look that follows says so and can take it back.
+        let undo =
+            json!({ "tool": { "capability_id": "fixture-cap", "name": "unsend", "args": {} } });
+        let entry_id = crate::activity::acted(
+            db,
+            &app.user_id,
+            crate::activity::DID,
+            "Send the offer to Anna",
+            None,
+            crate::activity::About {
+                run_id: Some("run-1"),
+                approval_id: Some(&approval.id),
+                undo: Some(&undo),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let provider_id = crate::devices::commands::hands_provider(db).await.unwrap();
+        crate::providers::ingest::write_core_signal(
+            db,
+            &app.user_id,
+            &provider_id,
+            &crate::providers::ingest::SignalEnvelope {
+                kind: crate::services::approvals::KIND_DONE.to_string(),
+                dedup_key: "approval:1".to_string(),
+                title: "Send the offer to Anna".into(),
+                people: json!([]),
+                refs: json!([]),
+                topic: None,
+                hint_importance: None,
+                hint_urgency: None,
+                payload: json!({ "the_user_allowed": [{ "approval_id": approval.id }] }),
+                occurred_at: Utc::now(),
+                expires_at: None,
+            },
+        )
+        .await
+        .unwrap();
+        let signal_ids: Vec<String> = sqlx::query_scalar("SELECT id FROM signals")
+            .fetch_all(db)
+            .await
+            .unwrap();
+        let mut said = proposal("Sent the offer to Anna", 60);
+        said.kind = "done".into();
+        let did = cards::insert(
+            db,
+            &app.user_id,
+            &said,
+            "notify",
+            None,
+            Some("run-2"),
+            &signal_ids,
+        )
+        .await
+        .unwrap();
+        announce(&app.state, &app.user_id, &did, Decision::Notify).await;
+        drain(&app.state).await;
+        let (body, sealed) = sealed_of_the_last(&fake).await;
+        assert_eq!(body["category"], "SELU_DONE");
+        assert_eq!(body["interruption_level"], "passive");
+        assert_eq!(
+            sealed["on"],
+            json!({ "undo": { "method": "POST", "path": format!("/api/v1/activity/{entry_id}/undo"), "body": {} } })
+        );
+
+        // Somebody else's result, or one that is already taken back, is
+        // not offered to be taken back.
+        assert_eq!(
+            crate::activity::undoable_for_card(db, "someone-else", &did.id)
+                .await
+                .unwrap(),
+            None
+        );
+        let plain = new_card(&app, "Nothing was done here").await;
+        assert_eq!(
+            crate::activity::undoable_for_card(db, &app.user_id, &plain.id)
+                .await
+                .unwrap(),
+            None
+        );
+        sqlx::query("UPDATE activity_log SET undone_at = created_at WHERE id = ?")
+            .bind(&entry_id)
+            .execute(db)
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::activity::undoable_for_card(db, &app.user_id, &did.id)
+                .await
+                .unwrap(),
+            None
+        );
     }
 
     #[tokio::test]

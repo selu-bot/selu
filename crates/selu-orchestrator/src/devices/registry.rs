@@ -648,6 +648,18 @@ pub async fn wake_target(db: &SqlitePool, device_id: &str) -> Result<Option<Push
     }))
 }
 
+/// The user's devices that can be woken.
+pub async fn wakeable(db: &SqlitePool, user_id: &str) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT id as "id!" FROM devices
+           WHERE user_id = ? AND revoked_at IS NULL AND push_token IS NOT NULL AND push_token <> ''
+           ORDER BY created_at, id"#,
+        user_id
+    )
+    .fetch_all(db)
+    .await?)
+}
+
 /// The user's devices that can be woken and have not said what they see
 /// since `since` (`YYYY-MM-DD HH:MM:SS`, UTC).
 pub async fn quiet_since(db: &SqlitePool, user_id: &str, since: &str) -> Result<Vec<String>> {

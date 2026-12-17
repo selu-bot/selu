@@ -740,7 +740,7 @@ async fn send(
     if !devices.iter().any(|id| hub.is_listening(id))
         && hub
             .reach
-            .hint(&command.user_id, command.device_id.as_deref())
+            .hint(state, &command.user_id, command.device_id.as_deref())
             .await
     {
         let now = to_rfc3339_utc(Utc::now());
@@ -815,13 +815,16 @@ pub async fn offer(state: &AppState, command: &DeviceCommand) -> Result<bool> {
     let sent = state
         .commands
         .reach
-        .offer(&CommandOffer {
-            user_id: command.user_id.clone(),
-            device_id: command.device_id.clone(),
-            command: command.wire(),
-            summary: command.summary.clone(),
-            needs_unlock: command.needs_unlock,
-        })
+        .offer(
+            state,
+            &CommandOffer {
+                user_id: command.user_id.clone(),
+                device_id: command.device_id.clone(),
+                command: command.wire(),
+                summary: command.summary.clone(),
+                needs_unlock: command.needs_unlock,
+            },
+        )
         .await;
     if !sent {
         // Nothing went out: it may be offered when there is a way.
@@ -1365,7 +1368,8 @@ pub(crate) mod tests {
         drop(second);
         assert!(!hub.is_listening("phone"));
         // With no push side connected, nothing is sent and that is said.
+        let app = test_app().await;
         let reach = crate::devices::reach::NotConnected;
-        assert!(!PhoneReach::hint(&reach, "user", None).await);
+        assert!(!PhoneReach::hint(&reach, &app.state, "user", None).await);
     }
 }

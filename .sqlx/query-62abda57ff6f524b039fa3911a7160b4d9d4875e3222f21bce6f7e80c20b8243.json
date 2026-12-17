@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT a.id as \"id!\" FROM activity_log a\n           JOIN cards c ON c.user_id = a.user_id\n           WHERE c.id = ? AND a.user_id = ? AND a.kind = 'did'\n             AND a.undo_json IS NOT NULL AND a.undone_at IS NULL\n             AND ((a.run_id IS NOT NULL AND a.run_id = c.run_id)\n                  -- Only what core itself reported counts: a provider's\n                  -- signal cannot point an Undo at something else.\n                  OR EXISTS (\n                    SELECT 1 FROM json_each(c.signal_ids) i\n                    JOIN signals s ON s.id = i.value AND s.user_id = a.user_id\n                    JOIN providers p ON p.id = s.provider_id AND p.origin = 'core'\n                    WHERE json_extract(s.payload_json, '$.command_id') = a.command_id\n                       OR EXISTS (\n                         SELECT 1 FROM json_each(s.payload_json, '$.the_user_allowed') o\n                         WHERE json_extract(o.value, '$.approval_id') = a.approval_id)))\n           ORDER BY a.created_at LIMIT 2",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "activity_log",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "62abda57ff6f524b039fa3911a7160b4d9d4875e3222f21bce6f7e80c20b8243"
+}

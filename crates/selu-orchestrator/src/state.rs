@@ -119,10 +119,10 @@ impl AppState {
             push_relay,
             outbox_lock: Arc::new(Mutex::new(())),
             door_limiter: Default::default(),
-            // The push side connects here: hand `CommandHub::new` the
-            // `PhoneReach` that sends silent hints and command offers.
+            // A phone that is not listening is reached through the outbox:
+            // a silent hint to sync, or a notification that carries the command.
             commands: crate::devices::commands::CommandHub::new(Arc::new(
-                crate::devices::reach::NotConnected,
+                crate::notifications::reach::ThroughOutbox,
             )),
         }
     }

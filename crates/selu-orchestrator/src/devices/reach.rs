@@ -11,13 +11,14 @@
 //!   from the payload, without a connection to this server; the result
 //!   comes with the next sync.
 //!
-//! Until the push side is connected, [`NotConnected`] stands here: both rungs
-//! do nothing and say so, and a command simply waits for the next sync.
-//! Connecting it is one line — the value handed to `CommandHub::new` in
-//! `AppState::new`.
+//! The push side is `notifications::reach::ThroughOutbox`, handed to
+//! `CommandHub::new` in `AppState::new`. [`NotConnected`] sends nothing: a
+//! command then simply waits for the next sync.
 
 use async_trait::async_trait;
 use serde_json::Value;
+
+use crate::state::AppState;
 
 /// A command offered to the user as a notification they can tap.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,22 +40,22 @@ pub struct CommandOffer {
 pub trait PhoneReach: Send + Sync {
     /// Wake the user's phone — or one phone — without showing anything.
     /// `true` when a hint was sent.
-    async fn hint(&self, user_id: &str, device_id: Option<&str>) -> bool;
+    async fn hint(&self, state: &AppState, user_id: &str, device_id: Option<&str>) -> bool;
 
     /// Show the offer. `true` when a notification was sent.
-    async fn offer(&self, offer: &CommandOffer) -> bool;
+    async fn offer(&self, state: &AppState, offer: &CommandOffer) -> bool;
 }
 
-/// No push side yet: nothing is sent.
+/// No push side: nothing is sent.
 pub struct NotConnected;
 
 #[async_trait]
 impl PhoneReach for NotConnected {
-    async fn hint(&self, _user_id: &str, _device_id: Option<&str>) -> bool {
+    async fn hint(&self, _state: &AppState, _user_id: &str, _device_id: Option<&str>) -> bool {
         false
     }
 
-    async fn offer(&self, _offer: &CommandOffer) -> bool {
+    async fn offer(&self, _state: &AppState, _offer: &CommandOffer) -> bool {
         false
     }
 }
@@ -70,7 +71,7 @@ pub struct Recording {
 #[cfg(test)]
 #[async_trait]
 impl PhoneReach for Recording {
-    async fn hint(&self, user_id: &str, device_id: Option<&str>) -> bool {
+    async fn hint(&self, _state: &AppState, user_id: &str, device_id: Option<&str>) -> bool {
         self.hints
             .lock()
             .unwrap()
@@ -78,7 +79,7 @@ impl PhoneReach for Recording {
         true
     }
 
-    async fn offer(&self, offer: &CommandOffer) -> bool {
+    async fn offer(&self, _state: &AppState, offer: &CommandOffer) -> bool {
         self.offers.lock().unwrap().push(offer.clone());
         true
     }

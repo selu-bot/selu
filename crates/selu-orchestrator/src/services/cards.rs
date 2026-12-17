@@ -176,11 +176,25 @@ pub struct ActionDone {
 /// first still asks. `reply`: nothing is done here; the client takes the
 /// user to the chat and the card counts as opened. `approve` / `deny`: the
 /// answer to what the card asks (see `services::approvals`).
+#[cfg(test)]
 pub async fn perform_action(
     state: &AppState,
     user_id: &str,
     card_id: &str,
     action_id: &str,
+) -> Result<ActionDone, CardError> {
+    perform_action_via(state, user_id, card_id, action_id, "app").await
+}
+
+/// As `perform_action`, saying where the button was pressed: `app`, or
+/// `notification` for one on a notification. An answer to a question is
+/// written down with it.
+pub async fn perform_action_via(
+    state: &AppState,
+    user_id: &str,
+    card_id: &str,
+    action_id: &str,
+    via: &str,
 ) -> Result<ActionDone, CardError> {
     let db = &state.db;
     let card = cards::get(db, user_id, card_id)
@@ -219,8 +233,7 @@ pub async fn perform_action(
     {
         let approved = kind == crate::services::approvals::ACTION_APPROVE;
         let decided =
-            crate::services::approvals::decide_card(state, user_id, card_id, approved, "app")
-                .await?;
+            crate::services::approvals::decide_card(state, user_id, card_id, approved, via).await?;
         if !decided.is_settled() {
             return Err(CardError::NotOpen);
         }

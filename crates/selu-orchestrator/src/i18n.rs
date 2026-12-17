@@ -61,6 +61,8 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
         );
         en.insert("approval.card_allow", "Allow");
         en.insert("approval.card_deny", "Not now");
+        en.insert("command.offer_title", "Tap to do this");
+        en.insert("command.offer_title_unlock", "Unlock your phone to do this");
         en.insert(
             "error.agent_turn_failed",
             "Something went wrong — please try again.",
@@ -154,6 +156,11 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
         );
         de.insert("approval.card_allow", "Erlauben");
         de.insert("approval.card_deny", "Jetzt nicht");
+        de.insert("command.offer_title", "Tippe, um das zu erledigen");
+        de.insert(
+            "command.offer_title_unlock",
+            "Entsperre dein Handy, um das zu erledigen",
+        );
         de.insert(
             "error.agent_turn_failed",
             "Da ist leider etwas schiefgelaufen — versuch es bitte nochmal.",

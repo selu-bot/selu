@@ -49,6 +49,12 @@ struct StateInput {
 }
 
 #[derive(Deserialize)]
+struct ActionInput {
+    /// Where the button was pressed.
+    via: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct FeedbackInput {
     feedback: String,
 }
@@ -229,12 +235,22 @@ async fn give_feedback(
 /// `POST /api/v1/cards/{id}/actions/{action_id}` — use one of the card's
 /// buttons. Answers with the card, the Selu chat's id and, when the Selu
 /// carries the action out, the run to follow on the events stream.
+///
+/// The body is optional. `{"via": "notification"}` says the button was
+/// pressed on a notification; anything else counts as pressed in the app.
 async fn perform_action(
     principal: ApiPrincipal,
     State(state): State<AppState>,
     Path((card_id, action_id)): Path<(String, String)>,
+    input: Option<Json<ActionInput>>,
 ) -> Response {
-    match card_service::perform_action(&state, &principal.user_id, &card_id, &action_id).await {
+    let via = match input.and_then(|Json(input)| input.via).as_deref() {
+        Some("notification") => "notification",
+        _ => "app",
+    };
+    match card_service::perform_action_via(&state, &principal.user_id, &card_id, &action_id, via)
+        .await
+    {
         Ok(done) => Json(done).into_response(),
         Err(error) => refused(&principal.language, error),
     }
@@ -365,5 +381,117 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(body["error"]["code"], "card.snooze_invalid");
+    }
+
+    /// A card that asks for a yes or no is read like any other, and the
+    /// answer from a notification is written down as given there.
+    #[tokio::test]
+    async fn a_card_that_asks_is_read_and_answered_from_a_notification() {
+        use crate::permissions::approvals::{self, Mode, NewApproval};
+        let app = test_app().await;
+        let db = &app.state.db;
+        let args = json!({ "to": "anna@example.test" });
+        let approval = approvals::create(
+            db,
+            &NewApproval {
+                user_id: &app.user_id,
+                run_id: Some("run-1"),
+                thread_id: None,
+                pipe_id: None,
+                mode: Mode::Proactive,
+                capability_id: "fixture-cap",
+                tool_name: "send_it",
+                call_name: "fixture-cap__send_it",
+                args: &args,
+                tool_label: "Send it",
+                summary: "Send the offer to Anna",
+                risk: "external",
+            },
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
+        let asks = crate::services::approvals::card_for_run(&app.state, &app.user_id, "run-1", &[])
+            .await
+            .unwrap()
+            .unwrap();
+        let phone = registry::register(
+            db,
+            &app.state.credentials,
+            &app.user_id,
+            NewDevice {
+                name: "Phone".into(),
+                platform: "ios".into(),
+                model: None,
+                os_version: None,
+                app_version: None,
+            },
+        )
+        .await
+        .unwrap();
+        let service = router().with_state(app.state.clone());
+        let call = |method: &'static str, uri: String, body: Option<Value>| {
+            let service = service.clone();
+            let token = format!("Bearer {}", phone.device_token);
+            async move {
+                let mut request = axum::http::Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header("authorization", token);
+                let body = match body {
+                    Some(body) => {
+                        request = request.header("content-type", "application/json");
+                        axum::body::Body::from(body.to_string())
+                    }
+                    None => axum::body::Body::empty(),
+                };
+                let response = service.oneshot(request.body(body).unwrap()).await.unwrap();
+                let status = response.status();
+                let bytes = response.into_body().collect().await.unwrap().to_bytes();
+                (
+                    status,
+                    serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+                )
+            }
+        };
+        let path = format!("/api/v1/cards/{}", asks.id);
+
+        let (status, body) = call("GET", path.clone(), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["id"], asks.id.as_str());
+        assert_eq!(body["kind"], "approval");
+        assert_eq!(body["status"], "pending");
+        assert_eq!(body["body_md"], "Send the offer to Anna");
+        assert_eq!(
+            body["actions"],
+            json!([
+                { "id": "a1", "kind": "approve", "label": "Allow" },
+                { "id": "a2", "kind": "deny", "label": "Not now" }
+            ])
+        );
+
+        // "Not now" on the notification: nothing runs, the question is
+        // answered, and where it was answered is kept.
+        let (status, body) = call(
+            "POST",
+            format!("{path}/actions/a2"),
+            Some(json!({ "via": "notification" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let answered = approvals::get(db, &app.user_id, &approval.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(answered.status, "denied");
+        assert_eq!(answered.decided_via.as_deref(), Some("notification"));
+        // The card is still read afterwards, in the state it is in now.
+        let (status, body) = call("GET", path.clone(), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_ne!(body["status"], "pending");
+        // A second answer finds nothing left to answer; one with no body
+        // at all is understood too.
+        let (status, _) = call("POST", format!("{path}/actions/a1"), None).await;
+        assert_eq!(status, StatusCode::CONFLICT);
     }
 }

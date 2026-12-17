@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO notification_outbox\n                 (id, user_id, device_id, channel, command_id, category, interruption,\n                  collapse_id, thread_key, payload_enc)\n             VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 9
+    },
+    "nullable": []
+  },
+  "hash": "5f4e1364b6058deff6c8e00f29384c46c8210a7e2b4aec0eafc922a7665acc4e"
+}
