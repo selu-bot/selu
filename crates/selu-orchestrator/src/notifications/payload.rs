@@ -62,6 +62,32 @@ pub fn interruption_for(card_kind: &str, critical: bool, quietly: bool) -> &'sta
     }
 }
 
+/// The sound a notification arrives with: the phone's own for one that may
+/// interrupt, none for one that is only to be there when the person looks
+/// (`passive`: quiet hours, a report of what was done, a briefing, anything
+/// the policy wants shown without a sound).
+pub fn sound_for(interruption: &str) -> Option<&'static str> {
+    matches!(interruption, "active" | "time-sensitive").then_some("default")
+}
+
+/// The part of a notification the phone's system reads, the same for a
+/// card, word about a conversation and an offered command. The sound is
+/// here and nowhere else: the system takes it from `aps`, and the phone
+/// leaves it as it arrived when it puts the sealed text in.
+fn aps(title: &str, line: &str, category: &str, interruption: &str, thread_key: &str) -> Value {
+    let mut aps = json!({
+        "alert": { "title": title, "body": line },
+        "mutable-content": 1,
+        "category": category,
+        "interruption-level": interruption,
+        "thread-id": thread_key,
+    });
+    if let Some(sound) = sound_for(interruption) {
+        aps["sound"] = json!(sound);
+    }
+    aps
+}
+
 /// The key notifications about one matter are grouped under on the phone.
 /// The matter itself (`topic_key`) can be words from the card, so what is
 /// sent is a digest only this user's cards share.
@@ -195,13 +221,13 @@ pub struct Notice<'a> {
 impl Notice<'_> {
     fn outer(&self, enc: Option<String>) -> Value {
         let mut payload = json!({
-            "aps": {
-                "alert": { "title": self.selu_name, "body": generic_line(self.language) },
-                "mutable-content": 1,
-                "category": self.category,
-                "interruption-level": self.interruption,
-                "thread-id": self.thread_key,
-            },
+            "aps": aps(
+                self.selu_name,
+                generic_line(self.language),
+                self.category,
+                self.interruption,
+                self.thread_key,
+            ),
             "card_id": self.card.id,
             "v": SEALED_VERSION,
         });
@@ -329,16 +355,13 @@ pub struct ConversationNotice<'a> {
 impl ConversationNotice<'_> {
     fn outer(&self, enc: Option<String>) -> Value {
         let mut payload = json!({
-            "aps": {
-                "alert": {
-                    "title": self.selu_name,
-                    "body": conversation_line(self.language, self.kind),
-                },
-                "mutable-content": 1,
-                "category": CATEGORY_ANSWER,
-                "interruption-level": self.interruption,
-                "thread-id": self.thread_key,
-            },
+            "aps": aps(
+                self.selu_name,
+                conversation_line(self.language, self.kind),
+                CATEGORY_ANSWER,
+                self.interruption,
+                self.thread_key,
+            ),
             // Where a tap leads. Every version of the app opens the
             // conversation named here.
             "thread_id": self.conversation_id,
@@ -415,13 +438,13 @@ impl Offer<'_> {
 
     fn outer(&self, enc: Option<String>) -> Value {
         let mut payload = json!({
-            "aps": {
-                "alert": { "title": self.selu_name, "body": generic_line(self.language) },
-                "mutable-content": 1,
-                "category": CATEGORY_DO,
-                "interruption-level": self.interruption,
-                "thread-id": self.thread_key,
-            },
+            "aps": aps(
+                self.selu_name,
+                generic_line(self.language),
+                CATEGORY_DO,
+                self.interruption,
+                self.thread_key,
+            ),
             "command_id": self.command_id(),
             "v": SEALED_VERSION,
         });
@@ -549,6 +572,7 @@ mod tests {
                 "category": "SELU_HEADSUP",
                 "interruption-level": "active",
                 "thread-id": "t-abc",
+                "sound": "default",
             })
         );
         assert_eq!(payload["card_id"], "card-1");
@@ -744,6 +768,7 @@ mod tests {
                 "category": "SELU_ANSWER",
                 "interruption-level": "active",
                 "thread-id": "t-abc",
+                "sound": "default",
             })
         );
         assert_eq!(payload["thread_id"], "thread-1");
@@ -782,5 +807,76 @@ mod tests {
             assert!(!conversation_line("en", kind).is_empty());
         }
         assert_eq!(ConversationKind::parse("card"), None);
+    }
+
+    /// Every notification the phone shows as one is built here, and each
+    /// rings exactly when it may interrupt.
+    #[test]
+    fn what_may_interrupt_rings_and_what_is_only_shown_does_not() {
+        let key = [9u8; 32];
+        let small = card("heads_up", "Text", json!([]));
+        let command = json!({ "id": "command-1", "action": "notes.add" });
+        // Each of the three, with and without a sealed part.
+        let built = |level: &'static str| -> Vec<Value> {
+            let mut notice = notice(&small, "Text");
+            notice.interruption = level;
+            let conversation = ConversationNotice {
+                selu_name: "Mira",
+                language: "en",
+                kind: ConversationKind::Answer,
+                interruption: level,
+                conversation_id: "thread-1",
+                run_id: "run-1",
+                body: "Lisbon is at its best in May.",
+                badge: 0,
+                thread_key: "t-abc",
+            };
+            let offer = Offer {
+                selu_name: "Mira",
+                language: "en",
+                interruption: level,
+                thread_key: "t-abc",
+                title: "One tap",
+                body: "Adds a note.",
+                command: &command,
+                conversation_id: "thread-main",
+                badge: 0,
+            };
+            let mut all = Vec::new();
+            for key in [Some(&key), None] {
+                all.push(build(&notice, key).unwrap());
+                all.push(build_conversation(&conversation, key).unwrap());
+                all.push(build_offer(&offer, key).unwrap());
+            }
+            all
+        };
+        for level in ["active", "time-sensitive"] {
+            for payload in built(level) {
+                assert_eq!(payload["aps"]["sound"], "default", "{level}: {payload}");
+                assert_eq!(payload["aps"]["interruption-level"], level);
+            }
+        }
+        for payload in built("passive") {
+            assert!(payload["aps"].get("sound").is_none(), "{payload}");
+            assert!(payload["aps"]["alert"].get("sound").is_none());
+        }
+        // The sound is where the phone's system reads it, not in the part
+        // only the app reads.
+        for payload in built("active") {
+            if payload.get("enc").is_some() {
+                assert!(opened(&payload, &key).get("sound").is_none());
+            }
+        }
+        assert_eq!(sound_for("active"), Some("default"));
+        assert_eq!(sound_for("time-sensitive"), Some("default"));
+        assert_eq!(sound_for("passive"), None);
+        assert_eq!(sound_for(""), None);
+
+        // What does not fit still rings: the sound is part of what is counted.
+        let long = "A sentence of the card. ".repeat(200);
+        let card_long = card("heads_up", &long, json!([]));
+        let payload = build(&notice(&card_long, &long), Some(&key)).unwrap();
+        assert!(serde_json::to_vec(&payload).unwrap().len() <= MAX_PAYLOAD_BYTES);
+        assert_eq!(payload["aps"]["sound"], "default");
     }
 }

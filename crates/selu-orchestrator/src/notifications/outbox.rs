@@ -254,11 +254,15 @@ async fn enqueue(state: &AppState, user_id: &str, card: &Card, passive: bool) ->
         Vec::new()
     };
     let category = payload::category_for(&card.kind);
-    let interruption = payload::interruption_for(
-        &card.kind,
-        card.importance >= Policy::for_persona(&persona).critical_from,
-        passive,
-    );
+    let policy = Policy::for_persona(&persona);
+    let critical = card.importance >= policy.critical_from;
+    // Something the Selu needs an answer to is always delivered, also at
+    // night. There it is on the phone without a sound, like the question a
+    // conversation stops for — unless it is important enough to get through.
+    let asks_at_night = matches!(card.kind.as_str(), "approval" | "question")
+        && !critical
+        && quiet_now(state, user_id, &policy).await;
+    let interruption = payload::interruption_for(&card.kind, critical, passive || asks_at_night);
     // Cards about one matter are grouped on the phone, under a key that
     // does not say what the matter is.
     let topic_key = cards::topic_key(db, &card.id).await?.unwrap_or_default();
@@ -291,6 +295,14 @@ async fn enqueue(state: &AppState, user_id: &str, card: &Card, passive: bool) ->
         written += phones.len();
     }
     Ok(written)
+}
+
+/// Whether it is the person's quiet hours at this moment.
+pub(crate) async fn quiet_now(state: &AppState, user_id: &str, policy: &Policy) -> bool {
+    use chrono::Timelike;
+    let tz = crate::proactive::user_time_zone(&state.db, user_id).await;
+    let local = state.proactive.now().with_timezone(&tz).time();
+    policy.in_quiet_hours(local.hour() * 60 + local.minute())
 }
 
 /// How a notification on a phone is headed: the Selu's name, then the
@@ -396,19 +408,27 @@ pub async fn enqueue_offer(state: &AppState, offer: &CommandOffer) -> Result<usi
         })?)?;
     // Grouped by itself, under a key that says nothing.
     let thread_key = payload::thread_key(&offer.user_id, &format!("command\n{command_id}"));
+    // In the person's quiet hours it is there when they look, without a sound.
+    let policy = Policy::for_user(db, &offer.user_id).await;
+    let interruption = if quiet_now(state, &offer.user_id, &policy).await {
+        "passive"
+    } else {
+        "active"
+    };
     for phone in &phones {
         let id = Uuid::new_v4().to_string();
         sqlx::query!(
             "INSERT INTO notification_outbox
                  (id, user_id, device_id, channel, command_id, category, interruption,
                   collapse_id, thread_key, payload_enc)
-             VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             id,
             offer.user_id,
             phone.device_id,
             CHANNEL_APNS_ALERT,
             command_id,
             payload::CATEGORY_DO,
+            interruption,
             command_id,
             thread_key,
             payload_enc
@@ -1963,5 +1983,83 @@ pub(crate) mod tests {
         assert_eq!(due_at(start, 3), start + Duration::seconds(210));
         assert_eq!(shorten("abcdef", 4), "abc…");
         assert_eq!(shorten(" ok ", 4), "ok");
+    }
+
+    async fn card_of(app: &TestApp, kind: &str, title: &str, importance: i64) -> Card {
+        let mut proposal = proposal(title, importance);
+        proposal.kind = kind.into();
+        cards::insert(
+            &app.state.db,
+            &app.user_id,
+            &proposal,
+            "notify",
+            None,
+            Some("run"),
+            &[],
+        )
+        .await
+        .unwrap()
+    }
+
+    /// A notification about a card rings exactly when it may interrupt:
+    /// in the daytime, and at night only what gets through.
+    #[tokio::test]
+    async fn a_card_rings_when_it_may_interrupt_and_is_silent_when_it_is_only_shown() {
+        use crate::proactive::test_support::set_local_hour;
+        let mut app = test_app().await;
+        let fake = with_relay_v2(&mut app).await;
+        pair_phone(&app, "push-token-1").await;
+        // The level and the sound of the notification that left last.
+        let last = || async {
+            drain(&app.state).await;
+            let aps = sealed_of_the_last(&fake).await.0["payload"]["aps"].clone();
+            (
+                aps["interruption-level"].as_str().unwrap().to_string(),
+                aps["sound"].as_str().map(str::to_string),
+            )
+        };
+        let rings = |level: &str| (level.to_string(), Some("default".to_string()));
+        let silent = ("passive".to_string(), None);
+
+        set_local_hour(&app, 12).await;
+        let nudge = card_of(&app, "heads_up", "A nudge", 80).await;
+        announce(&app.state, &app.user_id, &nudge, Decision::Notify).await;
+        assert_eq!(last().await, rings("active"));
+        let asks = card_of(&app, "approval", "A yes or no", 80).await;
+        announce(&app.state, &app.user_id, &asks, Decision::Ask).await;
+        assert_eq!(last().await, rings("active"));
+        let question = card_of(&app, "question", "A question", 80).await;
+        announce(&app.state, &app.user_id, &question, Decision::Ask).await;
+        assert_eq!(last().await, rings("active"));
+        // Shown without a sound: what the policy wants quiet, what was
+        // done, and a briefing.
+        let quiet = card_of(&app, "heads_up", "For today", 80).await;
+        announce_quietly(&app.state, &app.user_id, &quiet).await;
+        assert_eq!(last().await, silent);
+        let did = card_of(&app, "done", "Done", 80).await;
+        announce_quietly(&app.state, &app.user_id, &did).await;
+        assert_eq!(last().await, silent);
+        let briefing = card_of(&app, "briefing", "Your morning", 80).await;
+        announce(&app.state, &app.user_id, &briefing, Decision::Notify).await;
+        assert_eq!(last().await, silent);
+
+        // In the quiet hours a question is on the phone without a sound …
+        set_local_hour(&app, 23).await;
+        let asks = card_of(&app, "approval", "A yes or no at night", 80).await;
+        announce(&app.state, &app.user_id, &asks, Decision::Ask).await;
+        assert_eq!(last().await, silent);
+        let question = card_of(&app, "question", "A question at night", 80).await;
+        announce(&app.state, &app.user_id, &question, Decision::Ask).await;
+        assert_eq!(last().await, silent);
+        // … unless it is important enough to get through,
+        let urgent = card_of(&app, "approval", "It cannot wait", 95).await;
+        announce(&app.state, &app.user_id, &urgent, Decision::Ask).await;
+        assert_eq!(last().await, rings("time-sensitive"));
+        // and what the policy lets through at night — a reminder at the
+        // time the person chose — rings as in the daytime.
+        let reminder = card_of(&app, "heads_up", "Take the pill", 80).await;
+        announce(&app.state, &app.user_id, &reminder, Decision::Notify).await;
+        assert_eq!(last().await, rings("active"));
+        assert_eq!(fake.accepted.lock().await.len(), 10);
     }
 }

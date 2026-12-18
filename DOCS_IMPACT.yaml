@@ -9479,3 +9479,59 @@ entries:
 
     Database: migration 0126 drops `devices.la_start_token`.
     `live_activities` and `devices.selu_activity_start_token` stay.
+
+- id: 2026-12-18-notifications-ring
+  date: 2026-12-18
+  pr:
+  area: notifications
+  type: changed
+  audience: both
+  summary: "Notifications that may interrupt ring on the iPhone; what is only shown stays silent, and nothing rings while the app is in use"
+  affected_files:
+    - crates/selu-orchestrator/src/notifications/payload.rs
+    - crates/selu-orchestrator/src/notifications/outbox.rs
+    - crates/selu-orchestrator/src/notifications/answer.rs
+    - crates/selu-orchestrator/src/notifications/reach.rs
+  docs_sections:
+    - user-guide/selu/notifications
+    - user-guide/channels/ios
+    - reference/push-relay
+  details: |
+    With the default relay protocol (`v2`, and a push key of one's own) no
+    ordinary notification carried a sound, so the answer notification and
+    card notifications arrived silently; only "time to go" rang. Now:
+
+    - `aps.sound: "default"` is added to every alert notification whose
+      `interruption-level` is `active` or `time-sensitive`: cards
+      (`SELU_HEADSUP`, `SELU_APPROVAL`, `SELU_QUESTION`), the answer
+      notification (`SELU_ANSWER`: answer, question, failed) and offered
+      commands (`SELU_DO`). The key is in the outer, readable `aps`, never
+      inside `enc`: iOS reads it there, and the app's notification
+      extension leaves it as it arrived.
+    - `passive` notifications carry no `sound`: cards of kind `done` and
+      `briefing`, anything the delivery policy sends "without a sound"
+      (for today with Eager, while a Focus is reported), and the answer
+      notification in the person's quiet hours.
+    - Two notifications that used to go out as `active` in the person's
+      quiet hours are `passive` there now, so they stay silent: an offered
+      command (`SELU_DO`), and a card of kind `approval` or `question`
+      below the critical importance threshold. At or above the threshold
+      such a card is `time-sensitive` and rings. A reminder the person
+      asked for, something critical and something asked for "even at
+      night" get through quiet hours as before and ring.
+    - Unchanged and without `aps.sound`: sync hints, widget pushes, Live
+      Activity updates (the "time to go" update keeps its own
+      `alert.sound`), and the `v1` relay path (rings for everything).
+
+    The iPhone app (selu-ios): a notification that arrives while the app
+    is in front shows as a banner without its sound (before: banner with
+    sound); the one about the conversation on screen is still not shown at
+    all. With the app open but covered by the notification list or a
+    system question it rings as with the app closed.
+
+    User guide: say when a notification rings and when it does not, that
+    nothing rings while the app is in use, and that in quiet hours a
+    question or request for an okay is on the phone without a sound.
+    Reference (push relay): `sound` in the v2 payload examples, a sound
+    column in the interruption level table, the quiet-hours levels of
+    `SELU_DO` and of `approval`/`question` cards, and the foreground rule.

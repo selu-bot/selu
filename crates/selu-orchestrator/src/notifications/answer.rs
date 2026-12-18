@@ -22,7 +22,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use chrono::Timelike;
 use serde_json::json;
 use tracing::warn;
 
@@ -172,10 +171,8 @@ pub(crate) async fn say(state: &AppState, word: &Word) -> Result<usize> {
         }
     }
     // The person's quiet hours: it is there when they look, without a sound.
-    let persona = crate::persona::load_or_default(db, &word.user_id).await;
-    let tz = crate::proactive::user_time_zone(db, &word.user_id).await;
-    let local = state.proactive.now().with_timezone(&tz).time();
-    let quiet = Policy::for_persona(&persona).in_quiet_hours(local.hour() * 60 + local.minute());
+    let policy = Policy::for_user(db, &word.user_id).await;
+    let quiet = outbox::quiet_now(state, &word.user_id, &policy).await;
     // The relay as it runs today rings for everything it forwards.
     if quiet && state.push_relay.protocol() != Protocol::V2 {
         return Ok(0);
@@ -514,6 +511,7 @@ mod tests {
                 "category": "SELU_ANSWER",
                 "interruption-level": "active",
                 "thread-id": group,
+                "sound": "default",
             })
         );
         // A tap opens the conversation, in every version of the app.
@@ -769,6 +767,7 @@ mod tests {
         let (body, sealed) = sealed_of_the_last(&fake).await;
         assert_eq!(body["interruption_level"], "passive");
         assert_eq!(body["payload"]["aps"]["interruption-level"], "passive");
+        assert!(body["payload"]["aps"].get("sound").is_none());
         assert_eq!(sealed["body"], "Lisbon is lovely in May.");
 
         // An answer without words says that it is there.
@@ -779,6 +778,8 @@ mod tests {
         settled(&app, 2).await;
         let (body, sealed) = sealed_of_the_last(&fake).await;
         assert_eq!(body["interruption_level"], "active");
+        // In the daytime it rings.
+        assert_eq!(body["payload"]["aps"]["sound"], "default");
         assert_eq!(sealed["body"], "Your answer is ready");
 
         // A phone whose key cannot be read still hears that there is one.

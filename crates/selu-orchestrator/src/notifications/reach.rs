@@ -119,6 +119,8 @@ mod tests {
     #[tokio::test]
     async fn an_offered_command_reaches_the_phone_sealed_with_nothing_readable_outside() {
         let (app, _, fake) = app_with_phone().await;
+        // In the daytime, whenever this runs.
+        crate::proactive::test_support::set_local_hour(&app, 12).await;
         let state = &app.state;
         let args = json!({ "title": "Milk for Saturday" });
         let mut new = NewCommand::new(
@@ -172,6 +174,7 @@ mod tests {
                     "category": "SELU_DO",
                     "interruption-level": "active",
                     "thread-id": group,
+                    "sound": "default",
                 },
                 "command_id": command.id,
                 "v": 1,
@@ -413,5 +416,35 @@ mod tests {
         assert_eq!(fake.accepted.lock().await.len(), 2);
         assert!(hinted_at(third.id.clone()).await.is_some());
         assert_eq!(hinted_at(fourth.id.clone()).await, None);
+    }
+
+    /// An offer rings in the daytime and is there without a sound in the
+    /// person's quiet hours.
+    #[tokio::test]
+    async fn an_offer_rings_in_the_daytime_and_not_in_the_quiet_hours() {
+        use crate::proactive::test_support::set_local_hour;
+        let (app, _, fake) = app_with_phone().await;
+        let state = &app.state;
+        for (hour, level, sound) in [
+            (12, "active", json!("default")),
+            (23, "passive", Value::Null),
+        ] {
+            set_local_hour(&app, hour).await;
+            let args = json!({ "title": format!("Milk at {hour}") });
+            let mut new = NewCommand::new(&app.user_id, "notes.create", &args, "Write down: Milk");
+            new.offer_tap = true;
+            let Delivery::Queued { offered, .. } = commands::deliver(state, &new).await.unwrap()
+            else {
+                panic!("nobody answered");
+            };
+            assert!(offered);
+            drain(state).await;
+            let offers = of_type(&fake.accepted.lock().await, "alert");
+            let body = &offers.last().expect("an offer").body;
+            assert_eq!(body["interruption_level"], level);
+            assert_eq!(body["payload"]["aps"]["interruption-level"], level);
+            assert_eq!(body["payload"]["aps"]["sound"], sound, "at {hour}");
+        }
+        assert_eq!(of_type(&fake.accepted.lock().await, "alert").len(), 2);
     }
 }
