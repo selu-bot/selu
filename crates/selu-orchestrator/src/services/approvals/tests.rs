@@ -447,7 +447,7 @@ async fn on_a_channel_a_plain_yes_allows_a_plain_no_denies_and_anything_else_is_
 
     // A question put on a channel shows up in the user's apps as well.
     let mut events = app.state.conversation_events.subscribe();
-    publish_requested(&app.state, &first).await;
+    publish_requested(&app.state, &first, Some(&first.summary)).await;
     let event = events.try_recv().expect("approval.requested on the stream");
     assert_eq!(event.event_type, "approval.requested");
     assert!(event.id > 0, "kept for a client that reconnects");
@@ -618,4 +618,102 @@ async fn a_question_nobody_answers_runs_out_and_its_card_is_put_away() {
     assert!(pending(&app).await.is_empty());
     assert_eq!(cards(&app).await[0].2, "dismissed");
     assert!(fixture.fake.calls_of(&tool).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_answer_that_arrives_while_the_question_is_asked_waits_for_it_and_reaches_the_run() {
+    use std::future::Future;
+    use std::task::{Context, Waker};
+    let app = test_app().await;
+    let pipe_id = home_pipe(&app.state.db, &app.user_id).await.unwrap();
+    let thread = crate::agents::thread::create_thread(&app.state.db, &pipe_id, &app.user_id, None)
+        .await
+        .unwrap();
+    let thread_id = thread.id.to_string();
+    let args = json!({ "title": "Dentist" });
+    let new = NewApproval {
+        user_id: &app.user_id,
+        run_id: None,
+        thread_id: Some(&thread_id),
+        pipe_id: Some(&pipe_id),
+        mode: Mode::Chat,
+        capability_id: "fixture-cap",
+        tool_name: "add",
+        call_name: "fixture-cap__add",
+        args: &args,
+        tool_label: "Add an entry",
+        summary: "Put \"Dentist\" in the diary",
+        risk: "write",
+    };
+    let mut events = app.state.conversation_events.subscribe();
+
+    // The asking is taken one step at a time, up to the first moment the
+    // question can be answered at all: its row is there, and nothing has
+    // been announced yet.
+    let mut asking = Box::pin(ask(&app.state, &new, Asked::OnChannel));
+    let mut context = Context::from_waker(Waker::noop());
+    let approval_id = loop {
+        assert!(
+            asking.as_mut().poll(&mut context).is_pending(),
+            "the question is not asked in one step"
+        );
+        if let Some(open) = pending(&app).await.first() {
+            break open.id.clone();
+        }
+    };
+    assert!(events.try_recv().is_err(), "nothing is announced yet");
+
+    // The quickest answer there can be arrives right then, and gets as far
+    // as it can while the asking stands still.
+    let answering = {
+        let (state, user_id, id) = (app.state.clone(), app.user_id.clone(), approval_id.clone());
+        tokio::spawn(async move { decide(&state, &user_id, &id, true, "notification").await })
+    };
+    while !answering.is_finished() && app.state.approvals.held_back(&approval_id) == 0 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !answering.is_finished(),
+        "an answer was taken before the question was announced"
+    );
+    assert_eq!(pending(&app).await.len(), 1, "and it is still open");
+
+    // The asking goes on; the answer follows it.
+    let question = asking.await.unwrap();
+    let decided = answering.await.unwrap().unwrap();
+    assert!(decided.is_settled());
+    assert!(
+        decided.work.is_none(),
+        "the run was listening, so nothing is carried out behind its back"
+    );
+    assert_eq!(question.answer.unwrap().await, Ok(true));
+
+    // The question, then the answer, once each — and the question was
+    // announced as an open one.
+    let mut announced = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        announced.push(event);
+    }
+    assert_eq!(
+        announced
+            .iter()
+            .map(|event| event.event_type.as_str())
+            .collect::<Vec<_>>(),
+        ["approval.requested", "approval.decided"]
+    );
+    assert!(
+        announced[0].id < announced[1].id,
+        "and stored in that order"
+    );
+    assert_eq!(announced[0].payload["status"], "pending");
+    assert_eq!(announced[0].payload["approval"]["status"], "pending");
+    assert_eq!(
+        announced[0].payload["message"],
+        "Put \"Dentist\" in the diary"
+    );
+    assert_eq!(announced[1].payload["status"], "approved");
+    assert_eq!(
+        announced[1].payload["approval"]["decided_via"],
+        "notification"
+    );
 }

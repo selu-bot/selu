@@ -12,7 +12,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::SqlitePool;
-use uuid::Uuid;
+use tokio::sync::{oneshot, watch};
 
 use crate::services::timestamps::to_rfc3339_utc;
 
@@ -25,18 +25,39 @@ pub const APPROVED: &str = "approved";
 pub const DENIED: &str = "denied";
 pub const EXPIRED: &str = "expired";
 
-/// The runs that are waiting for an answer right now. This is all of an
-/// approval that lives in memory: a run that is still there is told the
-/// answer and goes on; when none is, the stored call is carried out.
+/// The runs that are waiting for an answer right now, and the questions
+/// that are being put to the user this moment. This is all of an approval
+/// that lives in memory: a run that is still there is told the answer and
+/// goes on; when none is, the stored call is carried out.
 #[derive(Clone, Default)]
 pub struct ApprovalHub {
-    waiters: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>>,
+    waiters: Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
+    /// Stored, but not yet announced. An answer waits until it is.
+    asking: Arc<Mutex<HashMap<String, watch::Sender<()>>>>,
+}
+
+/// A question on its way to the user. For as long as this is held no answer
+/// to it is taken, so that nobody hears the answer before the question.
+pub struct Asking {
+    hub: ApprovalHub,
+    approval_id: String,
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        // Whatever became of the question, the answers get through now.
+        self.hub
+            .asking
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.approval_id);
+    }
 }
 
 impl ApprovalHub {
     /// Wait for the answer to an approval.
-    pub fn wait_for(&self, approval_id: &str) -> tokio::sync::oneshot::Receiver<bool> {
-        let (sender, receiver) = tokio::sync::oneshot::channel();
+    pub fn wait_for(&self, approval_id: &str) -> oneshot::Receiver<bool> {
+        let (sender, receiver) = oneshot::channel();
         self.waiters
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -44,13 +65,14 @@ impl ApprovalHub {
         receiver
     }
 
-    /// Tell the run that waits. `false` when none does any more.
-    pub fn answer(&self, approval_id: &str, approved: bool) -> bool {
+    /// The run that waits for this answer, when one still does. Whoever
+    /// takes it tells the run; nobody else can any more.
+    pub fn waiter(&self, approval_id: &str) -> Option<oneshot::Sender<bool>> {
         self.waiters
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(approval_id)
-            .is_some_and(|waiter| waiter.send(approved).is_ok())
+            .filter(|waiter| !waiter.is_closed())
     }
 
     /// A run stopped waiting.
@@ -59,6 +81,44 @@ impl ApprovalHub {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(approval_id);
+    }
+
+    /// Hold answers to a question back until it has been announced: from
+    /// before it is stored until the returned value is dropped.
+    pub fn asking(&self, approval_id: &str) -> Asking {
+        self.asking
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(approval_id.to_string(), watch::Sender::new(()));
+        Asking {
+            hub: self.clone(),
+            approval_id: approval_id.to_string(),
+        }
+    }
+
+    /// Returns once the question has been announced — at once for one that
+    /// is not being asked this moment.
+    pub async fn announced(&self, approval_id: &str) {
+        let asking = self
+            .asking
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(approval_id)
+            .map(watch::Sender::subscribe);
+        if let Some(mut asking) = asking {
+            // Nothing is ever sent: this ends when the asking is over.
+            while asking.changed().await.is_ok() {}
+        }
+    }
+
+    /// How many answers to a question are being held back right now.
+    #[cfg(test)]
+    pub fn held_back(&self, approval_id: &str) -> usize {
+        self.asking
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(approval_id)
+            .map_or(0, watch::Sender::receiver_count)
     }
 }
 
@@ -335,13 +395,26 @@ impl From<Row> for Approval {
     }
 }
 
-/// Store a call that waits for an answer.
+/// Store a call that waits for an answer, with nobody asked and no run
+/// listening: for tests that start from a stored question. Everything else
+/// asks through `services::approvals::ask`.
+#[cfg(test)]
 pub async fn create(
     db: &SqlitePool,
     new: &NewApproval<'_>,
     now: DateTime<Utc>,
 ) -> Result<Approval> {
-    let id = Uuid::new_v4().to_string();
+    create_as(db, &uuid::Uuid::new_v4().to_string(), new, now).await
+}
+
+/// Store a call that waits for an answer under an id chosen beforehand, so
+/// that whoever asks can listen for the answer before the question exists.
+pub async fn create_as(
+    db: &SqlitePool,
+    id: &str,
+    new: &NewApproval<'_>,
+    now: DateTime<Utc>,
+) -> Result<Approval> {
     let args_json = serde_json::to_string(new.args).context("serialize the stored call")?;
     let mode = new.mode.as_str();
     let created_at = to_rfc3339_utc(now);
@@ -370,7 +443,7 @@ pub async fn create(
     .execute(db)
     .await
     .context("store an approval")?;
-    get(db, new.user_id, &id)
+    get(db, new.user_id, id)
         .await?
         .context("the approval vanished after it was stored")
 }
@@ -517,6 +590,17 @@ pub async fn claim_execution(db: &SqlitePool, id: &str, now: DateTime<Utc>) -> R
         == 1)
 }
 
+/// Whether a run still has a question open.
+pub async fn run_still_asks(db: &SqlitePool, run_id: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT COUNT(*) as "n!: i64" FROM approvals WHERE run_id = ? AND status = 'pending'"#,
+        run_id
+    )
+    .fetch_one(db)
+    .await?
+        > 0)
+}
+
 /// Keep what running the call answered.
 pub async fn record_outcome(
     db: &SqlitePool,
@@ -640,6 +724,49 @@ pub(crate) mod tests {
             summary: "Do the thing with care",
             risk: "write",
         }
+    }
+
+    #[tokio::test]
+    async fn an_answer_waits_until_the_question_has_been_announced() {
+        use std::future::Future;
+        use std::task::{Context, Poll, Waker};
+        let hub = ApprovalHub::default();
+        let mut context = Context::from_waker(Waker::noop());
+
+        // Nothing is being asked: an answer goes straight through.
+        let mut free = std::pin::pin!(hub.announced("a1"));
+        assert_eq!(free.as_mut().poll(&mut context), Poll::Ready(()));
+
+        let asking = hub.asking("a1");
+        let mut held = std::pin::pin!(hub.announced("a1"));
+        let mut other = std::pin::pin!(hub.announced("a2"));
+        assert_eq!(held.as_mut().poll(&mut context), Poll::Pending);
+        assert_eq!(held.as_mut().poll(&mut context), Poll::Pending);
+        assert_eq!((hub.held_back("a1"), hub.held_back("a2")), (1, 0));
+        assert_eq!(
+            other.as_mut().poll(&mut context),
+            Poll::Ready(()),
+            "only the question being asked holds its answers back"
+        );
+
+        // Announced — or given up on: either way the answers get through.
+        drop(asking);
+        assert_eq!(held.as_mut().poll(&mut context), Poll::Ready(()));
+        let mut later = std::pin::pin!(hub.announced("a1"));
+        assert_eq!(later.as_mut().poll(&mut context), Poll::Ready(()));
+    }
+
+    #[test]
+    fn a_run_that_stopped_waiting_is_not_told() {
+        let hub = ApprovalHub::default();
+        let listening = hub.wait_for("a1");
+        assert!(hub.waiter("a1").is_some());
+        assert!(hub.waiter("a1").is_none(), "one answer reaches the run");
+
+        drop(hub.wait_for("a2"));
+        assert!(hub.waiter("a2").is_none(), "the run is gone");
+        hub.forget("a3");
+        drop(listening);
     }
 
     #[tokio::test]
