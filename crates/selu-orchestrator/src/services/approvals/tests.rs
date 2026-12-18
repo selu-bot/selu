@@ -343,12 +343,12 @@ async fn a_question_asked_in_a_chat_is_still_there_after_a_restart_and_still_wor
         log.iter().map(|entry| entry.0.as_str()).collect::<Vec<_>>(),
         ["asked", "did"]
     );
-    assert_eq!(log[0].1, "Asked you: Add to your calendar: Dentist");
+    assert_eq!(log[0].1, "Asked you: Add “Dentist” to your calendar");
     assert_eq!(
         log[0].2.as_deref(),
         Some("This changes something, so I ask you first.")
     );
-    assert_eq!(log[1].1, "Done: Add to your calendar: Dentist");
+    assert_eq!(log[1].1, "Added “Dentist” to your calendar");
     assert_eq!(log[1].2.as_deref(), Some("You allowed it."));
     assert_eq!(log[1].3.as_deref(), Some(waiting[0].id.as_str()));
     assert!(log[1].4);

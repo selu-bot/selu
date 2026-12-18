@@ -210,9 +210,7 @@ async fn take_back_with_tool(
         )
         .execute(db)
         .await?;
-        let language = crate::i18n::user_language(db, user_id).await;
-        let what = undo_summary(&language, summary);
-        activity::acted(state, user_id, activity::FAILED, &what, None, about).await;
+        activity::take_back_failed(state, user_id, summary, about).await;
         return Err(UndoError::Failed);
     }
     activity::announce(state, user_id, entry_id, activity::EVENT_UPDATED).await;
@@ -242,30 +240,22 @@ pub async fn command_reported(log: activity::Log<'_>, command: &DeviceCommand, n
     };
     if let Some(entry_id) = command.undo_of.as_deref() {
         let settled = command_settled(db, command, now).await;
+        // The command's own words are "Take back: …"; the record says what
+        // was taken back, or could not be.
+        let what = activity::get(db, &command.user_id, entry_id)
+            .await
+            .ok()
+            .flatten()
+            .map_or_else(|| command.summary.clone(), |entry| entry.summary);
         // Taken back, or no longer being taken back: the entry reads
         // differently now either way.
         activity::announce(log, &command.user_id, entry_id, activity::EVENT_UPDATED).await;
         match settled {
-            // The command's own words are "Take back: …"; the entry says
-            // what was taken back.
-            Ok(Some(entry_id)) => {
-                let what = activity::get(db, &command.user_id, &entry_id)
-                    .await
-                    .ok()
-                    .flatten()
-                    .map_or_else(|| command.summary.clone(), |entry| entry.summary);
+            Ok(Some(_)) => {
                 activity::acted(log, &command.user_id, activity::UNDONE, &what, None, about).await;
             }
             Ok(None) if !done => {
-                activity::acted(
-                    log,
-                    &command.user_id,
-                    activity::FAILED,
-                    &command.summary,
-                    None,
-                    about,
-                )
-                .await;
+                activity::take_back_failed(log, &command.user_id, &what, about).await;
             }
             Ok(None) => {}
             Err(error) => {
@@ -303,6 +293,12 @@ pub async fn command_reported(log: activity::Log<'_>, command: &DeviceCommand, n
         .is_some()
         .then(|| activity::because_allowed(&language));
     let undo = done.then(|| command_descriptor(command)).flatten();
+    // Done reads as what happened; anything else as what was to happen.
+    let action = match (&command.done_summary, done) {
+        (Some(said), true) => said.clone(),
+        (None, true) => activity::done_unworded(&language, &command.summary),
+        (_, false) => command.summary.clone(),
+    };
     activity::acted(
         log,
         &command.user_id,
@@ -311,7 +307,7 @@ pub async fn command_reported(log: activity::Log<'_>, command: &DeviceCommand, n
         } else {
             activity::FAILED
         },
-        &command.summary,
+        &action,
         why,
         activity::About {
             approval_id: approval_id.as_deref(),
@@ -523,7 +519,7 @@ mod tests {
         assert_eq!(
             event.payload["entry"],
             json!({
-                "id": entry_id, "kind": "did", "summary": "Done: Wrote down: Milk", "why": null,
+                "id": entry_id, "kind": "did", "summary": "Wrote down: Milk", "why": null,
                 "run_id": null, "card_id": null, "command_id": null, "approval_id": null,
                 "can_undo": true, "undo": null, "undone_at": null,
                 "created_at": event.payload["entry"]["created_at"],
@@ -635,7 +631,7 @@ mod tests {
         assert_eq!(log.len(), 1);
         let did = &log[0];
         assert_eq!(did.kind, "did");
-        assert_eq!(did.summary, "Done: Add to your calendar: Dentist");
+        assert_eq!(did.summary, "Added “Dentist” to your calendar");
         assert!(did.can_undo && did.command_id.is_some());
 
         // Taking it back hands the phone the reverse it named itself, and
@@ -658,7 +654,7 @@ mod tests {
         assert!(!log[0].can_undo && log[0].undone_at.is_some());
         assert_eq!(
             (log[1].kind.as_str(), log[1].summary.as_str()),
-            ("undone", "Taken back: Add to your calendar: Dentist")
+            ("undone", "Taken back: Added “Dentist” to your calendar")
         );
         // The take-back is not something to take back, and not done twice.
         assert!(!log[1].can_undo);
@@ -737,7 +733,11 @@ mod tests {
         let log = entries(&app).await;
         assert!(log[1].can_undo);
         assert_eq!(log[3].kind, "failed");
-        assert!(log[3].summary.starts_with("Didn't work: Take back: "));
+        assert!(
+            log[3].summary.starts_with("Couldn't take back: "),
+            "{}",
+            log[3].summary
+        );
         let started = start(&app.state, &app.user_id, &log[1].id).await.unwrap();
         assert_eq!(started.status, "done");
     }

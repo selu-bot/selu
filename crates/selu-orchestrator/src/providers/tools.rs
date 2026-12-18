@@ -17,6 +17,7 @@ use crate::providers::concepts::{self, Concept, FieldKind};
 use crate::providers::declared::render_args;
 use crate::providers::routing::{self, Route, Search, Server};
 use crate::providers::serve::How;
+use crate::providers::wording::{self, Wording};
 use crate::state::AppState;
 
 /// How a verb is routed.
@@ -333,8 +334,11 @@ pub struct CommandCall {
     pub risk: Option<String>,
     /// The least risk class core accepts for the call.
     pub floor: Option<Risk>,
-    /// One plain sentence in the user's language: what it does.
+    /// What it does, in the user's language, as they are asked it.
     pub summary: String,
+    /// The same once it is done, as the record says it. `None` for a call
+    /// stored before the two were told apart.
+    pub done: Option<String>,
     /// The device that holds the item, when the call is about one.
     pub device_id: Option<String>,
     /// What is known without the device, to answer with when it stays
@@ -361,10 +365,12 @@ pub enum Resolved {
     Answer(String),
     /// One of a skill's tools carries it out: `<capability>__<tool>`.
     /// `floor` is the least risk class core accepts for the call.
+    /// `wording` is how the call reads, asked and done.
     SkillTool {
         name: String,
         args: Value,
         floor: Option<Risk>,
+        wording: Wording,
     },
     /// A device carries it out.
     Command(CommandCall),
@@ -379,48 +385,6 @@ fn names(servers: &[Server], language: &str) -> Vec<String> {
         .iter()
         .map(|server| server.label.for_language(language).to_string())
         .collect()
-}
-
-/// What an action does, as the user reads it in an approval, a
-/// notification and the activity log.
-fn summary(language: &str, concept: &str, verb: &str, title: &str) -> String {
-    let german = language.starts_with("de");
-    let text = match (concept, verb, german) {
-        ("event", "create", false) => "Add to your calendar",
-        ("event", "create", true) => "In deinen Kalender eintragen",
-        ("event", "update", false) => "Change in your calendar",
-        ("event", "update", true) => "Im Kalender ändern",
-        ("event", "delete", false) => "Remove from your calendar",
-        ("event", "delete", true) => "Aus dem Kalender löschen",
-        ("task", "create", false) => "Add a reminder",
-        ("task", "create", true) => "Erinnerung anlegen",
-        ("task", "complete", false) => "Tick off",
-        ("task", "complete", true) => "Abhaken",
-        ("task", "update", false) => "Change the reminder",
-        ("task", "update", true) => "Erinnerung ändern",
-        ("task", "delete", false) => "Remove the reminder",
-        ("task", "delete", true) => "Erinnerung löschen",
-        ("person", "contact_details", false) => "Look up contact details",
-        ("person", "contact_details", true) => "Kontaktdaten nachschlagen",
-        ("thing", "set", false) => "Switch",
-        ("thing", "set", true) => "Schalten",
-        ("thing", "run_scene", false) => "Start the scene",
-        ("thing", "run_scene", true) => "Szene starten",
-        ("media", "play", false) => "Play music",
-        ("media", "play", true) => "Musik abspielen",
-        ("media", "pause", false) => "Pause the music",
-        ("media", "pause", true) => "Musik anhalten",
-        ("media", "queue", false) => "Play next",
-        ("media", "queue", true) => "Als Nächstes spielen",
-        (_, _, false) => "Do this",
-        (_, _, true) => "Das erledigen",
-    };
-    let title: String = title.trim().chars().take(120).collect();
-    if title.is_empty() {
-        text.to_string()
-    } else {
-        format!("{text}: {title}")
-    }
 }
 
 /// The arguments with every time the concept knows written the one way
@@ -506,7 +470,7 @@ fn call(
     server: &Server,
     scope: Map<String, Value>,
     item: Option<&routing::Item>,
-    summary: String,
+    wording: Wording,
     floor: Option<Risk>,
 ) -> Resolved {
     match &server.how {
@@ -527,6 +491,7 @@ fn call(
                 name: format!("{}__{tool}", routing::provider_key(&server.provider_id)),
                 args: rendered,
                 floor,
+                wording,
             }
         }
         How::Command { command, risk } => Resolved::Command(CommandCall {
@@ -535,7 +500,8 @@ fn call(
             args: Value::Object(scope),
             risk: risk.clone(),
             floor,
-            summary,
+            summary: wording.doing,
+            done: Some(wording.done),
             device_id: item.and_then(|item| item.device_id.clone()),
             known: None,
             approval_id: None,
@@ -560,15 +526,23 @@ pub async fn resolve(
     let offered = own
         .into_iter()
         .find(|offered| own_tool_name(&offered.provider_id, &offered.tool.name) == name)?;
-    let label = offered.label.for_language(language);
-    let what = offered.tool.name.replace('_', " ");
+    // A tool outside any concept reads the way its connector worded it.
+    let wording = wording::of(
+        language,
+        &offered.tool.wording,
+        None,
+        &offered.label,
+        args,
+        "",
+    );
     Some(Ok(Resolved::Command(CommandCall {
         provider_id: offered.provider_id.clone(),
         action: offered.tool.command.clone(),
         args: args.clone(),
         risk: offered.tool.risk.clone(),
         floor: None,
-        summary: format!("{label}: {what}"),
+        summary: wording.doing,
+        done: Some(wording.done),
         device_id: None,
         known: None,
         approval_id: None,
@@ -644,7 +618,6 @@ async fn resolve_verb(
                 .iter()
                 .find_map(|key| text_arg(args, key))
                 .unwrap_or_default();
-            let summary = summary(language, tool.concept, tool.verb, title);
             match routing::route_new(state, user_id, tool.concept, tool.verb, wanted, unattended)
                 .await?
             {
@@ -654,7 +627,15 @@ async fn resolve_verb(
                     } else {
                         floor_of(tool, None)
                     };
-                    let mut resolved = call(&server, scope, None, summary, floor);
+                    let wording = wording::of(
+                        language,
+                        &server.wording,
+                        Some((tool.concept, tool.verb)),
+                        &server.label,
+                        args,
+                        title,
+                    );
+                    let mut resolved = call(&server, scope, None, wording, floor);
                     if tool.concept == "person" {
                         resolved = with_known_person(state, user_id, resolved, title).await?;
                     }
@@ -702,9 +683,16 @@ async fn resolve_verb(
             };
             let mut scope = with_times(concept, args, tz);
             scope.insert("id".into(), json!(item.external_id));
-            let summary = summary(language, tool.concept, tool.verb, &item.row.title);
+            let wording = wording::of(
+                language,
+                &server.wording,
+                Some((tool.concept, tool.verb)),
+                &server.label,
+                args,
+                &item.row.title,
+            );
             let floor = floor_of(tool, Some(&item));
-            Ok(call(&server, scope, Some(&item), summary, floor))
+            Ok(call(&server, scope, Some(&item), wording, floor))
         }
     }
 }
@@ -735,6 +723,7 @@ pub async fn run_command(
     call: &CommandCall,
 ) -> Result<String> {
     let mut new = NewCommand::new(user_id, &call.action, &call.args, &call.summary);
+    new.done = call.done.as_deref();
     new.device_id = call.device_id.as_deref();
     new.run_id = run_id;
     new.approval_id = call.approval_id.as_deref();

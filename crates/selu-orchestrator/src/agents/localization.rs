@@ -90,6 +90,10 @@ pub struct ApprovalToolLocaleText {
     pub label: Option<String>,
     #[serde(default)]
     pub message: Option<String>,
+    /// What the record says once the tool has run ("Removed {{item}} from
+    /// your list"); `{{…}}` reads the call's arguments.
+    #[serde(default)]
+    pub done: Option<String>,
 }
 
 pub async fn load_locale_bundles(agent_dir: &Path) -> Result<HashMap<String, AgentLocaleBundle>> {
@@ -409,6 +413,19 @@ pub fn localized_approval_message(
         .and_then(|tool| tool.message.as_ref())])
 }
 
+/// How a skill words one of its tools once it has run, with the
+/// placeholders still in it.
+pub fn localized_done_message(
+    agent: &SkillDefinition,
+    capability_id: &str,
+    tool_name: &str,
+    requested: &str,
+) -> Option<String> {
+    first_non_empty(&[find_locale_bundle(agent, requested)
+        .and_then(|bundle| find_approval_tool(&bundle.approval.tools, capability_id, tool_name))
+        .and_then(|tool| tool.done.as_ref())])
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -439,6 +456,7 @@ mod tests {
             ApprovalToolLocaleText {
                 label: Some("Wetter abrufen".to_string()),
                 message: None,
+                done: None,
             },
         );
         locales.insert(

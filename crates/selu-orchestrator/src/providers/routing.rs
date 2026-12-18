@@ -28,6 +28,7 @@ use crate::providers::concepts::{self, Concept};
 use crate::providers::contract::{Label, Origin};
 use crate::providers::registry;
 use crate::providers::serve::{self, How, OwnTool};
+use crate::providers::wording::Variant;
 use crate::services::timestamps::to_rfc3339_utc;
 use crate::state::AppState;
 
@@ -38,6 +39,8 @@ pub struct Server {
     pub origin: Origin,
     pub label: Label,
     pub how: How,
+    /// How the provider words the verb, where it said so.
+    pub wording: Vec<Variant>,
 }
 
 impl Server {
@@ -96,6 +99,7 @@ pub async fn servers(
                     origin,
                     label: declaration.label,
                     how: served.how,
+                    wording: served.wording,
                 });
             }
         }

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id as \"id!\", user_id, device_id, action, args_json, summary, state,\n                  needs_unlock, offer_tap, run_id, approval_id, card_id, undo_of, result_json,\n                  error_code, undo_json, attempts, created_at, completed_at, expires_at\n           FROM device_commands WHERE id = ? AND user_id = ?",
+  "query": "SELECT id as \"id!\", user_id, device_id, action, args_json, summary, done_summary, state,\n                  needs_unlock, offer_tap, run_id, approval_id, card_id, undo_of, result_json,\n                  error_code, undo_json, attempts, created_at, completed_at, expires_at\n           FROM device_commands\n           WHERE user_id = ? AND state IN ('pending', 'sent', 'needs_user') AND expires_at > ?\n             AND (device_id = ? OR device_id IS NULL)\n           ORDER BY created_at, id LIMIT 100",
   "describe": {
     "columns": [
       {
@@ -70,8 +70,19 @@
         }
       },
       {
-        "name": "state",
+        "name": "done_summary",
         "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_commands",
+            "name": "done_summary"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 7,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -82,7 +93,7 @@
       },
       {
         "name": "needs_unlock",
-        "ordinal": 7,
+        "ordinal": 8,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -93,7 +104,7 @@
       },
       {
         "name": "offer_tap",
-        "ordinal": 8,
+        "ordinal": 9,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -104,7 +115,7 @@
       },
       {
         "name": "run_id",
-        "ordinal": 9,
+        "ordinal": 10,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -115,7 +126,7 @@
       },
       {
         "name": "approval_id",
-        "ordinal": 10,
+        "ordinal": 11,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -126,7 +137,7 @@
       },
       {
         "name": "card_id",
-        "ordinal": 11,
+        "ordinal": 12,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -137,7 +148,7 @@
       },
       {
         "name": "undo_of",
-        "ordinal": 12,
+        "ordinal": 13,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -148,7 +159,7 @@
       },
       {
         "name": "result_json",
-        "ordinal": 13,
+        "ordinal": 14,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -159,7 +170,7 @@
       },
       {
         "name": "error_code",
-        "ordinal": 14,
+        "ordinal": 15,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -170,7 +181,7 @@
       },
       {
         "name": "undo_json",
-        "ordinal": 15,
+        "ordinal": 16,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -181,7 +192,7 @@
       },
       {
         "name": "attempts",
-        "ordinal": 16,
+        "ordinal": 17,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -192,7 +203,7 @@
       },
       {
         "name": "created_at",
-        "ordinal": 17,
+        "ordinal": 18,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -203,7 +214,7 @@
       },
       {
         "name": "completed_at",
-        "ordinal": 18,
+        "ordinal": 19,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -214,7 +225,7 @@
       },
       {
         "name": "expires_at",
-        "ordinal": 19,
+        "ordinal": 20,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -225,7 +236,7 @@
       }
     ],
     "parameters": {
-      "Right": 2
+      "Right": 3
     },
     "nullable": [
       true,
@@ -234,6 +245,7 @@
       false,
       false,
       false,
+      true,
       false,
       false,
       false,
@@ -250,5 +262,5 @@
       false
     ]
   },
-  "hash": "28683cb3263ab756d5602732624f40dad1a2e91ab019e1f3e8b7bede09a3831d"
+  "hash": "a2df5f7cbc8603ef008e62f49261fda234b73ab95d867ffb58881f7b7e2dd324"
 }

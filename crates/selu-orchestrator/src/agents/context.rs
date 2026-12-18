@@ -254,7 +254,11 @@ pub async fn build(
              This must be a short, plain-language sentence describing what you want to do \
              from the user's perspective (no JSON, no field names, no technical wording). \
              Example (German): `Ich möchte den Artikel Spülmaschinensalz von deiner Liste entfernen.` \
-             Keep it under 140 characters.",
+             Keep it under 140 characters. \
+             For a tool that changes something, also include `_done_message`: the same action as \
+             the user's record will say it once it is done, in the user's language, as a short \
+             line in the past with no subject and no full stop. \
+             Example (German): `Spülmaschinensalz von deiner Liste entfernt`.",
         );
 
         // ── Current conversation channel ─────────────────────────────────────────
