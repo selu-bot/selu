@@ -623,34 +623,6 @@ impl Run {
                     serde_json::json!({ "code": AGENT_FAILED }),
                 )
             }
-            // The question is a row in `approvals`; this tells whoever
-            // is watching that it is there.
-            LoopEvent::ApprovalQueued {
-                tool_display_name,
-                approval_message,
-                approval_id,
-                arguments,
-            } => {
-                let _ = self
-                    .set_status(state, RunStatus::WaitingForApproval, None)
-                    .await;
-                // The question as the list of what waits shows it, so a
-                // client can add it without reading the list again.
-                let mut payload = match crate::permissions::approvals::get(
-                    &state.db,
-                    &self.user_id,
-                    &approval_id,
-                )
-                .await
-                {
-                    Ok(Some(approval)) => crate::services::approvals::event_payload(&approval),
-                    _ => serde_json::json!({ "approval_id": approval_id }),
-                };
-                payload["tool_name"] = serde_json::json!(tool_display_name);
-                payload["message"] = serde_json::json!(approval_message);
-                payload["arguments"] = arguments;
-                ("approval.requested", approval_id, payload)
-            }
             LoopEvent::ToolMessage(_) => (
                 "conversation.changed",
                 run_id.to_owned(),
@@ -1066,6 +1038,194 @@ mod tests {
         assert_eq!(answered["approval"]["id"], approval_id);
         assert_eq!(answered["approval"]["status"], "approved");
         assert_eq!(answered["approval"]["decided_via"], "app");
+    }
+
+    /// The quickest client there can be: it reads the list of what waits
+    /// over and over without a pause, and says yes to a question the
+    /// instant it can be answered at all.
+    fn answering_at_once(app: &TestApp) -> tokio::task::JoinHandle<()> {
+        let (state, user_id) = (app.state.clone(), app.user_id.clone());
+        tokio::spawn(async move {
+            loop {
+                let waiting = crate::permissions::approvals::list(
+                    &state.db,
+                    &user_id,
+                    &[crate::permissions::approvals::PENDING],
+                )
+                .await
+                .unwrap_or_default();
+                for approval in waiting {
+                    let _ = crate::services::approvals::decide(
+                        &state,
+                        &user_id,
+                        &approval.id,
+                        true,
+                        "notification",
+                    )
+                    .await;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn an_answer_given_at_once_comes_after_the_question_and_reaches_the_run() {
+        use crate::providers::tools::tests::{app_with_phone, open_phone};
+        let (app, device_id) = app_with_phone().await;
+        let (_phone, handed) = open_phone(&app, &device_id);
+        sqlx::query("DELETE FROM tool_policies")
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        let (pipe_id, thread_id) = thread_on_home_pipe(&app).await;
+        app.model
+            .push_tool_call(
+                "calendar_create_event",
+                serde_json::json!({ "title": "Dentist", "starts_at": "2031-03-04T09:30:00Z" }),
+            )
+            .await;
+        app.model
+            .push(LlmResponse::Text("It is in your calendar.".into()))
+            .await;
+        let request = RunRequest {
+            input: RunInput {
+                text: "Put the dentist in my calendar".into(),
+                client_message_id: Some(Uuid::new_v4().to_string()),
+                ..RunInput::default()
+            },
+            channel_kind: ChannelKind::Interactive,
+            watch: RunWatch::Live,
+            ..channel_request(&app, &pipe_id, &thread_id, "")
+        };
+        let run = open_run(&app.state, &request).await.unwrap();
+        let run_id = run.id.clone();
+        let mut live = app.state.conversation_events.subscribe();
+        let user = answering_at_once(&app);
+        // The run hears the answer: it does not sit out the time a question
+        // is waited for while the call is made behind its back.
+        tokio::time::timeout(
+            Duration::from_secs(60),
+            run.drive(&app.state, request.input),
+        )
+        .await
+        .expect("the run was told the answer")
+        .unwrap();
+        user.abort();
+        assert_eq!(handed.lock().await.len(), 1, "the call is made once");
+
+        // The question, then its answer — once each — and the run is only
+        // back at work once it has been answered, and finished at the end.
+        let asked_and_answered = |events: Vec<String>| -> Vec<String> {
+            events
+                .into_iter()
+                .filter(|event| event.starts_with("run.updated") || event.starts_with("approval."))
+                .collect()
+        };
+        let expected = [
+            "run.updated:running",
+            "run.updated:waiting_for_approval",
+            "approval.requested",
+            "run.updated:running",
+            "approval.decided",
+            "run.updated:completed",
+        ];
+        assert_eq!(asked_and_answered(journal(&app, &run_id).await), expected);
+        // An open client is sent them in that order too.
+        let mut sent = Vec::new();
+        while let Ok(event) = live.try_recv() {
+            let status = event.payload["status"].as_str().unwrap_or_default();
+            sent.push(match event.event_type.as_str() {
+                "run.updated" => format!("run.updated:{status}"),
+                other => other.to_string(),
+            });
+        }
+        assert_eq!(asked_and_answered(sent), expected);
+
+        // The question was announced as a question, not as one answered.
+        let asked: String = sqlx::query_scalar(
+            "SELECT payload_json FROM conversation_events
+             WHERE run_id = ? AND event_type = 'approval.requested'",
+        )
+        .bind(&run_id)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+        let asked: serde_json::Value = serde_json::from_str(&asked).unwrap();
+        assert_eq!(asked["status"], "pending");
+        assert_eq!(asked["approval"]["status"], "pending");
+        let runs = run_rows(&app).await;
+        assert_eq!(runs[0].4, "completed");
+    }
+
+    #[tokio::test]
+    async fn a_run_with_two_questions_is_back_at_work_once_both_are_answered() {
+        use crate::permissions::approvals::{Mode, NewApproval};
+        use crate::services::approvals::{Asked, ask, decide};
+        let app = test_app().await;
+        let (pipe_id, thread_id) = thread_on_home_pipe(&app).await;
+        let request = RunRequest {
+            channel_kind: ChannelKind::Interactive,
+            watch: RunWatch::Live,
+            ..channel_request(&app, &pipe_id, &thread_id, "Tidy my calendar")
+        };
+        let run = open_run(&app.state, &request).await.unwrap();
+        let args = serde_json::json!({});
+        let new = NewApproval {
+            user_id: &app.user_id,
+            run_id: Some(&run.id),
+            thread_id: Some(&thread_id),
+            pipe_id: Some(&pipe_id),
+            mode: Mode::Chat,
+            capability_id: "fixture-cap",
+            tool_name: "remove",
+            call_name: "fixture-cap__remove",
+            args: &args,
+            tool_label: "Remove an entry",
+            summary: "Remove an entry",
+            risk: "write",
+        };
+        let status = || async { run_rows(&app).await[0].4.clone() };
+
+        // Both questions of one turn are announced as soon as they exist.
+        let asked = Asked::InConversation { message: None };
+        let first = ask(&app.state, &new, asked).await.unwrap();
+        let asked = Asked::InConversation { message: None };
+        let second = ask(&app.state, &new, asked).await.unwrap();
+        assert_eq!(status().await, "waiting_for_approval");
+
+        let answer = |id: String, approved: bool| {
+            let (state, user_id) = (app.state.clone(), app.user_id.clone());
+            async move {
+                decide(&state, &user_id, &id, approved, "web")
+                    .await
+                    .unwrap()
+            }
+        };
+        assert!(answer(first.approval.id.clone(), true).await.is_settled());
+        assert_eq!(first.answer.unwrap().await, Ok(true));
+        assert_eq!(status().await, "waiting_for_approval", "one is still open");
+        assert!(answer(second.approval.id.clone(), false).await.is_settled());
+        assert_eq!(second.answer.unwrap().await, Ok(false));
+        assert_eq!(status().await, "running");
+
+        let told: Vec<String> = journal(&app, &run.id)
+            .await
+            .into_iter()
+            .filter(|event| event.starts_with("run.updated") || event.starts_with("approval."))
+            .collect();
+        assert_eq!(
+            told,
+            [
+                "run.updated:waiting_for_approval",
+                "approval.requested",
+                "run.updated:waiting_for_approval",
+                "approval.requested",
+                "approval.decided",
+                "run.updated:running",
+                "approval.decided",
+            ]
+        );
     }
 
     #[tokio::test]

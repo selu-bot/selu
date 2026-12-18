@@ -1964,8 +1964,26 @@ where
                     asking.pipe_id.as_str(),
                 ),
             };
-            let approval = approvals::create(
-                &state.db,
+            // How the user is asked. A run they follow, or one that talks
+            // to them on a channel, waits for the answer; one nobody
+            // watches puts the question on a card and goes on.
+            let asked = match channel {
+                ChannelKind::Interactive => crate::services::approvals::Asked::InConversation {
+                    message: approval_message.as_deref(),
+                },
+                ChannelKind::ThreadedNonInteractive { .. } => {
+                    crate::services::approvals::Asked::OnChannel
+                }
+                ChannelKind::NonInteractive => crate::services::approvals::Asked::OnCard,
+            };
+            // From here on any of the user's clients can answer. The run
+            // listens and the question is announced before an answer is
+            // taken (see `services::approvals::ask`).
+            let crate::services::approvals::Question {
+                approval,
+                answer: receiver,
+            } = crate::services::approvals::ask(
+                state,
                 &approvals::NewApproval {
                     user_id,
                     run_id: asking.trail.run_id(),
@@ -1982,15 +2000,9 @@ where
                     // the gravest kind.
                     risk: risk.unwrap_or(tool_policy::Risk::Destructive).as_str(),
                 },
-                state.proactive.now(),
+                asked,
             )
             .await?;
-            // A run somebody watches waits for the answer, and listens from
-            // the moment the question exists: an answer that arrived before
-            // it listened would be carried out without it, and the run
-            // would wait for good.
-            let receiver = matches!(channel, ChannelKind::Interactive)
-                .then(|| state.approvals.wait_for(&approval.id));
             crate::activity::acted(
                 state,
                 user_id,
@@ -2036,8 +2048,6 @@ where
                     Ok(ToolDispatchResult::Queued {
                         approval_id: approval.id,
                         receiver,
-                        tool_display_name: localized_tool_label,
-                        approval_message,
                     })
                 }
                 ChannelKind::ThreadedNonInteractive {
@@ -2045,12 +2055,11 @@ where
                     thread_id: chan_thread,
                 } => {
                     // Nobody watches this run: the question is put to the
-                    // user on the channel, and shows up in their apps too.
-                    crate::services::approvals::publish_requested(state, &approval).await;
+                    // user on the channel. It is in their apps already.
                     let prompt_text = build_approval_prompt(
                         user_language,
                         &localized_tool_label,
-                        approval_message.clone(),
+                        approval_message,
                         args,
                     );
                     // Look up the thread's origin_message_ref for reply-to
@@ -2105,13 +2114,12 @@ where
                         }
                     }
 
-                    let receiver = state.approvals.wait_for(&approval.id);
+                    let receiver =
+                        receiver.unwrap_or_else(|| state.approvals.wait_for(&approval.id));
                     asking.waits_on(&approval.id);
                     Ok(ToolDispatchResult::Queued {
                         approval_id: approval.id,
                         receiver,
-                        tool_display_name: localized_tool_label,
-                        approval_message,
                     })
                 }
             }

@@ -10,10 +10,12 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+use uuid::Uuid;
 
 use crate::notifications::outbox;
-use crate::permissions::approvals::{self, Approval};
+use crate::permissions::approvals::{self, Approval, NewApproval};
 use crate::proactive::cards::{self, Card, Proposal, ProposedAction, UserState};
 use crate::proactive::delivery::Decision;
 use crate::providers::ingest::{SignalEnvelope, write_core_signal};
@@ -48,6 +50,66 @@ impl Decided {
     pub fn is_settled(&self) -> bool {
         !self.settled.is_empty()
     }
+}
+
+/// How a question a run has is put to the user.
+pub enum Asked<'a> {
+    /// In the conversation somebody follows: the run waits for the answer,
+    /// and says the question in the tool's own words when it has some.
+    InConversation { message: Option<&'a str> },
+    /// On a messaging channel: the run waits there, and the question shows
+    /// up in the user's apps too.
+    OnChannel,
+    /// On a card, once the run is over. The run does not wait.
+    OnCard,
+}
+
+/// A question that has been put to the user.
+pub struct Question {
+    pub approval: Approval,
+    /// The answer, for a run that waits for it.
+    pub answer: Option<oneshot::Receiver<bool>>,
+}
+
+/// Put a question to the user: store the call and announce it.
+///
+/// The row is what makes a question answerable — any client that lists what
+/// waits can answer it from then on. So two things are in place before the
+/// row is: the run already listens (an answer that found no run would be
+/// carried out without it, and the run would wait for good), and answers
+/// are held back until `approval.requested` is on the events stream (so
+/// nobody hears the answer before the question).
+pub async fn ask(state: &AppState, new: &NewApproval<'_>, asked: Asked<'_>) -> Result<Question> {
+    let id = Uuid::new_v4().to_string();
+    let _asking = state.approvals.asking(&id);
+    let answer = (!matches!(asked, Asked::OnCard)).then(|| state.approvals.wait_for(&id));
+    let approval = match approvals::create_as(&state.db, &id, new, state.proactive.now()).await {
+        Ok(approval) => approval,
+        Err(error) => {
+            state.approvals.forget(&id);
+            return Err(error);
+        }
+    };
+    match asked {
+        Asked::InConversation { message } => {
+            if let (Some(thread_id), Some(run_id)) = (&approval.thread_id, &approval.run_id) {
+                let _ = runs::set_run_status(
+                    state,
+                    &approval.user_id,
+                    thread_id,
+                    run_id,
+                    RunStatus::WaitingForApproval,
+                    None,
+                )
+                .await;
+            }
+            publish_requested(state, &approval, message).await;
+        }
+        Asked::OnChannel => publish_requested(state, &approval, Some(&approval.summary)).await,
+        // Its card announces it.
+        Asked::OnCard => {}
+    }
+    Ok(Question { approval, answer })
 }
 
 /// Record the user's yes or no to one question.
@@ -92,31 +154,45 @@ async fn decide_all(
     // What no run waits for any more, and so is carried out here.
     let mut stored = Vec::new();
     for id in ids {
+        // A question that is being asked this moment is answered once it
+        // has been announced.
+        state.approvals.announced(id).await;
         // Only one answer settles a question, however many arrive.
         let Some(approval) = approvals::settle(db, user_id, id, approved, via, now).await? else {
             continue;
         };
-        let waited = state.approvals.answer(&approval.id, approved);
-        if waited {
-            // The run that asked goes on and makes the call itself.
-            if approved {
-                approvals::claim_execution(db, &approval.id, now).await?;
+        let claimed = approved && approvals::claim_execution(db, &approval.id, now).await?;
+        match state.approvals.waiter(&approval.id) {
+            // The run that asked goes on and makes the call itself. It is
+            // told last: what it does next comes after the answer on the
+            // stream, and it may be finished the moment it hears.
+            Some(waiter) => {
+                if let (Some(thread_id), Some(run_id)) = (&approval.thread_id, &approval.run_id)
+                    && !approvals::run_still_asks(db, run_id).await?
+                {
+                    let _ = runs::set_run_status(
+                        state,
+                        user_id,
+                        thread_id,
+                        run_id,
+                        RunStatus::Running,
+                        None,
+                    )
+                    .await;
+                }
+                publish_decided(state, &approval).await;
+                // It stopped waiting in the meantime: carried out here.
+                if waiter.send(approved).is_err() && claimed {
+                    stored.push(approval.clone());
+                }
             }
-            if let (Some(thread_id), Some(run_id)) = (&approval.thread_id, &approval.run_id) {
-                let _ = runs::set_run_status(
-                    state,
-                    user_id,
-                    thread_id,
-                    run_id,
-                    RunStatus::Running,
-                    None,
-                )
-                .await;
+            None => {
+                if claimed {
+                    stored.push(approval.clone());
+                }
+                publish_decided(state, &approval).await;
             }
-        } else if approved && approvals::claim_execution(db, &approval.id, now).await? {
-            stored.push(approval.clone());
         }
-        publish_decided(state, &approval).await;
         // The third yes to the same reversible thing: ask once whether to
         // just do it from now on.
         if approved
@@ -175,14 +251,14 @@ pub fn event_payload(approval: &Approval) -> Value {
 }
 
 /// Tell every open client that a question waits: `approval.requested` on
-/// the events stream. A run somebody watches announces its own question;
-/// this is for one asked where nobody watches — on a messaging channel —
-/// so that it shows up in the user's apps at once too. What the Selu asks
-/// on its own is not announced here: its card is.
-pub async fn publish_requested(state: &AppState, approval: &Approval) {
+/// the events stream, with the question as the list of what waits shows
+/// it, so a client can add it without reading the list again. `message` is
+/// the question in words. What the Selu asks on its own is not announced
+/// here: its card is.
+async fn publish_requested(state: &AppState, approval: &Approval, message: Option<&str>) {
     let mut payload = event_payload(approval);
     payload["tool_name"] = json!(approval.tool_label);
-    payload["message"] = json!(approval.summary);
+    payload["message"] = json!(message);
     payload["arguments"] = approvals::public_args(&approval.args);
     publish(state, approval, "approval.requested", payload).await;
 }

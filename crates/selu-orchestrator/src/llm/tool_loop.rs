@@ -29,15 +29,14 @@ pub enum ToolDispatchResult {
     Blocked(String),
 
     /// The user's policy says "ask". The call is stored as an approval and
-    /// the user has been asked — in the app through `LoopEvent::ApprovalQueued`,
-    /// on a messaging channel with a message. The loop waits on the receiver;
-    /// when nobody answers in time the question stays open and the stored
-    /// call is carried out whenever the user says yes.
+    /// the user has been asked — in their apps with `approval.requested` on
+    /// the events stream, on a messaging channel with a message as well.
+    /// The loop waits on the receiver; when nobody answers in time the
+    /// question stays open and the stored call is carried out whenever the
+    /// user says yes.
     Queued {
         approval_id: String,
         receiver: oneshot::Receiver<bool>,
-        tool_display_name: String,
-        approval_message: Option<String>,
     },
 }
 
@@ -54,15 +53,6 @@ pub enum LoopEvent {
     AssistantPartFinished,
     /// The LLM is invoking a capability
     CapabilityStatus(String), // e.g. "Using google-calendar..."
-    /// A tool call waits for the user's yes or no. It is stored as an
-    /// approval; the caller shows the question.
-    ApprovalQueued {
-        tool_display_name: String,
-        approval_message: Option<String>,
-        approval_id: String,
-        /// What the call would be made with, without what is internal.
-        arguments: serde_json::Value,
-    },
     /// A photo-bearing user message and its stable artifact references have
     /// been persisted and are ready for live clients to render.
     UserMessagePersisted {
@@ -670,8 +660,6 @@ pub async fn run_loop(
             call: &'a ToolCall,
             approval_id: String,
             receiver: oneshot::Receiver<bool>,
-            tool_display_name: String,
-            approval_message: Option<String>,
         }
         let mut deferred_queued: Vec<DeferredQueued<'_>> = Vec::new();
 
@@ -734,15 +722,11 @@ pub async fn run_loop(
                     ToolDispatchResult::Queued {
                         approval_id,
                         receiver,
-                        tool_display_name,
-                        approval_message,
                     } => {
                         deferred_queued.push(DeferredQueued {
                             call,
                             approval_id,
                             receiver,
-                            tool_display_name,
-                            approval_message,
                         });
                     }
                 }, // match dispatch_result
@@ -752,15 +736,8 @@ pub async fn run_loop(
         // Wait for the user's answers one after the other.
         for deferred in deferred_queued {
             let call = deferred.call;
-            let _ = tx
-                .send(LoopEvent::ApprovalQueued {
-                    tool_display_name: deferred.tool_display_name,
-                    approval_message: deferred.approval_message,
-                    approval_id: deferred.approval_id.clone(),
-                    arguments: crate::permissions::approvals::public_args(&call.arguments),
-                })
-                .await;
-
+            // The user has been asked already: the question was announced
+            // when it was stored.
             info!(
                 tool = %call.name,
                 approval_id = %deferred.approval_id,
