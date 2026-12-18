@@ -144,9 +144,10 @@ pub struct ConversationSummary {
     pub id: String,
     pub channel_id: String,
     pub channel_name: String,
-    /// Where the conversation takes place: `web` (the browser and the app),
-    /// `telegram` or `imessage` — or `closed` when the connection it was
-    /// held over is no longer there. Only a `web` one can be written into here.
+    /// `web` (the browser and the app) — or `closed` when the connection the
+    /// conversation was held over is no longer there, as with every
+    /// conversation that took place in a messenger. A closed one can be
+    /// read, not written into.
     pub channel_kind: String,
     pub title: Option<String>,
     pub status: String,
@@ -262,7 +263,7 @@ pub async fn list_conversations(
                        ORDER BY julianday(m.created_at) DESC, m.id DESC LIMIT 1) AS preview,
                       (SELECT COUNT(*) FROM messages m
                        WHERE m.thread_id = t.id AND m.role IN ('user','assistant') AND TRIM(m.content) <> '') AS message_count,
-                      CASE WHEN p.active = 1 THEN p.transport ELSE 'closed' END AS transport
+                      CASE WHEN p.active = 1 AND p.transport = 'web' THEN 'web' ELSE 'closed' END AS transport
                FROM threads t JOIN pipes p ON p.id = t.pipe_id
                WHERE t.user_id = ?
                  AND t.started_at IS NOT NULL
@@ -364,7 +365,6 @@ pub async fn delete_conversation(
 
     for statement in [
         "DELETE FROM approvals WHERE thread_id = ?",
-        "DELETE FROM thread_reply_guids WHERE thread_id = ?",
         "DELETE FROM thread_artifacts WHERE thread_id = ?",
         "DELETE FROM conversation_events WHERE thread_id = ?",
         "DELETE FROM conversation_runs WHERE thread_id = ?",
@@ -406,29 +406,17 @@ pub async fn conversation_owner(
         .context("load conversation owner")
 }
 
-/// Why a conversation cannot be written into from the browser or the app.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReadOnly {
-    /// It takes place in a messenger: what is written there is answered
-    /// there, and core cannot write into it from elsewhere.
-    Messenger,
-    /// The connection it was held over is no longer there.
-    Closed,
-}
-
-/// Whether the conversation on this channel can only be read here.
-pub async fn read_only(db: &SqlitePool, pipe_id: &str) -> Result<Option<ReadOnly>> {
-    let channel: Option<(String, bool)> =
+/// Whether the conversation on this pipe can only be read: the connection
+/// it was held over is no longer there. Every conversation that took place
+/// in a messenger is one of these.
+pub async fn is_closed(db: &SqlitePool, pipe_id: &str) -> Result<bool> {
+    let pipe: Option<(String, bool)> =
         sqlx::query_as("SELECT transport, active FROM pipes WHERE id = ?")
             .bind(pipe_id)
             .fetch_optional(db)
             .await
-            .context("load the conversation's channel")?;
-    Ok(match channel {
-        Some((_, false)) | None => Some(ReadOnly::Closed),
-        Some((transport, true)) if transport != "web" => Some(ReadOnly::Messenger),
-        Some(_) => None,
-    })
+            .context("load the conversation's pipe")?;
+    Ok(!matches!(pipe, Some((transport, true)) if transport == "web"))
 }
 
 pub async fn get_conversation(
@@ -449,7 +437,7 @@ pub async fn get_conversation(
                    ORDER BY julianday(m.created_at) DESC, m.id DESC LIMIT 1) AS preview,
                   (SELECT COUNT(*) FROM messages m
                    WHERE m.thread_id = t.id AND m.role IN ('user','assistant') AND TRIM(m.content) <> '') AS message_count,
-                  CASE WHEN p.active = 1 THEN p.transport ELSE 'closed' END
+                  CASE WHEN p.active = 1 AND p.transport = 'web' THEN 'web' ELSE 'closed' END
            FROM threads t JOIN pipes p ON p.id = t.pipe_id
            WHERE t.user_id = ? AND t.id = ?"#,
     )

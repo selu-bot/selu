@@ -10,7 +10,6 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 
 use crate::capabilities::{CapabilityEngine, egress_proxy, runner::CapabilityRunner};
-use crate::channels::ChannelRegistry;
 use crate::config::{AppConfig, DatabaseConfig, ServerConfig};
 use crate::llm::provider::{
     CallOptions, ChatMessage, ChunkStream, LlmProvider, LlmResponse, TokenUsage, ToolCall, ToolSpec,
@@ -236,7 +235,6 @@ pub async fn test_app() -> TestApp {
         skills,
         docker_storage,
         CapabilityEngine::new(runner),
-        ChannelRegistry::new(),
         CredentialStore::new(db.clone(), [7u8; 32]),
     );
 
@@ -277,7 +275,7 @@ pub async fn chat(app: &TestApp, message: &str) -> crate::agents::engine::TurnOu
     let pipe_id = crate::proactive::deliberate::home_pipe(&app.state.db, &app.user_id)
         .await
         .unwrap();
-    let thread = crate::agents::thread::create_thread(&app.state.db, &pipe_id, &app.user_id, None)
+    let thread = crate::agents::thread::create_thread(&app.state.db, &pipe_id, &app.user_id)
         .await
         .unwrap();
     crate::agents::engine::run_turn(

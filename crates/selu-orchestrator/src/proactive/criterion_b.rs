@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use chrono::Utc;
 use serde_json::{Value, json};
 
-use crate::notifications::outbox::tests::{card_events, connect_messenger};
+use crate::notifications::outbox::tests::card_events;
 use crate::proactive::open_loops::{self, NewLoop};
 use crate::proactive::test_support::{
     age_signals, fixture_skills_dir, install_fixture, set_local_hour, test_app,
@@ -33,7 +33,6 @@ async fn a_skill_core_has_never_heard_of_is_noticed_matched_acted_on_and_remembe
         .await
         .unwrap();
     assert_eq!(devices, 0, "nothing here needs a phone");
-    let messenger = connect_messenger(&app, "telegram").await;
 
     // ── What is going on in the user's life ──────────────────────────────
     let mira = uuid::Uuid::new_v4().to_string();
@@ -316,16 +315,13 @@ async fn a_skill_core_has_never_heard_of_is_noticed_matched_acted_on_and_remembe
     assert_eq!(card_run, run_id);
     assert_eq!(
         (decision.as_str(), card_status.as_str()),
-        ("notify", "delivered")
+        ("notify", "pending")
     );
     assert!(card_refs.contains("RENT-2026-12"));
     assert_eq!(
         card_events(&app).await[0],
         ("card.created".to_string(), "main".to_string())
     );
-    let said = messenger.said.lock().await.clone();
-    assert_eq!(said.len(), 1);
-    assert!(said[0].starts_with("Mira's share of the rent arrived"));
     let signal_status: String = sqlx::query_scalar("SELECT status FROM signals WHERE id = ?")
         .bind(&signal_id)
         .fetch_one(db)
@@ -425,7 +421,7 @@ async fn a_skill_with_no_proactivity_block_behaves_exactly_as_before() {
         .push(LlmResponse::Text("Milk is on your pad.".into()))
         .await;
     let pipe_id = deliberate::home_pipe(db, &app.user_id).await.unwrap();
-    let thread = crate::agents::thread::create_thread(db, &pipe_id, &app.user_id, None)
+    let thread = crate::agents::thread::create_thread(db, &pipe_id, &app.user_id)
         .await
         .unwrap();
     let output = run_turn(

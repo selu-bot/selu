@@ -2,7 +2,7 @@ export type Conversation = {
   id: string
   channel_id: string
   channel_name: string
-  /** Where it takes place: `web` (here and in the app), `telegram`, `imessage`, or `closed` when its connection is gone. Only a `web` one can be written into here. */
+  /** `web` (here and in the app), or `closed` when it was held over a connection that no longer exists. Only a `web` one can be written into. */
   channel_kind?: string
   title: string | null
   status: string
@@ -57,7 +57,7 @@ export type WaitingApproval = {
   summary: string
   risk: string
   arguments?: unknown
-  /** The conversation it was asked in; a question asked in a messenger carries that conversation. Null only when no conversation asked. */
+  /** The conversation it was asked in. Null only when no conversation asked. */
   conversation_id: string | null
   /** That conversation's title, when it has one. */
   conversation_title?: string | null

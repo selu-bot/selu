@@ -8,8 +8,9 @@ use crate::agents::bundled::default_agent;
 use crate::agents::engine::{ChannelKind, TurnOutput, TurnParams, noop_sender, run_turn};
 use crate::agents::thread as thread_mgr;
 use crate::llm::provider::LlmResponse;
-use crate::notifications::outbox::tests::{connect_messenger_pipe, proposal};
+use crate::notifications::outbox::tests::{pair_phone, proposal};
 use crate::notifications::outbox::{announce, drain};
+use crate::notifications::relay::tests::RecordingRelay;
 use crate::proactive::cards;
 use crate::proactive::deliberate::{home_pipe, run_for_user};
 use crate::proactive::delivery::Decision;
@@ -18,7 +19,7 @@ use crate::proactive::tools::STAY_QUIET;
 
 async fn chat_turn(app: &TestApp, message: &str) -> TurnOutput {
     let pipe_id = home_pipe(&app.state.db, &app.user_id).await.unwrap();
-    let thread = thread_mgr::create_thread(&app.state.db, &pipe_id, &app.user_id, None)
+    let thread = thread_mgr::create_thread(&app.state.db, &pipe_id, &app.user_id)
         .await
         .unwrap();
     run_turn(
@@ -246,8 +247,10 @@ async fn asking_in_chat_changes_the_persona_and_the_next_prompt() {
 /// Acceptance: renaming the Selu in chat changes how it signs notifications.
 #[tokio::test]
 async fn renaming_the_selu_in_chat_changes_how_it_signs_notifications() {
-    let app = test_app().await;
-    let (_, messenger) = connect_messenger_pipe(&app, "telegram").await;
+    let mut app = test_app().await;
+    let relay = RecordingRelay::failing(0);
+    app.state.push_relay = relay.clone();
+    pair_phone(&app, "push-token-1").await;
     let tell = |title: &'static str| {
         let state = app.state.clone();
         let user_id = app.user_id.clone();
@@ -278,10 +281,14 @@ async fn renaming_the_selu_in_chat_changes_how_it_signs_notifications() {
     chat_turn(&app, "From now on your name is Mira").await;
     tell("After").await;
 
-    let said = messenger.said.lock().await.clone();
-    assert_eq!(said.len(), 2);
-    assert!(said[0].starts_with("Before\n\n") && said[0].ends_with("\n\n— Selu"));
-    assert!(said[1].starts_with("After\n\n") && said[1].ends_with("\n\n— Mira"));
+    let titles: Vec<String> = relay
+        .sent
+        .lock()
+        .await
+        .iter()
+        .map(|push| push.title.clone())
+        .collect();
+    assert_eq!(titles, vec!["Selu: Before", "Mira: After"]);
 }
 
 #[tokio::test]

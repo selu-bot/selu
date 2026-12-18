@@ -393,9 +393,8 @@ async fn a_run_that_still_waits_is_told_the_answer_and_makes_the_call_itself() {
     assert!(all[0].executed_at.is_some());
 }
 
-/// A question a run put on a messaging channel, about one of the skill's
-/// tools.
-async fn asked_on_channel(
+/// A question a run in a conversation has, about one of the skill's tools.
+async fn asked_in_a_conversation(
     app: &TestApp,
     fixture: &Fixture,
     pipe_id: &str,
@@ -436,16 +435,15 @@ async fn asked_on_channel(
 }
 
 #[tokio::test]
-async fn on_a_channel_a_plain_yes_allows_a_plain_no_denies_and_anything_else_is_a_message() {
+async fn a_question_is_announced_to_the_users_apps_with_what_it_asks() {
     let app = test_app().await;
     let fixture = install_diary(&app, json!([])).await;
     let tool = fixture.text("/serves/0/tool");
     fixture.fake.respond(&tool, json!({ "ok": true })).await;
     let pipe_id = home_pipe(&app.state.db, &app.user_id).await.unwrap();
     let now = chrono::Utc::now();
-    let first = asked_on_channel(&app, &fixture, &pipe_id, "Dentist", now).await;
+    let first = asked_in_a_conversation(&app, &fixture, &pipe_id, "Dentist", now).await;
 
-    // A question put on a channel shows up in the user's apps as well.
     let mut events = app.state.conversation_events.subscribe();
     publish_requested(&app.state, &first, Some(&first.summary)).await;
     let event = events.try_recv().expect("approval.requested on the stream");
@@ -461,153 +459,6 @@ async fn on_a_channel_a_plain_yes_allows_a_plain_no_denies_and_anything_else_is_
             "approval": serde_json::to_value(first.view()).unwrap(),
         })
     );
-
-    // "what?" is not an answer: the question stays open and nothing runs.
-    for text in ["what?", "yes but not on Tuesday", "ok, and the weather?"] {
-        assert!(
-            answer_from_channel(&app.state, &app.user_id, &pipe_id, text)
-                .await
-                .unwrap()
-                .is_none(),
-            "{text}"
-        );
-    }
-    assert_eq!(pending(&app).await.len(), 1);
-    assert!(fixture.fake.calls_of(&tool).await.is_empty());
-    // On another channel a yes answers nothing.
-    assert!(
-        answer_from_channel(&app.state, &app.user_id, "another-pipe", "yes")
-            .await
-            .unwrap()
-            .is_none()
-    );
-
-    // "Yes!" is: the stored call runs, and the user is told what they allowed.
-    let mut events = app.state.conversation_events.subscribe();
-    let answer = answer_from_channel(&app.state, &app.user_id, &pipe_id, "Yes!")
-        .await
-        .unwrap()
-        .expect("an answer");
-    assert!(answer.reply.contains("Put \"Dentist\" in the diary"));
-    answer.decided.work.unwrap().await.unwrap();
-    assert_eq!(fixture.fake.calls_of(&tool).await.len(), 1);
-    // It was asked in no conversation and on no card, and still every open
-    // client hears that it is answered: on the Selu chat's stream.
-    let (_, main) = outbox::main_thread(&app.state.db, &app.user_id)
-        .await
-        .unwrap();
-    let mut announced = Vec::new();
-    while let Ok(event) = events.try_recv() {
-        if event.event_type == "approval.decided" {
-            announced.push(event);
-        }
-    }
-    let event = announced.first().expect("approval.decided on the stream");
-    assert!(event.id > 0, "kept for a client that reconnects");
-    assert_eq!(
-        (event.conversation_id.as_str(), event.entity_id.as_deref()),
-        (main.as_str(), Some(first.id.as_str()))
-    );
-    assert_eq!(event.payload["approval_id"], first.id.as_str());
-    assert_eq!(event.payload["status"], "approved");
-    assert_eq!(event.payload["card_id"], Value::Null);
-    // The question itself is in the event, as the list shows it.
-    assert_eq!(event.payload["approval"]["id"], first.id.as_str());
-    assert_eq!(event.payload["approval"]["decided_via"], "channel");
-    assert_eq!(event.payload["approval"]["conversation_id"], Value::Null);
-    let settled = approvals::get(&app.state.db, &app.user_id, &first.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        (settled.status.as_str(), settled.decided_via.as_deref()),
-        ("approved", Some("channel"))
-    );
-    // With nothing open, a yes is a message like any other.
-    assert!(
-        answer_from_channel(&app.state, &app.user_id, &pipe_id, "yes")
-            .await
-            .unwrap()
-            .is_none()
-    );
-
-    // "Nein" denies, in German too, and nothing runs.
-    let second = asked_on_channel(&app, &fixture, &pipe_id, "Haircut", now).await;
-    let answer = answer_from_channel(&app.state, &app.user_id, &pipe_id, "Nein.")
-        .await
-        .unwrap()
-        .expect("an answer");
-    assert!(answer.decided.work.is_none());
-    let settled = approvals::get(&app.state.db, &app.user_id, &second.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(settled.status, "denied");
-    assert_eq!(fixture.fake.calls_of(&tool).await.len(), 1);
-
-    // Once the user has written something else there, a later yes no
-    // longer answers the question: it waits in their app.
-    let third = asked_on_channel(&app, &fixture, &pipe_id, "Vet", now).await;
-    let thread = crate::agents::thread::create_thread(&app.state.db, &pipe_id, &app.user_id, None)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at)
-         VALUES ('m-1', ?, ?, 'user', 'By the way, how is the weather?', ?)",
-    )
-    .bind(&pipe_id)
-    .bind(thread.id.to_string())
-    .bind(
-        (now + chrono::Duration::seconds(30))
-            .format("%Y-%m-%dT%H:%M:%S%.3f")
-            .to_string(),
-    )
-    .execute(&app.state.db)
-    .await
-    .unwrap();
-    assert!(
-        answer_from_channel(&app.state, &app.user_id, &pipe_id, "yes")
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let still = approvals::get(&app.state.db, &app.user_id, &third.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(still.is_pending());
-}
-
-#[tokio::test]
-async fn a_card_sent_to_a_messenger_is_answered_there_with_yes() {
-    let (app, fixture, tool) = a_look_that_wants_to_act("careful").await;
-    let card_id = cards(&app).await[0].0.clone();
-    let pipe_id = home_pipe(&app.state.db, &app.user_id).await.unwrap();
-    // Before the card went out on this channel, a yes there answers nothing.
-    assert!(
-        answer_from_channel(&app.state, &app.user_id, &pipe_id, "ja")
-            .await
-            .unwrap()
-            .is_none()
-    );
-    sqlx::query(
-        "INSERT INTO notification_outbox (id, user_id, channel, pipe_id, card_id, payload_enc, status, sent_at)
-         VALUES ('o-1', ?, 'messaging', ?, ?, 'x', 'sent', strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
-    )
-    .bind(&app.user_id)
-    .bind(&pipe_id)
-    .bind(&card_id)
-    .execute(&app.state.db)
-    .await
-    .unwrap();
-    let answer = answer_from_channel(&app.state, &app.user_id, &pipe_id, "ja")
-        .await
-        .unwrap()
-        .expect("an answer");
-    assert_eq!(answer.decided.settled.len(), 2);
-    answer.decided.work.unwrap().await.unwrap();
-    assert_eq!(fixture.fake.calls_of(&tool).await.len(), 2);
-    assert_eq!(cards(&app).await[0].2, "acted");
 }
 
 #[tokio::test]
@@ -626,7 +477,7 @@ async fn an_answer_that_arrives_while_the_question_is_asked_waits_for_it_and_rea
     use std::task::{Context, Waker};
     let app = test_app().await;
     let pipe_id = home_pipe(&app.state.db, &app.user_id).await.unwrap();
-    let thread = crate::agents::thread::create_thread(&app.state.db, &pipe_id, &app.user_id, None)
+    let thread = crate::agents::thread::create_thread(&app.state.db, &pipe_id, &app.user_id)
         .await
         .unwrap();
     let thread_id = thread.id.to_string();
@@ -650,7 +501,13 @@ async fn an_answer_that_arrives_while_the_question_is_asked_waits_for_it_and_rea
     // The asking is taken one step at a time, up to the first moment the
     // question can be answered at all: its row is there, and nothing has
     // been announced yet.
-    let mut asking = Box::pin(ask(&app.state, &new, Asked::OnChannel));
+    let mut asking = Box::pin(ask(
+        &app.state,
+        &new,
+        Asked::InConversation {
+            message: Some(new.summary),
+        },
+    ));
     let mut context = Context::from_waker(Waker::noop());
     let approval_id = loop {
         assert!(

@@ -1,8 +1,7 @@
-//! Everything that leaves towards the user: the web UI, a phone or a
-//! messaging channel.
+//! Everything that leaves towards the user: the web UI and a phone.
 //!
-//! The server delivers. A phone is one destination among several and never a
-//! requirement.
+//! The server delivers. A phone is never a requirement: without one, what
+//! there is to say waits in the web.
 
 pub mod activity;
 pub mod crypto;

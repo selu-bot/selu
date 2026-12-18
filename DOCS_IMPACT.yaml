@@ -9024,3 +9024,115 @@ entries:
       must not end the sign-in. The iOS app also still accepts
       `unauthorized` in Selu's error envelope from a Selu that has not been
       updated yet.
+
+  - id: 2026-12-18-no-messengers
+    date: "2026-12-18"
+    pr:
+    area: channels
+    type: removed
+    audience: both
+    summary: "The messenger channels (iMessage through BlueBubbles, Telegram, what was left of WhatsApp) are gone; people talk to their Selu in the web and the iPhone app only"
+    affected_files:
+      - crates/selu-orchestrator/migrations/0124_no_messengers.sql
+      - crates/selu-orchestrator/src/agents/engine.rs
+      - crates/selu-orchestrator/src/agents/context.rs
+      - crates/selu-orchestrator/src/api/mod.rs
+      - crates/selu-orchestrator/src/api/artifacts.rs
+      - crates/selu-orchestrator/src/api/conversations.rs
+      - crates/selu-orchestrator/src/api/selu.rs
+      - crates/selu-orchestrator/src/notifications/outbox.rs
+      - crates/selu-orchestrator/src/persona/mod.rs
+      - crates/selu-orchestrator/src/services/approvals.rs
+      - crates/selu-orchestrator/src/services/conversations.rs
+      - crates/selu-orchestrator/src/services/runs.rs
+      - ui/src/features/chat/ChatPage.tsx
+      - ui/src/features/selu/YourSeluPage.tsx
+      - ui/src/features/system/SystemPage.tsx
+      - ui/src/features/welcome/WelcomePage.tsx
+    docs_sections:
+      - user-guide/channels/former-messengers
+      - user-guide/channels/web-chat
+      - user-guide/channels/ios
+      - user-guide/selu/notifications
+      - user-guide/selu/approvals
+      - user-guide/selu/today
+      - user-guide/selu/your-selu
+      - user-guide/security/credentials
+      - user-guide/self-hosting/updating
+      - getting-started/quick-start
+      - reference/api
+    details: |
+      Removed without a switch. Deleted pages: user-guide/channels/imessage
+      and user-guide/channels/telegram (en, de); their addresses redirect to
+      the new note user-guide/channels/former-messengers.
+
+      What a person sees. Web: the Messaging card and page under System
+      (`/app/system/messaging`) are gone (five cards are left); "Also reach
+      me on" is gone from Your Selu; the welcome flow no longer offers
+      "Connect Telegram or iMessage instead" and says "Without the iPhone
+      app, your Selu can only tell you things here, while this page is
+      open."; the public web address is described as "The secure address
+      people use to reach this Selu." iPhone app: no messenger names, icons
+      or hints. A conversation that was held in Telegram or iMessage stays
+      in the list and can be read; in place of the composer it says "This
+      conversation was held over a connection that is no longer there. You
+      can still read it." Nothing can be written into it.
+
+      How the Selu reaches a person now. Every card is in the Selu chat and
+      under For you, in the web and the app. A paired iPhone that allows
+      notifications also gets it as a notification. Without one nothing
+      rings anywhere and the card waits to be seen (status `pending`).
+      Nothing is sent to a messenger, and a question can no longer be
+      answered by writing "yes" or "no" in one: questions are answered in
+      the web or the app. A person whose "also reach me on" pointed at a
+      messenger needs to do nothing; the setting no longer exists.
+
+      What the update does to stored data (migration 0124). Deleted: the
+      tables `telegram_configs`, `bluebubbles_configs`, `user_sender_refs`
+      and `thread_reply_guids` (bot tokens, the BlueBubbles server address
+      and password, webhook ids, who was allowed to write, the messengers'
+      ids for messages); on every pipe that is not the web chat the
+      inbound token, outbound address and outbound authorisation; the
+      column `selu_persona.reach_pipe_id`; the columns
+      `threads.origin_message_ref` and `threads.last_reply_guid`; outbox
+      rows of notifications that went or were to go to a messenger. Kept:
+      every conversation and every message. The pipe row of a messenger
+      stays, switched off, so its conversations read as `closed`. Selu does
+      not unregister the Telegram webhook or the BlueBubbles webhook; it
+      stops answering them. To tidy up, delete the bot or revoke its token
+      with @BotFather, and quit BlueBubbles if it was only there for Selu.
+
+      API.
+      - Removed: every route under `/api/v1/connectors` (`GET
+        /api/v1/connectors`, `DELETE /api/v1/connectors/{pipe_id}`, `POST
+        /api/v1/connectors/imessage`, `…/imessage/chats`, `POST
+        /api/v1/connectors/telegram`, `…/telegram/chats`,
+        `…/{pipe_id}/telegram/webhook`, `…/{pipe_id}/people`,
+        `…/{pipe_id}/people/{ref_id}`); the routes the messengers called,
+        `POST /api/telegram/webhook/{config_id}` and `POST
+        /api/bb/webhook/{config_id}`; and `GET
+        /api/artifacts/{artifact_id}/download?exp=&sig=`, the signed link a
+        messenger used to fetch a file without signing in (the web and the
+        app use `GET /api/v1/artifacts/{artifact_id}`, signed in).
+      - Conversation objects keep `channel_id`, `channel_name` and
+        `channel_kind`. `channel_kind` is `web` or `closed`; it was also
+        `telegram` or `imessage`. Writing into a closed one answers `409
+        conversation.connection_gone`. The code
+        `conversation.answer_in_messenger` no longer exists.
+      - `GET` and `PATCH /api/v1/selu` still answer with `reach_pipe_id`
+        (always `null`) and `reach_options` (always `[]`) so that an app
+        build that expects them keeps working; both are deprecated. A
+        `reach_pipe_id` sent in a `PATCH` is ignored, whatever its value,
+        and the error `persona.reach_channel_invalid` no longer exists.
+      - `decided_via` on an approval is `app`, `notification` or `web` for
+        every new answer. A question that was answered in a messenger
+        before the update still says `channel`.
+
+      Commands: `/help` and `/commands` work in the web and the app as
+      before. `/start` and a bot suffix (`/help@bot`) were Telegram's and
+      are no longer understood.
+
+      For skill authors: nothing in `agent.yaml` or `manifest.yaml`
+      changes. The Selu is no longer told which channel a conversation
+      takes place on; a reply and its files are always shown in the
+      conversation in the web and the app.

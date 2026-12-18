@@ -251,8 +251,7 @@ pub fn route(proposal: &Proposal, state: &DeliveryState, policy: &Policy) -> Rou
         // Something the Selu needs from the user is always delivered.
         "approval" | "question" => return card(Decision::Ask, None),
         // An action already taken is shown, not announced: the card is
-        // `silent`, never sounds, never lights a screen and never goes to
-        // a messenger. In the daytime a phone lists it without a sound,
+        // `silent`, never sounds and never lights a screen. In the daytime a phone lists it without a sound,
         // with the way to take it back; in quiet hours it only waits in
         // the chat.
         "done" => {

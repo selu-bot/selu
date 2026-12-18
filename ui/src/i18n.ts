@@ -3,7 +3,7 @@ import { useSyncExternalStore } from 'react'
 export const translations = {
   en: {
     backToConversations: 'Back to conversations', chat: 'Chat', closeNavigation: 'Close navigation',
-    collapseNavigation: 'Collapse navigation', connectors: 'Messaging', conversationOptions: 'Conversation options',
+    collapseNavigation: 'Collapse navigation', conversationOptions: 'Conversation options',
     conversations: 'Conversations', copied: 'Copied', copy: 'Copy', addPhotos: 'Add photos', selectedPhotos: 'Selected photos', removePhoto: 'Remove photo', photosNotAdded: 'Those photos couldn’t be added', photoAttachments: 'Photos', openPhoto: 'Open photo',
     darkMode: 'Dark mode', expandNavigation: 'Expand navigation', feedback: 'Feedback', followingAlong: 'You can follow along',
     gettingReady: 'Getting everything ready', jumpToLatest: 'Jump to latest', lightMode: 'Light mode', live: 'Live',
@@ -69,7 +69,7 @@ export const translations = {
   },
   de: {
     backToConversations: 'Zurück zu Unterhaltungen', chat: 'Chat', closeNavigation: 'Navigation schließen',
-    collapseNavigation: 'Navigation einklappen', connectors: 'Nachrichten', conversationOptions: 'Optionen der Unterhaltung',
+    collapseNavigation: 'Navigation einklappen', conversationOptions: 'Optionen der Unterhaltung',
     conversations: 'Unterhaltungen', copied: 'Kopiert', copy: 'Kopieren', addPhotos: 'Fotos hinzufügen', selectedPhotos: 'Ausgewählte Fotos', removePhoto: 'Foto entfernen', photosNotAdded: 'Diese Fotos konnten nicht hinzugefügt werden', photoAttachments: 'Fotos', openPhoto: 'Foto öffnen',
     darkMode: 'Dunkler Modus', expandNavigation: 'Navigation ausklappen', feedback: 'Feedback', followingAlong: 'Du kannst dabei zusehen',
     gettingReady: 'Ich bereite alles vor', jumpToLatest: 'Zum neuesten Beitrag', lightMode: 'Heller Modus', live: 'Live',

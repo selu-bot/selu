@@ -145,7 +145,7 @@ async fn seen_line(app: &TestApp, label: Option<&str>) -> String {
 
 async fn chat_turn_with(app: &TestApp, message: &str, trail: RunTrail) -> TurnOutput {
     let pipe_id = home_pipe(&app.state.db, &app.user_id).await.unwrap();
-    let thread = thread_mgr::create_thread(&app.state.db, &pipe_id, &app.user_id, None)
+    let thread = thread_mgr::create_thread(&app.state.db, &pipe_id, &app.user_id)
         .await
         .unwrap();
     run_turn(

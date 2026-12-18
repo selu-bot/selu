@@ -24,12 +24,12 @@ type ThreadViewProps = {
   focusComposerKey?: string | null
   /** The id of an element among the messages to open at, instead of the latest message. */
   openAtId?: string | null
-  /** The conversation takes place somewhere else (a messenger): this line stands where the composer would be. */
-  answerElsewhere?: string | null
+  /** The conversation can only be read: this line stands where the composer would be. */
+  readOnlyNote?: string | null
 }
 
 /** The messages of a conversation, what is happening right now, and the composer. */
-export function ConversationThreadView({ thread, language, timezone, supportsPhotoUploads, commands, intro, renderMessage, pinApproval = false, pinned, focusComposerKey, openAtId, answerElsewhere }: ThreadViewProps) {
+export function ConversationThreadView({ thread, language, timezone, supportsPhotoUploads, commands, intro, renderMessage, pinApproval = false, pinned, focusComposerKey, openAtId, readOnlyNote }: ThreadViewProps) {
   const viewport = useRef<HTMLDivElement>(null)
   const openedAt = useRef<string | null>(null)
   const [showJump, setShowJump] = useState(false)
@@ -69,7 +69,7 @@ export function ConversationThreadView({ thread, language, timezone, supportsPho
     {showJump && <button className="jump-to-latest" onClick={() => { viewport.current?.scrollTo({ top: viewport.current.scrollHeight, behavior: 'smooth' }); setShowJump(false) }}><ArrowDown />{t('jumpToLatest')}</button>}
     {/* What the conversation itself waits for comes first; a card that asks follows once that is answered. */}
     {pinApproval && approvalCard ? <div className="pinned-approval">{approvalCard}</div> : pinned && <div className="pinned-approval">{pinned}</div>}
-    {answerElsewhere ? <p className="composer composer-elsewhere" role="note">{answerElsewhere}</p> : <Composer
+    {readOnlyNote ? <p className="composer composer-elsewhere" role="note">{readOnlyNote}</p> : <Composer
       value={thread.draft}
       photos={thread.photos}
       supportsPhotoUploads={supportsPhotoUploads}

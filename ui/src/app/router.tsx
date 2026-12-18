@@ -56,7 +56,6 @@ const systemRoute = createRoute({ getParentRoute: () => appRoute, path: 'system'
 const skillsRoute = createRoute({ getParentRoute: () => appRoute, path: 'system/skills', component: lazyRouteComponent(() => import('../features/skills/SkillsPage'), 'SkillsPage') })
 const aiServicesRoute = createRoute({ getParentRoute: () => appRoute, path: 'system/ai-services', component: lazyRouteComponent(() => import('../features/connections/ConnectionsPage'), 'ConnectionsPage') })
 const peopleRoute = createRoute({ getParentRoute: () => appRoute, path: 'system/people', component: lazyRouteComponent(() => import('../features/people/PeoplePage'), 'PeoplePage') })
-const messagingRoute = createRoute({ getParentRoute: () => appRoute, path: 'system/messaging', component: lazyRouteComponent(() => import('../features/connectors/ConnectorsPage'), 'ConnectorsPage') })
 const updatesRoute = createRoute({ getParentRoute: () => appRoute, path: 'system/updates', component: lazyRouteComponent(() => import('../features/updates/UpdatesPage'), 'UpdatesPage') })
 const settingsRoute = createRoute({ getParentRoute: () => appRoute, path: 'system/settings', component: lazyRouteComponent(() => import('../features/settings/SettingsPage'), 'SettingsPage') })
 // A test page for the animated Selu. It is reachable by address only and not linked from the navigation.
@@ -79,7 +78,7 @@ function SeluChatRoute() {
 export const routeTree = rootRoute.addChildren([
   appRoute.addChildren([
     startRoute, loginRoute, setupRoute, welcomeRoute, seluRoute, todayRoute, conversationsRoute, conversationRoute,
-    yourSeluRoute, feedbackRoute, systemRoute, skillsRoute, aiServicesRoute, peopleRoute, messagingRoute,
+    yourSeluRoute, feedbackRoute, systemRoute, skillsRoute, aiServicesRoute, peopleRoute,
     updatesRoute, settingsRoute, characterPreviewRoute,
   ]),
 ])

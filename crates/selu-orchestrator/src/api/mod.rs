@@ -12,7 +12,6 @@ pub mod artifacts;
 pub mod auth;
 pub mod cache_admin;
 pub mod cards;
-pub mod connectors;
 pub mod conversations;
 pub mod destinations;
 pub mod devices;
@@ -55,17 +54,12 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(rules::router())
         .merge(sources::router())
         .merge(agents::router())
-        .merge(connectors::router())
         .merge(system_updates::router())
         .nest("/api/v1", accounts::router())
         .nest("/api/v1", cache_admin::router())
         .merge(provider_admin::router())
         .merge(usage::router())
         .merge(timezone::router())
-        .route(
-            "/api/artifacts/{artifact_id}/download",
-            get(artifacts::download_artifact),
-        )
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             auth::keep_signed_in,

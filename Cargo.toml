@@ -71,7 +71,6 @@ async-trait = "0.1"
 futures = "0.3"
 tokio-stream = "0.1"
 serde_yaml = "0.9"
-urlencoding = "2"
 
 # Password hashing
 argon2 = "0.6"

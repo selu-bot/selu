@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canThink, missingForService, reachState, stepsFor, suggestedModel } from './welcome'
+import { canThink, missingForService, stepsFor, suggestedModel } from './welcome'
 
 describe('first steps', () => {
   it('asks only an administrator to connect the AI service', () => {
@@ -29,12 +29,5 @@ describe('first steps', () => {
     expect(suggestedModel(models, 'b')).toBe('b')
     expect(suggestedModel(models, 'gone')).toBe('a')
     expect(suggestedModel([], 'b')).toBe('')
-  })
-
-  it('says how the Selu can reach someone', () => {
-    expect(reachState(1, 0)).toBe('phone')
-    expect(reachState(2, 1)).toBe('phone')
-    expect(reachState(0, 1)).toBe('messenger')
-    expect(reachState(0, 0)).toBe('browser-only')
   })
 })

@@ -1,16 +1,14 @@
 //! Runs: the one way a turn starts.
 //!
 //! Whoever wants the assistant to do something — the chat in an app, a
-//! message on a messaging channel, a schedule, the Selu looking around on its
-//! own — asks here. A run is recorded in `conversation_runs` before the turn
-//! begins and is closed when it ends, so there is one durable account of
-//! everything the assistant did and why.
+//! schedule, the Selu looking around on its own — asks here. A run is
+//! recorded in `conversation_runs` before the turn begins and is closed when
+//! it ends, so there is one durable account of everything the assistant did
+//! and why.
 //!
-//! [`start_run`] is the whole of it for a run with one turn. A caller that
-//! has to answer before the turn is over (the conversation API), or that
-//! takes several turns within one run (a proactive look), uses the same
-//! steps one by one: [`open_run`], then [`Run::drive`] or [`Run::turn`] and
-//! [`Run::set_status`].
+//! [`open_run`] records it; [`Run::drive`] sees a run with one turn through.
+//! A caller that takes several turns within one run (a proactive look) uses
+//! [`Run::turn`] and [`Run::set_status`] instead.
 
 use std::time::Duration;
 
@@ -34,7 +32,7 @@ const AGENT_FAILED: &str = "conversation.agent_failed";
 /// Why a run started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunTrigger {
-    /// Somebody wrote to the assistant, in an app or on a messaging channel.
+    /// Somebody wrote to the assistant, in the web or the app.
     UserMessage,
     /// Something a source reported was passed on for a closer look.
     Signal,
@@ -92,9 +90,6 @@ pub enum RunWatch {
     /// journaled as conversation events, approvals are asked for inline, and
     /// the user's devices are told when it starts and ends.
     Live,
-    /// Only the run's start and end are journaled, so an app that has the
-    /// conversation open notices. Nothing is streamed.
-    Status,
     /// Nothing is journaled. For threads no app shows.
     Silent,
 }
@@ -202,13 +197,6 @@ fn outcome_status<T>(result: &Result<T>) -> (RunStatus, Option<&'static str>) {
 
 fn now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-}
-
-/// Start a run and see it through: record it, take its turn, close it as
-/// completed or failed. Returns what the turn produced, or why it failed.
-pub async fn start_run(state: &AppState, request: RunRequest) -> Result<TurnOutput> {
-    let run = open_run(state, &request).await?;
-    run.drive(state, request.input).await
 }
 
 /// Record a run as queued, and tell whoever watches that it exists. The
@@ -797,15 +785,14 @@ mod tests {
         let pipe_id = crate::proactive::deliberate::home_pipe(&app.state.db, &app.user_id)
             .await
             .unwrap();
-        let thread =
-            crate::agents::thread::create_thread(&app.state.db, &pipe_id, &app.user_id, None)
-                .await
-                .unwrap();
+        let thread = crate::agents::thread::create_thread(&app.state.db, &pipe_id, &app.user_id)
+            .await
+            .unwrap();
         (pipe_id, thread.id.to_string())
     }
 
-    /// A run as a messaging channel's adapter starts it.
-    fn channel_request(app: &TestApp, pipe_id: &str, thread_id: &str, text: &str) -> RunRequest {
+    /// A run somebody's message in a conversation starts.
+    fn chat_request(app: &TestApp, pipe_id: &str, thread_id: &str, text: &str) -> RunRequest {
         RunRequest {
             user_id: app.user_id.clone(),
             thread_id: thread_id.to_string(),
@@ -814,12 +801,15 @@ mod tests {
             trigger_ref: None,
             mode: RunMode::Chat,
             input: RunInput::text(text),
-            channel_kind: ChannelKind::ThreadedNonInteractive {
-                pipe_id: pipe_id.to_string(),
-                thread_id: thread_id.to_string(),
-            },
-            watch: RunWatch::Status,
+            channel_kind: ChannelKind::Interactive,
+            watch: RunWatch::Live,
         }
+    }
+
+    /// Record a run and see it through with one turn.
+    async fn start_run(state: &AppState, request: RunRequest) -> Result<TurnOutput> {
+        let run = open_run(state, &request).await?;
+        run.drive(state, request.input).await
     }
 
     async fn messages(app: &TestApp, thread_id: &str) -> Vec<(String, String)> {
@@ -833,7 +823,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_message_on_a_channel_leaves_one_finished_run() {
+    async fn a_message_leaves_one_finished_run() {
         let app = test_app().await;
         let (pipe_id, thread_id) = thread_on_home_pipe(&app).await;
         app.model
@@ -842,7 +832,7 @@ mod tests {
 
         let output = start_run(
             &app.state,
-            channel_request(&app, &pipe_id, &thread_id, "What do tomatoes need?"),
+            chat_request(&app, &pipe_id, &thread_id, "What do tomatoes need?"),
         )
         .await
         .unwrap();
@@ -859,13 +849,15 @@ mod tests {
         assert_eq!((trigger_ref, error_code), (None, None));
         assert!(started_at.is_some() && completed_at.is_some());
 
-        // Only the run's start and end are journaled: nothing is streamed
-        // for a conversation nobody follows live.
+        // Whoever follows the conversation sees the run from start to end.
         assert_eq!(
             journal(&app, &run_id).await,
             [
                 "run.created",
                 "run.updated:running",
+                "run.progress",
+                "message.text_delta",
+                "run.output_finished",
                 "run.updated:completed"
             ]
         );
@@ -892,7 +884,7 @@ mod tests {
 
         let result = start_run(
             &app.state,
-            channel_request(&app, &pipe_id, &thread_id, "Are you there?"),
+            chat_request(&app, &pipe_id, &thread_id, "Are you there?"),
         )
         .await;
         assert!(result.is_err(), "the caller learns that the turn failed");
@@ -905,7 +897,12 @@ mod tests {
         assert!(completed_at.is_some());
         assert_eq!(
             journal(&app, &run_id).await,
-            ["run.created", "run.updated:running", "run.updated:failed"]
+            [
+                "run.created",
+                "run.updated:running",
+                "run.progress",
+                "run.updated:failed"
+            ]
         );
     }
 
@@ -928,7 +925,7 @@ mod tests {
             },
             channel_kind: ChannelKind::Interactive,
             watch: RunWatch::Live,
-            ..channel_request(&app, &pipe_id, &thread_id, "")
+            ..chat_request(&app, &pipe_id, &thread_id, "")
         };
 
         // What the API does: record the run, answer, then drive it.
@@ -1003,7 +1000,7 @@ mod tests {
             },
             channel_kind: ChannelKind::Interactive,
             watch: RunWatch::Live,
-            ..channel_request(&app, &pipe_id, &thread_id, "")
+            ..chat_request(&app, &pipe_id, &thread_id, "")
         };
         let run = open_run(&app.state, &request).await.unwrap();
         let _user = crate::proactive::test_support::answering(&app, true);
@@ -1096,7 +1093,7 @@ mod tests {
             },
             channel_kind: ChannelKind::Interactive,
             watch: RunWatch::Live,
-            ..channel_request(&app, &pipe_id, &thread_id, "")
+            ..chat_request(&app, &pipe_id, &thread_id, "")
         };
         let run = open_run(&app.state, &request).await.unwrap();
         let run_id = run.id.clone();
@@ -1167,7 +1164,7 @@ mod tests {
         let request = RunRequest {
             channel_kind: ChannelKind::Interactive,
             watch: RunWatch::Live,
-            ..channel_request(&app, &pipe_id, &thread_id, "Tidy my calendar")
+            ..chat_request(&app, &pipe_id, &thread_id, "Tidy my calendar")
         };
         let run = open_run(&app.state, &request).await.unwrap();
         let args = serde_json::json!({});
@@ -1229,7 +1226,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_proactive_run_through_start_run_is_silent_and_marked_proactive() {
+    async fn a_proactive_run_is_silent_and_marked_proactive() {
         let app = test_app().await;
         let (pipe_id, thread_id) = thread_on_home_pipe(&app).await;
         // A phone that could be shown "working on it".
@@ -1256,7 +1253,7 @@ mod tests {
                 },
                 channel_kind: ChannelKind::NonInteractive,
                 watch: RunWatch::Silent,
-                ..channel_request(&app, &pipe_id, &thread_id, "Look at what came in.")
+                ..chat_request(&app, &pipe_id, &thread_id, "Look at what came in.")
             },
         )
         .await

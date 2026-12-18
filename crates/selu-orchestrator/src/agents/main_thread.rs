@@ -648,7 +648,7 @@ mod tests {
         let pipe_id = crate::proactive::deliberate::home_pipe(db, &app.user_id)
             .await
             .unwrap();
-        let ordinary = thread_mgr::create_thread(db, &pipe_id, &app.user_id, None)
+        let ordinary = thread_mgr::create_thread(db, &pipe_id, &app.user_id)
             .await
             .unwrap()
             .id
@@ -881,7 +881,7 @@ mod tests {
         assert!(summary_scope(db, &main).await.unwrap().is_some());
 
         // Same user, same pipe — an ordinary conversation.
-        let ordinary = thread_mgr::create_thread(db, &pipe_id, &app.user_id, None)
+        let ordinary = thread_mgr::create_thread(db, &pipe_id, &app.user_id)
             .await
             .unwrap()
             .id

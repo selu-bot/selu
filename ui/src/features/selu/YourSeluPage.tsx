@@ -77,10 +77,6 @@ const messages = defineTranslations(
     dayStart: 'Your day starts at', dayStartHint: 'That is when the morning summary comes. Until you set a time, I go by the end of quiet hours and by when you usually start.', dayStartReset: 'Go by quiet hours again',
     briefing: 'Morning summary',
     briefingAlways: 'Every day', briefingWhenUseful: 'When there is something to say', briefingNever: 'Never',
-    reach: 'Also reach me on',
-    reachHint: 'One of your messengers, used when your phone can’t be reached.',
-    reachNone: 'Nowhere else',
-    reachNoneAvailable: 'You haven’t connected a messenger yet.',
     browserTitle: 'This browser',
     browserDescription: 'Only for the browser you are using right now.',
     startScreen: 'Open Selu on',
@@ -143,10 +139,6 @@ const messages = defineTranslations(
     dayStart: 'Dein Tag beginnt um', dayStartHint: 'Dann kommt die Zusammenfassung am Morgen. Solange du keine Zeit festlegst, richte ich mich nach dem Ende der Ruhezeit und danach, wann du meistens anfängst.', dayStartReset: 'Wieder nach der Ruhezeit richten',
     briefing: 'Zusammenfassung am Morgen',
     briefingAlways: 'Jeden Tag', briefingWhenUseful: 'Wenn es etwas zu sagen gibt', briefingNever: 'Nie',
-    reach: 'Erreiche mich auch über',
-    reachHint: 'Einer deiner Messenger, wenn dein Handy nicht erreichbar ist.',
-    reachNone: 'Sonst nirgends',
-    reachNoneAvailable: 'Du hast noch keinen Messenger verbunden.',
     browserTitle: 'Dieser Browser',
     browserDescription: 'Gilt nur für den Browser, den du gerade benutzt.',
     startScreen: 'Selu öffnen mit',
@@ -331,13 +323,6 @@ export function YourSeluPage() {
                 { value: 'service', label: copy.privateModeOff, description: copy.privateModeOffBody },
                 { value: 'own', label: copy.privateModeOn, description: copy.privateModeOnBody },
               ]} />
-            <Field label={copy.reach} hint={data.reach_options.length ? copy.reachHint : copy.reachNoneAvailable}>
-              <select className="selu-ui-control selu-ui-select" value={data.reach_pipe_id ?? ''} disabled={data.reach_options.length === 0}
-                onChange={(event) => change({ reach_pipe_id: event.target.value || null })}>
-                <option value="">{copy.reachNone}</option>
-                {data.reach_options.map((option) => <option key={option.pipe_id} value={option.pipe_id}>{option.name}</option>)}
-              </select>
-            </Field>
           </div>
         </ManagementSection>
 

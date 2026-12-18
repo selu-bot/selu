@@ -1,9 +1,8 @@
 //! Slash command system.
 //!
 //! Messages that start with `/` are handled here instead of by the agent
-//! engine, on every channel: the v1 conversation API (web and iOS), Telegram
-//! and iMessage. Commands are deterministic and
-//! independent of tool policies. Reminders and things that repeat are not
+//! engine, in the web and in the app (the v1 conversation API). Commands are
+//! deterministic and independent of tool policies. Reminders and things that repeat are not
 //! commands: the user simply asks for them.
 //!
 //! Extensible: add a variant to [`Command`], an entry to [`catalog`], a match
@@ -61,12 +60,6 @@ pub fn catalog(lang: &str) -> Vec<CommandInfo> {
     vec![entry("/help", "help", None)]
 }
 
-/// Top-level commands for channels with a single-word command menu (Telegram).
-/// Returns `(command_without_slash, localized_description)`.
-pub fn channel_menu(lang: &str) -> Vec<(&'static str, String)> {
-    vec![("help", t(lang, "cmd.catalog.help.description").to_string())]
-}
-
 /// Localized help text listing every command, built from the catalog so it
 /// can never drift from what the pickers show.
 pub fn help_text(lang: &str) -> String {
@@ -98,18 +91,17 @@ pub fn is_command(text: &str) -> bool {
 
 /// Try to parse a message as a slash command.
 ///
-/// Returns `None` if the message is not a command. A Telegram-style bot
-/// suffix on the command word (`/help@selubot`) is ignored.
+/// Returns `None` if the message is not a command.
 pub fn parse_command(text: &str) -> Option<Command> {
     if !is_command(text) {
         return None;
     }
     let trimmed = text.trim();
     let word = trimmed.split_whitespace().next().unwrap_or(trimmed);
-    let word = word.split('@').next().unwrap_or(word).to_lowercase();
+    let word = word.to_lowercase();
 
     Some(match word.as_str() {
-        "/help" | "/start" | "/commands" => Command::Help,
+        "/help" | "/commands" => Command::Help,
         _ => Command::Unknown(trimmed.to_string()),
     })
 }
@@ -240,8 +232,7 @@ mod tests {
     #[test]
     fn parses_every_catalog_command() {
         assert!(matches!(parse_command("/help"), Some(Command::Help)));
-        assert!(matches!(parse_command("/start"), Some(Command::Help)));
-        assert!(matches!(parse_command("/HELP@bot"), Some(Command::Help)));
+        assert!(matches!(parse_command("/HELP"), Some(Command::Help)));
         // Reminders and schedules are no commands any more: asking is enough.
         for gone in ["/remind Call mom tomorrow at 9", "/schedule list", "/dance"] {
             assert!(

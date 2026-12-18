@@ -71,8 +71,8 @@ The web app leads through these (`/app/welcome` after the account exists):
    own machine — any server that speaks the OpenAI protocol, such as Ollama or
    LM Studio.
 3. Meet your Selu: name, look, how forward it should be.
-4. Pair a phone (the iOS app scans a code), or connect Telegram or iMessage, so
-   your Selu can reach you when the browser is closed.
+4. Pair a phone (the iOS app scans a code), so your Selu can reach you when the
+   browser is closed.
 
 ## 3. Reaching Selu from outside your home
 
@@ -113,11 +113,11 @@ One Rust process (`selu-orchestrator`) with a SQLite file, a React web app it
 serves, and Docker containers for skills.
 
 ```
-            phone (iOS app)          web app            Telegram / iMessage
-                  │  sync, cards        │ /api/v1            │ pipes
-                  ▼                     ▼                    ▼
+            phone (iOS app)          web app
+                  │  sync, cards        │ /api/v1
+                  ▼                     ▼
  ┌──────────────────────────────────────────────────────────────────────┐
- │ api/        devices/        pipes/ + channels/                       │
+ │ api/        devices/                                                 │
  │                                                                      │
  │ persona/  one Selu per person: name, look, voice, quiet hours        │
  │ agents/   a turn: prompt, model call, tool loop, sessions            │
@@ -162,15 +162,14 @@ signal.
 4. **Delivery** (`proactive/delivery.rs`) decides now, later or in the digest —
    quiet hours, focus, how forward the person wants their Selu.
 5. The **outbox** (`notifications/outbox.rs`) sends to paired phones through
-   the relay, or to a messenger when no phone is paired. Cards are always in
-   the web app.
+   the relay. Cards are always in the web app and the phone app; with no
+   phone paired they wait there to be seen.
 6. What the person does with the card feeds **learning**
    (`proactive/learning.rs`).
 
 ### What happens when the person writes
 
-`api/` (web, phone) or `pipes/ingest.rs` (Telegram, iMessage) resolve the
-person and the conversation, then `agents/engine.rs` runs the turn: the
+`api/` (web, phone) resolves the person and the conversation, then `agents/engine.rs` runs the turn: the
 persona's prompt, the tools of installed skills (each under its Allow / Ask /
 Block policy), the built-in notebook tools, and the model the person chose.
 
@@ -196,8 +195,6 @@ crates/
       permissions/      secret store, tool policies, approvals
       capabilities/     containers, gRPC, egress proxy
       llm/              AI services, local models, model choice
-      pipes/ channels/  messages from and to messengers
-      telegram/ bluebubbles/   the two messengers
       updater/          talks to the updater beside Selu
   selu-updater/         the small updater the installer runs beside Selu
 ui/                     the web app (React, Vite, TanStack)

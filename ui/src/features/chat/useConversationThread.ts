@@ -208,7 +208,7 @@ function applyEvent(cache: QueryClient, event: ConversationEvent) {
   }
   // The Selu did something: the line about what it did last is read again.
   if (event.type === 'activity.created' || event.type === 'activity.updated') { void cache.invalidateQueries({ queryKey: HOME_KEY }); return }
-  // A question was asked or answered — here, on the phone or in a messenger:
+  // A question was asked or answered — here or on the phone:
   // it shows up, or goes away, everywhere at once.
   if (event.type === 'approval.requested' || event.type === 'approval.decided') readApprovalsAgain(cache)
   if (event.type === 'conversation.deleted') { cache.setQueryData<ConversationPages>(['conversations'], (old) => removeConversation(old, event.conversation_id)); cache.removeQueries({ queryKey: ['conversation', event.conversation_id] }); return }

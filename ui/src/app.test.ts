@@ -28,7 +28,6 @@ describe('routing', () => {
     ['/app/system/skills', '/app/system/skills'],
     ['/app/system/ai-services', '/app/system/ai-services'],
     ['/app/system/people', '/app/system/people'],
-    ['/app/system/messaging', '/app/system/messaging'],
     ['/app/system/updates', '/app/system/updates'],
     ['/app/system/settings', '/app/system/settings'],
     ['/app/feedback', '/app/feedback'],

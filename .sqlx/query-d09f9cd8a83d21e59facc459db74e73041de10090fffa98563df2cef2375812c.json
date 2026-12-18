@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT name, user_nickname, look_json, voice_json, warmth, humour, brevity, formality,\n                  custom_instructions, proactivity, independence, reach_pipe_id,\n                  quiet_start_local, quiet_end_local, day_start_local, briefing_mode, private_mode\n           FROM selu_persona WHERE user_id = ?",
+  "query": "SELECT name, user_nickname, look_json, voice_json, warmth, humour, brevity, formality,\n                  custom_instructions, proactivity, independence,\n                  quiet_start_local, quiet_end_local, day_start_local, briefing_mode, private_mode\n           FROM selu_persona WHERE user_id = ?",
   "describe": {
     "columns": [
       {
@@ -125,19 +125,8 @@
         }
       },
       {
-        "name": "reach_pipe_id",
-        "ordinal": 11,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "selu_persona",
-            "name": "reach_pipe_id"
-          }
-        }
-      },
-      {
         "name": "quiet_start_local",
-        "ordinal": 12,
+        "ordinal": 11,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -148,7 +137,7 @@
       },
       {
         "name": "quiet_end_local",
-        "ordinal": 13,
+        "ordinal": 12,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -159,7 +148,7 @@
       },
       {
         "name": "day_start_local",
-        "ordinal": 14,
+        "ordinal": 13,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -170,7 +159,7 @@
       },
       {
         "name": "briefing_mode",
-        "ordinal": 15,
+        "ordinal": 14,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -181,7 +170,7 @@
       },
       {
         "name": "private_mode",
-        "ordinal": 16,
+        "ordinal": 15,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -206,7 +195,6 @@
       true,
       false,
       false,
-      true,
       false,
       false,
       true,
@@ -214,5 +202,5 @@
       false
     ]
   },
-  "hash": "49d8addcf61a9f26a660ce3a5e16453b2b19dc86b8e92749aed295891fff808e"
+  "hash": "d09f9cd8a83d21e59facc459db74e73041de10090fffa98563df2cef2375812c"
 }

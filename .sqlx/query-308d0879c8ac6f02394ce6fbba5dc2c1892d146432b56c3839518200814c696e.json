@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\" FROM pipes\n           WHERE user_id = ? AND active = 1 AND transport = 'web' AND (? IS NULL OR id = ?)\n           ORDER BY CASE WHEN transport = 'web' THEN 0 ELSE 1 END, created_at ASC\n           LIMIT 1",
+  "query": "SELECT id AS \"id!\" FROM pipes\n           WHERE user_id = ? AND active = 1 AND transport = 'web' AND (? IS NULL OR id = ?)\n           ORDER BY created_at ASC\n           LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -22,5 +22,5 @@
       true
     ]
   },
-  "hash": "cc791e3b01481d1e0662a2669612289df53c0fbac134b9c522d1e77600bfa842"
+  "hash": "308d0879c8ac6f02394ce6fbba5dc2c1892d146432b56c3839518200814c696e"
 }

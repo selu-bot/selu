@@ -1,5 +1,5 @@
 use super::*;
-use crate::notifications::outbox::tests::{connect_messenger_pipe, pair_phone};
+use crate::notifications::outbox::tests::pair_phone;
 use crate::notifications::relay::tests::RecordingRelay;
 use crate::proactive::cards::{self, Proposal};
 use crate::proactive::deliberate::run_for_user;
@@ -440,23 +440,13 @@ async fn a_card_called_a_briefing_outside_a_digest_run_is_an_ordinary_card() {
 }
 
 /// The Focus state only ever comes from a device; with it, an urgent card
-/// reaches the phone without a sound and no messenger.
+/// reaches the phone without a sound.
 #[tokio::test]
 async fn while_a_device_reports_do_not_disturb_an_urgent_card_arrives_quietly() {
     let mut app = test_app().await;
     let relay = RecordingRelay::failing(0);
     app.state.push_relay = relay.clone();
     let device = pair_phone(&app, "push-token").await;
-    // The user chose to be reached on a messenger as well.
-    let (pipe_id, messenger) = connect_messenger_pipe(&app, "telegram").await;
-    crate::persona::update(
-        &app.state.db,
-        &app.user_id,
-        &serde_json::json!({ "reach_pipe_id": pipe_id }),
-        crate::persona::Scope::Settings,
-    )
-    .await
-    .unwrap();
     set_local_hour(&app, 14).await;
     let db = app.state.db.clone();
     let propose = |title: &'static str| {
@@ -502,7 +492,6 @@ async fn while_a_device_reports_do_not_disturb_an_urgent_card_arrives_quietly() 
         .unwrap();
     propose("During focus").await;
     assert_eq!(interruptions().await, vec!["passive:apns_alert"]);
-    assert!(messenger.said.lock().await.is_empty());
     let note: Option<String> =
         sqlx::query_scalar("SELECT decision_note FROM cards WHERE title = 'During focus'")
             .fetch_one(&db)
@@ -520,9 +509,8 @@ async fn while_a_device_reports_do_not_disturb_an_urgent_card_arrives_quietly() 
         .unwrap();
     propose("After focus").await;
     let all = interruptions().await;
-    assert_eq!(all.len(), 3);
-    assert!(all[1..].iter().all(|row| row.starts_with("active:")));
-    assert_eq!(messenger.said.lock().await.len(), 1);
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[1], "active:apns_alert");
 }
 
 /// One look that ends by saying what it did.
@@ -551,23 +539,13 @@ async fn report_done(app: &TestApp, title: &str) {
 }
 
 /// What the Selu did is shown, not announced: the card is `silent`, a phone
-/// lists it without a sound (with Undo), no messenger hears of it, and in
+/// lists it without a sound (with Undo), and in
 /// quiet hours or through a relay that can only ring nothing is sent at all.
 #[tokio::test]
 async fn what_the_selu_did_reaches_the_phone_without_a_sound_and_only_in_the_daytime() {
     let mut app = test_app().await;
     let fake = crate::notifications::outbox::tests::with_relay_v2(&mut app).await;
     pair_phone(&app, "push-token").await;
-    // The user chose to be reached on a messenger as well.
-    let (pipe_id, messenger) = connect_messenger_pipe(&app, "telegram").await;
-    crate::persona::update(
-        &app.state.db,
-        &app.user_id,
-        &serde_json::json!({ "reach_pipe_id": pipe_id }),
-        crate::persona::Scope::Settings,
-    )
-    .await
-    .unwrap();
     let db = app.state.db.clone();
     let sent = || async {
         sqlx::query_scalar::<_, String>(
@@ -595,7 +573,6 @@ async fn what_the_selu_did_reaches_the_phone_without_a_sound_and_only_in_the_day
     assert_eq!(accepted.len(), 1);
     assert_eq!(accepted[0].body["category"], "SELU_DONE");
     assert_eq!(accepted[0].body["interruption_level"], "passive");
-    assert!(messenger.said.lock().await.is_empty());
 
     // In quiet hours: the card is there, nothing is sent.
     set_local_hour(&app, 3).await;
@@ -618,5 +595,4 @@ async fn what_the_selu_did_reaches_the_phone_without_a_sound_and_only_in_the_day
             "Added milk to the list:done:silent",
         ]
     );
-    assert!(messenger.said.lock().await.is_empty());
 }

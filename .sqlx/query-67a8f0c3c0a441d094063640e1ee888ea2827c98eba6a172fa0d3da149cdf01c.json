@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO threads (id, pipe_id, user_id, status, thread_kind)\n         VALUES (?, ?, ?, 'active', ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "67a8f0c3c0a441d094063640e1ee888ea2827c98eba6a172fa0d3da149cdf01c"
+}

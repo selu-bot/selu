@@ -6,7 +6,7 @@
 //! model and the closer look — the same code the server runs, at the moment
 //! the fixture says it is. Delivery is a dry run: cards are made and the
 //! policy decides what would happen to them, but the users of a replay have
-//! no phone and no messaging channel, so nothing is ever sent.
+//! no phone, so nothing is ever sent.
 //!
 //! Without `--live` no model is called: the cheap model's answers come from
 //! the fixture (`recorded`), and so do the closer looks (`closer_look`) when
@@ -47,7 +47,6 @@ use sqlx::SqlitePool;
 use uuid::Uuid;
 
 use crate::capabilities::{CapabilityEngine, egress_proxy, runner::CapabilityRunner};
-use crate::channels::ChannelRegistry;
 use crate::config::AppConfig;
 use crate::llm::provider::{
     ChatMessage, ChunkStream, LlmProvider, LlmResponse, ToolCall, ToolSpec,
@@ -371,7 +370,6 @@ fn scratch_state(config: &AppConfig, db: SqlitePool, root: &Path, live: bool) ->
         skills,
         docker_storage,
         CapabilityEngine::new(runner),
-        ChannelRegistry::new(),
         CredentialStore::new(db, key),
     ))
 }
@@ -507,7 +505,7 @@ async fn load_user(
     .execute(db)
     .await?;
     // The Selu chat and the notebook live on the browser pipe; there is no
-    // phone and no messaging channel, so nothing can be sent.
+    // phone, so nothing can be sent.
     crate::services::pipes::ensure_web_pipe(db, &user_id, &name).await;
     if let Some(proactivity) = user.get("proactivity").and_then(Value::as_str) {
         if let Err(crate::persona::UpdateError::Storage(error)) = crate::persona::update(

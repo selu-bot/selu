@@ -12,7 +12,6 @@ mod turn_tests;
 
 use anyhow::Result;
 use chrono::NaiveTime;
-use serde::Serialize;
 use serde_json::{Map, Value};
 use sqlx::SqlitePool;
 
@@ -47,17 +46,18 @@ pub const CHAT_FIELDS: [&str; 11] = [
     "quiet_end_local",
     "briefing_mode",
 ];
-const SETTINGS_ONLY_FIELDS: [&str; 6] = [
+const SETTINGS_ONLY_FIELDS: [&str; 5] = [
     "independence",
     "private_mode",
-    "reach_pipe_id",
     "look",
     "voice",
     "day_start_local",
 ];
 /// Part of the answer, never of a change: sent back unchanged by a client
-/// that edits the object it was given.
-const READ_ONLY_FIELDS: [&str; 1] = ["reach_options"];
+/// that edits the object it was given. Both are left over from the
+/// messengers ("also reach me on …"): always `null` and empty, kept so an
+/// app that still knows them reads the answer and may send them back.
+const READ_ONLY_FIELDS: [&str; 2] = ["reach_options", "reach_pipe_id"];
 
 /// One user's Selu.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,8 +83,6 @@ pub struct Persona {
     pub proactivity: String,
     /// `careful`, `balanced` or `trusted`.
     pub independence: String,
-    /// "Also reach me on …": one of the user's messaging channels.
-    pub reach_pipe_id: Option<String>,
     pub quiet_start_local: String,
     pub quiet_end_local: String,
     /// `None` = the day starts when quiet hours end.
@@ -108,7 +106,6 @@ impl Default for Persona {
             custom_instructions: None,
             proactivity: "balanced".to_string(),
             independence: "careful".to_string(),
-            reach_pipe_id: None,
             quiet_start_local: DEFAULT_QUIET_START.to_string(),
             quiet_end_local: DEFAULT_QUIET_END.to_string(),
             day_start_local: None,
@@ -177,7 +174,6 @@ impl Persona {
             "custom_instructions": self.custom_instructions,
             "proactivity": self.proactivity,
             "independence": self.independence,
-            "reach_pipe_id": self.reach_pipe_id,
             "quiet_start_local": self.quiet_start_local,
             "quiet_end_local": self.quiet_end_local,
             "day_start_local": self.day_start_local,
@@ -191,7 +187,7 @@ impl Persona {
 pub async fn load(db: &SqlitePool, user_id: &str) -> Result<Persona> {
     let row = sqlx::query!(
         r#"SELECT name, user_nickname, look_json, voice_json, warmth, humour, brevity, formality,
-                  custom_instructions, proactivity, independence, reach_pipe_id,
+                  custom_instructions, proactivity, independence,
                   quiet_start_local, quiet_end_local, day_start_local, briefing_mode, private_mode
            FROM selu_persona WHERE user_id = ?"#,
         user_id
@@ -211,7 +207,6 @@ pub async fn load(db: &SqlitePool, user_id: &str) -> Result<Persona> {
             custom_instructions: row.custom_instructions,
             proactivity: row.proactivity,
             independence: row.independence,
-            reach_pipe_id: row.reach_pipe_id,
             quiet_start_local: row.quiet_start_local,
             quiet_end_local: row.quiet_end_local,
             day_start_local: row.day_start_local,
@@ -242,16 +237,15 @@ pub(crate) async fn store(db: &SqlitePool, user_id: &str, persona: &Persona) -> 
     sqlx::query!(
         "INSERT INTO selu_persona
              (user_id, name, user_nickname, look_json, voice_json, warmth, humour, brevity,
-              formality, custom_instructions, proactivity, independence, reach_pipe_id,
+              formality, custom_instructions, proactivity, independence,
               quiet_start_local, quiet_end_local, day_start_local, briefing_mode, private_mode)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET
              name = excluded.name, user_nickname = excluded.user_nickname,
              look_json = excluded.look_json, voice_json = excluded.voice_json,
              warmth = excluded.warmth, humour = excluded.humour, brevity = excluded.brevity,
              formality = excluded.formality, custom_instructions = excluded.custom_instructions,
              proactivity = excluded.proactivity, independence = excluded.independence,
-             reach_pipe_id = excluded.reach_pipe_id,
              quiet_start_local = excluded.quiet_start_local,
              quiet_end_local = excluded.quiet_end_local,
              day_start_local = excluded.day_start_local,
@@ -272,7 +266,6 @@ pub(crate) async fn store(db: &SqlitePool, user_id: &str, persona: &Persona) -> 
         persona.custom_instructions,
         persona.proactivity,
         persona.independence,
-        persona.reach_pipe_id,
         persona.quiet_start_local,
         persona.quiet_end_local,
         persona.day_start_local,
@@ -282,35 +275,6 @@ pub(crate) async fn store(db: &SqlitePool, user_id: &str, persona: &Persona) -> 
     .execute(db)
     .await?;
     Ok(())
-}
-
-/// A messaging channel the Selu could reach the user on.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct ReachOption {
-    pub pipe_id: String,
-    pub name: String,
-    pub transport: String,
-}
-
-/// The user's own active messaging channels — not the browser chat, the app
-/// or a webhook.
-pub async fn reach_options(db: &SqlitePool, user_id: &str) -> Result<Vec<ReachOption>> {
-    let rows = sqlx::query!(
-        r#"SELECT id as "id!", name, transport FROM pipes
-           WHERE user_id = ? AND active = 1 AND transport NOT IN ('web', 'mobile')
-           ORDER BY created_at, id"#,
-        user_id
-    )
-    .fetch_all(db)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| ReachOption {
-            pipe_id: row.id,
-            name: row.name,
-            transport: row.transport,
-        })
-        .collect())
 }
 
 /// Why a change was refused: a stable code and a plain sentence in both
@@ -386,11 +350,6 @@ pub const INDEPENDENCE_INVALID: Problem = problem(
     "persona.independence_invalid",
     "Please choose careful, balanced or trusted.",
     "Bitte wähle vorsichtig, ausgewogen oder selbstständig.",
-);
-pub const REACH_CHANNEL_INVALID: Problem = problem(
-    "persona.reach_channel_invalid",
-    "Please choose one of your own connected messengers.",
-    "Bitte wähle einen deiner eigenen verbundenen Messenger.",
 );
 pub const TIME_INVALID: Problem = problem(
     "persona.time_invalid",
@@ -515,8 +474,7 @@ fn stored_object(value: &Value, problem: Problem) -> Result<String, Problem> {
 }
 
 /// Apply `changes` (a JSON object; absent = unchanged, `null` clears what can
-/// be empty) to `persona`. Everything is checked here except whether
-/// `reach_pipe_id` is one of the user's channels. Returns the fields named.
+/// be empty) to `persona`. Returns the fields named.
 fn apply(
     persona: &mut Persona,
     changes: &Value,
@@ -576,10 +534,6 @@ fn apply(
             "independence" => {
                 persona.independence = one_of(value, &INDEPENDENCE_LEVELS, INDEPENDENCE_INVALID)?;
             }
-            "reach_pipe_id" => {
-                persona.reach_pipe_id =
-                    text(value, REACH_CHANNEL_INVALID)?.filter(|id| !id.is_empty());
-            }
             "quiet_start_local" => persona.quiet_start_local = local_time(value)?,
             "quiet_end_local" => persona.quiet_end_local = local_time(value)?,
             "day_start_local" => {
@@ -623,19 +577,6 @@ pub async fn update(
     let before = load(db, user_id).await.map_err(UpdateError::Storage)?;
     let mut persona = before.clone();
     let named = apply(&mut persona, changes, scope)?;
-
-    if persona.reach_pipe_id != before.reach_pipe_id {
-        if let Some(pipe_id) = &persona.reach_pipe_id {
-            let own = reach_options(db, user_id)
-                .await
-                .map_err(UpdateError::Storage)?
-                .iter()
-                .any(|option| &option.pipe_id == pipe_id);
-            if !own {
-                return Err(REACH_CHANNEL_INVALID.into());
-            }
-        }
-    }
 
     let before_json = before.to_json();
     let after_json = persona.to_json();
@@ -700,6 +641,7 @@ pub(crate) mod tests {
                 "look": {"body": "round", "accessories": ["scarf"], "made_up": {"x": 1}},
                 "voice": {"ios_voice_id": "v1", "rate": 0.5},
                 "reach_options": [],
+                "reach_pipe_id": "left-over",
             }),
             Scope::Settings,
         )
@@ -733,7 +675,6 @@ pub(crate) mod tests {
             user_nickname: Some("J".into()),
             custom_instructions: Some("x".into()),
             day_start_local: Some("06:00".into()),
-            reach_pipe_id: Some("pipe".into()),
             look_json: r#"{"body":"round"}"#.into(),
             ..Persona::default()
         };
@@ -741,7 +682,7 @@ pub(crate) mod tests {
             &mut persona,
             &json!({
                 "user_nickname": null, "custom_instructions": "", "day_start_local": null,
-                "reach_pipe_id": null, "look": null,
+                "look": null,
             }),
             Scope::Settings,
         )
@@ -815,7 +756,6 @@ pub(crate) mod tests {
             (json!({"look": "round"}), "persona.look_invalid"),
             (json!({"look": big_look}), "persona.look_invalid"),
             (json!({"voice": ["a"]}), "persona.voice_invalid"),
-            (json!({"reach_pipe_id": 5}), "persona.reach_channel_invalid"),
         ] {
             assert_eq!(refused(changes.clone()), code, "{changes}");
         }
@@ -832,7 +772,6 @@ pub(crate) mod tests {
         for (field, value) in [
             ("independence", json!("trusted")),
             ("private_mode", json!(false)),
-            ("reach_pipe_id", json!("pipe")),
             ("look", json!({})),
             ("voice", json!({})),
             ("day_start_local", json!("06:00")),

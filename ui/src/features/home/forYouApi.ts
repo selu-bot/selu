@@ -103,7 +103,7 @@ export const forYouApi = {
 const CARD_EVENTS = ['card.created', 'card.updated']
 /** The Selu did something, or something it did reads differently now. */
 export const ACTIVITY_EVENTS = ['activity.created', 'activity.updated']
-/** Something started or stopped waiting for a yes or no — here, on the phone or in a messenger. */
+/** Something started or stopped waiting for a yes or no — here or on the phone. */
 const APPROVAL_EVENTS = ['approval.requested', 'approval.decided']
 
 /**

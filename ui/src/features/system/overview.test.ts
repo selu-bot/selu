@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { aiServicesStatus, countText, messagingStatus, peopleStatus, skillsStatus, updatesStatus } from './overview'
+import { aiServicesStatus, countText, peopleStatus, skillsStatus, updatesStatus } from './overview'
 
 describe('System overview statuses', () => {
   it('puts a skill that needs set-up before an update, and an update before "ready"', () => {
@@ -20,10 +20,8 @@ describe('System overview statuses', () => {
     expect(aiServicesStatus([{ configured: true }], undefined).kind).toBe('connected')
   })
 
-  it('counts people and only the messaging channels that are in use', () => {
+  it('counts people', () => {
     expect(peopleStatus([{}, {}, {}]).count).toBe(3)
-    expect(messagingStatus([{ active: false }])).toEqual({ kind: 'none', tone: 'neutral', count: 0 })
-    expect(messagingStatus([{ active: true }, { active: false }, { active: true }])).toEqual({ kind: 'active', tone: 'success', count: 2 })
   })
 
   it('says an update is running before it says one is waiting', () => {

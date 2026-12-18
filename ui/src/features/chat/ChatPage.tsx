@@ -16,31 +16,18 @@ import { ConversationThreadView } from './ConversationThreadView'
 import { useConversationThread } from './useConversationThread'
 
 const messages = defineTranslations({
-  answerInTelegram: 'This conversation takes place in Telegram. Write there, and your Selu answers there.',
-  answerInImessage: 'This conversation takes place in iMessage. Write there, and your Selu answers there.',
-  answerInMessenger: 'This conversation takes place in a messenger. Write there, and your Selu answers there.',
   connectionGone: 'This conversation was held over a connection that is no longer there. You can still read it.',
 }, {
-  answerInTelegram: 'Diese Unterhaltung findet in Telegram statt. Schreib dort, dann antwortet dein Selu dort.',
-  answerInImessage: 'Diese Unterhaltung findet in iMessage statt. Schreib dort, dann antwortet dein Selu dort.',
-  answerInMessenger: 'Diese Unterhaltung findet in einem Messenger statt. Schreib dort, dann antwortet dein Selu dort.',
   connectionGone: 'Diese Unterhaltung lief über eine Verbindung, die es nicht mehr gibt. Du kannst sie weiterhin lesen.',
 })
 
 /**
- * The line that stands in for the composer when a conversation takes place
- * in a messenger; null when it can be written into here. A conversation
- * from a server that does not say where it takes place is written into as before.
+ * Whether a conversation can only be read: it was held over a connection that
+ * no longer exists. Only a `web` one is written into; one that does not say
+ * what it is (not loaded yet) keeps the composer.
  */
-export function answerElsewhereLine(
-  channelKind: string | null | undefined,
-  copy: { answerInTelegram: string; answerInImessage: string; answerInMessenger: string; connectionGone: string },
-): string | null {
-  if (!channelKind || channelKind === 'web') return null
-  if (channelKind === 'closed') return copy.connectionGone
-  if (channelKind === 'telegram') return copy.answerInTelegram
-  if (channelKind === 'imessage') return copy.answerInImessage
-  return copy.answerInMessenger
+export function isReadOnly(channelKind: string | null | undefined): boolean {
+  return Boolean(channelKind) && channelKind !== 'web'
 }
 
 type ConversationDialog = { kind: 'rename' } | { kind: 'delete' } | null
@@ -128,7 +115,7 @@ export function ChatPage({ conversationId }: { conversationId: string | null }) 
           timezone={session.data?.timezone ?? 'UTC'}
           supportsPhotoUploads={session.data?.supports_photo_uploads === true}
           commands={commands.data?.commands ?? []}
-          answerElsewhere={answerElsewhereLine(conversation?.channel_kind, copy)}
+          readOnlyNote={isReadOnly(conversation?.channel_kind) ? copy.connectionGone : null}
         />
       </>}
       {dialog?.kind === 'rename' && selected && <RenameConversationDialog initialTitle={conversation?.title ?? ''} busy={renameConversation.isPending} error={renameConversation.error ? describeError(renameConversation.error).body : null} onCancel={() => setDialog(null)} onSave={(next) => renameConversation.mutate({ id: selected, title: next })} />}

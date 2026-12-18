@@ -1,12 +1,12 @@
-/// Minimal server-side i18n for non-web channels (iMessage, webhooks).
+/// Minimal server-side i18n for what the server itself words: cards,
+/// notifications, activity entries and command replies.
 ///
-/// The web UI has its own client-side i18n in layout.html. This module
-/// provides translations for messages sent through channels where
-/// JavaScript is not available (e.g. tool approval prompts in iMessage).
+/// The web UI and the app have their own translations for everything they
+/// show themselves.
 ///
 /// Usage:
 ///   use crate::i18n::t;
-///   let msg = t("de", "approval.reply_to_approve");
+///   let msg = t("de", "approval.card_title");
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -36,23 +36,7 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
 
         // ── English ──────────────────────────────────────────────────────
         let mut en = HashMap::new();
-        en.insert(
-            "approval.would_like_to_use",
-            "I'd like to use the tool \"{tool}\"",
-        );
-        en.insert(
-            "approval.confirm_header",
-            "Before I continue, I need your confirmation.",
-        );
         en.insert("approval.action", "Action: {tool}");
-        en.insert("approval.details", "Details:");
-        en.insert("approval.with_args", " with:");
-        en.insert(
-            "approval.reply_to_approve",
-            "Reply \"yes\" and I'll do it, or \"no\" and I won't.",
-        );
-        en.insert("approval.channel_allowed", "Okay, I'll do that:");
-        en.insert("approval.channel_denied", "Okay, I won't do that:");
         en.insert(
             "learning.rule_title",
             "Shall I stop telling you about {what}?",
@@ -137,10 +121,6 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
         en.insert("command.offer_title", "Tap to do this");
         en.insert("command.offer_title_unlock", "Unlock your phone to do this");
         en.insert(
-            "error.agent_turn_failed",
-            "Something went wrong — please try again.",
-        );
-        en.insert(
             "conversation.cannot_be_deleted",
             "This chat is always here for you, so it can't be deleted.",
         );
@@ -204,23 +184,7 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
 
         // ── German ───────────────────────────────────────────────────────
         let mut de = HashMap::new();
-        de.insert(
-            "approval.would_like_to_use",
-            "Ich möchte das Tool \"{tool}\" verwenden",
-        );
-        de.insert(
-            "approval.confirm_header",
-            "Bevor ich weitermache, brauche ich kurz deine Bestätigung.",
-        );
         de.insert("approval.action", "Aktion: {tool}");
-        de.insert("approval.details", "Details:");
-        de.insert("approval.with_args", " mit:");
-        de.insert(
-            "approval.reply_to_approve",
-            "Antworte mit „ja“, dann mache ich das – oder mit „nein“, dann lasse ich es.",
-        );
-        de.insert("approval.channel_allowed", "Alles klar, das mache ich:");
-        de.insert("approval.channel_denied", "Alles klar, das lasse ich:");
         de.insert(
             "learning.rule_title",
             "Soll ich dir nichts mehr zu „{what}“ sagen?",
@@ -315,10 +279,6 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
         de.insert(
             "command.offer_title_unlock",
             "Entsperre dein Handy, um das zu erledigen",
-        );
-        de.insert(
-            "error.agent_turn_failed",
-            "Da ist leider etwas schiefgelaufen — versuch es bitte nochmal.",
         );
         de.insert(
             "conversation.cannot_be_deleted",

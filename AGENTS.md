@@ -2,7 +2,7 @@
 
 ## What is Selu?
 
-Selu is a personal assistant that runs on the user's own machine, built in Rust. Each person has one Selu: it knows what they are waiting for, watches what matters, and tells them when something needs them — in the web app, on their phone, or in a messenger. The product must always feel simple, warm, and approachable — never like a developer tool.
+Selu is a personal assistant that runs on the user's own machine, built in Rust. Each person has one Selu: it knows what they are waiting for, watches what matters, and tells them when something needs them — in the web app and on their phone. The product must always feel simple, warm, and approachable — never like a developer tool.
 
 Read `identity_and_design.md` for the full brand identity. Read `SETUP.md` for architecture and setup.
 
@@ -104,8 +104,6 @@ crates/
       llm/            — LLM provider abstraction (Anthropic, OpenAI, Bedrock, local OpenAI-compatible servers)
       capabilities/   — Docker container lifecycle, gRPC, egress proxy
       permissions/    — Credential encryption, tool policies, approval queue
-      pipes/          — Shared handling of messages that Telegram and iMessage take in
-      channels/       — Channel abstraction and routing
     migrations/       — SQLite migrations
 ui/                    — React/Vite SPA (all browser UI)
 ```
@@ -176,7 +174,6 @@ Any change touching these directories is potentially docs-relevant:
 - `src/api/` — REST API endpoints developers call
 - `src/agents/` — Agent format, routing, sessions, execution
 - `src/capabilities/` — Capability system, manifests, gRPC interface, container lifecycle
-- `src/pipes/`, `src/channels/` — Messaging channels (Telegram, iMessage, webhooks, web chat)
 - `src/permissions/` — Security model, tool policies, credential management
 - `src/llm/` — LLM provider configuration and behavior
 - `src/proactive/` — What the Selu notices, when it speaks up, rules, learning
@@ -235,7 +232,7 @@ Valid `docs_sections` values map to the docs site structure:
 
 - `getting-started/*` — Installation, quick start (the first steps), first conversation
 - `user-guide/selu/*` — Your Selu, the chat, Today, notifications, approvals, activity, what it knows, what it watches, how it decides
-- `user-guide/channels/*` — Web chat, the iPhone app (`ios`), iMessage, Telegram
+- `user-guide/channels/*` — Where people talk to Selu: web chat, the iPhone app (`ios`), and the note for people who used a messenger (`former-messengers`)
 - `user-guide/skills/*` — Installing and using skills
 - `user-guide/llm-providers/*` — Anthropic, OpenAI, Bedrock, a model on your own machine (`local`)
 - `user-guide/security/*` — Sign-in, private details, tool policies

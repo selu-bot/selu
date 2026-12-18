@@ -315,7 +315,7 @@ async fn create(
     let pipe_id = match sqlx::query_scalar!(
         r#"SELECT id AS "id!" FROM pipes
            WHERE user_id = ? AND active = 1 AND transport = 'web' AND (? IS NULL OR id = ?)
-           ORDER BY CASE WHEN transport = 'web' THEN 0 ELSE 1 END, created_at ASC
+           ORDER BY created_at ASC
            LIMIT 1"#,
         user.user_id,
         request.pipe_id,
@@ -334,17 +334,11 @@ async fn create(
         }
         Err(error) => return internal_error(&user, error.into()),
     };
-    let thread = match crate::agents::thread::create_thread(
-        &state.db,
-        &pipe_id,
-        &user.user_id,
-        None,
-    )
-    .await
-    {
-        Ok(thread) => thread,
-        Err(error) => return internal_error(&user, error),
-    };
+    let thread =
+        match crate::agents::thread::create_thread(&state.db, &pipe_id, &user.user_id).await {
+            Ok(thread) => thread,
+            Err(error) => return internal_error(&user, error),
+        };
     match conversations::get_conversation(&state.db, &user.user_id, &thread.id.to_string()).await {
         Ok(Some(conversation)) => Json(conversation).into_response(),
         Ok(None) => refused(
@@ -596,19 +590,12 @@ async fn send_message(
         return not_found(&user);
     }
 
-    // A conversation in a messenger is answered in that messenger: what is
-    // written here would not appear there, and neither would the reply.
-    match conversations::read_only(&state.db, &pipe_id).await {
-        Ok(None) => {}
-        Ok(Some(why)) => {
-            return refused(
-                &user,
-                StatusCode::CONFLICT,
-                match why {
-                    conversations::ReadOnly::Messenger => "conversation.answer_in_messenger",
-                    conversations::ReadOnly::Closed => "conversation.connection_gone",
-                },
-            );
+    // A conversation whose connection is gone (one that took place in a
+    // messenger, say) stays to be read; nothing is written into it.
+    match conversations::is_closed(&state.db, &pipe_id).await {
+        Ok(false) => {}
+        Ok(true) => {
+            return refused(&user, StatusCode::CONFLICT, "conversation.connection_gone");
         }
         Err(error) => return internal_error(&user, error),
     }
@@ -956,10 +943,6 @@ fn error_message(language: &str, code: &str) -> &'static str {
         "conversation.run_in_progress" => (
             "Your Selu is still busy with something. Try again in a moment.",
             "Dein Selu ist noch mit etwas beschäftigt. Versuch es gleich noch einmal.",
-        ),
-        "conversation.answer_in_messenger" => (
-            "This conversation takes place in a messenger. Write there, and your Selu answers there.",
-            "Diese Unterhaltung findet in einem Messenger statt. Schreib dort, dann antwortet dein Selu dort.",
         ),
         "conversation.connection_gone" => (
             "This conversation was held over a connection that is no longer there. You can still read it.",
@@ -1353,68 +1336,66 @@ mod main_conversation_tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
-    /// A conversation in a messenger can be read here, but not written
-    /// into: what is typed here would not appear there, and neither would
-    /// the reply. Clients are told where it takes place.
+    /// A conversation that took place in a messenger stays to be read, as
+    /// closed, and cannot be written into — whether its pipe was switched
+    /// off (what the migration does) or not.
     #[tokio::test]
-    async fn a_conversation_in_a_messenger_is_read_here_and_answered_there() {
+    async fn a_conversation_from_a_messenger_is_read_here_as_closed() {
         let app = test_app().await;
         let session = session(&app, &app.user_id).await;
-        let telegram = uuid::Uuid::new_v4().to_string();
-        sqlx::query(
-            "INSERT INTO pipes (id, user_id, name, transport, inbound_token, outbound_url, active)
-             VALUES (?, ?, 'Telegram: Home', 'telegram', '', 'internal://telegram', 1)",
-        )
-        .bind(&telegram)
-        .bind(&app.user_id)
-        .execute(&app.state.db)
-        .await
-        .unwrap();
-        let thread =
-            crate::agents::thread::create_thread(&app.state.db, &telegram, &app.user_id, None)
-                .await
-                .unwrap();
-        let path = format!("/api/v1/conversations/{}", thread.id);
+        for (pipe, active) in [("old-telegram", 0), ("stray-imessage", 1)] {
+            sqlx::query(
+                "INSERT INTO pipes (id, user_id, name, transport, inbound_token, outbound_url, active)
+                 VALUES (?, ?, 'Telegram: Home', 'telegram', '', '', ?)",
+            )
+            .bind(pipe)
+            .bind(&app.user_id)
+            .bind(active)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+            let thread_id = uuid::Uuid::new_v4().to_string();
+            sqlx::query(
+                "INSERT INTO threads (id, pipe_id, user_id, status, started_at) VALUES (?, ?, ?, 'active', datetime('now'))",
+            )
+            .bind(&thread_id)
+            .bind(pipe)
+            .bind(&app.user_id)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO messages (id, pipe_id, thread_id, role, content) VALUES (?, ?, ?, 'user', 'Written in the messenger')",
+            )
+            .bind(uuid::Uuid::new_v4().to_string())
+            .bind(pipe)
+            .bind(&thread_id)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+            let path = format!("/api/v1/conversations/{thread_id}");
 
-        let (status, body) = call(&app, "GET", &path, Some(&session), None).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["conversation"]["channel_kind"], "telegram");
+            let (status, body) = call(&app, "GET", &path, Some(&session), None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body["conversation"]["channel_kind"], "closed");
+            assert_eq!(body["messages"][0]["content"], "Written in the messenger");
 
-        let (status, body) = call(
-            &app,
-            "POST",
-            &format!("{path}/messages"),
-            Some(&session),
-            Some(json!({"text": "hi", "client_message_id": uuid::Uuid::new_v4().to_string()})),
-        )
-        .await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(body["error"]["code"], "conversation.answer_in_messenger");
+            let (status, body) = call(
+                &app,
+                "POST",
+                &format!("{path}/messages"),
+                Some(&session),
+                Some(json!({"text": "hi", "client_message_id": uuid::Uuid::new_v4().to_string()})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(body["error"]["code"], "conversation.connection_gone");
+        }
         let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM conversation_runs")
             .fetch_one(&app.state.db)
             .await
             .unwrap();
         assert_eq!(runs, 0);
-
-        // The connection is removed (or was a kind that no longer exists):
-        // the conversation stays to be read, and says so.
-        sqlx::query("UPDATE pipes SET active = 0 WHERE id = ?")
-            .bind(&telegram)
-            .execute(&app.state.db)
-            .await
-            .unwrap();
-        let (_, body) = call(&app, "GET", &path, Some(&session), None).await;
-        assert_eq!(body["conversation"]["channel_kind"], "closed");
-        let (status, body) = call(
-            &app,
-            "POST",
-            &format!("{path}/messages"),
-            Some(&session),
-            Some(json!({"text": "hi", "client_message_id": uuid::Uuid::new_v4().to_string()})),
-        )
-        .await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(body["error"]["code"], "conversation.connection_gone");
 
         // A new conversation is always one of the web chat, whatever is asked for.
         let (status, _) = call(
@@ -1422,7 +1403,7 @@ mod main_conversation_tests {
             "POST",
             "/api/v1/conversations",
             Some(&session),
-            Some(json!({"pipe_id": telegram})),
+            Some(json!({"pipe_id": "old-telegram"})),
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
@@ -1624,7 +1605,6 @@ mod main_conversation_tests {
             "conversation.cannot_be_saved",
             "conversation.cannot_be_deleted",
             "conversation.run_in_progress",
-            "conversation.answer_in_messenger",
             "conversation.connection_gone",
             "conversation.invalid_message",
             "conversation.too_many_photos",

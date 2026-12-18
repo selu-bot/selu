@@ -97,8 +97,8 @@ describe('what waits for the person’s okay', () => {
   it('lists what a conversation waits for, and leaves what is on a card to its card', () => {
     const list = [
       waiting({ id: 'chat', created_at: '2026-12-14 09:00:00' }),
-      // Asked in a messenger: it carries that conversation, and it asked first.
-      waiting({ id: 'messenger', conversation_id: 'conversation-telegram', created_at: '2026-12-14 08:00:00' }),
+      // Asked in another conversation: it carries that conversation, and it asked first.
+      waiting({ id: 'earlier', conversation_id: 'conversation-other', created_at: '2026-12-14 08:00:00' }),
       // Nothing to show where it was asked: it waits here all the same.
       waiting({ id: 'nowhere', conversation_id: null, created_at: '2026-12-14 10:00:00' }),
       waiting({ id: 'on-card', mode: 'proactive', card_id: 'card-1' }),
@@ -106,7 +106,7 @@ describe('what waits for the person’s okay', () => {
       waiting({ id: 'card-to-come', mode: 'proactive', card_id: null }),
       waiting({ id: 'answered', status: 'approved' }),
     ]
-    expect(askedInConversations(list).map((approval) => approval.id)).toEqual(['messenger', 'chat', 'nowhere'])
+    expect(askedInConversations(list).map((approval) => approval.id)).toEqual(['earlier', 'chat', 'nowhere'])
     expect(EVENT_TYPES).toContain('approval.requested')
     expect(askedInConversations(undefined)).toEqual([])
   })

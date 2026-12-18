@@ -534,13 +534,12 @@ mod tests {
             .expect("0073 applies to seeded data");
 
         // ── Conversations ────────────────────────────────────────────────────
+        // (The messengers' message ids on a thread went with 0124.)
         type ThreadRow = (
             String,
             String,
             String,
-            Option<String>,
             String,
-            Option<String>,
             Option<String>,
             Option<String>,
             String,
@@ -548,8 +547,8 @@ mod tests {
             Option<String>,
         );
         let threads: Vec<ThreadRow> = sqlx::query_as(
-            "SELECT id, pipe_id, status, origin_message_ref, created_at, completed_at, title,
-                    last_reply_guid, thread_kind, started_at, saved_at
+            "SELECT id, pipe_id, status, created_at, completed_at, title, thread_kind,
+                    started_at, saved_at
              FROM threads ORDER BY id",
         )
         .fetch_all(&db)
@@ -563,11 +562,9 @@ mod tests {
                     "t-daily".into(),
                     "p1".into(),
                     "active".into(),
-                    None,
                     "2026-05-04 06:00:00".into(),
                     None,
                     text("Morning note"),
-                    None,
                     // What a schedule once produced stays readable, as an
                     // ordinary conversation (0092); the schedule itself
                     // is gone (0080).
@@ -579,9 +576,7 @@ mod tests {
                     "t-main".into(),
                     "p1".into(),
                     "active".into(),
-                    None,
                     "2026-05-01 08:00:00".into(),
-                    None,
                     None,
                     None,
                     "main".into(),
@@ -592,11 +587,9 @@ mod tests {
                     "t-trip".into(),
                     "p1".into(),
                     "completed".into(),
-                    text("origin-1"),
                     "2026-05-02 09:00:00".into(),
                     text("2026-05-02 10:00:00"),
                     text("Harbour trip"),
-                    text("reply-9"),
                     "conversation".into(),
                     text("2026-05-02 09:00:01"),
                     text("2026-05-03 07:00:00"),
@@ -702,7 +695,6 @@ mod tests {
             ("conversation_runs", 1_i64),
             ("conversation_events", 2),
             ("thread_artifacts", 1),
-            ("thread_reply_guids", 1),
             ("agent_memories", 1),
         ] {
             let count: i64 =
@@ -871,10 +863,18 @@ mod tests {
         .await
         .expect("seed the shape before 0113");
 
-        sqlx::migrate!("./migrations")
-            .run(&db)
-            .await
-            .expect("0113 applies to seeded data");
+        // Up to 0113 and no further: 0124 removes the messengers altogether.
+        sqlx::migrate::Migrator {
+            migrations: sqlx::migrate!("./migrations")
+                .iter()
+                .filter(|migration| migration.version <= RETIRE)
+                .cloned()
+                .collect(),
+            ..sqlx::migrate!("./migrations")
+        }
+        .run(&db)
+        .await
+        .expect("0113 applies to seeded data");
 
         let pipes: Vec<(String, String, i64, Option<String>, String, Option<String>)> =
             sqlx::query_as(
@@ -943,5 +943,250 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(whatsapp_tables, 0);
+    }
+
+    /// A database as it was just before 0124, with one user who has the
+    /// web chat.
+    async fn before_the_messengers_went() -> sqlx::SqlitePool {
+        const GONE: i64 = 124;
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::from_str("sqlite::memory:")
+                    .unwrap()
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        sqlx::migrate::Migrator {
+            migrations: sqlx::migrate!("./migrations")
+                .iter()
+                .filter(|migration| migration.version < GONE)
+                .cloned()
+                .collect(),
+            ..sqlx::migrate!("./migrations")
+        }
+        .run(&db)
+        .await
+        .expect("migrations before 0124");
+        sqlx::raw_sql(
+            "INSERT INTO users (id, username, display_name, password_hash)
+               VALUES ('u1', 'u1', 'One', 'x');
+             INSERT INTO pipes (id, user_id, name, transport, inbound_token, outbound_url)
+               VALUES ('web', 'u1', 'One''s Chat', 'web', '', 'internal://web');
+             INSERT INTO threads (id, pipe_id, user_id, title) VALUES ('t-web', 'web', 'u1', 'In the browser');
+             INSERT INTO messages (id, pipe_id, thread_id, role, content)
+               VALUES ('m-web', 'web', 't-web', 'user', 'Written in the browser');",
+        )
+        .execute(&db)
+        .await
+        .expect("seed the web chat");
+        db
+    }
+
+    async fn no_dangling_references(db: &sqlx::SqlitePool) {
+        let violations = sqlx::query("PRAGMA foreign_key_check")
+            .fetch_all(db)
+            .await
+            .unwrap();
+        assert!(violations.is_empty(), "no dangling reference after 0124");
+    }
+
+    /// 0124 removes the messengers: how they were connected, their secrets,
+    /// who could write from them and their ids for messages. Every
+    /// conversation stays, the ones held in a messenger on a pipe that is
+    /// switched off.
+    #[tokio::test]
+    async fn removing_the_messengers_deletes_their_secrets_and_keeps_every_conversation() {
+        let db = before_the_messengers_went().await;
+        sqlx::raw_sql(
+            "INSERT INTO pipes (id, user_id, name, transport, inbound_token,
+                                inbound_token_encrypted, outbound_url, outbound_auth,
+                                outbound_auth_encrypted) VALUES
+               ('tg', 'u1', 'Telegram: Home', 'telegram', 'plain-in', 'enc-tg', 'internal://telegram', 'plain-out', 'enc-out'),
+               ('im', 'u1', 'iMessage: Home', 'imessage', '', 'enc-im', 'internal://bluebubbles', NULL, NULL),
+               ('hook', 'u1', 'A hook', 'webhook', '', NULL, '', NULL, NULL);
+             UPDATE pipes SET active = 0 WHERE id = 'hook';
+             INSERT INTO telegram_configs (id, name, bot_token, bot_token_encrypted, chat_id, pipe_id)
+               VALUES ('t', 'Home', '123:secret', 'enc-bot', '42', 'tg');
+             INSERT INTO bluebubbles_configs
+               (id, name, server_url, server_password, server_password_encrypted, chat_guid, pipe_id, bb_webhook_id)
+               VALUES ('b', 'Home', 'http://localhost:1234', 'pw', 'enc-pw', 'chat', 'im', 'wh-1');
+             INSERT INTO user_sender_refs (id, user_id, pipe_id, sender_ref) VALUES
+               ('s1', 'u1', 'tg', '111'), ('s2', 'u1', 'im', '+49123');
+             INSERT INTO threads (id, pipe_id, user_id, title, origin_message_ref, last_reply_guid) VALUES
+               ('t-tg', 'tg', 'u1', 'In Telegram', 'tg-msg-1', 'tg-msg-2'),
+               ('t-im', 'im', 'u1', 'In iMessage', 'im-guid-1', NULL),
+               ('t-hook', 'hook', 'u1', 'Through a hook', NULL, NULL);
+             INSERT INTO messages (id, pipe_id, thread_id, role, content) VALUES
+               ('m-tg-1', 'tg', 't-tg', 'user', 'Written in Telegram'),
+               ('m-tg-2', 'tg', 't-tg', 'assistant', 'Answered in Telegram'),
+               ('m-im-1', 'im', 't-im', 'user', 'Written in iMessage');
+             INSERT INTO thread_reply_guids (id, thread_id, pipe_id, reply_guid)
+               VALUES ('g1', 't-tg', 'tg', 'tg-msg-2');
+             INSERT INTO selu_persona (user_id, name, reach_pipe_id) VALUES ('u1', 'Mira', 'tg');
+             INSERT INTO notification_outbox (id, user_id, channel, pipe_id, payload_enc, status) VALUES
+               ('o-sent', 'u1', 'messaging', 'tg', 'x', 'sent'),
+               ('o-queued', 'u1', 'messaging', 'tg', 'x', 'queued'),
+               ('o-phone', 'u1', 'apns_alert', 'web', 'x', 'sent');",
+        )
+        .execute(&db)
+        .await
+        .expect("seed the messengers");
+
+        sqlx::migrate!("./migrations")
+            .run(&db)
+            .await
+            .expect("0124 applies to a database with messengers");
+
+        // Nothing of how they were connected is left.
+        let left: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master
+             WHERE name IN ('telegram_configs', 'bluebubbles_configs', 'whatsapp_configs',
+                            'user_sender_refs', 'thread_reply_guids',
+                            'idx_threads_reply_guid', 'idx_threads_origin_ref')",
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert!(left.is_empty(), "{left:?}");
+        let columns: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM pragma_table_info('threads')
+             WHERE name IN ('origin_message_ref', 'last_reply_guid')
+             UNION ALL
+             SELECT name FROM pragma_table_info('selu_persona') WHERE name = 'reach_pipe_id'",
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert!(columns.is_empty(), "{columns:?}");
+
+        // The pipes stay for their conversations, switched off and with no
+        // secret; the web chat is untouched.
+        type Pipe = (
+            String,
+            String,
+            i64,
+            String,
+            Option<String>,
+            String,
+            Option<String>,
+            Option<String>,
+        );
+        let pipes: Vec<Pipe> = sqlx::query_as(
+            "SELECT id, transport, active, inbound_token, inbound_token_encrypted, outbound_url,
+                    outbound_auth, outbound_auth_encrypted
+             FROM pipes ORDER BY id",
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        let off = |id: &str, transport: &str| -> Pipe {
+            (
+                id.into(),
+                transport.into(),
+                0,
+                String::new(),
+                None,
+                String::new(),
+                None,
+                None,
+            )
+        };
+        assert_eq!(
+            pipes,
+            vec![
+                off("hook", "webhook"),
+                off("im", "imessage"),
+                off("tg", "telegram"),
+                (
+                    "web".into(),
+                    "web".into(),
+                    1,
+                    String::new(),
+                    None,
+                    "internal://web".into(),
+                    None,
+                    None
+                ),
+            ]
+        );
+
+        // Every conversation and every message is still there.
+        let threads: Vec<(String, String, Option<String>)> =
+            sqlx::query_as("SELECT id, pipe_id, title FROM threads ORDER BY id")
+                .fetch_all(&db)
+                .await
+                .unwrap();
+        assert_eq!(
+            threads,
+            vec![
+                (
+                    "t-hook".into(),
+                    "hook".into(),
+                    Some("Through a hook".into())
+                ),
+                ("t-im".into(), "im".into(), Some("In iMessage".into())),
+                ("t-tg".into(), "tg".into(), Some("In Telegram".into())),
+                ("t-web".into(), "web".into(), Some("In the browser".into())),
+            ]
+        );
+        let messages: Vec<String> = sqlx::query_scalar("SELECT content FROM messages ORDER BY id")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert_eq!(
+            messages,
+            vec![
+                "Written in iMessage",
+                "Written in Telegram",
+                "Answered in Telegram",
+                "Written in the browser"
+            ]
+        );
+
+        // The persona keeps everything but the messenger it pointed at, and
+        // only what went to a phone is left in the outbox.
+        let name: String = sqlx::query_scalar("SELECT name FROM selu_persona WHERE user_id = 'u1'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(name, "Mira");
+        let outbox: Vec<String> = sqlx::query_scalar("SELECT id FROM notification_outbox")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert_eq!(outbox, vec!["o-phone".to_string()]);
+        no_dangling_references(&db).await;
+    }
+
+    /// 0124 on a database that never had a messenger changes nothing a
+    /// person has.
+    #[tokio::test]
+    async fn removing_the_messengers_leaves_a_selu_without_any_as_it_was() {
+        let db = before_the_messengers_went().await;
+        sqlx::migrate!("./migrations")
+            .run(&db)
+            .await
+            .expect("0124 applies to a database without messengers");
+
+        let pipe: (String, i64, String) =
+            sqlx::query_as("SELECT transport, active, outbound_url FROM pipes WHERE id = 'web'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(pipe, ("web".into(), 1, "internal://web".into()));
+        let thread: (String, String) =
+            sqlx::query_as("SELECT pipe_id, title FROM threads WHERE id = 't-web'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(thread, ("web".into(), "In the browser".into()));
+        let messages: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(messages, 1);
+        no_dangling_references(&db).await;
     }
 }

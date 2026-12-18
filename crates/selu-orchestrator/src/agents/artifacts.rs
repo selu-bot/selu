@@ -1,8 +1,4 @@
 use anyhow::{Result, anyhow};
-use base64::Engine;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use ring::hmac;
-use selu_core::types::OutboundAttachment;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::future::Future;
@@ -14,7 +10,6 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 const ARTIFACT_TTL: Duration = Duration::from_secs(60 * 60 * 6);
-const DOWNLOAD_URL_TTL: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone)]
 pub struct StoredArtifact {
@@ -220,91 +215,6 @@ fn safe_storage_name(artifact_id: &str, filename: &str) -> String {
         .map(|e| format!(".{}", e.to_ascii_lowercase()))
         .unwrap_or_default();
     format!("{artifact_id}{ext}")
-}
-
-pub async fn to_outbound_attachments(
-    store: &ArtifactStore,
-    refs: &[ArtifactRef],
-    user_id: &str,
-    external_base_url: &str,
-    signing_secret: &str,
-    include_inline_data: bool,
-) -> Vec<OutboundAttachment> {
-    let mut out = Vec::new();
-    for r in refs {
-        let Some(artifact) = get_for_user(store, &r.artifact_id, user_id).await else {
-            continue;
-        };
-        let download_url =
-            generate_download_url(external_base_url, signing_secret, &r.artifact_id, user_id);
-        let data_base64 = if include_inline_data {
-            Some(STANDARD.encode(&artifact.data))
-        } else {
-            None
-        };
-        out.push(OutboundAttachment {
-            artifact_id: r.artifact_id.clone(),
-            filename: r.filename.clone(),
-            mime_type: r.mime_type.clone(),
-            size_bytes: r.size_bytes,
-            download_url,
-            data_base64,
-        });
-    }
-    out
-}
-
-pub fn generate_download_url(
-    base_url: &str,
-    signing_secret: &str,
-    artifact_id: &str,
-    user_id: &str,
-) -> Option<String> {
-    if signing_secret.is_empty() {
-        return None;
-    }
-    let expires_at =
-        (chrono::Utc::now() + chrono::Duration::from_std(DOWNLOAD_URL_TTL).ok()?).timestamp();
-    let sig = sign_download_token(signing_secret, artifact_id, user_id, expires_at);
-    // base_url can be a full origin ("https://example.com"), a sub-path ("/selu"),
-    // or empty — the latter two produce browser-relative URLs.
-    let prefix = base_url.trim_end_matches('/');
-    Some(format!(
-        "{}/api/artifacts/{}/download?exp={}&sig={}",
-        prefix,
-        urlencoding::encode(artifact_id),
-        expires_at,
-        urlencoding::encode(&sig)
-    ))
-}
-
-pub fn verify_download_token(
-    signing_secret: &str,
-    artifact_id: &str,
-    user_id: &str,
-    exp: i64,
-    sig: &str,
-) -> bool {
-    if signing_secret.is_empty() || sig.trim().is_empty() {
-        return false;
-    }
-    let now = chrono::Utc::now().timestamp();
-    if exp < now {
-        return false;
-    }
-    let msg = format!("{}:{}:{}", artifact_id, user_id, exp);
-    let Ok(sig_bytes) = URL_SAFE_NO_PAD.decode(sig) else {
-        return false;
-    };
-    let key = hmac::Key::new(hmac::HMAC_SHA256, signing_secret.as_bytes());
-    hmac::verify(&key, msg.as_bytes(), &sig_bytes).is_ok()
-}
-
-fn sign_download_token(signing_secret: &str, artifact_id: &str, user_id: &str, exp: i64) -> String {
-    let msg = format!("{}:{}:{}", artifact_id, user_id, exp);
-    let key = hmac::Key::new(hmac::HMAC_SHA256, signing_secret.as_bytes());
-    let tag = hmac::sign(&key, msg.as_bytes());
-    URL_SAFE_NO_PAD.encode(tag.as_ref())
 }
 
 pub async fn prepare_attachment_artifacts_for_capability<F, Fut>(
@@ -669,24 +579,5 @@ mod tests {
             "cap-in-1"
         );
         assert!(prepared["attachments"][0]["artifact_id"].is_null());
-    }
-
-    #[test]
-    fn verifies_download_token() {
-        let sig = sign_download_token("secret", "a1", "u1", 4_000_000_000);
-        assert!(verify_download_token(
-            "secret",
-            "a1",
-            "u1",
-            4_000_000_000,
-            &sig
-        ));
-        assert!(!verify_download_token(
-            "secret",
-            "a2",
-            "u1",
-            4_000_000_000,
-            &sig
-        ));
     }
 }

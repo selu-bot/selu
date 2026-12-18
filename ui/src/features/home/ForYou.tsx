@@ -124,7 +124,7 @@ export function ForYou({ timezone, onReply }: { timezone: string; onReply: (card
       cursor,
       (card) => showCardEverywhere(cache, card),
       () => { void cache.invalidateQueries({ queryKey: HOME_KEY }); void cache.invalidateQueries({ queryKey: ['approvals'] }) },
-      // Answered on the phone or in a messenger: it leaves this list at once.
+      // Answered on the phone: it leaves this list at once.
       () => readApprovalsAgain(cache),
       // What the Selu did last is part of what Today says.
       () => void cache.invalidateQueries({ queryKey: HOME_KEY }),
@@ -317,8 +317,8 @@ function CopyValue({ label, value, copyLabel, onCopy }: { label: string; value: 
 }
 
 /**
- * What still waits for a yes or no and was asked in a conversation or in a
- * messenger, oldest first. What the Selu asks on its own is left out: that is
+ * What still waits for a yes or no and was asked in a conversation, oldest
+ * first. What the Selu asks on its own is left out: that is
  * on a card, and the card is under "For you" already.
  */
 export function askedInConversations(approvals: WaitingApproval[] | undefined): WaitingApproval[] {

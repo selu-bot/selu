@@ -7,7 +7,6 @@ use tokio::sync::Mutex;
 
 use crate::agents::loader::SkillDefinition;
 use crate::capabilities::CapabilityEngine;
-use crate::channels::ChannelRegistry;
 use crate::config::AppConfig;
 use crate::llm::registry::ProviderCache;
 use crate::permissions::CredentialStore;
@@ -61,9 +60,6 @@ pub struct AppState {
     pub docker_storage: crate::services::docker_storage::DockerStorage,
     /// Capability engine: manages Docker container lifecycle + gRPC dispatch
     pub capabilities: CapabilityEngine,
-    /// Channel-agnostic outbound message registry.
-    /// Adapters register their `ChannelSender` here at startup.
-    pub channel_registry: ChannelRegistry,
     /// Encrypted credential store
     pub credentials: CredentialStore,
     /// Durable UI conversation events are replayed from SQLite and fanned out
@@ -93,7 +89,6 @@ impl AppState {
         skills: HashMap<String, SkillDefinition>,
         docker_storage: crate::services::docker_storage::DockerStorage,
         capabilities: CapabilityEngine,
-        channel_registry: ChannelRegistry,
         credentials: CredentialStore,
     ) -> Self {
         let base_path = config.base_path().to_string();
@@ -111,7 +106,6 @@ impl AppState {
             agent_update_jobs: Arc::new(Mutex::new(HashMap::new())),
             docker_storage,
             capabilities,
-            channel_registry,
             credentials,
             conversation_events: conversation_events.clone(),
             provider_cache: ProviderCache::new(),

@@ -41,18 +41,14 @@ use crate::state::AppState;
 ///
 /// Callers set this on `TurnParams` so the dispatcher knows how to handle
 /// "ask" policies:
-///   - `Interactive` → prompt via SSE (web chat)
-///   - `ThreadedNonInteractive` → queue async approval via channel sender
-///   - `NonInteractive` → treat "ask" as "block" (no user to ask)
+///   - `Interactive` → the run waits; the question is in the conversation
+///   - `NonInteractive` → the run goes on; the question is put on a card
 #[derive(Debug, Clone)]
 pub enum ChannelKind {
-    /// Web chat — user is watching an SSE stream and can approve inline.
+    /// A conversation in the web or the app: somebody follows the run and
+    /// can answer in it.
     Interactive,
-    /// iMessage, webhook, etc. — there is a thread and a registered
-    /// `ChannelSender`, but the user is not watching a live stream.
-    ThreadedNonInteractive { pipe_id: String, thread_id: String },
-    /// Paths with nobody to ask (a schedule on a pipe without a sender, …).
-    /// No user interaction possible; "ask" is treated as "block".
+    /// A run nobody watches (the Selu looking around on its own, …).
     NonInteractive,
 }
 
@@ -139,9 +135,11 @@ pub(crate) fn reply_for_fact_extraction(reply: &str, read_source_content: bool) 
     if read_source_content { "" } else { reply }
 }
 
+/// What a turn produced. The reply is stored and sent to whoever follows
+/// the conversation by the turn itself; only the tests read it from here.
 pub struct TurnOutput {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub reply_text: String,
-    pub attachments: Vec<crate::agents::artifacts::ArtifactRef>,
 }
 
 pub struct InboundAttachmentInput {
@@ -214,7 +212,7 @@ struct StoredInbound {
 /// non-streaming callers.
 ///
 /// Callers outside the engine start turns through
-/// `services::runs::start_run`, which records the run around this.
+/// `services::runs`, which records the run around this.
 pub async fn run_turn(state: &AppState, params: TurnParams, tx: LoopSender) -> Result<TurnOutput> {
     let (turn, call) = prepare(state, params, &tx).await?;
     let finished = run_loop(state, &turn, call, &tx).await?;
@@ -1473,10 +1471,7 @@ async fn persist(
         attachments = merged_attachments.len(),
         "Turn timing breakdown"
     );
-    Ok(TurnOutput {
-        reply_text: reply,
-        attachments: merged_attachments,
-    })
+    Ok(TurnOutput { reply_text: reply })
 }
 
 /// Store the assistant's reply. An empty reply stores nothing.
@@ -1862,7 +1857,7 @@ where
         });
     }
 
-    // Nobody is there to be asked in a run on a channel without an app.
+    // Nobody follows a run the Selu started on its own.
     let unattended = matches!(channel, ChannelKind::NonInteractive);
     let policy = tool_policy::judge(
         &state.db,
@@ -1949,32 +1944,20 @@ where
         Some(ToolPolicy::Ask) => {
             // The call is stored exactly as it will run. Whoever answers,
             // from wherever and whenever, answers this row.
-            let (mode, thread_id, pipe_id) = match channel {
+            // How the user is asked. A run they follow waits for the
+            // answer; one nobody watches puts the question on a card and
+            // goes on.
+            let (mode, how_asked) = match channel {
                 ChannelKind::Interactive => (
                     approvals::Mode::Chat,
-                    asking.thread_id.as_str(),
-                    asking.pipe_id.as_str(),
+                    crate::services::approvals::Asked::InConversation {
+                        message: approval_message.as_deref(),
+                    },
                 ),
-                ChannelKind::ThreadedNonInteractive { pipe_id, thread_id } => {
-                    (approvals::Mode::Chat, thread_id.as_str(), pipe_id.as_str())
-                }
                 ChannelKind::NonInteractive => (
                     approvals::Mode::Proactive,
-                    asking.thread_id.as_str(),
-                    asking.pipe_id.as_str(),
+                    crate::services::approvals::Asked::OnCard,
                 ),
-            };
-            // How the user is asked. A run they follow, or one that talks
-            // to them on a channel, waits for the answer; one nobody
-            // watches puts the question on a card and goes on.
-            let how_asked = match channel {
-                ChannelKind::Interactive => crate::services::approvals::Asked::InConversation {
-                    message: approval_message.as_deref(),
-                },
-                ChannelKind::ThreadedNonInteractive { .. } => {
-                    crate::services::approvals::Asked::OnChannel
-                }
-                ChannelKind::NonInteractive => crate::services::approvals::Asked::OnCard,
             };
             // From here on any of the user's clients can answer. The run
             // listens and the question is announced before an answer is
@@ -1987,8 +1970,8 @@ where
                 &approvals::NewApproval {
                     user_id,
                     run_id: asking.trail.run_id(),
-                    thread_id: Some(thread_id),
-                    pipe_id: Some(pipe_id),
+                    thread_id: Some(asking.thread_id.as_str()),
+                    pipe_id: Some(asking.pipe_id.as_str()),
                     mode,
                     capability_id,
                     tool_name,
@@ -2042,78 +2025,6 @@ where
                     .to_string(),
                 )),
                 ChannelKind::Interactive => {
-                    let receiver =
-                        receiver.unwrap_or_else(|| state.approvals.wait_for(&approval.id));
-                    asking.waits_on(&approval.id);
-                    Ok(ToolDispatchResult::Queued {
-                        approval_id: approval.id,
-                        receiver,
-                    })
-                }
-                ChannelKind::ThreadedNonInteractive {
-                    pipe_id: chan_pipe,
-                    thread_id: chan_thread,
-                } => {
-                    // Nobody watches this run: the question is put to the
-                    // user on the channel. It is in their apps already.
-                    let prompt_text = build_approval_prompt(
-                        user_language,
-                        &localized_tool_label,
-                        approval_message,
-                        args,
-                    );
-                    // Look up the thread's origin_message_ref for reply-to
-                    let reply_to = sqlx::query(
-                        "SELECT origin_message_ref, last_reply_guid FROM threads WHERE id = ?",
-                    )
-                    .bind(chan_thread)
-                    .fetch_optional(&state.db)
-                    .await
-                    .ok()
-                    .flatten()
-                    .and_then(|r| {
-                        let last_reply: Option<String> =
-                            r.try_get("last_reply_guid").ok().flatten();
-                        let origin: Option<String> = r.try_get("origin_message_ref").ok().flatten();
-                        last_reply.or(origin)
-                    });
-
-                    match state
-                        .channel_registry
-                        .send(
-                            chan_pipe,
-                            chan_thread,
-                            &crate::channels::ChannelMessage {
-                                text: prompt_text,
-                                attachments: Vec::new(),
-                            },
-                            reply_to.as_deref(),
-                        )
-                        .await
-                    {
-                        Ok(sent_guid) => {
-                            // Update thread's last_reply_guid so the user's
-                            // inline reply routes back to this thread
-                            if let Some(ref guid) = sent_guid {
-                                let _ = thread_mgr::update_reply_guid(
-                                    &state.db,
-                                    chan_thread,
-                                    chan_pipe,
-                                    guid,
-                                )
-                                .await;
-                            }
-                        }
-                        Err(e) => {
-                            warn!(
-                                pipe_id = %chan_pipe,
-                                "Failed to send approval prompt via channel: {e}"
-                            );
-                            // The user never saw the question on this
-                            // channel; it still waits in their app.
-                        }
-                    }
-
                     let receiver =
                         receiver.unwrap_or_else(|| state.approvals.wait_for(&approval.id));
                     asking.waits_on(&approval.id);
@@ -2341,61 +2252,6 @@ impl Asking {
     }
 }
 
-/// Build a human-readable approval prompt for non-interactive channels.
-/// Uses the server-side i18n module to translate the prompt into the
-/// user's preferred language.
-fn build_approval_prompt(
-    lang: &str,
-    tool_label: &str,
-    approval_message: Option<String>,
-    args: &serde_json::Value,
-) -> String {
-    let public_args = approvals::public_args(args);
-
-    let mut prompt = String::new();
-    prompt.push_str(crate::i18n::t(lang, "approval.confirm_header"));
-    prompt.push('\n');
-
-    if let Some(message) = approval_message {
-        prompt.push_str(&message);
-    } else {
-        prompt.push_str(&crate::i18n::t_with_tool(
-            lang,
-            "approval.action",
-            tool_label,
-        ));
-    }
-
-    // Add key argument values for context
-    if let Some(obj) = public_args.as_object() {
-        let relevant: Vec<String> = obj
-            .iter()
-            .filter(|(_, v)| !v.is_null())
-            .take(3) // limit to avoid massive prompts
-            .map(|(k, v)| {
-                let key = humanize_identifier(k);
-                let value = format_approval_value(v);
-                format!("{key}: {value}")
-            })
-            .collect();
-
-        if !relevant.is_empty() {
-            prompt.push('\n');
-            prompt.push_str(crate::i18n::t(lang, "approval.details"));
-            prompt.push('\n');
-            for item in &relevant {
-                prompt.push_str("- ");
-                prompt.push_str(item);
-                prompt.push('\n');
-            }
-        }
-    }
-
-    prompt.push('\n');
-    prompt.push_str(crate::i18n::t(lang, "approval.reply_to_approve"));
-    prompt
-}
-
 const INTERNAL_APPROVAL_MESSAGE_KEY: &str = "_approval_message";
 const INTERNAL_APPROVAL_MESSAGE_I18N_KEY: &str = "_approval_message_i18n";
 /// What a call reads as once it is done, kept beside it like the question.
@@ -2461,21 +2317,6 @@ fn extract_approval_message(args: &serde_json::Value, lang: &str) -> Option<Stri
         return None;
     }
     Some(truncate_for_approval(trimmed))
-}
-
-fn format_approval_value(value: &serde_json::Value) -> String {
-    match value {
-        serde_json::Value::String(s) => truncate_for_approval(s),
-        serde_json::Value::Array(items) => {
-            let all_strings: Option<Vec<&str>> = items.iter().map(|v| v.as_str()).collect();
-            if let Some(values) = all_strings {
-                truncate_for_approval(&values.join(", "))
-            } else {
-                truncate_for_approval(&value.to_string())
-            }
-        }
-        _ => truncate_for_approval(&value.to_string()),
-    }
 }
 
 fn truncate_for_approval(text: &str) -> String {
@@ -2735,7 +2576,7 @@ mod tests {
         let pipe_id = crate::proactive::deliberate::home_pipe(&app.state.db, &app.user_id)
             .await
             .unwrap();
-        let thread = thread_mgr::create_thread(&app.state.db, &pipe_id, &app.user_id, None)
+        let thread = thread_mgr::create_thread(&app.state.db, &pipe_id, &app.user_id)
             .await
             .unwrap();
         run_turn(
@@ -2897,12 +2738,12 @@ mod tests {
         let pipe_id = crate::proactive::deliberate::home_pipe(db, &app.user_id)
             .await
             .unwrap();
-        let harbour = thread_mgr::create_thread(db, &pipe_id, &app.user_id, None)
+        let harbour = thread_mgr::create_thread(db, &pipe_id, &app.user_id)
             .await
             .unwrap()
             .id
             .to_string();
-        let garden = thread_mgr::create_thread(db, &pipe_id, &app.user_id, None)
+        let garden = thread_mgr::create_thread(db, &pipe_id, &app.user_id)
             .await
             .unwrap()
             .id
@@ -2993,40 +2834,6 @@ mod tests {
             "Delete multiple items from list"
         );
         assert_eq!(humanize_identifier("list_uuid"), "List uuid");
-    }
-
-    #[test]
-    fn approval_prompt_uses_friendly_text_and_values() {
-        let args = json!({
-            "itemNames": ["Spulmaschinensalz"],
-            "listUuid": "d6018602-2aa7-4f26-bbb6-c25065b86ca0"
-        });
-        let prompt = build_approval_prompt("de", "Delete multiple items from list", None, &args);
-
-        assert!(prompt.contains("Bevor ich weitermache"));
-        assert!(prompt.contains("Aktion: Delete multiple items from list"));
-        assert!(prompt.contains("Item names: Spulmaschinensalz"));
-        assert!(prompt.contains("List uuid: d6018602-2aa7-4f26-bbb6-c25065b86ca0"));
-    }
-
-    #[test]
-    fn approval_prompt_prefers_llm_message_and_hides_internal_field() {
-        let args = json!({
-            "_approval_message": "Ich moechte Spuelmaschinensalz von deiner Liste loeschen.",
-            "itemNames": ["Spulmaschinensalz"],
-            "listUuid": "d6018602-2aa7-4f26-bbb6-c25065b86ca0"
-        });
-        let prompt = build_approval_prompt(
-            "de",
-            "Delete multiple items from list",
-            extract_approval_message(&args, "de"),
-            &args,
-        );
-
-        assert!(prompt.contains("Ich moechte Spuelmaschinensalz von deiner Liste loeschen."));
-        assert!(!prompt.contains("Aktion:"));
-        assert!(!prompt.contains("_approval_message"));
-        assert!(prompt.contains("Item names: Spulmaschinensalz"));
     }
 
     #[test]

@@ -1,12 +1,11 @@
 import type { ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { BrainCircuit, MessagesSquare, Puzzle, RefreshCw, Settings2, ShieldCheck, Users } from 'lucide-react'
+import { BrainCircuit, Puzzle, RefreshCw, Settings2, ShieldCheck, Users } from 'lucide-react'
 import { api } from '../../api'
 import { defineTranslations, useTranslations } from '../../i18n'
 import { EmptyState, PageHeader, StatusBadge } from '../../shared/ui'
 import { connectionsApi } from '../connections/api'
-import { connectorsApi } from '../connectors/api'
 import { ManagementLoading, OverviewCard, OverviewGrid } from '../management/Management'
 import { peopleApi } from '../people/api'
 import { AppPageShell } from '../shell/AppPageShell'
@@ -14,7 +13,7 @@ import { skillsApi } from '../skills/api'
 import { updatesApi } from '../updates/api'
 import { FailingChecks } from './FailingChecks'
 import './system.css'
-import { aiServicesStatus, countText, messagingStatus, peopleStatus, skillsStatus, updatesStatus, type AreaTone } from './overview'
+import { aiServicesStatus, countText, peopleStatus, skillsStatus, updatesStatus, type AreaTone } from './overview'
 
 const messages = defineTranslations({
   title: 'System',
@@ -42,11 +41,6 @@ const messages = defineTranslations({
   peopleBody: 'Who can sign in to this Selu, and who may change things here.',
   peopleOne: '{count} person',
   peopleMany: '{count} people',
-  messaging: 'Messaging',
-  messagingBody: 'Other places people can write to Selu from, such as Telegram or iMessage.',
-  messagingNone: 'None set up',
-  messagingOne: '{count} in use',
-  messagingMany: '{count} in use',
   updates: 'Updates',
   updatesBody: 'Keep Selu current, and go back to the previous version if you need to.',
   updatesWaiting: 'Update ready',
@@ -83,11 +77,6 @@ const messages = defineTranslations({
   peopleBody: 'Wer sich bei diesem Selu anmelden kann und wer hier etwas ändern darf.',
   peopleOne: '{count} Person',
   peopleMany: '{count} Personen',
-  messaging: 'Nachrichten',
-  messagingBody: 'Weitere Orte, von denen aus man Selu schreiben kann, zum Beispiel Telegram oder iMessage.',
-  messagingNone: 'Nichts eingerichtet',
-  messagingOne: '{count} in Verwendung',
-  messagingMany: '{count} in Verwendung',
   updates: 'Aktualisierungen',
   updatesBody: 'Halte Selu aktuell und kehre bei Bedarf zur vorherigen Version zurück.',
   updatesWaiting: 'Aktualisierung bereit',
@@ -100,7 +89,7 @@ const messages = defineTranslations({
   addressMissing: 'Noch keine Adresse',
 })
 
-type AreaPath = '/app/system/ai-services' | '/app/system/skills' | '/app/system/people' | '/app/system/messaging' | '/app/system/updates' | '/app/system/settings'
+type AreaPath = '/app/system/ai-services' | '/app/system/skills' | '/app/system/people' | '/app/system/updates' | '/app/system/settings'
 type Badge = { tone: AreaTone; text: string } | null
 
 export function SystemPage() {
@@ -113,11 +102,10 @@ export function SystemPage() {
   const services = useQuery({ queryKey: ['providers'], queryFn: connectionsApi.list, ...quiet })
   const skills = useQuery({ queryKey: ['skills'], queryFn: skillsApi.list, ...quiet })
   const people = useQuery({ queryKey: ['people'], queryFn: peopleApi.list, ...quiet })
-  const messaging = useQuery({ queryKey: ['connectors'], queryFn: connectorsApi.list, ...quiet })
   const update = useQuery({ queryKey: ['system-updates', 'status'], queryFn: updatesApi.status, ...quiet })
   const settings = useQuery({ queryKey: ['system-updates', 'settings'], queryFn: updatesApi.settings, ...quiet })
 
-  if (session.isPending) return <AppPageShell active="system" width="wide"><PageHeader title={copy.title} /><ManagementLoading cards={6} /></AppPageShell>
+  if (session.isPending) return <AppPageShell active="system" width="wide"><PageHeader title={copy.title} /><ManagementLoading cards={5} /></AppPageShell>
   if (!admin) return <AppPageShell active="system" width="wide">
     <PageHeader title={copy.title} />
     <EmptyState icon={<ShieldCheck />} title={copy.notAdminTitle} description={copy.notAdminBody} action={<Link className="selu-ui-button is-secondary is-md system-link-button" to="/app/your-selu">{copy.yourSelu}</Link>} />
@@ -132,10 +120,6 @@ export function SystemPage() {
     return { tone: status.tone, text: status.kind === 'none' ? copy.skillsNone : status.kind === 'setup' ? countText(status.count, copy.skillsSetupOne, copy.skillsSetupMany) : status.kind === 'update' ? countText(status.count, copy.skillsUpdateOne, copy.skillsUpdateMany) : countText(status.count, copy.skillsReadyOne, copy.skillsReadyMany) }
   })() : null
   const peopleBadge: Badge = people.data ? { tone: 'neutral', text: countText(peopleStatus(people.data).count, copy.peopleOne, copy.peopleMany) } : null
-  const messagingBadge: Badge = messaging.data ? (() => {
-    const status = messagingStatus(messaging.data.connectors)
-    return { tone: status.tone, text: status.kind === 'none' ? copy.messagingNone : countText(status.count, copy.messagingOne, copy.messagingMany) }
-  })() : null
   const updateBadge: Badge = update.data ? (() => {
     const status = updatesStatus(update.data)
     return { tone: status.tone, text: status.kind === 'working' ? copy.updatesWorking : status.kind === 'waiting' ? copy.updatesWaiting : copy.updatesCurrent }
@@ -147,7 +131,6 @@ export function SystemPage() {
     { to: '/app/system/ai-services', icon: <BrainCircuit />, title: copy.aiServices, body: copy.aiServicesBody, badge: aiBadge },
     { to: '/app/system/skills', icon: <Puzzle />, title: copy.skills, body: copy.skillsBody, badge: skillsBadge },
     { to: '/app/system/people', icon: <Users />, title: copy.people, body: copy.peopleBody, badge: peopleBadge },
-    { to: '/app/system/messaging', icon: <MessagesSquare />, title: copy.messaging, body: copy.messagingBody, badge: messagingBadge },
     { to: '/app/system/updates', icon: <RefreshCw />, title: copy.updates, body: copy.updatesBody, badge: updateBadge, meta: installed ? copy.version.replace('{version}', installed) : undefined },
     { to: '/app/system/settings', icon: <Settings2 />, title: copy.settings, body: copy.settingsBody, badge: settingsBadge },
   ]

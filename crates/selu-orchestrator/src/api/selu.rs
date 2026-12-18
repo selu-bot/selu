@@ -27,24 +27,22 @@ fn failed(context: &'static str, error: anyhow::Error) -> Response {
     internal_error()
 }
 
-/// The persona with the messaging channels that could be chosen for "also
-/// reach me on …".
-async fn answer(state: &AppState, user_id: &str, persona: &Persona) -> Response {
-    match persona::reach_options(&state.db, user_id).await {
-        Ok(options) => {
-            let mut body = persona.to_json();
-            body["reach_options"] = json!(options);
-            Json(body).into_response()
-        }
-        Err(e) => failed("Could not list the messaging channels", e),
-    }
+/// The persona as the API answers with it. `reach_pipe_id` and
+/// `reach_options` are left over from the messengers ("also reach me on …"):
+/// always `null` and empty, still sent so an app that expects them reads
+/// the answer.
+fn answer(persona: &Persona) -> Response {
+    let mut body = persona.to_json();
+    body["reach_pipe_id"] = Value::Null;
+    body["reach_options"] = json!([]);
+    Json(body).into_response()
 }
 
 /// `GET /api/v1/selu` — always answers: a user who never changed anything
 /// gets the defaults.
 async fn read(principal: ApiPrincipal, State(state): State<AppState>) -> Response {
     match persona::load(&state.db, &principal.user_id).await {
-        Ok(persona) => answer(&state, &principal.user_id, &persona).await,
+        Ok(persona) => answer(&persona),
         Err(e) => failed("Could not read the persona", e),
     }
 }
@@ -57,7 +55,7 @@ async fn change(
     Json(changes): Json<Value>,
 ) -> Response {
     match persona::update(&state.db, &principal.user_id, &changes, Scope::Settings).await {
-        Ok(updated) => answer(&state, &principal.user_id, &updated.persona).await,
+        Ok(updated) => answer(&updated.persona),
         Err(UpdateError::Invalid(problem)) => json_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             problem.code,
@@ -241,22 +239,6 @@ mod tests {
         user_id
     }
 
-    async fn add_pipe(app: &TestApp, user_id: &str, name: &str, transport: &str) -> String {
-        let pipe_id = uuid::Uuid::new_v4().to_string();
-        sqlx::query(
-            "INSERT INTO pipes (id, user_id, name, transport, inbound_token, outbound_url)
-             VALUES (?, ?, ?, ?, '', 'internal://test')",
-        )
-        .bind(&pipe_id)
-        .bind(user_id)
-        .bind(name)
-        .bind(transport)
-        .execute(&app.state.db)
-        .await
-        .unwrap();
-        pipe_id
-    }
-
     #[tokio::test]
     async fn reading_needs_a_sign_in_and_always_answers_with_the_defaults() {
         let app = test_app().await;
@@ -384,65 +366,27 @@ mod tests {
         );
     }
 
+    /// "Also reach me on …" went with the messengers. An app that still
+    /// knows the two fields reads them, and may send them back.
     #[tokio::test]
-    async fn only_ones_own_messenger_can_be_chosen_to_be_reached_on() {
+    async fn the_fields_left_over_from_the_messengers_are_answered_empty_and_ignored() {
         let app = test_app().await;
         let session = session(&app, &app.user_id).await;
-        let mine = add_pipe(&app, &app.user_id, "My Telegram", "telegram").await;
-        let switched_off = add_pipe(&app, &app.user_id, "Old iMessage", "imessage").await;
-        sqlx::query("UPDATE pipes SET active = 0 WHERE id = ?")
-            .bind(&switched_off)
-            .execute(&app.state.db)
-            .await
-            .unwrap();
-        let other = add_user(&app, "en").await;
-        let theirs = add_pipe(&app, &other, "Their Telegram", "telegram").await;
-        let web: String =
-            sqlx::query_scalar("SELECT id FROM pipes WHERE user_id = ? AND transport = 'web'")
-                .bind(&app.user_id)
-                .fetch_one(&app.state.db)
-                .await
-                .unwrap();
-
-        // Only the user's own messenger is on offer.
-        let (_, body) = call(&app, "GET", Some(&session), None).await;
-        assert_eq!(
-            body["reach_options"],
-            json!([{ "pipe_id": mine, "name": "My Telegram", "transport": "telegram" }])
-        );
-
-        for not_allowed in [&theirs, &web, &switched_off, &"made-up".to_string()] {
-            let (status, body) = call(
-                &app,
-                "PATCH",
-                Some(&session),
-                Some(json!({ "reach_pipe_id": not_allowed })),
-            )
-            .await;
-            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-            assert_eq!(body["error"]["code"], "persona.reach_channel_invalid");
-        }
-        let (_, body) = call(&app, "GET", Some(&session), None).await;
-        assert_eq!(body["reach_pipe_id"], Value::Null);
 
         let (status, body) = call(
             &app,
             "PATCH",
             Some(&session),
-            Some(json!({ "reach_pipe_id": mine })),
+            Some(json!({ "reach_pipe_id": "a-messenger", "reach_options": [], "name": "Mira" })),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["reach_pipe_id"], mine.as_str());
-
-        let (status, body) = call(
-            &app,
-            "PATCH",
-            Some(&session),
-            Some(json!({ "reach_pipe_id": null })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["name"], "Mira");
         assert_eq!(body["reach_pipe_id"], Value::Null);
+        assert_eq!(body["reach_options"], json!([]));
+
+        let (_, body) = call(&app, "GET", Some(&session), None).await;
+        assert_eq!(body["reach_pipe_id"], Value::Null);
+        assert_eq!(body["reach_options"], json!([]));
     }
 }

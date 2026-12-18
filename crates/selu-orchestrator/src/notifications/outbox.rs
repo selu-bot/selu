@@ -14,7 +14,6 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::agents::thread as thread_mgr;
-use crate::channels::ChannelMessage;
 use crate::devices::commands;
 use crate::devices::reach::CommandOffer;
 use crate::devices::registry as devices;
@@ -50,7 +49,6 @@ const TOKEN_FORGOTTEN: &str = "device.token_forgotten";
 const MAX_BODY_CHARS: usize = 240;
 
 const CHANNEL_APNS_ALERT: &str = "apns_alert";
-const CHANNEL_MESSAGING: &str = "messaging";
 pub(crate) const CHANNEL_APNS_BACKGROUND: &str = "apns_background";
 pub(crate) const CHANNEL_APNS_LIVE_ACTIVITY: &str = "apns_live_activity";
 
@@ -114,9 +112,8 @@ async fn announce_again_with(
 }
 
 /// As `announce`, for a card the policy wants shown without a sound: it
-/// reaches the user's phones as a passive notification and no messenger —
-/// a message there cannot arrive quietly. A report of what was done comes
-/// this way, with the way to take it back.
+/// reaches the user's phones as a passive notification. A report of what
+/// was done comes this way, with the way to take it back.
 pub async fn announce_quietly(state: &AppState, user_id: &str, card: &Card) {
     announce_with(state, user_id, card, Decision::Notify, true).await
 }
@@ -238,58 +235,9 @@ async fn post_to_main_thread(state: &AppState, user_id: &str, card: &Card) -> Re
     Ok(())
 }
 
-/// The user's messaging channels that can be sent to right now, oldest first.
-async fn connected_messengers(state: &AppState, user_id: &str) -> Result<Vec<String>> {
-    let pipes: Vec<String> = sqlx::query_scalar!(
-        r#"SELECT id as "id!" FROM pipes
-           WHERE user_id = ? AND active = 1 AND transport NOT IN ('web', 'mobile')
-           ORDER BY created_at"#,
-        user_id
-    )
-    .fetch_all(&state.db)
-    .await?;
-    let mut connected = Vec::new();
-    for pipe_id in pipes {
-        if state.channel_registry.has_sender(&pipe_id).await {
-            connected.push(pipe_id);
-        }
-    }
-    Ok(connected)
-}
-
-/// The messaging channel a card goes to, if any.
-///
-/// The channel the user chose ("also reach me on …") gets every card that
-/// interrupts — beside the phone when one was notified, alone when none can
-/// be — as long as it is still theirs, active and connected. Without a
-/// choice (or when the chosen one is gone) a messenger is only used when no
-/// phone can be notified, and only when there is exactly one: with several
-/// there is no safe guess.
-async fn reach_pipe(
-    state: &AppState,
-    user_id: &str,
-    chosen: Option<&str>,
-    phone_notified: bool,
-) -> Result<Option<String>> {
-    let mut connected = connected_messengers(state, user_id).await?;
-    if let Some(chosen) = chosen {
-        if connected.iter().any(|pipe_id| pipe_id == chosen) {
-            return Ok(Some(chosen.to_string()));
-        }
-    }
-    if phone_notified {
-        return Ok(None);
-    }
-    Ok(match connected.len() {
-        1 => connected.pop(),
-        _ => None,
-    })
-}
-
 /// Write one outbox row per way out: every paired phone that allows
-/// notifications, and the user's messenger — the chosen one always, the only
-/// one when there is no such phone. Returns how many were written; none
-/// means the card waits to be seen.
+/// notifications. Returns how many were written; none means the card waits
+/// to be seen in the web and the app, where it already is.
 async fn enqueue(state: &AppState, user_id: &str, card: &Card, passive: bool) -> Result<usize> {
     let db = &state.db;
     let persona = crate::persona::load_or_default(db, user_id).await;
@@ -339,47 +287,6 @@ async fn enqueue(state: &AppState, user_id: &str, card: &Card, passive: bool) ->
         }
         written += phones.len();
     }
-    let messenger = if passive {
-        None
-    } else {
-        reach_pipe(
-            state,
-            user_id,
-            persona.reach_pipe_id.as_deref(),
-            !phones.is_empty(),
-        )
-        .await?
-    };
-    if let Some(pipe_id) = messenger {
-        // A messenger has room for the whole card. One that asks says how
-        // to answer there: with a plain yes or no.
-        let body = if card.kind == "approval" {
-            let language = crate::i18n::user_language(db, user_id).await;
-            format!(
-                "{}\n\n{}",
-                card.body_md,
-                crate::i18n::t(&language, "approval.reply_to_approve")
-            )
-        } else {
-            card.body_md.clone()
-        };
-        let payload = Payload {
-            title: card.title.clone(),
-            body,
-        };
-        insert_row(
-            state,
-            user_id,
-            None,
-            CHANNEL_MESSAGING,
-            &pipe_id,
-            card,
-            &labels,
-            &payload,
-        )
-        .await?;
-        written += 1;
-    }
     Ok(written)
 }
 
@@ -388,12 +295,6 @@ async fn enqueue(state: &AppState, user_id: &str, card: &Card, passive: bool) ->
 /// renamed Selu signs with its new name at once.
 fn signed_title(selu_name: &str, title: &str) -> String {
     format!("{selu_name}: {title}")
-}
-
-/// A card as a message on a messenger: its title, its text, and the Selu's
-/// name underneath.
-fn signed_message(selu_name: &str, title: &str, body: &str) -> String {
-    format!("{title}\n\n{body}\n\n— {selu_name}")
 }
 
 /// How a row is marked for the phone: which kind of notification, how much
@@ -846,7 +747,6 @@ async fn send(state: &AppState, queued: &Queued) -> Attempt {
             send_offer(state, queued, payload).await
         }
         CHANNEL_APNS_ALERT => send_push(state, queued, payload).await,
-        CHANNEL_MESSAGING => send_message(state, queued, payload).await,
         _ => Attempt::GiveUp("outbox.unknown_channel"),
     }
 }
@@ -1052,48 +952,15 @@ async fn send_offer(state: &AppState, queued: &Queued, payload: Payload) -> Atte
     hand_to_relay(state, device_id, &target.push_token, &push).await
 }
 
-/// The card's text through the user's messenger. Tell-only: answering a card
-/// from a messenger arrives later.
-async fn send_message(state: &AppState, queued: &Queued, payload: Payload) -> Attempt {
-    let Some(pipe_id) = &queued.pipe_id else {
-        return Attempt::GiveUp("outbox.incomplete");
-    };
-    if !state.channel_registry.has_sender(pipe_id).await {
-        return Attempt::Retry("channel.not_connected");
-    }
-    let thread_id = match main_thread(&state.db, &queued.user_id).await {
-        Ok((_, thread_id)) => thread_id,
-        Err(_) => return Attempt::Retry("outbox.storage"),
-    };
-    let selu_name = crate::persona::load_or_default(&state.db, &queued.user_id)
-        .await
-        .name;
-    let message = ChannelMessage {
-        text: signed_message(&selu_name, &payload.title, &payload.body),
-        attachments: Vec::new(),
-    };
-    match state
-        .channel_registry
-        .send(pipe_id, &thread_id, &message, None)
-        .await
-    {
-        Ok(_) => Attempt::Sent,
-        Err(_) => Attempt::Retry("channel.send_failed"),
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::channels::ChannelSender;
     use crate::notifications::relay::tests::RecordingRelay;
     use crate::proactive::cards::Proposal;
     use crate::proactive::test_support::{TestApp, test_app};
-    use async_trait::async_trait;
     use serde_json::Value;
     use sqlx::Row;
     use std::sync::Arc;
-    use tokio::sync::Mutex;
 
     pub(crate) fn proposal(title: &str, importance: i64) -> Proposal {
         Proposal {
@@ -1142,66 +1009,6 @@ pub(crate) mod tests {
         device_id
     }
 
-    /// A messenger that records what it was asked to say.
-    #[derive(Default)]
-    pub(crate) struct FakeMessenger {
-        pub said: Mutex<Vec<String>>,
-    }
-
-    #[async_trait]
-    impl ChannelSender for FakeMessenger {
-        async fn send_message(
-            &self,
-            _thread_id: &str,
-            message: &ChannelMessage,
-            _reply_to_guid: Option<&str>,
-        ) -> Result<Option<String>> {
-            self.said.lock().await.push(message.text.clone());
-            Ok(None)
-        }
-    }
-
-    /// Connect a messenger of the given kind for the test user.
-    pub(crate) async fn connect_messenger(app: &TestApp, transport: &str) -> Arc<FakeMessenger> {
-        connect_messenger_pipe(app, transport).await.1
-    }
-
-    /// The same, with the id of the channel that was made.
-    pub(crate) async fn connect_messenger_pipe(
-        app: &TestApp,
-        transport: &str,
-    ) -> (String, Arc<FakeMessenger>) {
-        let pipe_id = Uuid::new_v4().to_string();
-        sqlx::query(
-            "INSERT INTO pipes (id, user_id, name, transport, inbound_token, outbound_url)
-             VALUES (?, ?, 'Messenger', ?, '', 'internal://test')",
-        )
-        .bind(&pipe_id)
-        .bind(&app.user_id)
-        .bind(transport)
-        .execute(&app.state.db)
-        .await
-        .unwrap();
-        let messenger = Arc::new(FakeMessenger::default());
-        app.state
-            .channel_registry
-            .register(&pipe_id, messenger.clone())
-            .await;
-        (pipe_id, messenger)
-    }
-
-    /// What the user picked under "also reach me on …".
-    async fn choose_reach(app: &TestApp, pipe_id: &str) {
-        crate::persona::update(
-            &app.state.db,
-            &app.user_id,
-            &json!({ "reach_pipe_id": pipe_id }),
-            crate::persona::Scope::Settings,
-        )
-        .await
-        .unwrap();
-    }
-
     pub(crate) async fn card_events(app: &TestApp) -> Vec<(String, String)> {
         sqlx::query_as(
             "SELECT e.event_type, t.thread_kind FROM conversation_events e
@@ -1215,16 +1022,15 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn with_no_phone_the_card_goes_to_the_stream_and_the_one_messenger() {
+    async fn with_no_phone_the_card_is_on_the_stream_and_waits_to_be_seen() {
         let app = test_app().await;
-        let messenger = connect_messenger(&app, "telegram").await;
         let mut stream = app.state.conversation_events.subscribe();
         let card = new_card(&app, "Two things at 10:30").await;
 
         announce(&app.state, &app.user_id, &card, Decision::Notify).await;
         drain(&app.state).await;
 
-        // An open browser hears about it at once …
+        // An open browser or app hears about it at once …
         let mut heard = Vec::new();
         while let Ok(event) = stream.try_recv() {
             heard.push((event.event_type.clone(), event.payload.clone()));
@@ -1235,153 +1041,54 @@ pub(crate) mod tests {
             .expect("card.created on the stream");
         assert_eq!(created.1["card"]["title"], "Two things at 10:30");
         assert_eq!(created.1["card"]["id"], card.id.as_str());
-        // … and the messenger gets the whole text.
-        assert_eq!(
-            messenger.said.lock().await.clone(),
-            vec![
-                "Two things at 10:30\n\nStand-up and the dentist are both at 10:30.\n\n— Selu"
-                    .to_string()
-            ]
-        );
-        let (channel, device, status): (String, Option<String>, String) =
-            sqlx::query_as("SELECT channel, device_id, status FROM notification_outbox")
-                .fetch_one(&app.state.db)
-                .await
-                .unwrap();
-        assert_eq!(
-            (channel.as_str(), device, status.as_str()),
-            ("messaging", None, "sent")
-        );
+        // … nothing is sent anywhere, and the card stays open until it is
+        // seen.
+        assert!(outbox_rows(&app.state.db).await.is_empty());
         assert_eq!(
             card_events(&app).await,
-            vec![
-                ("card.created".to_string(), "main".to_string()),
-                ("card.updated".to_string(), "main".to_string())
-            ]
+            vec![("card.created".to_string(), "main".to_string())]
         );
-        let card = cards::get(&app.state.db, &app.user_id, &card.id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(card.status, "delivered");
-    }
-
-    #[tokio::test]
-    async fn a_phone_that_can_be_notified_comes_before_the_messenger() {
-        let mut app = test_app().await;
-        let relay = RecordingRelay::failing(0);
-        app.state.push_relay = relay.clone();
-        pair_phone(&app, "push-token-1").await;
-        let messenger = connect_messenger(&app, "telegram").await;
-        let card = new_card(&app, "Phone first").await;
-        announce(&app.state, &app.user_id, &card, Decision::Notify).await;
-        drain(&app.state).await;
-        assert_eq!(relay.sent.lock().await.len(), 1);
-        assert!(messenger.said.lock().await.is_empty());
-    }
-
-    #[tokio::test]
-    async fn with_no_way_out_or_no_clear_one_the_card_waits_in_the_web_ui() {
-        // Neither a phone nor a messenger.
-        let app = test_app().await;
-        let card = new_card(&app, "Only in the browser").await;
-        announce(&app.state, &app.user_id, &card, Decision::Notify).await;
-        drain(&app.state).await;
-        assert!(outbox_rows(&app.state.db).await.is_empty());
-        assert_eq!(card_events(&app).await.len(), 1);
         let open = cards::list(&app.state.db, &app.user_id, cards::OPEN_STATES, 10)
             .await
             .unwrap();
         assert_eq!(open.len(), 1);
         assert_eq!(open[0].status, "pending");
-
-        // Two messengers: no safe choice until the user makes one.
-        let first = connect_messenger(&app, "telegram").await;
-        let second = connect_messenger(&app, "imessage").await;
-        let card = new_card(&app, "Which one?").await;
-        announce(&app.state, &app.user_id, &card, Decision::Notify).await;
-        drain(&app.state).await;
-        assert!(first.said.lock().await.is_empty());
-        assert!(second.said.lock().await.is_empty());
     }
 
+    /// Somebody who was reached on a messenger still has its pipe, switched
+    /// off, for the conversations held there. It is no way out: their cards
+    /// are in the chat like everybody's, and on their phone once one is
+    /// paired.
     #[tokio::test]
-    async fn the_chosen_messenger_is_reached_as_well_as_the_phone() {
+    async fn a_pipe_left_over_from_a_messenger_is_not_a_way_out() {
         let mut app = test_app().await;
         let relay = RecordingRelay::failing(0);
         app.state.push_relay = relay.clone();
+        sqlx::query(
+            "INSERT INTO pipes (id, user_id, name, transport, inbound_token, outbound_url, active)
+             VALUES ('old-telegram', ?, 'Telegram: Home', 'telegram', '', '', 0)",
+        )
+        .bind(&app.user_id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+
+        let card = new_card(&app, "Only in the chat").await;
+        announce(&app.state, &app.user_id, &card, Decision::Notify).await;
+        drain(&app.state).await;
+        assert!(outbox_rows(&app.state.db).await.is_empty());
+        assert_eq!(card_events(&app).await.len(), 1);
+
         pair_phone(&app, "push-token-1").await;
-        let (pipe_id, messenger) = connect_messenger_pipe(&app, "telegram").await;
-        choose_reach(&app, &pipe_id).await;
-
-        let card = new_card(&app, "Both ways").await;
+        let card = new_card(&app, "On the phone too").await;
         announce(&app.state, &app.user_id, &card, Decision::Notify).await;
-        drain(&app.state).await;
-
-        assert_eq!(relay.sent.lock().await.len(), 1);
-        assert_eq!(
-            messenger.said.lock().await.clone(),
-            vec!["Both ways\n\nStand-up and the dentist are both at 10:30.\n\n— Selu".to_string()]
-        );
-        let mut channels: Vec<(String, String)> =
-            sqlx::query_as("SELECT channel, status FROM notification_outbox")
-                .fetch_all(&app.state.db)
-                .await
-                .unwrap();
-        channels.sort();
-        assert_eq!(
-            channels,
-            vec![
-                ("apns_alert".to_string(), "sent".to_string()),
-                ("messaging".to_string(), "sent".to_string())
-            ]
-        );
-
-        // A held card still notifies nobody, chosen messenger or not.
-        let held = new_card(&app, "Can wait").await;
-        announce(&app.state, &app.user_id, &held, Decision::Digest).await;
         drain(&app.state).await;
         assert_eq!(relay.sent.lock().await.len(), 1);
-        assert_eq!(messenger.said.lock().await.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn with_no_phone_and_two_messengers_the_chosen_one_is_used() {
-        let app = test_app().await;
-        let (_, first) = connect_messenger_pipe(&app, "telegram").await;
-        let (second_pipe, second) = connect_messenger_pipe(&app, "imessage").await;
-        choose_reach(&app, &second_pipe).await;
-
-        let card = new_card(&app, "The chosen one").await;
-        announce(&app.state, &app.user_id, &card, Decision::Notify).await;
-        drain(&app.state).await;
-        assert!(first.said.lock().await.is_empty());
-        assert_eq!(second.said.lock().await.len(), 1);
-
-        // The chosen channel was switched off: with two left there is no
-        // safe guess again; with one left, that one is used as before.
-        sqlx::query("UPDATE pipes SET active = 0 WHERE id = ?")
-            .bind(&second_pipe)
-            .execute(&app.state.db)
+        let channels: Vec<String> = sqlx::query_scalar("SELECT channel FROM notification_outbox")
+            .fetch_all(&app.state.db)
             .await
             .unwrap();
-        let (third_pipe, third) = connect_messenger_pipe(&app, "telegram").await;
-        let card = new_card(&app, "No guess").await;
-        announce(&app.state, &app.user_id, &card, Decision::Notify).await;
-        drain(&app.state).await;
-        assert!(first.said.lock().await.is_empty());
-        assert!(third.said.lock().await.is_empty());
-        assert_eq!(second.said.lock().await.len(), 1);
-
-        sqlx::query("UPDATE pipes SET active = 0 WHERE id = ?")
-            .bind(&third_pipe)
-            .execute(&app.state.db)
-            .await
-            .unwrap();
-        let card = new_card(&app, "The only one").await;
-        announce(&app.state, &app.user_id, &card, Decision::Notify).await;
-        drain(&app.state).await;
-        assert_eq!(first.said.lock().await.len(), 1);
+        assert_eq!(channels, vec!["apns_alert".to_string()]);
     }
 
     #[tokio::test]
@@ -1390,8 +1097,6 @@ pub(crate) mod tests {
         let relay = RecordingRelay::failing(0);
         app.state.push_relay = relay.clone();
         pair_phone(&app, "push-token-1").await;
-        let (pipe_id, messenger) = connect_messenger_pipe(&app, "telegram").await;
-        choose_reach(&app, &pipe_id).await;
 
         // Queued while it was still called Selu, sent after the rename.
         let card = new_card(&app, "Renamed in between").await;
@@ -1409,7 +1114,6 @@ pub(crate) mod tests {
         drain(&app.state).await;
 
         assert_eq!(relay.sent.lock().await[0].title, "Mira: Renamed in between");
-        assert!(messenger.said.lock().await[0].ends_with("\n\n— Mira"));
     }
 
     #[tokio::test]

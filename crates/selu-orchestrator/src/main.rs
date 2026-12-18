@@ -6,9 +6,7 @@ mod activity;
 mod admin;
 mod agents;
 mod api;
-mod bluebubbles;
 mod capabilities;
-mod channels;
 mod commands;
 mod config;
 mod devices;
@@ -18,12 +16,10 @@ mod notifications;
 mod permissions;
 mod persistence;
 mod persona;
-mod pipes;
 mod proactive;
 mod providers;
 mod services;
 mod state;
-mod telegram;
 mod telemetry;
 #[cfg(test)]
 mod test_scratch;
@@ -31,7 +27,6 @@ mod updater;
 mod web;
 
 use capabilities::{CapabilityEngine, egress_proxy, runner::CapabilityRunner};
-use channels::ChannelRegistry;
 use permissions::{CredentialStore, store::parse_key};
 use state::AppState;
 
@@ -161,14 +156,12 @@ async fn main() -> Result<()> {
     let cap_engine = CapabilityEngine::new(runner);
 
     // ── Build shared state ────────────────────────────────────────────────────
-    let channel_registry = ChannelRegistry::new();
     let state = AppState::new(
         db,
         cfg.clone(),
         agent_defs,
         docker_storage,
         cap_engine,
-        channel_registry,
         cred_store,
     );
 
@@ -188,7 +181,6 @@ async fn main() -> Result<()> {
         Err(error) => warn!("Could not reconcile background jobs after the restart: {error}"),
     }
 
-    api::connectors::domain::backfill_connector_secrets(&state.db, &state.credentials).await?;
     services::system_updates::hydrate_public_origin_override(&state).await;
 
     if let Err(error) = state.docker_storage.bootstrap().await {
@@ -214,14 +206,6 @@ async fn main() -> Result<()> {
     // Ensure every user has a web pipe (handles existing users from before
     // auto-creation was added).
     services::pipes::backfill_web_pipes(&state.db).await;
-
-    // ── BlueBubbles adapters ──────────────────────────────────────────────────
-    // Register channel senders + auto-upgrade legacy polling configs to webhooks
-    bluebubbles::adapter::init_all(state.clone()).await;
-
-    // ── Telegram adapters ─────────────────────────────────────────────────────
-    // Register channel senders + set webhooks with Telegram
-    telegram::adapter::init_all(state.clone()).await;
 
     // ── Background tasks ──────────────────────────────────────────────────────
 
@@ -503,8 +487,6 @@ async fn main() -> Result<()> {
     let app = axum::Router::new()
         .merge(web::router(state.clone()))
         .merge(api::router(state.clone()))
-        .merge(bluebubbles::adapter::router())
-        .merge(telegram::adapter::router())
         .with_state(state.clone());
 
     // Wrap the entire Axum router with a Tower service that strips the

@@ -10,7 +10,6 @@ export type Formality = 'du' | 'sie'
 export type Proactivity = 'quiet' | 'balanced' | 'eager'
 export type Independence = 'careful' | 'balanced' | 'trusted'
 export type BriefingMode = 'always' | 'when_useful' | 'never'
-export type ReachOption = { pipe_id: string; name: string; transport: string }
 
 export type Persona = {
   /** What the person calls their Selu. */
@@ -28,18 +27,15 @@ export type Persona = {
   custom_instructions: string | null
   proactivity: Proactivity
   independence: Independence
-  reach_pipe_id: string | null
   quiet_start_local: string
   quiet_end_local: string
   day_start_local: string | null
   briefing_mode: BriefingMode
   private_mode: boolean
-  /** The person's own messaging channels that could be chosen for "also reach me on". Read-only. */
-  reach_options: ReachOption[]
 }
 
 /** A partial change: what is absent stays, `null` clears what may be empty. */
-export type PersonaChange = Partial<Omit<Persona, 'reach_options'>>
+export type PersonaChange = Partial<Persona>
 
 export const PERSONA_KEY = ['selu'] as const
 export const MAIN_CONVERSATION_KEY = ['conversation', 'main'] as const

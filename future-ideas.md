@@ -20,8 +20,7 @@ one is taken up, it gets a plan of its own and leaves this list.
 
 ## Good ideas without a date
 
-- **Browser notifications** for people who use Selu without a phone or a
-  messenger.
+- **Browser notifications** for people who use Selu without a phone.
 - **A hosted, encrypted way home** for people who cannot use Tailscale or their
   own address. Today: Tailscale or any HTTPS address.
 - **Acting on what arrives without a tap.** Today nothing that came from

@@ -29,12 +29,6 @@ export function peopleStatus(people: readonly unknown[]): AreaStatus<'people'> {
   return { kind: 'people', tone: 'neutral', count: people.length }
 }
 
-type ChannelLike = { active: boolean }
-export function messagingStatus(channels: readonly ChannelLike[]): AreaStatus<'none' | 'active'> {
-  const active = channels.filter((channel) => channel.active).length
-  return active ? { kind: 'active', tone: 'success', count: active } : { kind: 'none', tone: 'neutral', count: 0 }
-}
-
 type UpdateLike = { update_available: boolean; active_job_id: string }
 export function updatesStatus(update: UpdateLike): AreaStatus<'working' | 'waiting' | 'current'> {
   if (update.active_job_id) return { kind: 'working', tone: 'info', count: 0 }

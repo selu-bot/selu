@@ -579,10 +579,9 @@ mod tests {
         app.model
             .push(LlmResponse::Text("You like tomatoes.".into()))
             .await;
-        let thread =
-            crate::agents::thread::create_thread(&app.state.db, &pipe_id, &app.user_id, None)
-                .await
-                .unwrap();
+        let thread = crate::agents::thread::create_thread(&app.state.db, &pipe_id, &app.user_id)
+            .await
+            .unwrap();
         run_turn(
             &app.state,
             TurnParams {

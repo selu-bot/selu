@@ -1,5 +1,5 @@
-//! Answering what waits for the user's yes or no — from the web, the phone
-//! or a messaging channel — and carrying out what they said yes to.
+//! Answering what waits for the user's yes or no — from the web or the
+//! phone — and carrying out what they said yes to.
 //!
 //! A question is a row in `approvals`. A run that is still waiting is told
 //! the answer and goes on. When no run waits any more (it had nobody
@@ -57,9 +57,6 @@ pub enum Asked<'a> {
     /// In the conversation somebody follows: the run waits for the answer,
     /// and says the question in the tool's own words when it has some.
     InConversation { message: Option<&'a str> },
-    /// On a messaging channel: the run waits there, and the question shows
-    /// up in the user's apps too.
-    OnChannel,
     /// On a card, once the run is over. The run does not wait.
     OnCard,
 }
@@ -105,7 +102,6 @@ pub async fn ask(state: &AppState, new: &NewApproval<'_>, asked: Asked<'_>) -> R
             }
             publish_requested(state, &approval, message).await;
         }
-        Asked::OnChannel => publish_requested(state, &approval, Some(&approval.summary)).await,
         // Its card announces it.
         Asked::OnCard => {}
     }
@@ -420,93 +416,6 @@ async fn carry_out(state: &AppState, allowed: Vec<Approval>) -> Result<()> {
     .await
     .context("tell the Selu what became of what was allowed")?;
     Ok(())
-}
-
-// ── A messaging channel ──────────────────────────────────────────────────────
-
-/// What a message on a messaging channel did to an open question.
-pub struct ChannelAnswer {
-    /// What to say back, in the user's language.
-    pub reply: String,
-    #[cfg(test)]
-    pub decided: Decided,
-}
-
-/// Take a message on a messaging channel as the answer to an open question
-/// — when it is one. Only a plain yes or no counts (see
-/// [`approvals::answer_in`]), and only while the question is the last thing
-/// the user was asked there: once they have written something else on the
-/// channel, a later "yes" is a message like any other and the question
-/// waits in their app. `None`: treat the message as a normal one.
-pub async fn answer_from_channel(
-    state: &AppState,
-    user_id: &str,
-    pipe_id: &str,
-    text: &str,
-) -> Result<Option<ChannelAnswer>> {
-    let Some(approved) = approvals::answer_in(text) else {
-        return Ok(None);
-    };
-    let db = &state.db;
-    // The newest question put to the user on this channel: by a run that
-    // talks to them here, or on a card that was sent here.
-    let asked = sqlx::query!(
-        r#"SELECT a.id as "id!", a.card_id, a.created_at as "asked_at!: String"
-           FROM approvals a
-           WHERE a.user_id = ?1 AND a.status = 'pending' AND a.card_id IS NULL AND a.pipe_id = ?2
-           UNION ALL
-           SELECT a.id as "id!", a.card_id, o.sent_at as "asked_at!: String"
-           FROM approvals a
-           JOIN notification_outbox o
-             ON o.card_id = a.card_id AND o.user_id = a.user_id
-            AND o.channel = 'messaging' AND o.pipe_id = ?2 AND o.status = 'sent'
-           WHERE a.user_id = ?1 AND a.status = 'pending'
-           ORDER BY 3 DESC, 1 LIMIT 1"#,
-        user_id,
-        pipe_id
-    )
-    .fetch_optional(db)
-    .await?;
-    let Some(asked) = asked else {
-        return Ok(None);
-    };
-    let written_since = sqlx::query_scalar!(
-        r#"SELECT COUNT(*) as "n!: i64" FROM messages
-           WHERE pipe_id = ? AND role = 'user' AND datetime(created_at) > datetime(?)"#,
-        pipe_id,
-        asked.asked_at
-    )
-    .fetch_one(db)
-    .await?;
-    if written_since > 0 {
-        return Ok(None);
-    }
-
-    let decided = match asked.card_id.as_deref() {
-        Some(card_id) => decide_card(state, user_id, card_id, approved, "channel").await?,
-        None => decide(state, user_id, &asked.id, approved, "channel").await?,
-    };
-    if !decided.is_settled() {
-        return Ok(None);
-    }
-    let language = crate::i18n::user_language(db, user_id).await;
-    let what = decided
-        .settled
-        .iter()
-        .map(|approval| approval.summary.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let key = if approved {
-        "approval.channel_allowed"
-    } else {
-        "approval.channel_denied"
-    };
-    let reply = format!("{}\n{what}", crate::i18n::t(&language, key));
-    Ok(Some(ChannelAnswer {
-        reply,
-        #[cfg(test)]
-        decided,
-    }))
 }
 
 // ── The card of a run nobody watches ─────────────────────────────────────────

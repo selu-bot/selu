@@ -122,68 +122,8 @@ impl ApprovalHub {
     }
 }
 
-/// What a message on a messaging channel says to a question that is open:
-/// yes, no, or nothing — then it is a message like any other. Only a
-/// message that is one of these words, and nothing else, is an answer.
-pub fn answer_in(text: &str) -> Option<bool> {
-    const YES: &[&str] = &[
-        "yes",
-        "y",
-        "ok",
-        "okay",
-        "allow",
-        "approve",
-        "approved",
-        "do it",
-        "go ahead",
-        "ja",
-        "j",
-        "jo",
-        "klar",
-        "mach",
-        "mach das",
-        "erlauben",
-        "erlaubt",
-        "einverstanden",
-        "in ordnung",
-        "👍",
-        "✅",
-    ];
-    const NO: &[&str] = &[
-        "no",
-        "n",
-        "nope",
-        "don't",
-        "dont",
-        "deny",
-        "denied",
-        "stop",
-        "cancel",
-        "not now",
-        "nein",
-        "nee",
-        "nö",
-        "nicht",
-        "lass",
-        "lass das",
-        "abbrechen",
-        "ablehnen",
-        "jetzt nicht",
-        "👎",
-        "❌",
-    ];
-    let said = text.trim().trim_end_matches(['.', '!', ' ']).to_lowercase();
-    if YES.contains(&said.as_str()) {
-        Some(true)
-    } else if NO.contains(&said.as_str()) {
-        Some(false)
-    } else {
-        None
-    }
-}
-
 /// Where an answer came from.
-pub const VIA: &[&str] = &["app", "notification", "web", "channel"];
+pub const VIA: &[&str] = &["app", "notification", "web"];
 
 /// The kind of run that asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

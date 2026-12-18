@@ -29,8 +29,8 @@ pub enum ToolDispatchResult {
     Blocked(String),
 
     /// The user's policy says "ask". The call is stored as an approval and
-    /// the user has been asked — in their apps with `approval.requested` on
-    /// the events stream, on a messaging channel with a message as well.
+    /// the user has been asked — in their apps, with `approval.requested` on
+    /// the events stream.
     /// The loop waits on the receiver; when nobody answers in time the
     /// question stays open and the stored call is carried out whenever the
     /// user says yes.

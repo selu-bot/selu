@@ -47,10 +47,10 @@ describe('The conversation list on Today', () => {
     const items = [
       withActivity('a', '2026-09-09T08:00:00Z', { title: 'Holiday plans' }),
       withActivity('b', '2026-09-09T09:00:00Z', { title: null, preview: 'Book the HOLIDAY flat' }),
-      withActivity('c', '2026-09-09T10:00:00Z', { title: 'Taxes', channel_name: 'Telegram' }),
+      withActivity('c', '2026-09-09T10:00:00Z', { title: 'Taxes', channel_name: 'Family' }),
     ]
     expect(filterConversations(items, ' holiday ').map((item) => item.id)).toEqual(['a', 'b'])
-    expect(filterConversations(items, 'telegram').map((item) => item.id)).toEqual(['c'])
+    expect(filterConversations(items, 'family').map((item) => item.id)).toEqual(['c'])
     expect(filterConversations(items, '  ')).toBe(items)
   })
 })

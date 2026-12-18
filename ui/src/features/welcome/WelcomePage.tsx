@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useNavigate } from '@tanstack/react-router'
+import { useNavigate } from '@tanstack/react-router'
 import { Check } from 'lucide-react'
 import { api } from '../../api'
 import { SeluCharacter } from '../../components/SeluCharacter'
@@ -15,7 +15,7 @@ import { PERSONA_KEY, seluApi, type Proactivity } from '../selu/api'
 import { DEVICES_KEY, activityApi } from '../selu/activityApi'
 import { settingsApi, type PairingToken } from '../settings/api'
 import { MobilePairingQr } from '../settings/MobilePairingQr'
-import { canThink, missingForService, reachState, stepsFor, suggestedModel, type WelcomeStep } from './welcome'
+import { canThink, missingForService, stepsFor, suggestedModel, type WelcomeStep } from './welcome'
 import './WelcomePage.css'
 
 const messages = defineTranslations({
@@ -35,9 +35,8 @@ const messages = defineTranslations({
   phoneTitle: 'Let it reach you', phoneBody: 'Your Selu tells you when something needs you. For that it has to reach you when this page is closed.',
   phoneHow: 'Install the Selu app on your iPhone, open it, and scan this code.', makeCode: 'Show a code to scan', codePrivate: 'Anyone with this code could connect during the next five minutes. Keep it to yourself.',
   qrCode: 'Code to connect the Selu app', expiresIn: 'Expires in', expired: 'This code has expired.', newCode: 'Show a new code', regenerating: 'Making a new code…',
-  phoneConnected: '{name} is connected. Your Selu can reach you there.', messengerConnected: 'Your Selu can reach you in your messenger.',
-  noPhone: 'No iPhone?', messenger: 'Connect Telegram or iMessage instead',
-  browserOnly: 'Without a phone or a messenger, your Selu can only tell you things here, while this page is open.',
+  phoneConnected: '{name} is connected. Your Selu can reach you there.',
+  browserOnly: 'Without the iPhone app, your Selu can only tell you things here, while this page is open.',
   away: 'Away from home your phone needs a way to reach this machine. You find the steps under Your Selu → Away from home.',
   doneTitle: 'All set', doneBody: 'Say hello — or just tell it what you are waiting for.',
 }, {
@@ -57,9 +56,8 @@ const messages = defineTranslations({
   phoneTitle: 'Damit es dich erreicht', phoneBody: 'Dein Selu sagt dir Bescheid, wenn etwas dich braucht. Dafür muss es dich erreichen, auch wenn diese Seite geschlossen ist.',
   phoneHow: 'Installiere die Selu-App auf deinem iPhone, öffne sie und scanne diesen Code.', makeCode: 'Code zum Scannen anzeigen', codePrivate: 'Jede Person mit diesem Code könnte sich in den nächsten fünf Minuten verbinden. Behalte ihn für dich.',
   qrCode: 'Code zum Verbinden der Selu-App', expiresIn: 'Läuft ab in', expired: 'Dieser Code ist abgelaufen.', newCode: 'Neuen Code anzeigen', regenerating: 'Neuer Code wird erstellt…',
-  phoneConnected: '{name} ist verbunden. Dein Selu kann dich dort erreichen.', messengerConnected: 'Dein Selu kann dich in deinem Messenger erreichen.',
-  noPhone: 'Kein iPhone?', messenger: 'Stattdessen Telegram oder iMessage verbinden',
-  browserOnly: 'Ohne Handy oder Messenger kann dein Selu dir nur hier etwas sagen, solange diese Seite geöffnet ist.',
+  phoneConnected: '{name} ist verbunden. Dein Selu kann dich dort erreichen.',
+  browserOnly: 'Ohne die iPhone-App kann dein Selu dir nur hier etwas sagen, solange diese Seite geöffnet ist.',
   away: 'Unterwegs braucht dein Handy einen Weg zu diesem Rechner. Die Schritte findest du unter Dein Selu → Unterwegs.',
   doneTitle: 'Alles bereit', doneBody: 'Sag Hallo – oder erzähl ihm einfach, worauf du gerade wartest.',
 })
@@ -200,15 +198,14 @@ function PhoneStep({ copy, onBack, onForward }: StepProps) {
   const [pairing, setPairing] = useState<PairingToken | null>(null)
   // While a code is on screen, look every few seconds whether the phone has arrived.
   const devices = useQuery({ queryKey: DEVICES_KEY, queryFn: activityApi.devices, refetchInterval: pairing ? 3000 : false })
-  const persona = useQuery({ queryKey: PERSONA_KEY, queryFn: seluApi.persona })
   const pair = useMutation({ mutationFn: settingsApi.createPairingToken, onSuccess: setPairing, onError: (error) => notices.error(error, copy.saveFailed) })
   const phones = devices.data?.devices ?? []
-  const reach = reachState(phones.length, persona.data?.reach_options.length ?? 0)
+  const paired = phones.length > 0
   return <StepFrame title={copy.phoneTitle} body={copy.phoneBody} footer={<>
     {onBack && <Button onClick={onBack}>{copy.back}</Button>}
-    <Button variant={reach === 'browser-only' ? 'ghost' : 'primary'} onClick={onForward}>{reach === 'browser-only' ? copy.later : copy.finish}</Button>
+    <Button variant={paired ? 'primary' : 'ghost'} onClick={onForward}>{paired ? copy.finish : copy.later}</Button>
   </>}>
-    {reach === 'phone' ? <>
+    {paired ? <>
       <p className="welcome-good" role="status"><Check aria-hidden="true" /> {copy.phoneConnected.replace('{name}', phones[0].name)}</p>
       <p className="welcome-muted">{copy.away}</p>
     </> : <>
@@ -217,9 +214,7 @@ function PhoneStep({ copy, onBack, onForward }: StepProps) {
         <MobilePairingQr serverUrl={pairing.server_url} otherServerUrls={pairing.other_server_urls} token={pairing.token} expiresAt={pairing.expires_at} labels={{ qrCode: copy.qrCode, expiresIn: copy.expiresIn, expired: copy.expired, regenerate: copy.newCode, regenerating: copy.regenerating }} onRegenerate={() => pair.mutate()} isRegenerating={pair.isPending} />
         <p className="welcome-muted">{copy.codePrivate}</p>
       </> : <Button variant="primary" loading={pair.isPending} onClick={() => pair.mutate()}>{copy.makeCode}</Button>}
-      {reach === 'messenger' && <p className="welcome-good" role="status"><Check aria-hidden="true" /> {copy.messengerConnected}</p>}
-      <p className="welcome-muted">{copy.noPhone} <Link to="/app/system/messaging">{copy.messenger}</Link></p>
-      {reach === 'browser-only' && <p className="welcome-note">{copy.browserOnly}</p>}
+      <p className="welcome-note">{copy.browserOnly}</p>
     </>}
   </StepFrame>
 }

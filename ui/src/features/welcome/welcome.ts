@@ -24,8 +24,3 @@ export function missingForService(service: Pick<Provider, 'requires_api_key' | '
 export function suggestedModel(models: ReadonlyArray<{ id: string }>, chosen: string): string {
   return models.some((model) => model.id === chosen) ? chosen : models[0]?.id ?? ''
 }
-
-/** How the Selu can reach this person when the browser is closed. */
-export function reachState(phones: number, messengers: number): 'phone' | 'messenger' | 'browser-only' {
-  return phones > 0 ? 'phone' : messengers > 0 ? 'messenger' : 'browser-only'
-}

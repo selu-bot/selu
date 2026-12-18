@@ -97,10 +97,9 @@ mod tests {
         let pipe_id = crate::proactive::deliberate::home_pipe(&app.state.db, &app.user_id)
             .await
             .unwrap();
-        let thread =
-            crate::agents::thread::create_thread(&app.state.db, &pipe_id, &app.user_id, None)
-                .await
-                .unwrap();
+        let thread = crate::agents::thread::create_thread(&app.state.db, &pipe_id, &app.user_id)
+            .await
+            .unwrap();
         let thread_id = thread.id.to_string();
         let approval = approvals::create(
             &app.state.db,
