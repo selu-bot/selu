@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) FROM sources\n           WHERE id = ? AND user_id = ? AND stopped_by_user = 0 AND declined_at IS NULL\n             AND (enabled = 1 OR provider_id NOT LIKE 'skill:%')\n             AND (mode = 'watch'\n                  OR (mode = 'listen' AND json_extract(config_json, '$.instead_of') IS NULL))",
+  "describe": {
+    "columns": [
+      {
+        "name": "COUNT(*)",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d3f4ee0c2ac151e1b08e6792e27b405bcca08e56a1873032a8b52d14a7cfbb51"
+}

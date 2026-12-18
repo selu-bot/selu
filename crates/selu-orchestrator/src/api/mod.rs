@@ -91,3 +91,52 @@ async fn health(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    /// The whole API as the server mounts it: every route fits beside the
+    /// others, and the ones about skills are there and want a sign-in.
+    #[tokio::test]
+    async fn the_skill_routes_are_mounted_and_closed_to_strangers() {
+        let app = crate::proactive::test_support::test_app().await;
+        let service = super::router(app.state.clone()).with_state(app.state.clone());
+        for (method, uri, expected) in [
+            ("GET", "/api/v1/skills", StatusCode::UNAUTHORIZED),
+            ("GET", "/api/v1/skills/some", StatusCode::UNAUTHORIZED),
+            (
+                "POST",
+                "/api/v1/skills/some/check",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "GET",
+                "/api/v1/agents/some/audience",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "GET",
+                "/api/v1/users/someone/skills",
+                StatusCode::UNAUTHORIZED,
+            ),
+            ("GET", "/api/v1/users/someone", StatusCode::UNAUTHORIZED),
+            // The free-text way to store a value for oneself is gone.
+            ("GET", "/api/v1/secrets/user", StatusCode::NOT_FOUND),
+        ] {
+            let response = service
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{method} {uri}");
+        }
+    }
+}

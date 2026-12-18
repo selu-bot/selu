@@ -331,7 +331,10 @@ pub async fn matchable(db: &SqlitePool, user_id: &str, language: &str) -> Result
     let providers = sqlx::query!(
         r#"SELECT id as "id!", declaration_json FROM providers
            WHERE status IN ('ok', 'partial')
-             AND id IN (SELECT provider_id FROM sources WHERE user_id = ?)
+             -- What a skill brought to someone who no longer has it is
+             -- kept but not on offer.
+             AND id IN (SELECT provider_id FROM sources WHERE user_id = ?
+                          AND (enabled = 1 OR provider_id NOT LIKE 'skill:%'))
            ORDER BY id"#,
         user_id
     )

@@ -899,8 +899,17 @@ pub async fn standing_choices(state: &AppState, user_id: &str) -> Result<Vec<Sta
     .fetch_all(&state.db)
     .await?;
     let skills = state.skills.load_full();
+    // A choice about a skill this person no longer has is kept for when
+    // they get it back, and not listed until then.
+    let theirs = crate::agents::access::Access::load(&state.db).await?;
     Ok(rows
         .into_iter()
+        .filter(|row| {
+            skills
+                .values()
+                .find(|skill| skill.capability_manifests.contains_key(&row.capability_id))
+                .is_none_or(|skill| theirs.allows(&skill.id, user_id))
+        })
         .map(|row| StandingChoice {
             id: row.id,
             what: row

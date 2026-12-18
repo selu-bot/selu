@@ -241,6 +241,7 @@ mod tests {
         assert_eq!(
             skill_columns,
             [
+                "audience",
                 "auto_update",
                 "display_name",
                 "id",
@@ -251,6 +252,16 @@ mod tests {
                 "version"
             ]
         );
+
+        // Every skill that was here is for everyone: nobody loses one by updating.
+        let everyones: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM skills WHERE audience <> 'everyone'),
+                    (SELECT COUNT(*) FROM skill_people)",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(everyones, (0, 0));
 
         let gone: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT COUNT(*) FROM sqlite_master
@@ -1187,6 +1198,110 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(messages, 1);
+        no_dangling_references(&db).await;
+    }
+
+    /// Who has which skill arrives on a Selu that already has skills, people
+    /// and what they entered for them: everything stays, and every skill is
+    /// for everyone, as it was.
+    #[tokio::test]
+    async fn who_has_a_skill_arrives_without_taking_anything_from_anyone() {
+        const WHO_HAS_IT: i64 = 125;
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::from_str("sqlite::memory:")
+                    .unwrap()
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        let before = sqlx::migrate::Migrator {
+            migrations: sqlx::migrate!("./migrations")
+                .iter()
+                .filter(|migration| migration.version < WHO_HAS_IT)
+                .cloned()
+                .collect(),
+            ..sqlx::migrate!("./migrations")
+        };
+        before.run(&db).await.expect("migrations before 0125");
+        sqlx::raw_sql(
+            "INSERT INTO users (id, username, display_name, password_hash, is_admin)
+               VALUES ('u1', 'u1', 'One', 'x', 1), ('u2', 'u2', 'Two', 'x', 0);
+             INSERT INTO skills (id, display_name, version, is_bundled, setup_complete)
+               VALUES ('default', 'Selu Assistant', '0.1.0', 1, 1),
+                      ('fixture-atlas', 'Atlas', '1.2.0', 0, 1),
+                      ('fixture-waiting', 'Waiting', '0.3.0', 0, 0);
+             INSERT INTO user_credentials (id, user_id, capability_id, credential_name, encrypted_value)
+               VALUES ('c1', 'u1', 'atlas-maps', 'account', 'sealed-one'),
+                      ('c2', 'u2', 'atlas-maps', 'account', 'sealed-two');
+             INSERT INTO system_credentials (id, capability_id, credential_name, encrypted_value)
+               VALUES ('s1', 'atlas-maps', 'key', 'sealed-shared');
+             INSERT INTO providers (id, origin, contract, declaration_json, declaration_hash)
+               VALUES ('skill:atlas-maps', 'skill', 1, '{}', 'h');
+             INSERT INTO sources (id, user_id, provider_id, decl_id, mode, name)
+               VALUES ('w1', 'u2', 'skill:atlas-maps', 'places', 'watch', 'Places');",
+        )
+        .execute(&db)
+        .await
+        .expect("seed the shape before 0125");
+
+        sqlx::migrate!("./migrations")
+            .run(&db)
+            .await
+            .expect("0125 applies to seeded data");
+
+        let skills: Vec<(String, String, String, i64)> =
+            sqlx::query_as("SELECT id, version, audience, setup_complete FROM skills ORDER BY id")
+                .fetch_all(&db)
+                .await
+                .unwrap();
+        assert_eq!(
+            skills,
+            vec![
+                ("default".into(), "0.1.0".into(), "everyone".into(), 1),
+                ("fixture-atlas".into(), "1.2.0".into(), "everyone".into(), 1),
+                (
+                    "fixture-waiting".into(),
+                    "0.3.0".into(),
+                    "everyone".into(),
+                    0
+                ),
+            ]
+        );
+        let kept: (i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM users),
+                    (SELECT COUNT(*) FROM user_credentials WHERE encrypted_value LIKE 'sealed-%'),
+                    (SELECT COUNT(*) FROM system_credentials WHERE encrypted_value = 'sealed-shared'),
+                    (SELECT COUNT(*) FROM sources WHERE enabled = 1),
+                    (SELECT COUNT(*) FROM skill_people)",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(kept, (2, 2, 1, 1, 0));
+
+        // Only the two kinds there are; and who is chosen goes with the
+        // person and with the skill.
+        assert!(
+            sqlx::query("UPDATE skills SET audience = 'some' WHERE id = 'fixture-atlas'")
+                .execute(&db)
+                .await
+                .is_err()
+        );
+        sqlx::raw_sql(
+            "UPDATE skills SET audience = 'chosen' WHERE id = 'fixture-atlas';
+             INSERT INTO skill_people (skill_id, user_id) VALUES ('fixture-atlas', 'u2');
+             DELETE FROM skills WHERE id = 'fixture-atlas';",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM skill_people")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
         no_dangling_references(&db).await;
     }
 }

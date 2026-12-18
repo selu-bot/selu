@@ -140,8 +140,8 @@ pub struct FieldValue {
 
 /// The installed skills this person has, by name. The Selu's own abilities
 /// are not a skill and are never among them.
-pub async fn available(state: &AppState, _user_id: &str) -> Result<Vec<Arc<SkillDefinition>>> {
-    let loaded = state.skills.load_full();
+pub async fn available(state: &AppState, user_id: &str) -> Result<Vec<Arc<SkillDefinition>>> {
+    let loaded = crate::agents::access::skills_of(state, user_id).await?;
     let mut skills: Vec<Arc<SkillDefinition>> = loaded
         .values()
         .filter(|skill| skill.id != SELU_ID)
@@ -652,24 +652,33 @@ async fn run_check(
         .unwrap_or_else(nothing_to_try))
 }
 
+/// Where one provider of "What I watch" stands for a person.
+pub enum Provided {
+    /// Not a skill's: a phone's, or the Selu's own.
+    NotASkill,
+    /// A skill's that this person does not have. It is not there for them.
+    NotTheirs,
+    /// One of their skills, and where it stands.
+    Theirs(String, Status),
+}
+
 /// The skill a group of "What I watch" comes with, and where it stands for
-/// this person. `None` for anything that is not a skill of theirs.
-pub async fn of_provider(
-    state: &AppState,
-    user_id: &str,
-    provider_id: &str,
-) -> Result<Option<(String, Status)>> {
-    let loaded = state.skills.load_full();
-    let Some((skill_id, _)) = crate::providers::skills::find(&loaded, provider_id) else {
-        return Ok(None);
+/// this person.
+pub async fn of_provider(state: &AppState, user_id: &str, provider_id: &str) -> Result<Provided> {
+    if !provider_id.starts_with("skill:") {
+        return Ok(Provided::NotASkill);
+    }
+    let theirs = crate::agents::access::skills_of(state, user_id).await?;
+    let Some((skill_id, _)) = crate::providers::skills::find(&theirs, provider_id) else {
+        return Ok(Provided::NotTheirs);
     };
-    let Some(skill) = loaded.get(skill_id) else {
-        return Ok(None);
+    let Some(skill) = theirs.get(skill_id) else {
+        return Ok(Provided::NotTheirs);
     };
-    Ok(Some((
+    Ok(Provided::Theirs(
         skill.id.clone(),
         status_of(state, user_id, skill).await?,
-    )))
+    ))
 }
 
 /// Say on each group of "What I watch" that comes with a skill which skill
@@ -686,17 +695,33 @@ pub async fn annotate_watching(
     else {
         return Ok(());
     };
-    for group in groups {
+    // A skill this person does not have is not in their list at all, not
+    // even as something that could be connected.
+    let mut theirs = Vec::with_capacity(groups.len());
+    for group in groups.drain(..) {
+        let provider_id = group
+            .get("provider")
+            .and_then(|provider| provider.get("id"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        match of_provider(state, viewer.user_id, &provider_id).await? {
+            Provided::NotTheirs => {}
+            Provided::NotASkill => theirs.push((group, None)),
+            Provided::Theirs(skill_id, status) => theirs.push((group, Some((skill_id, status)))),
+        }
+    }
+    let mut kept = Vec::with_capacity(theirs.len());
+    for (mut group, skill) in theirs {
+        let Some((skill_id, status)) = skill else {
+            kept.push(group);
+            continue;
+        };
+        kept.push(group.take());
+        let group = kept.last_mut().expect("just pushed");
         let Some(provider) = group
             .get_mut("provider")
             .and_then(serde_json::Value::as_object_mut)
-        else {
-            continue;
-        };
-        let Some(provider_id) = provider.get("id").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        let Some((skill_id, status)) = of_provider(state, viewer.user_id, provider_id).await?
         else {
             continue;
         };
@@ -734,5 +759,6 @@ pub async fn annotate_watching(
             problem.insert("message".to_string(), serde_json::json!(message));
         }
     }
+    *groups = kept;
     Ok(())
 }

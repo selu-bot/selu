@@ -54,8 +54,9 @@ impl ServiceError {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallOutcome {
+    pub skill_id: String,
     pub setup_required: bool,
 }
 
@@ -107,7 +108,10 @@ pub async fn install_agent(
         marketplace::agent_requires_setup(&state.db, &state.credentials, &entry.id, &definition)
             .await
             .map_err(ServiceError::operation)?;
-    Ok(InstallOutcome { setup_required })
+    Ok(InstallOutcome {
+        skill_id: entry.id.clone(),
+        setup_required,
+    })
 }
 
 pub async fn complete_setup(

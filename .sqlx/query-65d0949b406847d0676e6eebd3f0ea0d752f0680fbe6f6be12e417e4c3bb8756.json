@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE cards SET expires_at = ?1\n                       WHERE user_id = ?2 AND status IN ('pending', 'delivered', 'seen', 'opened', 'snoozed')\n                         AND EXISTS (\n                           SELECT 1 FROM json_each(cards.signal_ids) used\n                           JOIN signals g ON g.id = used.value\n                           JOIN sources s ON s.id = g.source_id\n                           WHERE s.provider_id = ?3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "65d0949b406847d0676e6eebd3f0ea0d752f0680fbe6f6be12e417e4c3bb8756"
+}

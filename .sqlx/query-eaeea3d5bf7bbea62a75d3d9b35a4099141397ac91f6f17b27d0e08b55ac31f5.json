@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT skill_id, user_id FROM skill_people",
+  "describe": {
+    "columns": [
+      {
+        "name": "skill_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "skill_people",
+            "name": "skill_id"
+          }
+        }
+      },
+      {
+        "name": "user_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "skill_people",
+            "name": "user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "eaeea3d5bf7bbea62a75d3d9b35a4099141397ac91f6f17b27d0e08b55ac31f5"
+}

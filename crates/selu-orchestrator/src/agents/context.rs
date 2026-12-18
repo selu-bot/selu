@@ -129,6 +129,20 @@ fn skills_prompt(selu: &SkillDefinition, toolbox: &Toolbox, user_language: &str)
         sections.push_str(&skill.localized_name(user_language));
         sections.push_str(&section);
     }
+    if !toolbox.taken.is_empty() {
+        out.push_str(
+            "\n\n# Skills this person no longer has\n\
+             The person who looks after this Selu took these skills away from this person: ",
+        );
+        out.push_str(&toolbox.taken.join(", "));
+        out.push_str(
+            ". You have none of their tools. If the person asks for something that needed \
+             one of them, or something you were asked to do later needs one, say plainly that \
+             this skill is no longer part of their Selu and that only the person who looks \
+             after this Selu can give it back. Do not try to do it another way and do not \
+             pretend it was done.",
+        );
+    }
     if !sections.is_empty() {
         out.push_str(
             "\n\n# Your skills\n\

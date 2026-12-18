@@ -3,7 +3,11 @@ import { apiRequest } from '../../api'
 // The server still names these routes and fields after "agents"; people only
 // ever see the word "skill". Types list the fields this feature reads.
 export type ModelSelection = { provider_id: string; model_id: string; temperature?: number | null }
-export type InstalledSkill = { id: string; name: string; version: string; capability_count: number; is_bundled: boolean; setup_complete: boolean; auto_update: boolean; update_available: boolean; marketplace_version: string }
+export type InstalledSkill = { id: string; name: string; version: string; capability_count: number; is_bundled: boolean; setup_complete: boolean; auto_update: boolean; update_available: boolean; marketplace_version: string; audience?: AudienceKind; people_count?: number }
+/** Who a skill is for: everyone on this Selu, or only the people an admin chose. */
+export type AudienceKind = 'everyone' | 'chosen'
+export type SkillAudience = { audience: AudienceKind; people: { id: string; display_name: string; has: boolean }[]; can_restrict: boolean }
+export type PersonSkill = { id: string; name: string; has: boolean; audience: AudienceKind }
 export type CatalogueSkill = { id: string; name: string; description: string; version: string; author: string; is_installed: boolean; installed_version: string; update_available: boolean; entry_json: string; average_rating?: number | null; rating_count?: number | null }
 export type SkillsSnapshot = { installed: InstalledSkill[]; marketplace: CatalogueSkill[]; marketplace_error: boolean; default_model: ModelSelection }
 export type Policy = 'allow' | 'ask' | 'block'
@@ -23,7 +27,11 @@ const skill = (id: string, suffix = '') => `/api/v1/agents/${encodeURIComponent(
 export const skillsApi = {
   list: () => apiRequest<SkillsSnapshot>('/api/v1/agents'),
   detail: (id: string) => apiRequest<SkillDetail>(skill(id)),
-  add: (entry_json: string) => apiRequest<{ ok: boolean }>('/api/v1/agents/install', json('POST', { entry_json })),
+  add: (entry_json: string, audience: AudienceKind = 'everyone', user_ids: string[] = []) => apiRequest<{ ok: boolean }>('/api/v1/agents/install', json('POST', audience === 'chosen' ? { entry_json, audience, user_ids } : { entry_json })),
+  audience: (id: string) => apiRequest<SkillAudience>(skill(id, '/audience')),
+  setAudience: (id: string, audience: AudienceKind, user_ids: string[]) => apiRequest<SkillAudience>(skill(id, '/audience'), json('PUT', audience === 'chosen' ? { audience, user_ids } : { audience })),
+  personSkills: (personId: string) => apiRequest<{ skills: PersonSkill[] }>(`/api/v1/users/${encodeURIComponent(personId)}/skills`),
+  setPersonSkill: (personId: string, skillId: string, has: boolean) => apiRequest<{ skills: PersonSkill[] }>(`/api/v1/users/${encodeURIComponent(personId)}/skills/${encodeURIComponent(skillId)}`, json('PUT', { has })),
   remove: (id: string) => apiRequest<void>(skill(id), { method: 'DELETE' }),
   setup: (id: string, update = false) => apiRequest<SkillSetup>(skill(id, `/setup${update ? '?flow=update' : ''}`)),
   completeSetup: (id: string, values: Record<string, string>, update = false) => apiRequest<void>(skill(id, '/setup'), json('POST', { values, flow: update ? 'update' : undefined })),

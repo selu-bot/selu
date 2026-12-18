@@ -61,9 +61,11 @@ pub fn provider_key(provider_id: &str) -> &str {
 /// connector one of the user's devices offers.
 async fn present(state: &AppState, user_id: &str, origin: Origin, provider_id: &str) -> bool {
     match origin {
-        Origin::Skill => {
-            crate::providers::skills::find(&state.skills.load(), provider_id).is_some()
-        }
+        // A skill that is loaded and that this person has. When that cannot
+        // be read, it is not there.
+        Origin::Skill => crate::agents::access::skills_of(state, user_id)
+            .await
+            .is_ok_and(|skills| crate::providers::skills::find(&skills, provider_id).is_some()),
         Origin::Device => {
             commands::devices_for(&state.db, user_id, None, provider_key(provider_id))
                 .await

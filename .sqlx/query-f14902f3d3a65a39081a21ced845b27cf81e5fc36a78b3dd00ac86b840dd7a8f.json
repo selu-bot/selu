@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT is_bundled as \"is_bundled!: i64\" FROM skills WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "is_bundled!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "skills",
+            "name": "is_bundled"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f14902f3d3a65a39081a21ced845b27cf81e5fc36a78b3dd00ac86b840dd7a8f"
+}

@@ -173,15 +173,35 @@ pub async fn reconcile(state: &AppState) -> Result<()> {
     let users = sqlx::query!(r#"SELECT id as "id!", language FROM users"#)
         .fetch_all(db)
         .await?;
+    let access = crate::agents::access::Access::load(db).await?;
     for provider in &providers {
         let Some(declaration) = &provider.declaration else {
             continue;
         };
-        let Some((_, manifest)) = skills::find(&loaded, &provider.id) else {
+        let Some((skill_id, manifest)) = skills::find(&loaded, &provider.id) else {
             continue;
         };
         let mut declared_ids: Vec<&str> = Vec::new();
         for user in &users {
+            // Nothing is watched through a skill for someone who does not
+            // have it. What they had is kept, not looked at, and starts
+            // again when the skill is given back. `enabled` is core's own
+            // switch; what the person stopped themselves stays stopped.
+            let has_skill = access.allows(skill_id, &user.id);
+            let wanted = i64::from(has_skill);
+            sqlx::query!(
+                "UPDATE sources SET enabled = ?1
+                 WHERE user_id = ?2 AND provider_id = ?3 AND mode IN ('watch', 'listen')
+                   AND enabled <> ?1",
+                wanted,
+                user.id,
+                provider.id
+            )
+            .execute(db)
+            .await?;
+            if !has_skill {
+                continue;
+            }
             // Set up means: what the skill needs from this user is there.
             if resolve_credentials(&state.credentials, manifest, &user.id)
                 .await
@@ -853,6 +873,13 @@ async fn call_skill_tool(
     let loaded = state.skills.load_full();
     let (skill_id, manifest) =
         skills::find(&loaded, &row.provider_id).ok_or(errors::NOT_INSTALLED)?;
+    // Never for someone who does not have the skill, whatever the row says.
+    if !crate::agents::access::allows(db, skill_id, &row.user_id)
+        .await
+        .unwrap_or(false)
+    {
+        return Err(errors::NOT_INSTALLED.into());
+    }
     // Core only ever calls what is declared read-only — checked again here,
     // against the tools as they are loaded now.
     if !manifest.tools.iter().any(|declared| {

@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id as \"id!\", declaration_json FROM providers\n           WHERE status IN ('ok', 'partial')\n             -- What a skill brought to someone who no longer has it is\n             -- kept but not on offer.\n             AND id IN (SELECT provider_id FROM sources WHERE user_id = ?\n                          AND (enabled = 1 OR provider_id NOT LIKE 'skill:%'))\n           ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "providers",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "declaration_json",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "providers",
+            "name": "declaration_json"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "90ab5b2693cbb78011847e19e72df53eafaf8c4232ab089232638e8eb29ac089"
+}

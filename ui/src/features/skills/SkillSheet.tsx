@@ -11,6 +11,10 @@ import { asLine, declaredThings, namedOnce } from '../selu/WhatIWatch'
 import { WATCHING_KEY, watchingApi, type WatchGroup } from '../selu/watchingApi'
 import { skillsApi, type CatalogueSkill, type Credential, type InstalledSkill, type Policy, type SkillPart, type Tool } from './api'
 import type { SkillCopy } from './messages'
+import { peopleApi } from '../people/api'
+import { FOR_EVERYONE, type AudienceChoice } from './audience'
+import { AudiencePicker, audienceMessages, WhoHasIt } from './WhoHasIt'
+import { useTranslations } from '../../i18n'
 import { allCredentials, allTools, credentialKey, declarationProblemKind, missingCredentials, partsToDownload, partsWithAddressList, policyOf, problemsToShow, setupDefaults, setupPayload, skillProblem, toolKey, updatePhase, watchGroupsOf, type DeclarationProblemKind, type SheetView } from './skills'
 
 export type SkillSheetProps = {
@@ -112,8 +116,12 @@ function AddView({ entry, copy, footer, onBusy, onClose, onRefresh, onSetup }: {
   const notices = useNotices(), fail = useSkillFailure(copy)
   // Adding always continues with set-up, so the person sees the suggested
   // permissions even when the skill asks for nothing else.
+  // Who the new skill is for is asked before it is added; "everyone" is the answer already given.
+  const who = useTranslations(audienceMessages)
+  const people = useQuery({ queryKey: ['people'], queryFn: peopleApi.list, retry: false })
+  const [choice, setChoice] = useState<AudienceChoice>(FOR_EVERYONE)
   const add = useMutation({
-    mutationFn: async () => { await skillsApi.add(entry.entry_json); await onRefresh() },
+    mutationFn: async () => { await skillsApi.add(entry.entry_json, choice.audience, choice.ids); await onRefresh() },
     onSuccess: () => { notices.success(copy.added); onSetup(entry.id, false) },
     onError: (error) => fail(error, copy.addFailed),
   })
@@ -122,6 +130,9 @@ function AddView({ entry, copy, footer, onBusy, onClose, onRefresh, onSetup }: {
     <p className="skill-sheet-lead">{entry.description}</p>
     {entry.average_rating ? <p className="management-muted">{copy.ratingBadge.replace('{rating}', entry.average_rating.toFixed(1))}{entry.rating_count ? ` · ${(entry.rating_count === 1 ? copy.ratingCountOne : copy.ratingCountMany).replace('{count}', String(entry.rating_count))}` : ''}</p> : null}
     <p className="management-muted">{copy.addBody}</p>
+    <Section title={who.askTitle} description={who.body}>
+      <AudiencePicker name={`audience-new-${entry.id}`} choice={choice} people={people.data ?? []} disabled={add.isPending} onChange={setChoice} />
+    </Section>
     <Footer target={footer}>
       <Button onClick={onClose} disabled={add.isPending}>{copy.cancel}</Button>
       <Button variant="primary" leadingIcon={<PackagePlus />} loading={add.isPending} onClick={() => add.mutate()}>{copy.add}</Button>
@@ -248,6 +259,8 @@ function DetailView({ skill, entry, copy, onClose, onRefresh, onSetup, onUpdateS
     </Section>
 
     <CanWatch groups={watchGroupsOf(data, watching.data?.watching)} copy={copy} />
+
+    {!data.is_bundled && <WhoHasIt skillId={skill.id} />}
 
     {!data.is_bundled && <Section title={copy.updates}>
       <SwitchRow title={copy.autoUpdate} description={copy.autoUpdateBody} checked={data.auto_update} onChange={(next) => { if (!autoUpdate.isPending) autoUpdate.mutate(next) }} />

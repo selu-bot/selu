@@ -12,6 +12,7 @@ import { SystemBackLink } from '../system/SystemBackLink'
 import { skillsApi } from './api'
 import { skillMessages } from './messages'
 import { SkillSheet, useSkillFailure } from './SkillSheet'
+import { useAudienceLine } from './WhoHasIt'
 import { sheetView, skillState, skillsToAdd } from './skills'
 import './SkillsPage.css'
 
@@ -28,6 +29,7 @@ export function SkillsPage() {
   const close = useCallback(() => { setOpenId(null); setSetup(null) }, [])
   const view = sheetView(snapshot.data, openId, setup, job?.id ?? null)
   const toAdd = snapshot.data ? skillsToAdd(snapshot.data) : []
+  const whoHas = useAudienceLine()
 
   return <AppPageShell active="system" width="wide">
     <SystemBackLink />
@@ -42,6 +44,7 @@ export function SkillsPage() {
             status={<StatusBadge tone={state === 'ready' ? 'success' : state === 'update' ? 'info' : 'warning'}>{state === 'setup' ? copy.setupNeeded : state === 'update' ? copy.updateReady : copy.ready}</StatusBadge>}
             title={skill.name}
             description={skill.is_bundled ? copy.included : copy.version.replace('{version}', skill.version || '—')}
+            meta={skill.is_bundled ? undefined : whoHas(skill)}
             actions={<Button size="sm" variant={state === 'setup' ? 'primary' : 'secondary'} aria-label={`${state === 'setup' ? copy.finishSetup : copy.open}: ${skill.name}`} onClick={() => setOpenId(skill.id)}>{state === 'setup' ? copy.finishSetup : copy.open}</Button>}
           />
         })}</OverviewGrid> : <EmptyState icon={<Puzzle />} title={copy.noSkills} description={copy.noSkillsBody} />}

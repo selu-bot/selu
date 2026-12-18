@@ -24,6 +24,9 @@ pub struct Toolbox {
     pub manifests: HashMap<String, CapabilityManifest>,
     /// The package each capability came with (which can be the assistant's own).
     owners: HashMap<String, Arc<SkillDefinition>>,
+    /// The names of skills this person used and no longer has. They bring
+    /// nothing to the turn; the Selu is only told that they are gone.
+    pub taken: Vec<String>,
 }
 
 impl Toolbox {

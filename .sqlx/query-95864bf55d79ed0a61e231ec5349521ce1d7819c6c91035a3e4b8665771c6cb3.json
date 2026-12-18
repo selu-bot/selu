@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) as \"count!: i64\" FROM sources\n                   WHERE user_id = ? AND provider_id = ? AND enabled = 1 AND stopped_by_user = 0\n                     AND declined_at IS NULL\n                     AND NOT (mode = 'listen' AND json_extract(config_json, '$.instead_of') IS NOT NULL)",
+  "describe": {
+    "columns": [
+      {
+        "name": "count!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "95864bf55d79ed0a61e231ec5349521ce1d7819c6c91035a3e4b8665771c6cb3"
+}

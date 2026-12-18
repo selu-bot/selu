@@ -9246,3 +9246,83 @@ entries:
       email address); anything else, and the default `secret`, is hidden.
       Both can be translated in a locale file under
       `capabilities.<id>.credentials.<name>.label`.
+
+- id: 2026-12-18-who-has-which-skill
+  date: 2026-12-18
+  pr:
+  area: skills
+  type: added
+  audience: both
+  summary: "An administrator decides who has which skill: for everyone, or only for chosen people"
+  affected_files:
+    - crates/selu-orchestrator/migrations/0125_skill_audience.sql
+    - crates/selu-orchestrator/src/agents/access.rs
+    - crates/selu-orchestrator/src/agents/engine.rs
+    - crates/selu-orchestrator/src/agents/context.rs
+    - crates/selu-orchestrator/src/providers/watch.rs
+    - crates/selu-orchestrator/src/providers/listen.rs
+    - crates/selu-orchestrator/src/providers/routing.rs
+    - crates/selu-orchestrator/src/proactive/matching.rs
+    - crates/selu-orchestrator/src/proactive/watching.rs
+    - crates/selu-orchestrator/src/services/skills.rs
+    - crates/selu-orchestrator/src/api/agents.rs
+    - ui/src/features/skills/WhoHasIt.tsx
+    - ui/src/features/skills/SkillSheet.tsx
+    - ui/src/features/skills/SkillsPage.tsx
+    - ui/src/features/people/PeoplePage.tsx
+  docs_sections:
+    - user-guide/skills/who-has-which-skill
+    - user-guide/skills/installing-skills
+    - user-guide/skills/overview
+    - user-guide/selu/what-i-watch
+    - user-guide/selu/activity
+    - reference/api
+  details: |
+    Every installed skill is either for everyone (also everyone who joins
+    later) or only for chosen people. Skills that were installed before this
+    change stay for everyone; nothing changes for anyone on update.
+
+    Where an administrator sets it:
+    - System → Skills → a skill's sheet → "Who has this skill": Everyone, or
+      Only chosen people with a tick box per person.
+    - When adding a skill from the catalogue: "Who is it for?", Everyone
+      preselected.
+    - System → People → edit a person → "Skills": a tick box per installed
+      skill; a change applies right away. Unticking a skill that is for
+      everyone turns it into a skill for chosen people that everyone else who
+      is there now keeps; people who join later then do not get it by itself.
+    - Each skill card says "For everyone" / "For N people".
+
+    Administrators are not exempt: one who is not ticked does not have the
+    skill. What every Selu can do by itself (not an installed skill) is always
+    for everyone and cannot be taken away (409 `skill_for_everyone_always`).
+
+    For a person without a skill, enforced on the server: their Selu gets
+    neither its tools nor its instructions, nothing is watched or listened to
+    through it, what it sent earlier is not matched by rules any more, it is
+    not under "What I can do" or "What I watch", and `/api/v1/skills/{id}…`
+    answers 404 `skill.not_found` for it.
+
+    When a skill is taken from someone: what their Selu watched through it
+    stops at once, questions about its tools that waited for their answer are
+    closed, cards it brought leave "For you", and they get an entry under
+    "What I did" that says so. Rules and things they asked their Selu to do
+    later are kept; the Selu is told which skill the person no longer has and
+    says so instead of failing silently. Nothing is deleted: what the person
+    entered for the skill stays stored (encrypted, unused) and their watches
+    are kept switched off. Giving the skill back restores all of it, and they
+    get an entry under "What I did" again.
+
+    API (administrator only):
+    - `GET /api/v1/agents/{id}/audience` →
+      `{audience: "everyone"|"chosen", people: [{id, display_name, has}], can_restrict}`
+    - `PUT /api/v1/agents/{id}/audience` with `{audience, user_ids}` → same shape
+    - `POST /api/v1/agents/install` accepts optional `audience` and `user_ids`
+    - `GET /api/v1/users/{id}/skills` → `{skills: [{id, name, has, audience}]}`
+    - `PUT /api/v1/users/{id}/skills/{skill_id}` with `{has}` → same shape
+    - `GET /api/v1/agents`: installed entries gained `audience`, `people_count`
+    Errors: `agent_not_found` 404, `person_not_found` 404,
+    `skill_for_everyone_always` 409, `invalid_request` 400.
+
+    Database: `skills.audience` (`everyone`|`chosen`) and the new table
+    `skill_people (skill_id, user_id)`.

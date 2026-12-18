@@ -41,3 +41,11 @@
 .skill-left-out li small { color: var(--muted); font-size: 10.5px; overflow-wrap: anywhere; }
 .skill-left-out code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; }
 .skill-left-out > ul:first-child > li:first-child { padding-top: 0; border-top: 0; }
+.skill-people { display: grid; min-width: 0; gap: 2px; margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 13px; background: var(--panel); }
+.skill-people > legend { padding: 0 4px; color: var(--muted); font-size: 11px; font-weight: 680; }
+.skill-people > label { display: flex; min-height: 40px; align-items: center; gap: 10px; color: var(--ink); font-size: 13px; cursor: pointer; }
+.skill-people > label > input { width: 18px; height: 18px; flex: none; accent-color: var(--coral); }
+.skill-people > label > span { min-width: 0; overflow-wrap: anywhere; }
+.skill-people:disabled > label { cursor: default; opacity: .7; }
+.skill-people > .management-muted { margin: 4px 0; }
+.person-skills { margin-top: 20px; }

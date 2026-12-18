@@ -75,6 +75,15 @@ pub fn router() -> Router<AppState> {
             post(download_image),
         )
         .route("/api/v1/agents/{agent_id}/rating", put(rate))
+        .route(
+            "/api/v1/agents/{agent_id}/audience",
+            get(audience).put(set_audience),
+        )
+        .route("/api/v1/users/{user_id}/skills", get(person_skills))
+        .route(
+            "/api/v1/users/{user_id}/skills/{agent_id}",
+            put(set_person_skill),
+        )
         .route("/api/v1/agents/updates", post(start_update))
         .route("/api/v1/agents/updates/{job_id}", get(update_status))
 }
@@ -102,6 +111,10 @@ struct InstalledAgentResponse {
     auto_update: bool,
     update_available: bool,
     marketplace_version: String,
+    /// Who it is for: `everyone` or `chosen`.
+    audience: String,
+    /// How many people have it when it is for chosen people.
+    people_count: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -293,6 +306,38 @@ struct SetupTestResponse {
 #[derive(Debug, Deserialize)]
 struct InstallRequest {
     entry_json: String,
+    /// Who the new skill is for. Left out, it is for everyone.
+    #[serde(default)]
+    audience: Option<String>,
+    #[serde(default)]
+    user_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AudienceRequest {
+    audience: String,
+    #[serde(default)]
+    user_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PersonSkillRequest {
+    has: bool,
+}
+
+/// One skill as it stands for one person.
+#[derive(Debug, Serialize)]
+struct PersonSkillResponse {
+    id: String,
+    name: String,
+    has: bool,
+    /// `everyone` or `chosen`.
+    audience: String,
+}
+
+#[derive(Debug, Serialize)]
+struct PersonSkillsResponse {
+    skills: Vec<PersonSkillResponse>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -374,6 +419,19 @@ fn error(status: StatusCode, code: &'static str, message: &'static str) -> Respo
 }
 
 async fn list(admin: ApiAdmin, State(state): State<AppState>) -> Response {
+    let access = crate::agents::access::Access::load(&state.db)
+        .await
+        .unwrap_or_default();
+    let audience_of = |id: &str| {
+        if access.is_restricted(id) {
+            (
+                crate::agents::access::CHOSEN.to_string(),
+                access.people_count(id),
+            )
+        } else {
+            (crate::agents::access::EVERYONE.to_string(), 0)
+        }
+    };
     let agents_map = state.skills.load();
     let mut installed = Vec::new();
     for definition in agents_map.values() {
@@ -398,6 +456,8 @@ async fn list(admin: ApiAdmin, State(state): State<AppState>) -> Response {
             auto_update: row.as_ref().is_some_and(|row| row.auto_update != 0),
             update_available: false,
             marketplace_version: String::new(),
+            audience: audience_of(&definition.id).0,
+            people_count: audience_of(&definition.id).1,
         });
     }
     drop(agents_map);
@@ -413,7 +473,10 @@ async fn list(admin: ApiAdmin, State(state): State<AppState>) -> Response {
         if installed.iter().any(|agent| agent.id == row.id) {
             continue;
         }
+        let (audience, people_count) = audience_of(&row.id);
         installed.push(InstalledAgentResponse {
+            audience,
+            people_count,
             id: row.id,
             name: row.display_name,
             version: row.version,
@@ -950,9 +1013,182 @@ async fn install(
     State(state): State<AppState>,
     Json(request): Json<InstallRequest>,
 ) -> Response {
-    match agent_service::install_agent(&state, &request.entry_json).await {
-        Ok(_) => (StatusCode::CREATED, Json(OperationResponse { ok: true })).into_response(),
-        Err(error) => ApiError(error).into_response(),
+    use crate::agents::access;
+    // Who it is for is checked before anything is fetched, so a wrong choice
+    // never leaves a skill behind that is open to everyone.
+    let audience = request.audience.as_deref().unwrap_or(access::EVERYONE);
+    if audience != access::EVERYONE && audience != access::CHOSEN {
+        return access_error(access::AccessError::UnknownAudience);
+    }
+    if audience == access::CHOSEN {
+        for user_id in &request.user_ids {
+            match access::person_exists(&state.db, user_id).await {
+                Ok(true) => {}
+                Ok(false) => return access_error(access::AccessError::PersonNotFound),
+                Err(error) => return access_error(access::AccessError::Other(error)),
+            }
+        }
+    }
+    let skill_id = match agent_service::install_agent(&state, &request.entry_json).await {
+        Ok(outcome) => outcome.skill_id,
+        Err(error) => return ApiError(error).into_response(),
+    };
+    if audience == access::CHOSEN {
+        match access::set_audience(&state.db, &skill_id, audience, &request.user_ids).await {
+            Ok(change) => follow_change(&state, &skill_id, &change).await,
+            Err(error) => return access_error(error),
+        }
+    }
+    (StatusCode::CREATED, Json(OperationResponse { ok: true })).into_response()
+}
+
+/// Make watches, questions and cards follow a change of who has a skill.
+async fn follow_change(state: &AppState, skill_id: &str, change: &crate::agents::access::Change) {
+    let Some(skill) = crate::agents::access::definition(state, skill_id).await else {
+        return;
+    };
+    if let Err(error) = crate::agents::access::follow(state, &skill, change).await {
+        tracing::error!(
+            skill_id,
+            "Could not follow a change of who has a skill: {error:#}"
+        );
+    }
+}
+
+fn access_error(access_error: crate::agents::access::AccessError) -> Response {
+    use crate::agents::access::AccessError;
+    match access_error {
+        AccessError::SkillNotFound => error(
+            StatusCode::NOT_FOUND,
+            "agent_not_found",
+            "That skill does not exist.",
+        ),
+        AccessError::PersonNotFound => error(
+            StatusCode::NOT_FOUND,
+            "person_not_found",
+            "That person does not exist.",
+        ),
+        AccessError::NotRestrictable => error(
+            StatusCode::CONFLICT,
+            "skill_for_everyone_always",
+            "What every Selu can do by itself is always for everyone.",
+        ),
+        AccessError::UnknownAudience => error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "The request is invalid.",
+        ),
+        AccessError::Other(failure) => {
+            tracing::error!("Could not change who has a skill: {failure:#}");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "The request could not be completed.",
+            )
+        }
+    }
+}
+
+/// Who a skill is for, with every person on this Selu.
+async fn audience(
+    _admin: ApiAdmin,
+    Path(agent_id): Path<String>,
+    State(state): State<AppState>,
+) -> Response {
+    use crate::agents::access;
+    match access::installed(&state.db, &agent_id).await {
+        Ok(true) => {}
+        Ok(false) => return access_error(access::AccessError::SkillNotFound),
+        Err(failure) => return access_error(access::AccessError::Other(failure)),
+    }
+    match access::audience_of(&state.db, &agent_id).await {
+        Ok(audience) => Json(audience).into_response(),
+        Err(failure) => access_error(access::AccessError::Other(failure)),
+    }
+}
+
+/// Say who a skill is for: everyone, or exactly the chosen people.
+async fn set_audience(
+    _admin: ApiAdmin,
+    Path(agent_id): Path<String>,
+    State(state): State<AppState>,
+    Json(request): Json<AudienceRequest>,
+) -> Response {
+    use crate::agents::access;
+    match access::set_audience(&state.db, &agent_id, &request.audience, &request.user_ids).await {
+        Ok(change) => follow_change(&state, &agent_id, &change).await,
+        Err(failure) => return access_error(failure),
+    }
+    match access::audience_of(&state.db, &agent_id).await {
+        Ok(audience) => Json(audience).into_response(),
+        Err(failure) => access_error(access::AccessError::Other(failure)),
+    }
+}
+
+async fn skills_of_person(
+    state: &AppState,
+    user_id: &str,
+    language: &str,
+) -> Result<PersonSkillsResponse, crate::agents::access::AccessError> {
+    use crate::agents::access;
+    if !access::person_exists(&state.db, user_id).await? {
+        return Err(access::AccessError::PersonNotFound);
+    }
+    let who = access::Access::load(&state.db).await?;
+    let rows = sqlx::query!(
+        r#"SELECT id AS "id!", display_name FROM skills WHERE is_bundled = 0 ORDER BY id"#
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let loaded = state.skills.load();
+    let mut skills: Vec<PersonSkillResponse> = rows
+        .into_iter()
+        .map(|row| PersonSkillResponse {
+            name: loaded
+                .get(&row.id)
+                .map(|skill| skill.localized_name(language))
+                .unwrap_or(row.display_name),
+            has: who.allows(&row.id, user_id),
+            audience: if who.is_restricted(&row.id) {
+                access::CHOSEN
+            } else {
+                access::EVERYONE
+            }
+            .to_string(),
+            id: row.id,
+        })
+        .collect();
+    skills.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
+    Ok(PersonSkillsResponse { skills })
+}
+
+/// The installed skills, and which of them one person has.
+async fn person_skills(
+    admin: ApiAdmin,
+    Path(user_id): Path<String>,
+    State(state): State<AppState>,
+) -> Response {
+    match skills_of_person(&state, &user_id, &admin.language).await {
+        Ok(skills) => Json(skills).into_response(),
+        Err(failure) => access_error(failure),
+    }
+}
+
+/// Give one person a skill, or take it from them.
+async fn set_person_skill(
+    admin: ApiAdmin,
+    Path((user_id, agent_id)): Path<(String, String)>,
+    State(state): State<AppState>,
+    Json(request): Json<PersonSkillRequest>,
+) -> Response {
+    use crate::agents::access;
+    match access::set_for_person(&state.db, &agent_id, &user_id, request.has).await {
+        Ok(change) => follow_change(&state, &agent_id, &change).await,
+        Err(failure) => return access_error(failure),
+    }
+    match skills_of_person(&state, &user_id, &admin.language).await {
+        Ok(skills) => Json(skills).into_response(),
+        Err(failure) => access_error(failure),
     }
 }
 
@@ -1776,5 +2012,524 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    // ── Who has which skill ──────────────────────────────────────────────────
+
+    use crate::proactive::test_support::{Fixture, TestApp, chat, install_fixture, test_app};
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    async fn person(app: &TestApp, id: &str, language: &str) -> String {
+        sqlx::query(
+            "INSERT INTO users (id, username, display_name, password_hash, is_admin, language, timezone)
+             VALUES (?, ?, ?, 'x', 0, ?, 'UTC')",
+        )
+        .bind(id)
+        .bind(id)
+        .bind(id)
+        .bind(language)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+        crate::services::auth::create_session(&app.state.db, id)
+            .await
+            .unwrap()
+    }
+
+    /// The person the test app starts with looks after this Selu.
+    async fn admin_session(app: &TestApp) -> String {
+        sqlx::query("UPDATE users SET is_admin = 1 WHERE id = ?")
+            .bind(&app.user_id)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        crate::services::auth::create_session(&app.state.db, &app.user_id)
+            .await
+            .unwrap()
+    }
+
+    async fn call(
+        app: &TestApp,
+        method: &str,
+        uri: &str,
+        session: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut request = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(
+                "cookie",
+                format!("{}={session}", crate::services::auth::SESSION_COOKIE),
+            );
+        let body = match body {
+            Some(body) => {
+                request = request.header("content-type", "application/json");
+                axum::body::Body::from(body.to_string())
+            }
+            None => axum::body::Body::empty(),
+        };
+        let service = router()
+            .merge(crate::api::skills::router())
+            .merge(crate::api::sources::router())
+            .with_state(app.state.clone());
+        let response = service.oneshot(request.body(body).unwrap()).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    async fn count(app: &TestApp, sql: &'static str, user_id: &str) -> i64 {
+        sqlx::query_scalar(sql)
+            .bind(user_id)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap()
+    }
+
+    /// The skill is connected for this person: allowed as its package
+    /// recommends, and what it needs from them is stored.
+    async fn connect(app: &TestApp, fixture: &Fixture, user_id: &str) {
+        crate::permissions::tool_policy::set_global_policies(&app.state.db, &fixture.recommended())
+            .await
+            .unwrap();
+        app.state
+            .credentials
+            .set_user(
+                user_id,
+                &fixture.capability_id,
+                &fixture.declared_credential(),
+                "fixture-secret",
+            )
+            .await
+            .unwrap();
+    }
+
+    const WATCHING: &str = "SELECT COUNT(*) FROM sources WHERE user_id = ? AND enabled = 1 AND provider_id LIKE 'skill:%'";
+    const KEPT: &str = "SELECT COUNT(*) FROM user_credentials WHERE user_id = ?";
+
+    fn has(people: &Value, id: &str) -> bool {
+        people["people"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|person| person["id"] == id)
+            .unwrap()["has"]
+            .as_bool()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn only_an_admin_says_who_has_a_skill() {
+        let app = test_app().await;
+        let fixture = install_fixture(&app, "ledger").await;
+        let member = person(&app, "annabell", "de").await;
+        let audience = format!("/api/v1/agents/{}/audience", fixture.skill_id);
+        let hers = format!("/api/v1/users/annabell/skills/{}", fixture.skill_id);
+
+        for (method, uri, body) in [
+            ("GET", audience.as_str(), None),
+            (
+                "PUT",
+                audience.as_str(),
+                Some(json!({"audience": "chosen", "user_ids": ["annabell"]})),
+            ),
+            ("GET", "/api/v1/users/annabell/skills", None),
+            ("PUT", hers.as_str(), Some(json!({"has": true}))),
+        ] {
+            let (status, _) = call(&app, method, uri, &member, body).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+        }
+        // Nothing changed: it is still everyone's.
+        let access = crate::agents::access::Access::load(&app.state.db)
+            .await
+            .unwrap();
+        assert!(!access.is_restricted(&fixture.skill_id));
+    }
+
+    #[tokio::test]
+    async fn a_skill_is_for_everyone_until_an_admin_chooses_and_nothing_is_lost_on_the_way_back() {
+        let app = test_app().await;
+        let fixture = install_fixture(&app, "ledger").await;
+        let admin = admin_session(&app).await;
+        let member = person(&app, "annabell", "de").await;
+        connect(&app, &fixture, "annabell").await;
+        connect(&app, &fixture, &app.user_id).await;
+        crate::providers::watch::reconcile(&app.state)
+            .await
+            .unwrap();
+        assert_eq!(count(&app, WATCHING, "annabell").await, 1);
+        // A question about one of its tools waits for her answer.
+        sqlx::query(
+            "INSERT INTO approvals (id, user_id, capability_id, tool_name, call_name, args_json,
+                                    summary, risk, expires_at)
+             VALUES ('q1', 'annabell', ?, 'add_booking', 'add_booking', '{}', 'Write it down',
+                     'write', '2999-01-01T00:00:00.000Z')",
+        )
+        .bind(&fixture.capability_id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+
+        // And it has put something in front of each of them.
+        for (user_id, n) in [("annabell", 1), (app.user_id.as_str(), 2)] {
+            sqlx::query(
+                "INSERT INTO signals (id, user_id, source_id, provider_id, kind, dedup_key, title,
+                                      payload_json, occurred_at)
+                 SELECT 'g' || ?1, ?2, id, provider_id, 'booking', 'd' || ?1, 'A booking', '{}',
+                        '2026-01-01T00:00:00.000Z'
+                 FROM sources WHERE user_id = ?2 AND provider_id = ?3 LIMIT 1",
+            )
+            .bind(n)
+            .bind(user_id)
+            .bind(&fixture.provider_id)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO cards (id, user_id, kind, title, body_md, why, topic_key, importance,
+                                    urgency, decision, signal_ids, status)
+                 VALUES ('k' || ?1, ?2, 'heads_up', 'A booking', '', '', 't', 50, 'whenever',
+                         'digest', json_array('g' || ?1), 'delivered')",
+            )
+            .bind(n)
+            .bind(user_id)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        }
+
+        let audience = format!("/api/v1/agents/{}/audience", fixture.skill_id);
+        let (status, body) = call(&app, "GET", &audience, &admin, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["audience"], "everyone");
+        assert_eq!(body["can_restrict"], true);
+        assert!(has(&body, "annabell") && has(&body, &app.user_id));
+        let (_, listed) = call(&app, "GET", "/api/v1/skills", &member, None).await;
+        assert_eq!(listed["skills"][0]["status"], "connected");
+
+        // Only for the admin from now on.
+        let (status, body) = call(
+            &app,
+            "PUT",
+            &audience,
+            &admin,
+            Some(json!({"audience": "chosen", "user_ids": [app.user_id]})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["audience"], "chosen");
+        assert!(!has(&body, "annabell") && has(&body, &app.user_id));
+
+        // Her watch stops; the admin's goes on.
+        assert_eq!(count(&app, WATCHING, "annabell").await, 0);
+        assert_eq!(count(&app, WATCHING, &app.user_id).await, 1);
+        // Another round of the usual upkeep does not bring it back.
+        crate::providers::watch::reconcile(&app.state)
+            .await
+            .unwrap();
+        assert_eq!(count(&app, WATCHING, "annabell").await, 0);
+        // What she entered is kept.
+        assert_eq!(count(&app, KEPT, "annabell").await, 1);
+        // The question no longer waits.
+        let status_now: String = sqlx::query_scalar("SELECT status FROM approvals WHERE id = 'q1'")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+        assert_eq!(status_now, "expired");
+        // What it brought her has left "For you"; the admin's card stays.
+        let cards: Vec<(String, String)> =
+            sqlx::query_as("SELECT id, status FROM cards ORDER BY id")
+                .fetch_all(&app.state.db)
+                .await
+                .unwrap();
+        assert_eq!(
+            cards,
+            vec![
+                ("k1".to_string(), "expired".to_string()),
+                ("k2".to_string(), "delivered".to_string())
+            ]
+        );
+        // She is told, in her language, and plainly.
+        let (summary, why): (String, String) = sqlx::query_as(
+            "SELECT summary, why FROM activity_log WHERE user_id = 'annabell' AND kind = 'skill_taken'",
+        )
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+        assert!(
+            summary.contains("gehört nicht mehr zu deinem Selu"),
+            "{summary}"
+        );
+        assert!(why.contains("eine Sache nicht mehr"), "{why}");
+        assert!(why.contains("Eine Frage"), "{why}");
+        assert!(why.contains("Eine Sache, die davon kam"), "{why}");
+        assert!(why.contains("bleibt gespeichert"), "{why}");
+        assert!(!format!("{summary}{why}").contains("fixture-secret"));
+
+        // It is not hers anywhere: not in her skills, not to connect, not to
+        // check, not under What I watch.
+        let (_, listed) = call(&app, "GET", "/api/v1/skills", &member, None).await;
+        assert_eq!(listed["skills"], json!([]));
+        let base = format!("/api/v1/skills/{}", fixture.skill_id);
+        let key = fixture.declared_credential();
+        for (method, uri, body) in [
+            ("GET", base.clone(), None),
+            (
+                "PUT",
+                format!("{base}/connection"),
+                Some(
+                    json!({"values": [{"capability_id": fixture.capability_id, "name": key, "value": "new"}]}),
+                ),
+            ),
+            (
+                "DELETE",
+                format!("{base}/connection/{}/{key}", fixture.capability_id),
+                None,
+            ),
+            ("POST", format!("{base}/check"), None),
+        ] {
+            let (status, body) = call(&app, method, &uri, &member, body).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+            assert_eq!(body["error"]["code"], "skill.not_found");
+        }
+        assert_eq!(count(&app, KEPT, "annabell").await, 1);
+        let (_, watching) = call(&app, "GET", "/api/v1/watching", &member, None).await;
+        assert!(
+            !watching.to_string().contains(&fixture.provider_id),
+            "{watching}"
+        );
+        let (_, watching) = call(&app, "GET", "/api/v1/watching", &admin, None).await;
+        assert!(watching.to_string().contains(&fixture.provider_id));
+
+        // Her Selu has neither its tools nor its instructions, and knows
+        // which skill she lost so it can say so.
+        let who = crate::agents::access::Access::load(&app.state.db)
+            .await
+            .unwrap();
+        let hers = who.skills_of(&app.state.skills.load(), "annabell");
+        assert!(!hers.contains_key(&fixture.skill_id));
+        assert!(hers.contains_key(crate::agents::bundled::SELU_ID));
+        let taken = crate::agents::access::taken_from(&app.state, &who, "annabell", "de")
+            .await
+            .unwrap();
+        assert_eq!(taken.len(), 1);
+        assert!(
+            crate::agents::access::taken_from(&app.state, &who, &app.user_id, "en")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // From her page the admin gives it back: everything is as it was.
+        let (status, body) = call(
+            &app,
+            "PUT",
+            &format!("/api/v1/users/annabell/skills/{}", fixture.skill_id),
+            &admin,
+            Some(json!({"has": true})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["skills"][0]["id"], fixture.skill_id.as_str());
+        assert_eq!(body["skills"][0]["has"], true);
+        assert_eq!(body["skills"][0]["audience"], "chosen");
+        assert_eq!(count(&app, WATCHING, "annabell").await, 1);
+        let (_, listed) = call(&app, "GET", "/api/v1/skills", &member, None).await;
+        assert_eq!(listed["skills"][0]["status"], "connected");
+        let summary: String = sqlx::query_scalar(
+            "SELECT summary FROM activity_log WHERE user_id = 'annabell' AND kind = 'skill_given'",
+        )
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+        assert!(
+            summary.contains("gehört wieder zu deinem Selu"),
+            "{summary}"
+        );
+
+        // For everyone again: nobody is left out, also who comes later.
+        let (_, body) = call(
+            &app,
+            "PUT",
+            &audience,
+            &admin,
+            Some(json!({"audience": "everyone"})),
+        )
+        .await;
+        assert_eq!(body["audience"], "everyone");
+        person(&app, "later", "en").await;
+        let (_, body) = call(&app, "GET", &audience, &admin, None).await;
+        assert!(has(&body, "later"));
+    }
+
+    #[tokio::test]
+    async fn an_admin_is_not_exempt_and_the_selu_gets_nothing_from_a_skill_they_lack() {
+        let app = test_app().await;
+        let fixture = install_fixture(&app, "ledger").await;
+        let admin = admin_session(&app).await;
+        person(&app, "annabell", "en").await;
+        connect(&app, &fixture, &app.user_id).await;
+        let tool = fixture.text("/watchers/0/tool");
+
+        // With the skill, its tools are on the table.
+        app.model
+            .push(crate::llm::provider::LlmResponse::Text("Hello".into()))
+            .await;
+        chat(&app, "Hello").await;
+        let with = app.model.calls().await;
+        assert!(
+            with.last()
+                .unwrap()
+                .tool_names
+                .iter()
+                .any(|name| name.contains(&tool)),
+            "{:?}",
+            with.last().unwrap().tool_names
+        );
+        assert!(!with.last().unwrap().text().contains("no longer has"));
+
+        // Taken from the admin on their own page: everyone else keeps it.
+        let (status, body) = call(
+            &app,
+            "PUT",
+            &format!("/api/v1/users/{}/skills/{}", app.user_id, fixture.skill_id),
+            &admin,
+            Some(json!({"has": false})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["skills"][0]["has"], false);
+        let (_, audience) = call(
+            &app,
+            "GET",
+            &format!("/api/v1/agents/{}/audience", fixture.skill_id),
+            &admin,
+            None,
+        )
+        .await;
+        assert_eq!(audience["audience"], "chosen");
+        assert!(has(&audience, "annabell") && !has(&audience, &app.user_id));
+        // The admin still sees it in the list of installed skills, with who has it.
+        let (_, skills) = call(&app, "GET", "/api/v1/skills", &admin, None).await;
+        assert_eq!(skills["skills"], json!([]));
+
+        app.model
+            .push(crate::llm::provider::LlmResponse::Text("Hello".into()))
+            .await;
+        chat(&app, "Hello again").await;
+        let without = app.model.calls().await;
+        let last = without.last().unwrap();
+        assert!(
+            !last.tool_names.iter().any(|name| name.contains(&tool)),
+            "{:?}",
+            last.tool_names
+        );
+        // It is told which skill the person lost, so it can say so plainly.
+        assert!(last.text().contains("no longer has"), "{}", last.text());
+
+        // Somebody who joins later does not get a skill for chosen people.
+        person(&app, "later", "en").await;
+        let (_, audience) = call(
+            &app,
+            "GET",
+            &format!("/api/v1/agents/{}/audience", fixture.skill_id),
+            &admin,
+            None,
+        )
+        .await;
+        assert!(!has(&audience, "later"));
+    }
+
+    #[tokio::test]
+    async fn what_every_selu_can_do_cannot_be_taken_and_wrong_requests_change_nothing() {
+        let app = test_app().await;
+        let fixture = install_fixture(&app, "ledger").await;
+        let admin = admin_session(&app).await;
+        crate::agents::bundled::ensure_db_row(&app.state.db)
+            .await
+            .unwrap();
+        let own = crate::agents::bundled::SELU_ID;
+        let audience = format!("/api/v1/agents/{}/audience", fixture.skill_id);
+
+        let (status, body) = call(
+            &app,
+            "PUT",
+            &format!("/api/v1/agents/{own}/audience"),
+            &admin,
+            Some(json!({"audience": "chosen", "user_ids": []})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"]["code"], "skill_for_everyone_always");
+        let (status, _) = call(
+            &app,
+            "PUT",
+            &format!("/api/v1/users/{}/skills/{own}", app.user_id),
+            &admin,
+            Some(json!({"has": false})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (_, body) = call(
+            &app,
+            "GET",
+            &format!("/api/v1/agents/{own}/audience"),
+            &admin,
+            None,
+        )
+        .await;
+        assert_eq!(body["can_restrict"], false);
+        // It is not among the skills an admin gives or takes on a person's page.
+        let (_, body) = call(
+            &app,
+            "GET",
+            &format!("/api/v1/users/{}/skills", app.user_id),
+            &admin,
+            None,
+        )
+        .await;
+        assert_eq!(body["skills"].as_array().unwrap().len(), 1);
+        assert_eq!(body["skills"][0]["id"], fixture.skill_id.as_str());
+
+        for (uri, body, expected) in [
+            (
+                audience.clone(),
+                json!({"audience": "some"}),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                audience.clone(),
+                json!({"audience": "chosen", "user_ids": ["nobody"]}),
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "/api/v1/agents/not-here/audience".to_string(),
+                json!({"audience": "everyone"}),
+                StatusCode::NOT_FOUND,
+            ),
+        ] {
+            let (status, _) = call(&app, "PUT", &uri, &admin, Some(body)).await;
+            assert_eq!(status, expected, "{uri}");
+        }
+        let (status, _) = call(
+            &app,
+            "PUT",
+            &format!("/api/v1/users/nobody/skills/{}", fixture.skill_id),
+            &admin,
+            Some(json!({"has": false})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = call(&app, "GET", "/api/v1/users/nobody/skills", &admin, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let access = crate::agents::access::Access::load(&app.state.db)
+            .await
+            .unwrap();
+        assert!(!access.is_restricted(&fixture.skill_id));
     }
 }

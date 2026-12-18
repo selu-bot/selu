@@ -362,6 +362,13 @@ async fn listen_once(
     let Some((skill_id, manifest)) = skills::find(&loaded, &row.provider_id) else {
         return broke(errors::NOT_INSTALLED);
     };
+    // Never for someone who does not have the skill, whatever the row says.
+    if !crate::agents::access::allows(db, skill_id, &row.user_id)
+        .await
+        .unwrap_or(false)
+    {
+        return broke(errors::NOT_INSTALLED);
+    }
     // Core only ever calls what is declared read-only — checked again here,
     // against the tools as they are loaded now.
     if !manifest

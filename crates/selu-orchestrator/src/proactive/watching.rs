@@ -191,6 +191,7 @@ pub async fn add_need(db: &SqlitePool, user_id: &str, need: &NewNeed<'_>) -> Res
     let watchable = sqlx::query_scalar!(
         r#"SELECT COUNT(*) FROM sources
            WHERE id = ? AND user_id = ? AND stopped_by_user = 0 AND declined_at IS NULL
+             AND (enabled = 1 OR provider_id NOT LIKE 'skill:%')
              AND (mode = 'watch'
                   OR (mode = 'listen' AND json_extract(config_json, '$.instead_of') IS NULL))"#,
         need.source_id,
@@ -248,6 +249,8 @@ pub async fn watchable(db: &SqlitePool, user_id: &str, language: &str) -> Result
         r#"SELECT s.id as "id!", s.provider_id, s.decl_id, s.name
            FROM sources s
            WHERE s.user_id = ? AND s.stopped_by_user = 0 AND s.declined_at IS NULL
+             -- Not what came with a skill this person no longer has.
+             AND (s.enabled = 1 OR s.provider_id NOT LIKE 'skill:%')
              -- A stream that stands in for a watcher is the same thing
              -- arriving sooner: only the watcher is offered.
              AND (s.mode = 'watch'

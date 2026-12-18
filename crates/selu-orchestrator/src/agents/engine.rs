@@ -3,7 +3,7 @@
 /// Centralises the context -> LLM -> persist flow so that
 /// inbound webhooks, web-chat, and proactive runs all behave
 /// identically without duplicating code.
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use base64::Engine;
 use sqlx::Row;
 use std::collections::HashSet;
@@ -256,8 +256,13 @@ async fn prepare(
 
     // ── The assistant and its skills ──────────────────────────────────────────
     let toolbox_start = Instant::now();
+    // Only the skills this person has are on the table: a skill that is for
+    // chosen people brings neither tools nor instructions to anyone else.
+    let access = crate::agents::access::Access::load(&state.db)
+        .await
+        .context("Could not read who has which skill")?;
     let (selu, mut toolbox) = {
-        let installed = state.skills.load();
+        let installed = access.skills_of(&state.skills.load(), &user_id);
         let Some(selu) = installed.get(SELU_ID).cloned() else {
             let _ = tx
                 .send(LoopEvent::Error(
@@ -269,9 +274,12 @@ async fn prepare(
         (selu, Toolbox::assemble(&installed))
     };
     toolbox.load_discovered_tools(&state.db).await;
+    let user_language = crate::i18n::user_language(&state.db, &user_id).await;
+    toolbox.taken = crate::agents::access::taken_from(state, &access, &user_id, &user_language)
+        .await
+        .context("Could not read which skills were taken from this person")?;
     let toolbox = Arc::new(toolbox);
     let toolbox_ms = toolbox_start.elapsed().as_millis();
-    let user_language = crate::i18n::user_language(&state.db, &user_id).await;
 
     let mut turn = Turn {
         id: turn_id,
@@ -2111,8 +2119,10 @@ pub async fn run_tool_for_user(
     user_id: &str,
     call: StoredTool,
 ) -> Result<String> {
+    // A stored call is run with the skills the person has now: a tool of a
+    // skill that was taken from them since is not there to run.
     let (selu, mut toolbox) = {
-        let installed = state.skills.load();
+        let installed = crate::agents::access::skills_of(state, user_id).await?;
         let selu = installed
             .get(SELU_ID)
             .cloned()

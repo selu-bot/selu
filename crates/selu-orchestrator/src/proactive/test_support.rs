@@ -513,12 +513,15 @@ pub async fn install_fixture(app: &TestApp, name: &str) -> Fixture {
         .capabilities
         .attach_stand_in(&manifest.id, &address)
         .await;
-    sqlx::query("INSERT OR IGNORE INTO agents (id, display_name) VALUES (?, ?)")
-        .bind(&skill.id)
-        .bind(&skill.name)
-        .execute(&app.state.db)
-        .await
-        .ok();
+    sqlx::query(
+        "INSERT OR IGNORE INTO skills (id, display_name, version, is_bundled, setup_complete)
+         VALUES (?, ?, '0.1.0', 0, 1)",
+    )
+    .bind(&skill.id)
+    .bind(&skill.name)
+    .execute(&app.state.db)
+    .await
+    .ok();
     let fixture = Fixture {
         skill_id: skill.id.clone(),
         capability_id: manifest.id.clone(),

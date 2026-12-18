@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id as \"id!\", declaration_json FROM providers\n           WHERE status IN ('ok', 'partial')\n             AND id IN (SELECT provider_id FROM sources WHERE user_id = ?)\n           ORDER BY id",
+  "query": "SELECT id as \"id!\", display_name FROM users ORDER BY display_name COLLATE NOCASE, id",
   "describe": {
     "columns": [
       {
@@ -9,30 +9,30 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "providers",
+            "table": "users",
             "name": "id"
           }
         }
       },
       {
-        "name": "declaration_json",
+        "name": "display_name",
         "ordinal": 1,
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "providers",
-            "name": "declaration_json"
+            "table": "users",
+            "name": "display_name"
           }
         }
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 0
     },
     "nullable": [
       true,
       false
     ]
   },
-  "hash": "cac98f12ffd1a882f413504b09bbe72ecb1543e6e86c69b0e910e66946103deb"
+  "hash": "0c6f83659594c0fbe6ec8d7a1ed8b2de632c477e12bc4c25bcb9ad3209b19e7a"
 }

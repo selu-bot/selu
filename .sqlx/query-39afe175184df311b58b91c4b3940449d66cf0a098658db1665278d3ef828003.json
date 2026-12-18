@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT (SELECT COUNT(*) FROM user_credentials WHERE user_id = ?1 AND capability_id = ?2)\n                    + (SELECT COUNT(*) FROM sources WHERE user_id = ?1 AND provider_id = ?3) as \"count!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "count!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "39afe175184df311b58b91c4b3940449d66cf0a098658db1665278d3ef828003"
+}
