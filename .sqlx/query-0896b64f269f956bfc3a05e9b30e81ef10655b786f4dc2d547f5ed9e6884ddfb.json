@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO device_commands\n            (id, user_id, device_id, action, args_json, summary, done_summary, needs_unlock,\n             offer_tap, run_id, approval_id, card_id, undo_of, created_at, expires_at)\n         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 15
+    },
+    "nullable": []
+  },
+  "hash": "0896b64f269f956bfc3a05e9b30e81ef10655b786f4dc2d547f5ed9e6884ddfb"
+}

@@ -12,6 +12,7 @@ use crate::capabilities::manifest::RISK_CLASSES;
 use crate::providers::concepts;
 use crate::providers::contract::{Declaration, Origin, Problem, codes};
 use crate::providers::declared::{self, Tools};
+use crate::providers::wording::{self, Variant};
 
 pub const UNKNOWN_VERB: &str = "unknown_verb";
 pub const COMMAND_MISSING: &str = "command_missing";
@@ -36,6 +37,8 @@ pub struct Serve {
     pub concept: &'static str,
     pub verb: String,
     pub how: How,
+    /// How the provider words it, where it said so.
+    pub wording: Vec<Variant>,
 }
 
 /// One entry of a device connector's `tools`: a tool outside any concept.
@@ -46,6 +49,8 @@ pub struct OwnTool {
     pub input_schema: Value,
     pub command: String,
     pub risk: Option<String>,
+    /// How the connector words it, where it said so.
+    pub wording: Vec<Variant>,
 }
 
 fn problem(code: &str, at: &str) -> Problem {
@@ -129,6 +134,7 @@ fn read_serve(
         concept: concept.name,
         verb: verb.to_string(),
         how,
+        wording: wording::read(entry, at)?,
     })
 }
 
@@ -157,6 +163,7 @@ fn read_own_tool(provider: &str, entry: &Value, at: &str) -> Result<OwnTool, Pro
         input_schema,
         command: read_command(entry, provider, at)?,
         risk: read_risk(entry, at)?,
+        wording: wording::read(entry, at)?,
     })
 }
 
@@ -308,7 +315,8 @@ mod tests {
                     how: How::Command {
                         command: "notes.create".into(),
                         risk: Some("write".into())
-                    }
+                    },
+                    wording: Vec::new(),
                 },
                 Serve {
                     concept: "task",
@@ -316,7 +324,8 @@ mod tests {
                     how: How::Command {
                         command: "notes.delete".into(),
                         risk: None
-                    }
+                    },
+                    wording: Vec::new(),
                 },
             ]
         );

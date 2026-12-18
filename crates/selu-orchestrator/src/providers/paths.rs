@@ -34,7 +34,7 @@ impl Path {
     }
 
     /// Parse the inside of a `{{…}}` placeholder: `a.b` reads like `$.a.b`.
-    fn parse_relative(raw: &str) -> Result<Self, BadPath> {
+    pub fn parse_relative(raw: &str) -> Result<Self, BadPath> {
         let raw = raw.trim();
         if raw.is_empty() {
             return Err(BadPath);
@@ -173,6 +173,25 @@ impl Template {
             }
         }
         out.trim().to_string()
+    }
+
+    /// Fill the placeholders, when every one of them has something behind
+    /// it. `None` when one would be left empty.
+    pub fn filled(&self, item: &Value) -> Option<String> {
+        let mut out = String::new();
+        for piece in &self.0 {
+            match piece {
+                Piece::Text(text) => out.push_str(text),
+                Piece::Slot(path) => {
+                    let text = path.first(item).and_then(scalar_text)?;
+                    if text.is_empty() {
+                        return None;
+                    }
+                    out.push_str(&text);
+                }
+            }
+        }
+        Some(out.trim().to_string())
     }
 }
 

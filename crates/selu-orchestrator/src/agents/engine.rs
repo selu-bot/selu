@@ -874,10 +874,23 @@ async fn dispatch_tool(
                 name: tool,
                 args: tool_args,
                 floor: at_least,
+                wording,
             })) => {
                 floor = at_least;
                 name = tool;
+                // A verb of a shared concept reads the same whoever carries
+                // it out: asked and done in the words declared for it.
                 args = tool_args.clone();
+                if let Some(object) = args.as_object_mut() {
+                    object.insert(
+                        INTERNAL_APPROVAL_MESSAGE_KEY.to_string(),
+                        serde_json::Value::String(wording.doing),
+                    );
+                    object.insert(
+                        INTERNAL_DONE_MESSAGE_KEY.to_string(),
+                        serde_json::Value::String(wording.done),
+                    );
+                }
                 invoke_args = tool_args;
             }
             Some(Ok(Resolved::Command(call))) => {
@@ -889,6 +902,14 @@ async fn dispatch_tool(
                         INTERNAL_APPROVAL_MESSAGE_KEY.to_string(),
                         serde_json::Value::String(call.summary.clone()),
                     );
+                    // The same once it is done; never the model's own words.
+                    object.remove(INTERNAL_DONE_MESSAGE_KEY);
+                    if let Some(done) = &call.done {
+                        object.insert(
+                            INTERNAL_DONE_MESSAGE_KEY.to_string(),
+                            serde_json::Value::String(done.clone()),
+                        );
+                    }
                     // Kept with the call when it has to wait for a yes, so
                     // that what runs then is this command and no other.
                     object.insert(INTERNAL_COMMAND_KEY.to_string(), stored_command(&call));
@@ -1787,6 +1808,22 @@ where
     let summary = approval_message.clone().unwrap_or_else(|| {
         crate::i18n::t_with_tool(user_language, "approval.action", &localized_tool_label)
     });
+    // The same for the record: what was to be done, and what was done — as
+    // the call itself says, as its skill worded it, or the tool's name
+    // ticked off.
+    let asked = approval_message
+        .clone()
+        .unwrap_or_else(|| localized_tool_label.clone());
+    let done = done_message(args)
+        .or_else(|| {
+            localization::localized_done_message(owner, capability_id, tool_name, user_language)
+                .and_then(|template| {
+                    crate::providers::wording::fill(&template, &approvals::public_args(args))
+                })
+        })
+        .unwrap_or_else(|| {
+            crate::providers::wording::ticked_off(user_language, &localized_tool_label)
+        });
     let report = Report {
         state,
         user_id,
@@ -1794,7 +1831,8 @@ where
         capability_id,
         tool_name,
         risk,
-        action: &summary,
+        action: &asked,
+        done: &done,
         asking,
     };
 
@@ -1957,7 +1995,7 @@ where
                 state,
                 user_id,
                 crate::activity::ASKED,
-                &summary,
+                &asked,
                 Some(crate::activity::because_it_changes_something(
                     user_language,
                     because_of_a_source,
@@ -2101,6 +2139,7 @@ pub async fn run_stored_call(state: &AppState, approval: &approvals::Approval) -
             risk: text("risk"),
             floor: None,
             summary: approval.summary.clone(),
+            done: done_message(&approval.args),
             device_id: text("device_id"),
             known: command
                 .get("known")
@@ -2214,8 +2253,10 @@ struct Report<'a> {
     capability_id: &'a str,
     tool_name: &'a str,
     risk: Option<tool_policy::Risk>,
-    /// The action in the words the user is shown for it.
+    /// What was to be done, in the words the user is shown for it.
     action: &'a str,
+    /// What was done, once it is.
+    done: &'a str,
     asking: &'a Asking,
 }
 
@@ -2265,7 +2306,11 @@ impl Report<'_> {
             } else {
                 crate::activity::FAILED
             },
-            self.action,
+            if outcome.is_ok() {
+                self.done
+            } else {
+                self.action
+            },
             why,
             crate::activity::About {
                 run_id,
@@ -2345,6 +2390,8 @@ fn build_approval_prompt(
 
 const INTERNAL_APPROVAL_MESSAGE_KEY: &str = "_approval_message";
 const INTERNAL_APPROVAL_MESSAGE_I18N_KEY: &str = "_approval_message_i18n";
+/// What a call reads as once it is done, kept beside it like the question.
+const INTERNAL_DONE_MESSAGE_KEY: &str = "_done_message";
 /// A device command as it was resolved, kept beside a stored call.
 const INTERNAL_COMMAND_KEY: &str = "_command";
 
@@ -2363,9 +2410,19 @@ fn strip_internal_tool_args(args: &serde_json::Value) -> serde_json::Value {
     if let Some(obj) = sanitized.as_object_mut() {
         obj.remove(INTERNAL_APPROVAL_MESSAGE_KEY);
         obj.remove(INTERNAL_APPROVAL_MESSAGE_I18N_KEY);
+        obj.remove(INTERNAL_DONE_MESSAGE_KEY);
         obj.remove(INTERNAL_COMMAND_KEY);
     }
     sanitized
+}
+
+/// What a stored or running call says it reads as once it is done.
+pub fn done_message(args: &serde_json::Value) -> Option<String> {
+    let raw = args.get(INTERNAL_DONE_MESSAGE_KEY)?.as_str()?;
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    // A record is a line, not a closing sentence.
+    let line = collapsed.trim().trim_end_matches('.').trim_end();
+    (!line.is_empty()).then(|| line.chars().take(200).collect())
 }
 
 fn extract_approval_message(args: &serde_json::Value, lang: &str) -> Option<String> {

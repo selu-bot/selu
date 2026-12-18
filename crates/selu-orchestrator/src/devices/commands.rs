@@ -68,8 +68,10 @@ pub struct NewCommand<'a> {
     /// `<connector id>.<verb>`.
     pub action: &'a str,
     pub args: &'a Value,
-    /// One plain sentence in the user's language: what it does.
+    /// What it does, in the user's language, as it is asked for.
     pub summary: &'a str,
+    /// The same once it is done, as the record says it.
+    pub done: Option<&'a str>,
     pub needs_unlock: bool,
     /// Worth a notification the user can tap when the device stays silent.
     pub offer_tap: bool,
@@ -89,6 +91,7 @@ impl<'a> NewCommand<'a> {
             action,
             args,
             summary,
+            done: None,
             needs_unlock: false,
             offer_tap: false,
             run_id: None,
@@ -108,6 +111,8 @@ pub struct DeviceCommand {
     pub action: String,
     pub args: Value,
     pub summary: String,
+    /// What it reads as once it is done, when whoever queued it said so.
+    pub done_summary: Option<String>,
     pub state: String,
     pub needs_unlock: bool,
     pub offer_tap: bool,
@@ -161,6 +166,7 @@ struct Row {
     action: String,
     args_json: String,
     summary: String,
+    done_summary: Option<String>,
     state: String,
     needs_unlock: i64,
     offer_tap: i64,
@@ -187,6 +193,7 @@ impl From<Row> for DeviceCommand {
             action: row.action,
             args: serde_json::from_str(&row.args_json).unwrap_or(Value::Null),
             summary: row.summary,
+            done_summary: row.done_summary,
             state: row.state,
             needs_unlock: row.needs_unlock != 0,
             offer_tap: row.offer_tap != 0,
@@ -217,15 +224,16 @@ pub async fn enqueue(
     let expires_at = to_rfc3339_utc(now + new.lifetime);
     sqlx::query!(
         "INSERT INTO device_commands
-            (id, user_id, device_id, action, args_json, summary, needs_unlock, offer_tap,
-             run_id, approval_id, card_id, undo_of, created_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (id, user_id, device_id, action, args_json, summary, done_summary, needs_unlock,
+             offer_tap, run_id, approval_id, card_id, undo_of, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id,
         new.user_id,
         new.device_id,
         new.action,
         args_json,
         new.summary,
+        new.done,
         new.needs_unlock,
         new.offer_tap,
         new.run_id,
@@ -246,7 +254,7 @@ pub async fn enqueue(
 pub async fn get(db: &SqlitePool, user_id: &str, id: &str) -> Result<Option<DeviceCommand>> {
     let row = sqlx::query_as!(
         Row,
-        r#"SELECT id as "id!", user_id, device_id, action, args_json, summary, state,
+        r#"SELECT id as "id!", user_id, device_id, action, args_json, summary, done_summary, state,
                   needs_unlock, offer_tap, run_id, approval_id, card_id, undo_of, result_json,
                   error_code, undo_json, attempts, created_at, completed_at, expires_at
            FROM device_commands WHERE id = ? AND user_id = ?"#,
@@ -292,7 +300,7 @@ pub async fn take_for_device(
     let now_text = to_rfc3339_utc(now);
     let rows = sqlx::query_as!(
         Row,
-        r#"SELECT id as "id!", user_id, device_id, action, args_json, summary, state,
+        r#"SELECT id as "id!", user_id, device_id, action, args_json, summary, done_summary, state,
                   needs_unlock, offer_tap, run_id, approval_id, card_id, undo_of, result_json,
                   error_code, undo_json, attempts, created_at, completed_at, expires_at
            FROM device_commands
@@ -651,7 +659,12 @@ async fn write_result_signal(
         &SignalEnvelope {
             kind: kind.to_string(),
             dedup_key: format!("command:{}:{}", command.id, command.state),
-            title: command.summary.clone(),
+            // What happened, in the words the record uses for it; what was
+            // only asked for stays in the words it was asked in.
+            title: match (&command.done_summary, kind) {
+                (Some(done), KIND_DONE) => done.clone(),
+                _ => command.summary.clone(),
+            },
             people: json!([]),
             refs: json!([]),
             topic: None,
@@ -661,6 +674,7 @@ async fn write_result_signal(
                 "command_id": command.id,
                 "action": command.action,
                 "what_was_asked": command.summary,
+                "what_was_done": command.done_summary.as_deref().filter(|_| kind == KIND_DONE),
                 "outcome": outcome,
                 "result": command.result,
                 "error_code": command.error_code,

@@ -465,3 +465,79 @@ async fn old_signals_and_removed_items_go_but_nothing_unjudged_does() {
     // A second pass finds nothing.
     assert_eq!(purge(db, now).await.unwrap(), Purged::default());
 }
+
+#[test]
+fn an_entry_about_an_action_is_a_sentence_in_both_languages() {
+    // Done is said by the sentence itself; nothing is put in front of it.
+    assert_eq!(
+        entry_line(DID, true, "Nanoleaf eingeschaltet"),
+        "Nanoleaf eingeschaltet"
+    );
+    assert_eq!(
+        entry_line(DID, false, "Switched on Nanoleaf"),
+        "Switched on Nanoleaf"
+    );
+    // The other kinds say what became of what was to be done.
+    assert_eq!(
+        entry_line(FAILED, true, "Nanoleaf einschalten"),
+        "Hat nicht geklappt: Nanoleaf einschalten"
+    );
+    assert_eq!(
+        entry_line(ASKED, false, "Add the reminder “Gift for Sarah”"),
+        "Asked you: Add the reminder “Gift for Sarah”"
+    );
+    // Taken back: the entry that said it was done, as it reads.
+    assert_eq!(
+        entry_line(UNDONE, true, "Erinnerung „Geschenk Sarah“ angelegt"),
+        "Rückgängig gemacht: Erinnerung „Geschenk Sarah“ angelegt"
+    );
+    assert_eq!(
+        entry_line(UNDONE, false, "Started the scene “Evening”"),
+        "Taken back: Started the scene “Evening”"
+    );
+    // An entry written when "Done:" still stood in front loses that, not
+    // more, when it is taken back.
+    assert_eq!(
+        entry_line(UNDONE, true, "Erledigt: Schalten: Nanoleaf"),
+        "Rückgängig gemacht: Schalten: Nanoleaf"
+    );
+}
+
+#[tokio::test]
+async fn what_could_not_be_taken_back_says_so_in_one_piece() {
+    let app = test_app().await;
+    take_back_failed(
+        &app.state,
+        &app.user_id,
+        "Switched on Nanoleaf",
+        About::default(),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE users SET language = 'de' WHERE id = ?")
+        .bind(&app.user_id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    take_back_failed(
+        &app.state,
+        &app.user_id,
+        "Nanoleaf eingeschaltet",
+        About::default(),
+    )
+    .await
+    .unwrap();
+    let log = entries(&app).await;
+    assert_eq!(
+        log.iter()
+            .map(|entry| (entry.kind.as_str(), entry.summary.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("failed", "Couldn't take back: Switched on Nanoleaf"),
+            (
+                "failed",
+                "Ließ sich nicht rückgängig machen: Nanoleaf eingeschaltet"
+            ),
+        ]
+    );
+}

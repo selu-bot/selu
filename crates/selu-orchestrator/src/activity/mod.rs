@@ -348,8 +348,8 @@ pub async fn undoable_for_card(
     })
 }
 
-/// The beginning of an entry of each kind, in the user's language. What
-/// follows is the action in the words the user was shown for it.
+/// The words an entry about an action used to begin with, when every kind
+/// had some. Entries written then still carry them.
 fn opening(kind: &str, de: bool) -> &'static str {
     match (kind, de) {
         (DID, false) => "Done: ",
@@ -373,6 +373,22 @@ pub fn action_of(summary: &str) -> &str {
         }
     }
     summary
+}
+
+/// How an entry about an action reads. Something done is its own sentence
+/// ("Switched on the hall light") and stands alone; the other kinds say
+/// what became of it, in front of what it was.
+fn entry_line(kind: &str, de: bool, action: &str) -> String {
+    match kind {
+        DID => action.to_string(),
+        _ => format!("{}{}", opening(kind, de), action_of(action)),
+    }
+}
+
+/// Something done that nobody worded as done: a command queued before the
+/// two forms were told apart. It reads as such entries always did.
+pub fn done_unworded(language: &str, action: &str) -> String {
+    format!("{}{action}", opening(DID, german(language)))
 }
 
 /// Why something was done without a question in between.
@@ -399,7 +415,11 @@ pub fn because_it_changes_something(language: &str, read_in_a_source: bool) -> &
 }
 
 /// Write down an action: done, asked for, taken back, or failed. `action`
-/// is what it was, in the words the user was shown. Returns the entry's id.
+/// is what it was, in the form that fits the kind: for something done the
+/// sentence that says so ("Switched on the hall light"), for something
+/// asked or failed what was to be done ("Switch on the hall light"), for
+/// something taken back the entry that said it was done. Returns the
+/// entry's id.
 pub async fn acted<'a>(
     log: impl Into<Log<'a>>,
     user_id: &str,
@@ -410,13 +430,42 @@ pub async fn acted<'a>(
 ) -> Option<String> {
     let log = log.into();
     let language = crate::i18n::user_language(log.db, user_id).await;
-    let summary = format!("{}{}", opening(kind, german(&language)), action_of(action));
+    let summary = entry_line(kind, german(&language), action);
+    write_action(log, user_id, kind, &summary, why, about).await
+}
+
+/// Write down that something could not be taken back. `what` is the entry
+/// that says it was done.
+pub async fn take_back_failed<'a>(
+    log: impl Into<Log<'a>>,
+    user_id: &str,
+    what: &str,
+    about: About<'_>,
+) -> Option<String> {
+    let log = log.into();
+    let language = crate::i18n::user_language(log.db, user_id).await;
+    let summary = if german(&language) {
+        format!("Ließ sich nicht rückgängig machen: {}", action_of(what))
+    } else {
+        format!("Couldn't take back: {}", action_of(what))
+    };
+    write_action(log, user_id, FAILED, &summary, None, about).await
+}
+
+async fn write_action(
+    log: Log<'_>,
+    user_id: &str,
+    kind: &str,
+    summary: &str,
+    why: Option<&str>,
+    about: About<'_>,
+) -> Option<String> {
     match record(
         log,
         user_id,
         &NewEntry {
             kind,
-            summary: &summary,
+            summary,
             why,
             run_id: about.run_id,
             command_id: about.command_id,

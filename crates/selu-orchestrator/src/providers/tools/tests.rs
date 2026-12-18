@@ -24,11 +24,21 @@ fn connector() -> Value {
             { "verb": "event.update", "command": "almanac.update", "risk": "write" },
             { "verb": "event.delete", "command": "almanac.delete", "risk": "destructive" },
             { "verb": "person.contact_details", "command": "almanac.look_up", "risk": "read" },
-            { "verb": "thing.set", "command": "almanac.switch", "risk": "write" },
+            { "verb": "thing.set", "command": "almanac.switch", "risk": "write",
+              "wording": [
+                { "when": { "state.on": true },
+                  "do": { "en": "Switch on {{title}}", "de": "{{title}} einschalten" },
+                  "done": { "en": "Switched on {{title}}", "de": "{{title}} eingeschaltet" } },
+                { "when": { "state.on": false },
+                  "do": { "en": "Switch off {{title}}", "de": "{{title}} ausschalten" },
+                  "done": { "en": "Switched off {{title}}", "de": "{{title}} ausgeschaltet" } }
+              ] },
             { "verb": "thing.run_scene", "command": "almanac.scene", "risk": "write" }
         ],
         "tools": [ { "name": "bookmark", "description": "Put a bookmark on a day.",
                      "command": "almanac.bookmark", "risk": "write",
+                     "wording": { "do": { "en": "Bookmark {{day}}", "de": "Lesezeichen bei {{day}} setzen" },
+                                  "done": { "en": "Bookmarked {{day}}", "de": "Lesezeichen bei {{day}} gesetzt" } },
                      "input_schema": { "type": "object", "properties": { "day": { "type": "string" } } } } ]
     })
 }
@@ -328,6 +338,19 @@ async fn a_new_event_goes_to_the_skill_that_serves_it_through_a_normal_turn() {
     }
     assert_eq!(ran[0].args, Value::Object(expected));
     assert!(calls[1].text().contains("\"ok\":true"));
+    // A verb of a shared concept reads the same whoever carries it out.
+    let record: Vec<(String, String)> =
+        sqlx::query_as("SELECT kind, summary FROM activity_log WHERE kind IN ('did', 'failed')")
+            .fetch_all(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(
+        record,
+        [(
+            "did".to_string(),
+            "Added “Dentist” to your calendar".to_string()
+        )]
+    );
 }
 
 #[tokio::test]
@@ -374,7 +397,11 @@ async fn with_two_places_the_user_is_asked_once_and_an_unreachable_phone_does_no
         command.args,
         json!({ "title": "Dentist", "starts_at": "2031-03-04T09:30:00.000Z" })
     );
-    assert_eq!(command.summary, "Add to your calendar: Dentist");
+    assert_eq!(command.summary, "Add “Dentist” to your calendar");
+    assert_eq!(
+        command.done.as_deref(),
+        Some("Added “Dentist” to your calendar")
+    );
     assert_eq!(
         routing::destination(&app.state.db, &app.user_id, "event")
             .await
@@ -518,7 +545,11 @@ async fn a_change_goes_to_whoever_holds_the_item() {
         command.args,
         json!({ "id": "p1", "starts_at": "2031-03-04T09:00:00.000Z" })
     );
-    assert_eq!(command.summary, "Change in your calendar: Sailing");
+    assert_eq!(command.summary, "Change “Sailing” in your calendar");
+    assert_eq!(
+        command.done.as_deref(),
+        Some("Changed “Sailing” in your calendar")
+    );
 
     // … what its holder cannot do is said plainly …
     let refused = said(
@@ -646,7 +677,7 @@ async fn an_open_phone_does_it_at_once_and_a_silent_one_is_said_to_be_queued() {
             .fetch_one(&app.state.db)
             .await
             .unwrap();
-    assert_eq!(run_known.as_deref(), Some("Add to your calendar: Dentist"));
+    assert_eq!(run_known.as_deref(), Some("Add “Dentist” to your calendar"));
 
     // The connector's own tool is a command like any other.
     let Resolved::Command(own) = resolved(
@@ -661,6 +692,9 @@ async fn an_open_phone_does_it_at_once_and_a_silent_one_is_said_to_be_queued() {
     };
     assert_eq!(own.action, "almanac.bookmark");
     assert_eq!(own.args, json!({ "day": "2031-03-04" }));
+    // It reads the way its connector worded it, asked and done.
+    assert_eq!(own.summary, "Bookmark 2031-03-04");
+    assert_eq!(own.done.as_deref(), Some("Bookmarked 2031-03-04"));
     let done: Value = serde_json::from_str(
         &run_command(&app.state, &app.user_id, None, &own)
             .await
@@ -668,6 +702,17 @@ async fn an_open_phone_does_it_at_once_and_a_silent_one_is_said_to_be_queued() {
     )
     .unwrap();
     assert_eq!(done["status"], "done");
+    // The record says what was done, as a sentence of its own.
+    let record: Vec<String> = sqlx::query_scalar(
+        "SELECT summary FROM activity_log WHERE kind = 'did' ORDER BY created_at, rowid",
+    )
+    .fetch_all(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        record,
+        ["Added “Dentist” to your calendar", "Bookmarked 2031-03-04"]
+    );
 
     // The app goes away: the call is queued, and says so — with what is
     // known already when a person was asked for.
@@ -806,6 +851,38 @@ async fn anything_done_to_what_secures_the_home_is_the_gravest_class() {
     };
     let lamp = switch("Desk lamp").await;
     assert_eq!(lamp.action, "almanac.switch");
+    // The connector said how switching reads, each way and once it is done.
+    assert_eq!(lamp.summary, "Switch on Desk lamp");
+    assert_eq!(lamp.done.as_deref(), Some("Switched on Desk lamp"));
+    let Some(Ok(Resolved::Command(german))) = resolve(
+        &app.state,
+        &app.user_id,
+        "de",
+        false,
+        "home_set",
+        &json!({ "id": things["items"][0]["ref"], "state": { "on": false } }),
+    )
+    .await
+    else {
+        panic!("the phone switches it");
+    };
+    let name = things["items"][0]["title"].as_str().unwrap();
+    assert_eq!(german.summary, format!("{name} ausschalten"));
+    assert_eq!(german.done, Some(format!("{name} ausgeschaltet")));
+    // What it did not word falls back on the concept's own words.
+    let Some(Ok(Resolved::Command(dimmed))) = resolve(
+        &app.state,
+        &app.user_id,
+        "de",
+        false,
+        "home_set",
+        &json!({ "id": things["items"][0]["ref"], "state": { "brightness": 40 } }),
+    )
+    .await
+    else {
+        panic!("the phone sets it");
+    };
+    assert_eq!(dimmed.done, Some(format!("{name} geschaltet")));
     assert!(!lamp.needs_unlock());
     assert_eq!(lamp.args, json!({ "id": "t1", "state": { "on": true } }));
     assert_eq!(

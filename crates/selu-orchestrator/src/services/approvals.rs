@@ -289,6 +289,9 @@ async fn carry_out(state: &AppState, allowed: Vec<Approval>) -> Result<()> {
         outcomes.push(json!({
             "approval_id": approval.id,
             "what_was_allowed": approval.summary,
+            // How the record words it once it is done: the words to use
+            // when telling the user that it was.
+            "once_done_it_reads": crate::agents::engine::done_message(&approval.args),
             "outcome": if error_code.is_some() {
                 "It could not be done."
             } else {
