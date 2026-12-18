@@ -1967,7 +1967,7 @@ where
             // How the user is asked. A run they follow, or one that talks
             // to them on a channel, waits for the answer; one nobody
             // watches puts the question on a card and goes on.
-            let asked = match channel {
+            let how_asked = match channel {
                 ChannelKind::Interactive => crate::services::approvals::Asked::InConversation {
                     message: approval_message.as_deref(),
                 },
@@ -2000,7 +2000,7 @@ where
                     // the gravest kind.
                     risk: risk.unwrap_or(tool_policy::Risk::Destructive).as_str(),
                 },
-                asked,
+                how_asked,
             )
             .await?;
             crate::activity::acted(
