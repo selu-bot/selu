@@ -17,6 +17,7 @@ import { PersonalSettings } from '../settings/PersonalSettings'
 import { Activity } from './Activity'
 import { OnYourPhone } from './OnYourPhone'
 import { HowIDecide } from './HowIDecide'
+import { WhatICanDo } from './WhatICanDo'
 import { WhatIKnow } from './WhatIKnow'
 import { WhatIWatch } from './WhatIWatch'
 import './YourSeluPage.css'
@@ -332,6 +333,8 @@ export function YourSeluPage() {
         </ManagementSection>
 
         <OnYourPhone name={name} />
+
+        <WhatICanDo />
 
         <WhatIWatch />
 

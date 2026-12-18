@@ -579,34 +579,6 @@ async fn ensure_user(db: &SqlitePool, user_id: &str) -> Result<(), ServiceError>
     row.ok_or(ServiceError::NotFound).map(|_| ())
 }
 
-pub async fn list_all_user_secrets(
-    db: &SqlitePool,
-    user_id: &str,
-) -> Result<Vec<SecretMetadata>, ServiceError> {
-    ensure_user(db, user_id).await?;
-    let rows = sqlx::query!(
-        "SELECT user_id, capability_id, credential_name, expires_at, created_at
-         FROM user_credentials
-         WHERE user_id = ? AND (expires_at IS NULL OR expires_at > datetime('now'))
-         ORDER BY capability_id, credential_name",
-        user_id
-    )
-    .fetch_all(db)
-    .await?;
-
-    Ok(rows
-        .into_iter()
-        .map(|row| SecretMetadata {
-            scope: SecretScope::User,
-            capability_id: row.capability_id,
-            name: row.credential_name,
-            user_id: Some(row.user_id),
-            expires_at: row.expires_at,
-            created_at: row.created_at,
-        })
-        .collect())
-}
-
 pub async fn list_user_secrets(
     db: &SqlitePool,
     user_id: &str,
@@ -875,7 +847,7 @@ mod tests {
             .await
             .unwrap();
 
-        let own_metadata = list_all_user_secrets(&db, &user_id).await.unwrap();
+        let own_metadata = list_user_secrets(&db, &user_id, "github").await.unwrap();
         assert_eq!(own_metadata.len(), 1);
         assert_eq!(own_metadata[0].capability_id, "github");
         let own_json = serde_json::to_string(&own_metadata).unwrap();

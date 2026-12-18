@@ -583,16 +583,26 @@ pub async fn try_again(
     if row.mode != "watch" || !row.enabled || row.stopped || !curable {
         return Ok(TryAgain::NotPossible);
     }
+    look_now(state, source_id, row.poll_every_s, wait).await?;
+    Ok(TryAgain::Looked)
+}
+
+/// One look at a watched thing right now, whatever its last look said —
+/// for "try again", and for the check after a person gave a skill what it
+/// needs from them. Waits up to `wait`; a longer look goes on by itself.
+pub async fn look_now(
+    state: &AppState,
+    source_id: &str,
+    poll_every_s: Option<i64>,
+    wait: std::time::Duration,
+) -> Result<()> {
+    let db = &state.db;
     let deadline = tokio::time::Instant::now() + wait;
     if !is_polling(db, source_id).await? {
         // Claimed like a due poll, so the tick does not start a second one.
         let now = Utc::now();
         let claim_until = to_rfc3339_utc(
-            now + Duration::seconds(
-                row.poll_every_s
-                    .unwrap_or(900)
-                    .max(POLL_TIMEOUT_SECONDS as i64),
-            ),
+            now + Duration::seconds(poll_every_s.unwrap_or(900).max(POLL_TIMEOUT_SECONDS as i64)),
         );
         sqlx::query!(
             "UPDATE sources SET failures = 0, paused_until = NULL, next_poll_at = ? WHERE id = ?",
@@ -609,13 +619,13 @@ pub async fn try_again(
             }
         });
         let _ = tokio::time::timeout_at(deadline, look).await;
-        return Ok(TryAgain::Looked);
+        return Ok(());
     }
     // One is on its way already: wait for that one.
     while tokio::time::Instant::now() < deadline && is_polling(db, source_id).await? {
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
     }
-    Ok(TryAgain::Looked)
+    Ok(())
 }
 
 async fn in_quiet_hours(db: &SqlitePool, user_id: &str, now: DateTime<Utc>) -> bool {

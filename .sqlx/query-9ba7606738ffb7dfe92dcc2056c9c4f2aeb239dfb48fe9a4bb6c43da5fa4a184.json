@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id as \"id!\", poll_every_s FROM sources\n               WHERE user_id = ? AND provider_id = ? AND mode = 'watch'\n                 AND enabled = 1 AND stopped_by_user = 0 AND declined_at IS NULL\n               ORDER BY created_at, id LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "poll_every_s",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "poll_every_s"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "9ba7606738ffb7dfe92dcc2056c9c4f2aeb239dfb48fe9a4bb6c43da5fa4a184"
+}

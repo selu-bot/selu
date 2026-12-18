@@ -215,6 +215,19 @@ pub struct CredentialDeclaration {
     pub required: bool,
     #[serde(default)]
     pub description: String,
+    /// A short name for the field a person fills in ("Email address").
+    /// Without one the description is the field's name.
+    #[serde(default)]
+    pub label: String,
+}
+
+impl CredentialDeclaration {
+    /// Whether what is typed is hidden while typing. Everything is, unless
+    /// the package says the value is plain text (`credential_type: text`),
+    /// like an email address. Either way a stored value is never shown.
+    pub fn is_secret(&self) -> bool {
+        !self.credential_type.eq_ignore_ascii_case("text")
+    }
 }
 
 fn default_cred_type() -> String {

@@ -76,6 +76,8 @@ pub struct InputFieldLocaleText {
 pub struct CredentialLocaleText {
     #[serde(default)]
     pub description: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -390,6 +392,22 @@ pub fn localized_credential_description(
         .and_then(|cap| find_by_key(&cap.credentials, credential_name))
         .and_then(|credential| credential.description.as_ref())])
     .unwrap_or_else(|| fallback.to_string())
+}
+
+/// The short name of a credential's field in the requested language, or the
+/// one the manifest gives. Empty when the package names none.
+pub fn localized_credential_label(
+    agent: &SkillDefinition,
+    capability_id: &str,
+    credential_name: &str,
+    fallback: &str,
+    requested: &str,
+) -> String {
+    first_non_empty(&[find_locale_bundle(agent, requested)
+        .and_then(|bundle| find_by_key(&bundle.capabilities, capability_id))
+        .and_then(|cap| find_by_key(&cap.credentials, credential_name))
+        .and_then(|credential| credential.label.as_ref())])
+    .unwrap_or_else(|| fallback.trim().to_string())
 }
 
 pub fn localized_approval_label(

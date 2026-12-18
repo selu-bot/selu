@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT created_at as \"created_at: String\" FROM user_credentials\n                           WHERE user_id = ? AND capability_id = ? AND credential_name = ?\n                             AND (expires_at IS NULL OR expires_at > datetime('now'))",
+  "describe": {
+    "columns": [
+      {
+        "name": "created_at: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "user_credentials",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "433b88b3fcf17598a76325c4e77bafb49d9167d83ca7a6f76d120ec28f24a58c"
+}

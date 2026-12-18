@@ -450,6 +450,21 @@ impl Fixture {
         }
     }
 
+    /// The name of the one thing the skill needs from a person.
+    pub fn declared_credential(&self) -> String {
+        self.credentials
+            .first()
+            .cloned()
+            .expect("the fixture declares a credential")
+    }
+
+    /// The policies its package recommends, for everyone.
+    pub fn recommended(
+        &self,
+    ) -> Vec<(String, String, crate::permissions::tool_policy::ToolPolicy)> {
+        self.policies.clone()
+    }
+
     /// The skill's watches exist and have had their first look, which only
     /// takes stock: from here on what a poll returns is news.
     pub async fn looked_before(&self, app: &TestApp) {

@@ -25,6 +25,7 @@ pub mod reach;
 pub mod rules;
 pub mod selu;
 pub mod shares;
+pub mod skills;
 pub mod sources;
 pub mod system_updates;
 pub mod timezone;
@@ -54,6 +55,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(rules::router())
         .merge(sources::router())
         .merge(agents::router())
+        .merge(skills::router())
         .merge(system_updates::router())
         .nest("/api/v1", accounts::router())
         .nest("/api/v1", cache_admin::router())

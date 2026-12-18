@@ -1,9 +1,9 @@
 //! Versioned REST surface for provider administration and write-only secrets.
 //!
-//! Provider routes and system-secret routes require [`ApiAdmin`]. User-secret
-//! routes without a user ID always use the authenticated principal. The only
-//! cross-user routes live under the explicit `/api/v1/admin/users/{user_id}`
-//! namespace and also require [`ApiAdmin`].
+//! Every route here requires [`ApiAdmin`]: provider routes, system secrets, and
+//! the cross-user routes under the explicit `/api/v1/admin/users/{user_id}`
+//! namespace. A person's own values have no route here; they are given
+//! through their skills (`api::skills`).
 
 use axum::{
     Json, Router,
@@ -15,7 +15,7 @@ use axum::{
 use serde::Serialize;
 
 use crate::{
-    api::auth::{ApiAdmin, ApiPrincipal},
+    api::auth::ApiAdmin,
     services::provider_admin::{
         self, ProviderConfigurationInput, SecretMetadata, SecretValueInput, ServiceError,
     },
@@ -46,16 +46,9 @@ pub fn router() -> Router<AppState> {
             "/api/v1/secrets/system/{capability_id}/{name}",
             put(put_system_secret).delete(delete_system_secret),
         )
-        // Caller-owned user secrets never accept a user ID from the request.
-        .route("/api/v1/secrets/user", get(list_all_own_user_secrets))
-        .route(
-            "/api/v1/secrets/user/{capability_id}",
-            get(list_own_user_secrets),
-        )
-        .route(
-            "/api/v1/secrets/user/{capability_id}/{name}",
-            put(put_own_user_secret).delete(delete_own_user_secret),
-        )
+        // A person's own values are given through their skills
+        // (`/api/v1/skills/{id}/connection`), where only what a skill
+        // declares can be stored. There is no free-text route for them.
         // Cross-user operations are intentionally explicit and admin-only.
         .route(
             "/api/v1/admin/users/{user_id}/secrets/{capability_id}",
@@ -180,60 +173,6 @@ async fn delete_system_secret(
 ) -> Result<StatusCode, ApiError> {
     provider_admin::delete_system_secret(&state.db, &state.credentials, &capability_id, &name)
         .await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn list_all_own_user_secrets(
-    principal: ApiPrincipal,
-    State(state): State<AppState>,
-) -> Result<Json<Vec<SecretMetadata>>, ApiError> {
-    Ok(Json(
-        provider_admin::list_all_user_secrets(&state.db, &principal.user_id).await?,
-    ))
-}
-
-async fn list_own_user_secrets(
-    principal: ApiPrincipal,
-    State(state): State<AppState>,
-    Path(capability_id): Path<String>,
-) -> Result<Json<Vec<SecretMetadata>>, ApiError> {
-    Ok(Json(
-        provider_admin::list_user_secrets(&state.db, &principal.user_id, &capability_id).await?,
-    ))
-}
-
-async fn put_own_user_secret(
-    principal: ApiPrincipal,
-    State(state): State<AppState>,
-    Path((capability_id, name)): Path<(String, String)>,
-    Json(input): Json<SecretValueInput>,
-) -> Result<Json<SecretMetadata>, ApiError> {
-    Ok(Json(
-        provider_admin::put_user_secret(
-            &state.db,
-            &state.credentials,
-            &principal.user_id,
-            &capability_id,
-            &name,
-            &input.value,
-        )
-        .await?,
-    ))
-}
-
-async fn delete_own_user_secret(
-    principal: ApiPrincipal,
-    State(state): State<AppState>,
-    Path((capability_id, name)): Path<(String, String)>,
-) -> Result<StatusCode, ApiError> {
-    provider_admin::delete_user_secret(
-        &state.db,
-        &state.credentials,
-        &principal.user_id,
-        &capability_id,
-        &name,
-    )
-    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

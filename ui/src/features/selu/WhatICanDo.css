@@ -1,0 +1,32 @@
+@layer components {
+  .can-do-list { display: grid; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 18px; background: var(--panel); list-style: none; }
+  .can-do-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 14px; padding: 14px 16px; }
+  .can-do-row + .can-do-row { border-top: 1px solid var(--line); }
+  .can-do-icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 12px; color: var(--ink-soft); background: color-mix(in srgb, var(--ink) 5%, var(--panel)); }
+  .can-do-icon svg { width: 17px; height: 17px; }
+  .can-do-copy { display: grid; min-width: 0; gap: 3px; }
+  .can-do-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+  .can-do-head strong { min-width: 0; color: var(--ink); font-size: 13.5px; font-weight: 700; overflow-wrap: anywhere; }
+  .can-do-copy p { margin: 0; color: var(--ink-soft); font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
+  .can-do-copy p.can-do-check.is-error { color: #9a641f; font-weight: 620; }
+  .can-do-form { display: grid; gap: 18px; }
+  .can-do-form > p { margin: 0; }
+  .can-do-field { display: grid; gap: 6px; }
+  .can-do-saved { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
+  .can-do-saved strong { display: block; color: var(--ink); font-size: 12.5px; overflow-wrap: anywhere; }
+  .can-do-saved small { display: flex; align-items: center; gap: 5px; margin-top: 4px; color: var(--muted); font-size: 11.5px; }
+  .can-do-saved small svg { width: 13px; height: 13px; color: var(--green, #2f7d5b); }
+  .can-do-keep { justify-self: start; font-size: 12px; }
+  .can-do-result { display: flex; align-items: flex-start; gap: 9px; margin: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px; color: var(--ink); background: var(--panel); font-size: 13px; line-height: 1.5; }
+  .can-do-result svg { width: 16px; height: 16px; flex: none; margin-top: 2px; color: var(--ink-soft); }
+  .can-do-result.is-success { border-color: color-mix(in srgb, var(--green, #2f7d5b) 40%, var(--line)); background: color-mix(in srgb, var(--green, #2f7d5b) 8%, var(--panel)); }
+  .can-do-result.is-success svg { color: var(--green, #2f7d5b); }
+  .can-do-result.is-error { border-color: color-mix(in srgb, var(--coral-deep) 30%, var(--line)); color: var(--coral-deep); background: color-mix(in srgb, var(--coral) 7%, var(--panel)); }
+  .can-do-result.is-error svg { color: var(--coral-deep); }
+
+  @media (max-width: 640px) {
+    .can-do-row { grid-template-columns: auto minmax(0, 1fr); }
+    .can-do-row > .selu-ui-button { grid-column: 2; justify-self: start; }
+    .can-do-saved { grid-template-columns: 1fr; }
+  }
+}

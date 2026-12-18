@@ -10,9 +10,10 @@ import { Button, ConfirmDialog, Field, Input, StatusBadge } from '../../shared/u
 import { serverTime } from '../home/ForYou'
 import { ManagementSection, ManagementSheet } from '../management/Management'
 import { MEMORIES_KEY, memoriesApi } from './memoriesApi'
-import { DESTINATIONS_KEY, WATCHING_KEY, anyRetrying, destinationChoices, nextTryAt, problemHelp, watchingApi, withChangedItem, withoutItem, type Destination, type WatchGroup, type WatchItem, type WatchList } from './watchingApi'
+import { DESTINATIONS_KEY, WATCHING_KEY, anyRetrying, connectableSkill, destinationChoices, nextTryAt, problemHelp, rowConnects, watchingApi, withChangedItem, withoutItem, type Destination, type WatchGroup, type WatchItem, type WatchList } from './watchingApi'
 import '../management/final-management.css'
 import './Activity.css'
+import { ConnectSkillSheet } from './WhatICanDo'
 import './WhatIWatch.css'
 
 const messages = defineTranslations(
@@ -58,6 +59,7 @@ const messages = defineTranslations(
     nothingHere: 'Nothing here to keep an eye on at the moment.',
     canWatch: 'What I could watch here:',
     openSkills: 'Open Skills',
+    connect: 'Connect',
     stopTitle: 'Stop watching “{thing}”?',
     stopBody: 'I won’t look here again until you start it again.',
     forgetToo: 'Also forget what I noticed there',
@@ -149,6 +151,7 @@ const messages = defineTranslations(
     nothingHere: 'Hier gibt es gerade nichts, worauf ich achten kann.',
     canWatch: 'Worauf ich hier achten könnte:',
     openSkills: 'Skills öffnen',
+    connect: 'Verbinden',
     stopTitle: 'Nicht mehr auf „{thing}“ achten?',
     stopBody: 'Ich schaue hier erst wieder hin, wenn du es wieder startest.',
     forgetToo: 'Auch vergessen, was mir dort aufgefallen ist',
@@ -295,6 +298,8 @@ export function WhatIWatch() {
   const [forget, setForget] = useState(false)
   const [adding, setAdding] = useState(false)
   const [removing, setRemoving] = useState<WatchItem | null>(null)
+  // The skill whose form is open: "Connect" on a group or a row leads straight to it.
+  const [connecting, setConnecting] = useState<string | null>(null)
 
   const keep = (item: WatchItem) => cache.setQueryData<WatchList>(WATCHING_KEY, (current) => withChangedItem(current, item))
   const change = useMutation({
@@ -393,6 +398,7 @@ export function WhatIWatch() {
           const notice = providerNotice(group)
           const origin = group.provider.origin === 'skill' ? copy.fromSkill : group.provider.origin === 'device' ? copy.fromDevice : null
           const headingId = `watch-${group.provider.id}`
+          const connectable = connectableSkill(group)
           return <section key={group.provider.id} className="watch-group" aria-labelledby={headingId}>
             <header>
               <h3 id={headingId}>{group.provider.name}</h3>
@@ -400,7 +406,8 @@ export function WhatIWatch() {
             </header>
             {notice && <p className={`watch-notice${notice === 'not_set_up' || notice === 'nothing' ? '' : ' is-warning'}`}>
               {notice !== 'not_set_up' && notice !== 'nothing' && <AlertTriangle aria-hidden="true" />}
-              <span>{noticeText(notice, group)}{group.provider.origin === 'skill' && session.data?.is_admin && <> <Link to="/app/system/skills" className="watch-link">{copy.openSkills}</Link></>}</span>
+              <span>{noticeText(notice, group)}{group.provider.origin === 'skill' && !connectable && session.data?.is_admin && <> <Link to="/app/system/skills" className="watch-link">{copy.openSkills}</Link></>}</span>
+              {connectable && <Button size="sm" variant="primary" className="watch-connect" aria-label={`${copy.connect}: ${group.provider.name}`} onClick={() => setConnecting(connectable)}>{copy.connect}</Button>}
             </p>}
             {notice === 'not_set_up' && declaredThings(group).length > 0 && <div className="watch-declared">
               <p>{copy.canWatch}</p>
@@ -417,6 +424,7 @@ export function WhatIWatch() {
                 const notLive = suggested || stopped ? null : liveLine(item, copy)
                 const addedBy = addedByLine(item, copy)
                 const help = stopped || suggested ? null : problemHelp(item)
+                const connects = help === 'fix' ? rowConnects(group, item) : null
                 const trying = Boolean(item.problem?.retrying) || (retry.isPending && retry.variables.id === item.id)
                 const nextTry = nextTryAt(item, Date.now())
                 return <li key={item.id} className={`watch-row${stopped ? ' is-stopped' : ''}`}>
@@ -429,7 +437,7 @@ export function WhatIWatch() {
                     {address && <a className="watch-address" href={address.href} target="_blank" rel="noopener noreferrer">{address.text}</a>}
                     {lines.often && <p>{lines.often}</p>}
                     {lines.why && <p className="watch-why">{lines.why}</p>}
-                    {item.problem && <p className="watch-problem"><AlertTriangle aria-hidden="true" /><span>{item.problem.message}{help === 'fix' && <> {session.data?.is_admin
+                    {item.problem && <p className="watch-problem"><AlertTriangle aria-hidden="true" /><span>{item.problem.message}{help === 'fix' && !connects && <> {session.data?.is_admin
                       ? <Link to="/app/system/skills" className="watch-link">{copy.openSkills}</Link>
                       : copy.fixAsk}</>}</span></p>}
                     {help === 'retry' && <p className="watch-why" role="status">{trying
@@ -448,6 +456,7 @@ export function WhatIWatch() {
                       <button type="button" role="switch" className="final-switch" aria-checked={item.only_on_my_machine} aria-label={`${copy.onlyMine}: ${item.name}`} disabled={pending}
                         onClick={() => change.mutate({ id: item.id, only_on_my_machine: !item.only_on_my_machine })} />
                     </label>
+                    {connects && <Button size="sm" variant="primary" aria-label={`${copy.connect}: ${group.provider.name}`} onClick={() => setConnecting(connects)}>{copy.connect}</Button>}
                     {help === 'retry' && <Button size="sm" loading={trying} disabled={pending || trying} aria-label={`${copy.retry}: ${item.name}`} onClick={() => retry.mutate({ id: item.id })}>{copy.retry}</Button>}
                     {item.stopped_by_user
                       ? <Button size="sm" loading={pending && change.variables?.stopped === false} disabled={pending} onClick={() => change.mutate({ id: item.id, stopped: false })}>{copy.start}</Button>
@@ -477,6 +486,7 @@ export function WhatIWatch() {
       </ul>
     </section>}
     <AddWatchSheet open={adding} copy={copy} onClose={() => setAdding(false)} />
+    <ConnectSkillSheet skillId={connecting} onClose={() => setConnecting(null)} />
     <ConfirmDialog open={Boolean(removing)} title={copy.removeTitle.replace('{thing}', removing?.name ?? '')} message={copy.removeBody} confirmLabel={copy.remove} cancelLabel={copy.cancel} destructive busy={remove.isPending}
       onCancel={() => setRemoving(null)} onConfirm={() => removing && remove.mutate({ item: removing, declined: false })} />
     <ConfirmDialog open={Boolean(stopping)} title={copy.stopTitle.replace('{thing}', stopping?.name ?? '')} message={copy.stopBody} confirmLabel={copy.stopConfirm} cancelLabel={copy.cancel} busy={stop.isPending}

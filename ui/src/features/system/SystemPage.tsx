@@ -48,7 +48,7 @@ const messages = defineTranslations({
   updatesCurrent: 'Up to date',
   version: 'Version {version}',
   settings: 'Settings',
-  settingsBody: 'This Selu’s web address, private details shared by everyone, and stored files.',
+  settingsBody: 'This Selu’s web address and stored files.',
   addressSet: 'Address set',
   addressMissing: 'No address yet',
 }, {
@@ -84,7 +84,7 @@ const messages = defineTranslations({
   updatesCurrent: 'Auf dem neuesten Stand',
   version: 'Version {version}',
   settings: 'Einstellungen',
-  settingsBody: 'Die Webadresse dieses Selu, private Angaben für alle und gespeicherte Dateien.',
+  settingsBody: 'Die Webadresse dieses Selu und gespeicherte Dateien.',
   addressSet: 'Adresse festgelegt',
   addressMissing: 'Noch keine Adresse',
 })

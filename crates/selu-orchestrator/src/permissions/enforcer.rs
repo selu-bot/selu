@@ -24,10 +24,11 @@ use crate::permissions::store::CredentialStore;
 
 #[derive(Debug, Error)]
 pub enum PermissionError {
-    /// A required user-scoped credential is not yet set.
-    /// The message is human-readable and should be forwarded to the user.
+    /// A required user-scoped credential is not yet set. The message is what
+    /// the Selu reads as the tool's answer: it names no key and no part of
+    /// the skill, and says where the person connects it themselves.
     #[error(
-        "I need your {credential_name} for {capability_id} before I can do this. Please set it with: /set-credential {capability_id} {credential_name} <value>"
+        "This skill is not connected for this person yet: it still needs something only they can give. Tell them they can connect it themselves under Your Selu → What I can do (in German: Dein Selu → Was ich kann), in the app or on the web. Do not ask them to type passwords or keys into the chat."
     )]
     MissingUserCredential {
         capability_id: String,
@@ -37,7 +38,7 @@ pub enum PermissionError {
     /// A required system-scoped credential is not set.
     /// This is an admin/deployment error.
     #[error(
-        "System credential '{credential_name}' for capability '{capability_id}' is not configured. An administrator must set it via the credentials API."
+        "This skill is not ready on this Selu yet: something everyone shares is still missing, and only the person who looks after this Selu can add it (under System → Skills). Tell the person that; there is nothing they can do about it themselves."
     )]
     MissingSystemCredential {
         capability_id: String,

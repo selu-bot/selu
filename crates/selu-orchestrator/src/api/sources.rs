@@ -311,10 +311,22 @@ async fn owns_source(state: &AppState, user_id: &str, source_id: &str) -> bool {
 /// `GET /api/v1/watching` — "What I watch": what the caller's Selu keeps an
 /// eye on, how often and why. A window, not a control panel.
 async fn watching(principal: ApiPrincipal, State(state): State<AppState>) -> Response {
-    match crate::proactive::watching::list(&state.db, &principal.user_id, chrono::Utc::now()).await
-    {
-        Ok(list) => Json(list).into_response(),
-        Err(e) => failed("Could not list what is watched", e),
+    let mut list =
+        match crate::proactive::watching::list(&state.db, &principal.user_id, chrono::Utc::now())
+            .await
+        {
+            Ok(list) => list,
+            Err(e) => return failed("Could not list what is watched", e),
+        };
+    // Which skill a group comes with, so the list can lead to connecting it.
+    let viewer = crate::services::skills::Viewer {
+        user_id: &principal.user_id,
+        language: &principal.language,
+        is_admin: principal.is_admin,
+    };
+    match crate::services::skills::annotate_watching(&state, viewer, &mut list).await {
+        Ok(()) => Json(list).into_response(),
+        Err(e) => failed("Could not say which skills are watched through", e),
     }
 }
 
@@ -774,6 +786,7 @@ mod tests {
                 "origin",
                 "problem",
                 "problems",
+                "skill",
                 "status"
             ]
         );

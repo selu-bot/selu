@@ -9136,3 +9136,113 @@ entries:
       changes. The Selu is no longer told which channel a conversation
       takes place on; a reply and its files are always shown in the
       conversation in the web and the app.
+
+  - id: 2026-12-18-connect-a-skill-yourself
+    date: "2026-12-18"
+    pr:
+    area: ui
+    type: added
+    audience: both
+    summary: "Every person connects a skill themselves from a form generated from what the skill declares (\"What I can do\", and Connect in \"What I watch\"); the free-text private details screens are gone"
+    affected_files:
+      - crates/selu-orchestrator/src/api/skills.rs
+      - crates/selu-orchestrator/src/services/skills.rs
+      - crates/selu-orchestrator/src/api/sources.rs
+      - crates/selu-orchestrator/src/api/provider_admin.rs
+      - crates/selu-orchestrator/src/providers/watch.rs
+      - crates/selu-orchestrator/src/permissions/enforcer.rs
+      - crates/selu-orchestrator/src/capabilities/manifest.rs
+      - crates/selu-orchestrator/src/agents/localization.rs
+      - ui/src/features/selu/WhatICanDo.tsx
+      - ui/src/features/selu/mySkillsApi.ts
+      - ui/src/features/selu/WhatIWatch.tsx
+      - ui/src/features/settings/PersonalSettings.tsx
+      - ui/src/features/settings/SettingsPage.tsx
+    docs_sections:
+      - user-guide/skills/connecting-a-skill
+      - user-guide/skills/overview
+      - user-guide/selu/what-i-watch
+      - user-guide/selu/your-selu
+      - user-guide/channels/ios
+      - user-guide/security/credentials
+      - developer-guide/capabilities/manifest
+      - reference/manifest-yaml-schema
+      - reference/api
+    details: |
+      For people: under Your Selu there is a new section "What I can do"
+      („Was ich kann"), in the web and in the iPhone app. It lists every
+      skill the person has with a plain status: Connected, Needs something
+      from you, Waiting (for the person who looks after this Selu), Nothing
+      needed. Opening a skill shows a form with one field for each thing
+      only that person can give (their own sign-in for iCloud, Bring! and
+      the like). The field's name and hint come from the skill, in the
+      person's language; what is typed is hidden unless the skill says the
+      value is plain text; needed and optional fields are marked. Nobody
+      types the name of a skill or of a value any more. "Save and check"
+      stores what was typed and tries it at once: the Selu takes one look
+      at the first thing the skill lets it watch and says whether that
+      worked ("That worked…"), did not ("I couldn't sign in with what you
+      entered…"), or could not be tried just now. A skill that lets the
+      Selu watch nothing has nothing to try it on and says so. A stored
+      value is never shown again; it can be replaced or removed.
+
+      In "What I watch", a skill that is not connected yet has a Connect
+      („Verbinden") button that opens that form directly, both on the
+      group ("Not connected yet…") and on a row that says it has to be set
+      up again. A skill that is missing something the whole Selu shares
+      says it is waiting for the person who looks after this Selu and
+      offers no form; an administrator is pointed to System → Skills.
+
+      In a conversation, when the Selu needs a skill that the person has
+      not connected, it now says where to connect it (Your Selu → What I
+      can do) and no longer mentions a `/set-credential` command, which
+      never existed.
+
+      Removed: the card "Your private details" under Your Selu → Your
+      phone and your account, and the card "Shared private details" under
+      System → Settings. Both let a name be typed freely. A person's own
+      values are entered under "What I can do"; values the whole Selu
+      shares are entered by an administrator in the skill's sheet under
+      System → Skills, as before.
+
+      API, new, for any signed-in person (session cookie or device token):
+      - `GET /api/v1/skills` → `{ "skills": [Skill] }`. Skill: `id`,
+        `name`, `status` (`connected`, `needs_you`, `waiting`,
+        `nothing_needed`), `status_line` (one sentence in the person's
+        language), `fields`, `provider_ids` (the ids of its groups in
+        `GET /api/v1/watching`), `can_check`, `check` (how the last look
+        went, or `null`). Field: `capability_id`, `name`, `label`, `hint`
+        (or `null`), `required`, `secret`, `is_set`, `set_at`. Only
+        credentials of scope `user` are fields; those of scope `system`
+        never appear.
+      - `GET /api/v1/skills/{id}` → `{ "skill": Skill }`.
+      - `PUT /api/v1/skills/{id}/connection` with `{ "values": [ {
+        "capability_id", "name", "value" } ] }` → `{ "skill": Skill,
+        "check": Check }`. Blank values are ignored. Check: `outcome`
+        (`worked`, `failed`, `unsure`, `checking`, `incomplete`,
+        `waiting`, `blocked`, `none`) and `message`. The call waits up to
+        25 seconds for the look.
+      - `DELETE /api/v1/skills/{id}/connection/{capability_id}/{name}` →
+        `{ "skill": Skill }`.
+      - `POST /api/v1/skills/{id}/check` → `{ "skill": Skill, "check":
+        Check }`.
+      - Errors: `404 skill.not_found`, `404 skill.field_not_found` (also
+        for a credential of scope `system` and for one nobody declared),
+        `422 skill.value_too_long` (more than 4096 bytes).
+      - `GET /api/v1/watching`: a group that comes with a skill has
+        `provider.skill` = `{ "id", "status" }`.
+
+      API, removed: `GET /api/v1/secrets/user`,
+      `GET /api/v1/secrets/user/{capability_id}`, and `PUT` and `DELETE
+      /api/v1/secrets/user/{capability_id}/{name}`. The administrators'
+      routes `/api/v1/secrets/system…` and
+      `/api/v1/admin/users/{user_id}/secrets…` stay.
+
+      For skill authors (`manifest.yaml`, `credentials[]`): two optional
+      additions. `label` is a short name for the field ("Email address");
+      with it, `description` is shown underneath as the hint, without it
+      the description is the field's name, as before. `credential_type:
+      text` says the value is not secret and is shown while typing (an
+      email address); anything else, and the default `secret`, is hidden.
+      Both can be translated in a locale file under
+      `capabilities.<id>.credentials.<name>.label`.

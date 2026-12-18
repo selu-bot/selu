@@ -7,6 +7,8 @@
   .watch-notice { display: flex; align-items: flex-start; gap: 9px; margin: 0; padding: 12px 14px; border: 1px dashed var(--line-strong); border-radius: 14px; color: var(--ink-soft); font-size: 12.5px; line-height: 1.5; }
   .watch-notice.is-warning { border: 1px solid color-mix(in srgb, var(--amber) 45%, var(--line)); background: color-mix(in srgb, var(--amber) 9%, var(--panel)); }
   .watch-notice svg { width: 15px; height: 15px; flex: none; margin-top: 2px; color: color-mix(in srgb, var(--amber) 62%, var(--ink)); }
+  .watch-notice > span { flex: 1; min-width: 0; }
+  .watch-connect { flex: none; align-self: center; }
   .watch-declared { display: grid; gap: 4px; padding: 0 14px; color: var(--ink-soft); font-size: 12.5px; line-height: 1.5; }
   .watch-declared p { margin: 0; }
   .watch-declared ul { margin: 0; padding-left: 18px; color: var(--ink); }

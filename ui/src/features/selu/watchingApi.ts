@@ -27,6 +27,8 @@ export type WatchProvider = {
   problem?: ProviderProblem | null
   problems: DeclarationProblem[]
   declared?: DeclaredThing[] | null
+  /** The skill this group comes with and where it stands for this person. Absent for a phone, for Selu's own, and on an older Selu. */
+  skill?: { id: string; status: 'connected' | 'needs_you' | 'waiting' | 'nothing_needed' | (string & {}) } | null
 }
 
 /**
@@ -147,6 +149,17 @@ export function problemHelp(item: Pick<WatchItem, 'problem'>): 'retry' | 'fix' |
   if (!problem) return null
   if (problem.code === 'not_set_up' || problem.code === 'blocked') return 'fix'
   return problem.can_retry ? 'retry' : null
+}
+
+/** The skill a group's person can connect themselves right now: one that still needs something only they can give. */
+export function connectableSkill(group: Pick<WatchGroup, 'provider'>): string | null {
+  const skill = group.provider.skill
+  return skill && skill.status === 'needs_you' && skill.id ? skill.id : null
+}
+
+/** Whether a row's problem is put right by connecting its skill, here and by this person. */
+export function rowConnects(group: Pick<WatchGroup, 'provider'>, item: Pick<WatchItem, 'problem'>): string | null {
+  return item.problem?.code === 'not_set_up' ? connectableSkill(group) : null
 }
 
 /** Whether a look is running on any row, so the list is asked for again until it is over. */
