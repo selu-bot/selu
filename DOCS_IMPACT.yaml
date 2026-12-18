@@ -8756,3 +8756,45 @@ entries:
       - The chat tool `attention_rule_set` and this endpoint write the
         rule through the same function; a rule made either way is the
         same row and is decided by the rule tier.
+  - id: 2026-12-18-working-activity-ends
+    date: 2026-12-18
+    pr:
+    area: notifications
+    type: changed
+    audience: both
+    summary: "\"Working on it\" on the iPhone is headed with the Selu's name, always ends, and a put-aside card says so in German"
+    affected_files:
+      - crates/selu-orchestrator/src/notifications/activity.rs
+      - crates/selu-orchestrator/src/notifications/outbox.rs
+      - crates/selu-orchestrator/src/devices/registry.rs
+      - ui/src/features/home/CardView.tsx
+    docs_sections:
+      - reference/push-relay
+      - user-guide/channels/ios
+      - user-guide/selu/today
+      - user-guide/selu/chat
+    details: |
+      Found on a real iPhone: after asking for a reminder, a Live Activity
+      titled "New conversation" stayed on the Lock Screen.
+        - The v2 push that starts "Working on it" now sends the Selu's name
+          as `threadTitle` (it was empty, and the app filled in a
+          placeholder) and a `stale-date` ten minutes after the start.
+        - The push that ends it carries the run's start as `startedAt`, so
+          "Done" says how long it took (it said 0:00), and a
+          `dismissal-date` one minute later. Without one iOS keeps an ended
+          activity on the Lock Screen for up to four hours.
+        - `PATCH /api/v1/devices/{id}` with `live_activity` for an activity
+          the server already knows counts as new: an end that could not be
+          sent before is tried once more. The app sends this each time it
+          comes to the front.
+        - Unchanged, now said and tested: only a run somebody follows in an
+          app (a chat message, a card's button) is shown. What the Selu
+          does of its own accord and a reminder start no activity.
+        - The server log now has a line for every notification handed over
+          ("A notification was handed over", with `channel`, `attempts` and
+          `waited_ms`) and for every try that failed and will be repeated.
+        - Web, German: a card that was put aside says "Zur Seite gelegt"
+          (was "Ausgeblendet") in the chat.
+      The app's side (ends the activity when it sees the run finish, shows
+      "Open to see how it went" once the stale date has passed) is in
+      selu-ios.

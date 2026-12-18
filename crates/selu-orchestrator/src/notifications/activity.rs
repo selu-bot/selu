@@ -10,8 +10,18 @@
 //! With the signed relay the phone gives the server two kinds of token
 //! (`PATCH /api/v1/devices/{id}`): one to start activities with, and one
 //! per running activity to end it. Nothing the user wrote is in what is
-//! sent: the activity shows the conversation's name from the phone's own
-//! store.
+//! sent: the activity is headed with the Selu's name, which the push
+//! service is told with every notification anyway.
+//!
+//! Only a run somebody follows in an app is shown (`RunWatch::Live`). What
+//! the Selu does of its own accord, and a reminder core tells by itself,
+//! start nothing here: they have nothing to show until there is a card,
+//! and the card comes as a notification.
+//!
+//! What is started always ends: by the end sent when the run is over, by
+//! the phone itself when it sees the run finish, and — when neither gets
+//! through — it is marked out of date after [`STALE_AFTER_SECONDS`], so it
+//! never goes on saying "working".
 
 use anyhow::Result;
 use chrono::{Duration, Utc};
@@ -26,6 +36,15 @@ use crate::state::AppState;
 /// takes it off the Lock Screen four hours later; its token is of no use
 /// after that.
 const TOKEN_LIFETIME_HOURS: i64 = 12;
+
+/// An activity whose end never reached the phone stops saying that the
+/// Selu is working after this long. The app takes one down after the same
+/// time (`AgentTaskAttributes.staleAfter`).
+pub const STALE_AFTER_SECONDS: i64 = 10 * 60;
+
+/// How long "Done" stays on the Lock Screen. Without a moment to leave at,
+/// the phone's system keeps an ended activity there for up to four hours.
+pub const LEAVES_AFTER_SECONDS: i64 = 60;
 
 /// A run began: show it on the user's phones.
 pub async fn run_started(
@@ -222,6 +241,10 @@ async fn queue_ends(state: &AppState, run_id: Option<&str>) -> Result<usize> {
 /// What starts an activity on a phone, through the token the phone gave for
 /// that. Field names are the ones the app's `AgentTaskAttributes` reads;
 /// times are seconds since 1970.
+///
+/// `threadTitle` is what the activity is headed with. The conversation's
+/// own name stays on the server, so it is the Selu's name; left empty, the
+/// app would fill in a placeholder.
 pub fn start_payload(
     selu_name: &str,
     language: &str,
@@ -238,25 +261,31 @@ pub fn start_payload(
                 "status": "Running", "lastTool": null,
                 "startedAt": now as f64, "completedAt": null,
             },
+            // Should the end never arrive, it does not go on saying "working".
+            "stale-date": now + STALE_AFTER_SECONDS,
             "attributes-type": "AgentTaskAttributes",
             "attributes": {
-                "threadId": thread_id, "pipeId": pipe_id, "threadTitle": "", "runId": run_id,
+                "threadId": thread_id, "pipeId": pipe_id, "threadTitle": selu_name,
+                "runId": run_id,
             },
             "alert": { "title": selu_name, "body": working_line(language) },
         }
     })
 }
 
-/// What ends an activity, through that activity's own token.
-pub fn end_payload(now: i64) -> Value {
+/// What ends an activity, through that activity's own token. `began` is
+/// when the run started, so "Done" says how long it took; the activity
+/// leaves the Lock Screen a little later by itself.
+pub fn end_payload(began: i64, now: i64) -> Value {
     json!({
         "aps": {
             "timestamp": now,
             "event": "end",
             "content-state": {
                 "status": "Completed", "lastTool": null,
-                "startedAt": now as f64, "completedAt": now as f64,
+                "startedAt": began.min(now) as f64, "completedAt": now as f64,
             },
+            "dismissal-date": now + LEAVES_AFTER_SECONDS,
         }
     })
 }
@@ -339,13 +368,9 @@ pub(crate) async fn send(state: &AppState, queued: &Queued) -> Attempt {
                     Ok(None) => return Attempt::GiveUp("activity.gone"),
                     Err(_) => return Attempt::Retry("outbox.storage"),
                 };
-            let outcome = signed(
-                state,
-                &token,
-                environment,
-                end_payload(Utc::now().timestamp()),
-            )
-            .await;
+            let now = Utc::now().timestamp();
+            let began = run_began(state, &run_id).await.unwrap_or(now);
+            let outcome = signed(state, &token, environment, end_payload(began, now)).await;
             let attempt = match outcome {
                 RelayOutcome::Delivered => Attempt::Sent,
                 RelayOutcome::Unregistered => Attempt::GiveUp("device.unregistered"),
@@ -428,6 +453,21 @@ async fn send_legacy(
         RelayOutcome::Refused(code) => Attempt::GiveUp(code),
         RelayOutcome::Failed(code) => Attempt::Retry(code),
     }
+}
+
+/// When a run started, in seconds since 1970.
+async fn run_began(state: &AppState, run_id: &str) -> Option<i64> {
+    let began = sqlx::query_scalar!(
+        r#"SELECT COALESCE(started_at, created_at) as "began!: String"
+           FROM conversation_runs WHERE id = ?"#,
+        run_id
+    )
+    .fetch_optional(&state.db)
+    .await
+    .ok()??;
+    crate::services::timestamps::parse_utc(&began)
+        .ok()
+        .map(|began| began.timestamp())
 }
 
 async fn run_is_over(state: &AppState, run_id: &str) -> Result<bool> {
@@ -565,6 +605,9 @@ mod tests {
         let accepted = fake.accepted.lock().await.clone();
         assert_eq!(accepted.len(), 1);
         let (raw, body) = (&accepted[0].raw, &accepted[0].body);
+        let selu_name = crate::persona::load_or_default(&app.state.db, &app.user_id)
+            .await
+            .name;
         assert_eq!(body["device_token"], "start-token-1");
         assert_eq!(body["push_type"], "liveactivity");
         assert_eq!(body["priority"], 10);
@@ -573,7 +616,14 @@ mod tests {
         assert_eq!(aps["attributes-type"], "AgentTaskAttributes");
         assert_eq!(
             aps["attributes"],
-            json!({ "threadId": thread_id, "pipeId": pipe_id, "threadTitle": "", "runId": "run-1" })
+            json!({ "threadId": thread_id, "pipeId": pipe_id, "threadTitle": selu_name, "runId": "run-1" })
+        );
+        // Headed with the Selu's name, never with a placeholder.
+        assert!(!selu_name.is_empty());
+        // Should its end never arrive, it stops saying "working" by itself.
+        assert_eq!(
+            aps["stale-date"].as_i64().unwrap() - aps["timestamp"].as_i64().unwrap(),
+            STALE_AFTER_SECONDS
         );
         assert_eq!(aps["content-state"]["status"], "Running");
         assert_eq!(aps["alert"]["body"], "Working on it");
@@ -602,9 +652,16 @@ mod tests {
         assert_eq!(accepted[1].body["push_type"], "liveactivity");
         assert_eq!(accepted[1].body["payload"]["aps"]["event"], "end");
         assert_eq!(accepted[1].body["priority"], 10);
+        let end = &accepted[1].body["payload"]["aps"];
+        assert_eq!(end["content-state"]["status"], "Completed");
+        // "Done" says how long it took and leaves the Lock Screen by itself.
+        assert!(
+            end["content-state"]["startedAt"].as_f64().unwrap()
+                <= end["content-state"]["completedAt"].as_f64().unwrap()
+        );
         assert_eq!(
-            accepted[1].body["payload"]["aps"]["content-state"]["status"],
-            "Completed"
+            end["dismissal-date"].as_i64().unwrap() - end["timestamp"].as_i64().unwrap(),
+            LEAVES_AFTER_SECONDS
         );
         let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM live_activities")
             .fetch_one(&app.state.db)
@@ -621,6 +678,54 @@ mod tests {
         assert_eq!(accepted.len(), 3, "ended once, not at every pass");
         assert_eq!(accepted[2].body["device_token"], "activity-token-2");
         assert_eq!(accepted[2].body["payload"]["aps"]["event"], "end");
+    }
+
+    /// The phone hands the token of what it still shows over again every
+    /// time the app comes to the front. An end that could not be sent then
+    /// gets another try instead of leaving the activity on the Lock Screen.
+    #[tokio::test]
+    async fn an_end_that_failed_is_tried_again_when_the_phone_says_it_still_shows_the_activity() {
+        let mut app = test_app().await;
+        let relay = RecordingRelay::speaking(Protocol::V2, 0);
+        app.state.push_relay = relay.clone();
+        let device_id = pair_phone(&app, "push-token-1").await;
+        let (pipe_id, thread_id) = run(&app, "run-1", "completed").await;
+        let shows = || DeviceUpdate {
+            live_activity: Some(LiveActivityToken {
+                run_id: "run-1".into(),
+                token: Some("activity-token-1".into()),
+            }),
+            ..Default::default()
+        };
+        phone_says(&app, &device_id, shows()).await;
+
+        // The end was tried as often as anything is and given up.
+        {
+            let _busy = app.state.outbox_lock.lock().await;
+            run_finished(&app.state, &app.user_id, &pipe_id, &thread_id, "run-1").await;
+            sqlx::query(
+                "UPDATE notification_outbox SET attempts = ?, status = 'failed'
+                 WHERE channel = 'apns_live_activity'",
+            )
+            .bind(outbox::MAX_ATTEMPTS)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        }
+        drain(&app.state).await;
+        assert!(relay.all.lock().await.is_empty(), "given up, not sent");
+
+        // Said once more a moment later, it is ended after all.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        phone_says(&app, &device_id, shows()).await;
+        drain(&app.state).await;
+        let all = relay.all.lock().await.clone();
+        assert_eq!(all.len(), 1);
+        let Push::V2(end) = &all[0] else {
+            panic!("a signed push");
+        };
+        assert_eq!(end.device_token, "activity-token-1");
+        assert_eq!(end.payload["aps"]["event"], "end");
     }
 
     #[tokio::test]
