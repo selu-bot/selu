@@ -644,7 +644,9 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
-        assert_eq!(body["error"]["code"], "unauthorized");
+        // The answer the phone signs itself out on.
+        assert_eq!(body["error"]["code"], "device.not_accepted");
+        assert!(body["error"]["instance"].is_string());
         let (status, _) = call(
             &app,
             "POST",

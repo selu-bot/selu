@@ -72,7 +72,7 @@ async fn resolve_device(db: &SqlitePool, token: &str) -> Result<ApiDevice, Respo
             user: identity.user,
             device_id: identity.device_id,
         }),
-        Ok(None) => Err(unauthorized()),
+        Ok(None) => Err(device_not_accepted(db).await),
         Err(error) => {
             // The token itself is never part of the error or the log line.
             tracing::error!("Failed to resolve a device token: {error:#}");
@@ -180,6 +180,54 @@ pub fn unauthorized() -> Response {
         "unauthorized",
         "Authentication is required.",
     )
+}
+
+/// The answer to a device token this Selu does not accept: the device was
+/// removed here, or was never connected to this Selu.
+///
+/// A phone signs itself out on this answer and on no other, so it has to be
+/// told apart from everything else that can say 401 on the way — a proxy, a
+/// sign-in page in front of Selu, another Selu at the same address. `code`
+/// says what happened and `instance` says who is answering: a fingerprint of
+/// the instance id, which the phone can work out from the id it was given
+/// when it was connected. The id itself is not handed to a caller that has
+/// not proved who it is.
+async fn device_not_accepted(db: &SqlitePool) -> Response {
+    #[derive(Serialize)]
+    struct Envelope {
+        error: Body,
+    }
+    #[derive(Serialize)]
+    struct Body {
+        code: &'static str,
+        message: &'static str,
+        instance: String,
+    }
+    match crate::persistence::db::get_instance_id(db).await {
+        Ok(instance_id) => (
+            StatusCode::UNAUTHORIZED,
+            Json(Envelope {
+                error: Body {
+                    code: "device.not_accepted",
+                    message: "This device is not connected to this Selu.",
+                    instance: instance_fingerprint(&instance_id),
+                },
+            }),
+        )
+            .into_response(),
+        Err(error) => {
+            // Without knowing who answers, nothing is said that a phone
+            // would sign itself out on.
+            tracing::error!("Could not load the instance id: {error:#}");
+            internal_error()
+        }
+    }
+}
+
+/// What a refused device is shown instead of the instance id: the SHA-256 of
+/// `selu-instance:<instance id>`, in hex. The phone computes the same.
+pub fn instance_fingerprint(instance_id: &str) -> String {
+    crate::services::digest::sha256_hex(format!("selu-instance:{instance_id}").as_bytes())
 }
 
 pub fn forbidden() -> Response {
@@ -671,7 +719,7 @@ mod tests {
                 assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
                 assert_eq!(
                     response_json(response).await["error"]["code"],
-                    "unauthorized"
+                    "device.not_accepted"
                 );
             }
         }
@@ -689,12 +737,40 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+            // The one answer a phone signs itself out on: it says what
+            // happened and which Selu says so, without naming its id.
+            let body = response_json(response).await;
+            assert_eq!(body["error"]["code"], "device.not_accepted");
+            let instance_id = crate::persistence::db::get_instance_id(&db).await.unwrap();
+            assert_eq!(
+                body["error"]["instance"],
+                instance_fingerprint(&instance_id)
+            );
+            assert!(!body.to_string().contains(&instance_id));
         }
         let response = app
+            .clone()
             .oneshot(get_with("/principal", &[cookie]))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+
+        // No credential at all is not a refused device: nothing a phone
+        // would sign itself out on.
+        let response = app.oneshot(get_with("/principal", &[])).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let body = response_json(response).await;
+        assert_eq!(body["error"]["code"], "unauthorized");
+        assert!(body["error"].get("instance").is_none());
+    }
+
+    #[test]
+    fn the_fingerprint_is_the_one_the_phone_computes() {
+        // The same value is pinned in the iOS tests (`StayingConnectedTests`).
+        assert_eq!(
+            instance_fingerprint("inst"),
+            "5d69833f5fb7f1875c75f8f7e4b1a22e31625b6d06a5628e0e12cb803cc8074c"
+        );
     }
 
     #[test]

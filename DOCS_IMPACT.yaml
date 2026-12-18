@@ -8912,69 +8912,115 @@ entries:
       a failed `watch_poll` job keeps `code`, `cause` and `duration_ms`.
       Schema: `sources` gains `last_error_cause`, `first_failed_at`,
       `last_failed_at`, `failed_polls`.
-- id: 2026-12-18-done-wording
-  date: 2026-12-18
-  pr:
-  area: providers
-  type: changed
-  audience: both
-  summary: "What the Selu did reads as a sentence of its own (\"Switched on Nanoleaf\"), worded by whoever carries the action out"
-  affected_files:
-    - crates/selu-orchestrator/src/providers/wording.rs
-    - crates/selu-orchestrator/src/providers/serve.rs
-    - crates/selu-orchestrator/src/providers/tools.rs
-    - crates/selu-orchestrator/src/activity/mod.rs
-    - crates/selu-orchestrator/src/activity/undo.rs
-    - crates/selu-orchestrator/src/agents/engine.rs
-    - crates/selu-orchestrator/src/agents/localization.rs
-    - crates/selu-orchestrator/src/devices/commands.rs
-    - crates/selu-orchestrator/migrations/0123_done_wording.sql
-  docs_sections:
-    - developer-guide/capabilities/proactivity
-    - developer-guide/agent-format/internationalization
-    - user-guide/selu/activity
-    - user-guide/selu/approvals
-  details: |
-    What people read (Activity on the web, What I did and Today on the
-    phone, the tap notification, the question before something is done):
-      - Something done used to read "Done: " plus the label of the
-        question ("Done: Switch: Nanoleaf", "Erledigt: Schalten:
-        Nanoleaf"). It is now one sentence with nothing in front:
-        "Switched on Nanoleaf" / "Nanoleaf eingeschaltet", "Added the
-        reminder “Gift for Sarah”" / "Erinnerung „Geschenk Sarah“
-        angelegt", "Started the scene “Evening”" / "Szene „Abend“
-        gestartet".
-      - What is to be done is a sentence too, without a colon: "Switch on
-        Nanoleaf" / "Nanoleaf einschalten". It is the question, the body
-        of the notification to tap, and what follows "Asked you: " and
-        "Didn't work: ".
-      - Taken back: "Taken back: " / "Rückgängig gemacht: " plus the
-        entry that was taken back, as it read.
-      - A take-back that failed used to read "Didn't work: Take back: …".
-        It now reads "Couldn't take back: …" / "Ließ sich nicht
-        rückgängig machen: …".
-      - Entries written before the change keep their text ("Done: …").
-    The contract (optional, contract version stays 1):
-      - An entry of `serves`, and an entry of a device connector's
-        `tools`, may carry `wording`: one object or a list of up to 24,
-        each `{ when?, do: {en, de}, done: {en, de} }`. `when` maps
-        argument paths (no leading `$.`) to a text, number or boolean.
-        Entries are tried in order; the first whose `when` holds and whose
-        placeholders all have a value is used. Placeholders read the
-        call's arguments; `{{title}}` is the item's name. Sentences up to
-        200 characters.
-      - Problems are reported at `serves[i].wording[j].do` (and `.done`,
-        `.when.<key>`) with `label_missing_language`, `bad_path`,
-        `bad_value` or `not_an_object`; the entry is left out like any
-        other bad entry.
-      - Without `wording`, a verb of a shared concept reads the way core
-        words the verb; a connector's tool outside any concept reads
-        "Used <connector>" / "<Connector> genutzt".
-      - A skill's own tool: the record line is `_done_message` from the
-        call (the model is now asked for it next to `_approval_message`),
-        then `approval.tools.<capability>__<tool>.done` in the locale
-        bundle (`{{…}}` reads the call's arguments), otherwise
-        "<label> – done" / "<label> – erledigt".
-    Database: `device_commands.done_summary` (TEXT, nullable).
-    Docs written in selu-site (branch `docs-done-wording`), English and
-    German.
+  - id: 2026-12-18-done-wording
+    date: 2026-12-18
+    pr:
+    area: providers
+    type: changed
+    audience: both
+    summary: "What the Selu did reads as a sentence of its own (\"Switched on Nanoleaf\"), worded by whoever carries the action out"
+    affected_files:
+      - crates/selu-orchestrator/src/providers/wording.rs
+      - crates/selu-orchestrator/src/providers/serve.rs
+      - crates/selu-orchestrator/src/providers/tools.rs
+      - crates/selu-orchestrator/src/activity/mod.rs
+      - crates/selu-orchestrator/src/activity/undo.rs
+      - crates/selu-orchestrator/src/agents/engine.rs
+      - crates/selu-orchestrator/src/agents/localization.rs
+      - crates/selu-orchestrator/src/devices/commands.rs
+      - crates/selu-orchestrator/migrations/0123_done_wording.sql
+    docs_sections:
+      - developer-guide/capabilities/proactivity
+      - developer-guide/agent-format/internationalization
+      - user-guide/selu/activity
+      - user-guide/selu/approvals
+    details: |
+      What people read (Activity on the web, What I did and Today on the
+      phone, the tap notification, the question before something is done):
+        - Something done used to read "Done: " plus the label of the
+          question ("Done: Switch: Nanoleaf", "Erledigt: Schalten:
+          Nanoleaf"). It is now one sentence with nothing in front:
+          "Switched on Nanoleaf" / "Nanoleaf eingeschaltet", "Added the
+          reminder “Gift for Sarah”" / "Erinnerung „Geschenk Sarah“
+          angelegt", "Started the scene “Evening”" / "Szene „Abend“
+          gestartet".
+        - What is to be done is a sentence too, without a colon: "Switch on
+          Nanoleaf" / "Nanoleaf einschalten". It is the question, the body
+          of the notification to tap, and what follows "Asked you: " and
+          "Didn't work: ".
+        - Taken back: "Taken back: " / "Rückgängig gemacht: " plus the
+          entry that was taken back, as it read.
+        - A take-back that failed used to read "Didn't work: Take back: …".
+          It now reads "Couldn't take back: …" / "Ließ sich nicht
+          rückgängig machen: …".
+        - Entries written before the change keep their text ("Done: …").
+      The contract (optional, contract version stays 1):
+        - An entry of `serves`, and an entry of a device connector's
+          `tools`, may carry `wording`: one object or a list of up to 24,
+          each `{ when?, do: {en, de}, done: {en, de} }`. `when` maps
+          argument paths (no leading `$.`) to a text, number or boolean.
+          Entries are tried in order; the first whose `when` holds and whose
+          placeholders all have a value is used. Placeholders read the
+          call's arguments; `{{title}}` is the item's name. Sentences up to
+          200 characters.
+        - Problems are reported at `serves[i].wording[j].do` (and `.done`,
+          `.when.<key>`) with `label_missing_language`, `bad_path`,
+          `bad_value` or `not_an_object`; the entry is left out like any
+          other bad entry.
+        - Without `wording`, a verb of a shared concept reads the way core
+          words the verb; a connector's tool outside any concept reads
+          "Used <connector>" / "<Connector> genutzt".
+        - A skill's own tool: the record line is `_done_message` from the
+          call (the model is now asked for it next to `_approval_message`),
+          then `approval.tools.<capability>__<tool>.done` in the locale
+          bundle (`{{…}}` reads the call's arguments), otherwise
+          "<label> – done" / "<label> – erledigt".
+      Database: `device_commands.done_summary` (TEXT, nullable).
+      Docs written in selu-site (branch `docs-done-wording`), English and
+      German.
+  - id: 2026-12-18-refused-device-token-names-its-selu
+    date: "2026-12-18"
+    pr:
+    area: api
+    type: changed
+    audience: both
+    summary: "A device token the Selu does not accept is answered with `device.not_accepted` and a fingerprint of the instance; the iPhone app signs out on that answer only"
+    affected_files:
+      - crates/selu-orchestrator/src/api/auth.rs
+      - crates/selu-orchestrator/src/api/devices.rs
+    docs_sections:
+      - developer-guide/api/devices
+      - user-guide/iphone/connecting
+    details: |
+      For people: the iPhone app stays connected until the person taps
+      Disconnect or the phone is removed on the Selu (`DELETE
+      /api/v1/devices/{id}`; the web has no button for it) ("Your Selu no longer
+      knows this phone — it was removed there. Scan the code … to connect it
+      again."). Nothing else ends it: not time, not a restart of the iPhone,
+      not a password change, not an update of the app or of Selu, not a
+      sign-in page or proxy in front of Selu answering in its place. Updating
+      from an app version before 14 Dec 2026 carries the sign-in over; where
+      it cannot (Selu out of reach and nothing usable saved), the connect
+      screen says "Please connect once more" and why. A restore of Selu from
+      a backup made before the phone was connected, and deleting the
+      person's account, still disconnect the phone — it is gone on the Selu.
+
+      API: every `/api/v1` request with `Authorization: Bearer <token>`
+      whose token is unknown or belongs to a removed device is answered
+      `401 {"error": {"code": "device.not_accepted", "message": "…",
+      "instance": "<64 hex>"}}` (was `code: "unauthorized"`). `instance` is
+      the SHA-256, in hex, of `selu-instance:<instance_id>` — the
+      `instance_id` a device gets from `POST /api/v1/devices` and
+      `GET /api/v1/instance`. The id itself is not sent to a caller that
+      has not proved who it is. A request without any credential, or with
+      a web session that ran out, is still `401 unauthorized` without
+      `instance`. If the instance id cannot be read the answer is
+      `500 internal_error`, never a 401.
+
+      Clients: treat only `device.not_accepted` with the fingerprint of the
+      instance the device was connected to as "this device was removed".
+      A 401 with any other body did not come from this Selu (a reverse
+      proxy, a tunnel's sign-in page, another Selu at that address) and
+      must not end the sign-in. The iOS app also still accepts
+      `unauthorized` in Selu's error envelope from a Selu that has not been
+      updated yet.
