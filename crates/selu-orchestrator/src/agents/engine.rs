@@ -2600,11 +2600,20 @@ fn inject_multimodal_user_message(
     expected_text: &str,
     parts: Vec<ContentPart>,
 ) {
-    let replacement = MessageContent::Parts(parts.clone());
+    // The stored message carries the line saying when it was sent
+    // (`told::with_sent_line`); it stays in front of the parts.
     if let Some(msg) = messages.iter_mut().rev().find(|m| {
-        m.role == "user" && matches!(&m.content, MessageContent::Text(t) if t == expected_text)
+        m.role == "user"
+            && matches!(&m.content, MessageContent::Text(t)
+                if crate::agents::told::split_sent_line(t).1 == expected_text)
     }) {
-        msg.content = replacement;
+        let mut replacement = parts.clone();
+        if let MessageContent::Text(text) = &msg.content
+            && let (Some(line), _) = crate::agents::told::split_sent_line(text)
+        {
+            replacement.insert(0, ContentPart::text(line));
+        }
+        msg.content = MessageContent::Parts(replacement);
         return;
     }
     messages.push(ChatMessage {
@@ -2876,7 +2885,12 @@ mod tests {
             calls[call]
                 .messages
                 .iter()
-                .map(|message| message.content.as_text().to_string())
+                // Without the line that says when a user message was sent.
+                .map(|message| {
+                    crate::agents::told::split_sent_line(message.content.as_text())
+                        .1
+                        .to_string()
+                })
                 .collect()
         };
         let follow_up = said(2);

@@ -202,6 +202,8 @@ struct Unsummarised {
     id: String,
     role: String,
     content: String,
+    /// A card: something the Selu told on its own, not a reply.
+    card: bool,
 }
 
 /// One pass: if the messages after the mark exceed the budget, ask the
@@ -240,7 +242,7 @@ pub async fn fold_older_messages(
     let window = budget.fold_max_messages.max(budget.trigger_messages + 1) + keep_recent;
     let window_limit = window as i64;
     let rows = sqlx::query!(
-        r#"SELECT id AS "id!", role, content FROM messages
+        r#"SELECT id AS "id!", role, content, card_id FROM messages
            WHERE thread_id = ? AND compacted = 0
              AND (? IS NULL OR created_at > ? OR (created_at = ? AND rowid > ?))
            ORDER BY created_at ASC, rowid ASC
@@ -259,6 +261,7 @@ pub async fn fold_older_messages(
         id: row.id,
         role: row.role,
         content: row.content,
+        card: row.card_id.is_some(),
     })
     .collect::<Vec<_>>();
 
@@ -344,6 +347,9 @@ fn transcript_of(rows: &[Unsummarised]) -> String {
     for row in rows {
         let speaker = match row.role.as_str() {
             "user" => "User",
+            // Kept apart, so the summary does not turn what the assistant
+            // told on its own into something it said in reply.
+            "assistant" if row.card => "Assistant (told on its own, as a card)",
             "assistant" => "Assistant",
             _ => continue,
         };
@@ -505,10 +511,10 @@ mod tests {
             .rev()
             .find(|call| {
                 !call.tool_names.is_empty()
-                    && call
-                        .messages
-                        .last()
-                        .is_some_and(|last| last.content.as_text() == message)
+                    && call.messages.last().is_some_and(|last| {
+                        // A user message begins with when it was sent.
+                        crate::agents::told::split_sent_line(last.content.as_text()).1 == message
+                    })
             })
             .expect("the chat call of the turn")
     }

@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT role, content, tool_call_id, tool_calls_json, card_id, created_at FROM messages\n         WHERE thread_id = ? AND pipe_id = ? AND compacted = 0\n           AND (? IS NULL OR created_at > ? OR (created_at = ? AND rowid > ?))\n         ORDER BY created_at DESC, rowid DESC\n         LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "role",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "role"
+          }
+        }
+      },
+      {
+        "name": "content",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "content"
+          }
+        }
+      },
+      {
+        "name": "tool_call_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "tool_call_id"
+          }
+        }
+      },
+      {
+        "name": "tool_calls_json",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "tool_calls_json"
+          }
+        }
+      },
+      {
+        "name": "card_id",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "card_id"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "3b8ca30f4ee71b6697e3a04f0299fce7d5bd9820c12ec4722f04dfaa29642fc8"
+}

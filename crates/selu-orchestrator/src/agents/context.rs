@@ -202,6 +202,10 @@ pub async fn build(
         system.push_str("\n\n");
         system.push_str(PROACTIVE_PROMPT);
     } else {
+        // ── Its own cards, and when things were said ──────────────────────────
+        system.push_str("\n\n");
+        system.push_str(super::told::PROMPT);
+
         // ── Later, and what is pending ────────────────────────────────────────
         system.push_str(
             "\n\n## Later, and what is pending\n\
@@ -373,7 +377,7 @@ pub async fn build(
         .map(|scope| scope.after_created_at.as_str());
     let after_rowid = summary.as_ref().map_or(0, |scope| scope.after_rowid);
     let history = sqlx::query!(
-        "SELECT role, content, tool_call_id, tool_calls_json FROM messages
+        "SELECT role, content, tool_call_id, tool_calls_json, card_id, created_at FROM messages
          WHERE thread_id = ? AND pipe_id = ? AND compacted = 0
            AND (? IS NULL OR created_at > ? OR (created_at = ? AND rowid > ?))
          ORDER BY created_at DESC, rowid DESC
@@ -390,6 +394,9 @@ pub async fn build(
     .await?;
 
     // First pass: collect history messages in chronological order.
+    // In a chat, the model also reads when each message of the user was sent,
+    // and for a card of its own: when, why and on what it rested (`told`).
+    let history_tz: Tz = user_timezone.parse().unwrap_or(chrono_tz::UTC);
     let mut history_msgs: Vec<ChatMessage> = Vec::new();
     for row in history.into_iter().rev() {
         let role = row.role.as_str();
@@ -398,8 +405,24 @@ pub async fn build(
         let tool_calls_json = row.tool_calls_json.as_deref();
 
         match role {
+            "user" if !proactive => history_msgs.push(ChatMessage::user(
+                super::told::with_sent_line(content, &row.created_at, history_tz),
+            )),
             "user" => history_msgs.push(ChatMessage::user(content)),
             "assistant" => {
+                if let (false, Some(card_id)) = (proactive, row.card_id.as_deref()) {
+                    let line =
+                        super::told::card_line(db, user_id, card_id, &row.created_at, history_tz)
+                            .await
+                            .unwrap_or_else(|e| {
+                                debug!("Reading what a card rested on failed (non-fatal): {e}");
+                                None
+                            });
+                    if let Some(line) = line {
+                        history_msgs.push(ChatMessage::assistant(format!("{line}\n{content}")));
+                        continue;
+                    }
+                }
                 if let Some(tc_json) = tool_calls_json {
                     if let Ok(calls) = serde_json::from_str::<Vec<ToolCall>>(tc_json) {
                         history_msgs.push(ChatMessage::assistant_with_tool_calls(content, calls));

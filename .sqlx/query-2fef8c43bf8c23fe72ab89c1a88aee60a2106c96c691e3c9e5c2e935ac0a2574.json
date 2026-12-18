@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT kind, why, topic_key, decision, signal_ids, run_id, rule_id FROM cards\n         WHERE id = ? AND user_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "kind",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "why",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "why"
+          }
+        }
+      },
+      {
+        "name": "topic_key",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "topic_key"
+          }
+        }
+      },
+      {
+        "name": "decision",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "decision"
+          }
+        }
+      },
+      {
+        "name": "signal_ids",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "signal_ids"
+          }
+        }
+      },
+      {
+        "name": "run_id",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "run_id"
+          }
+        }
+      },
+      {
+        "name": "rule_id",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "rule_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "2fef8c43bf8c23fe72ab89c1a88aee60a2106c96c691e3c9e5c2e935ac0a2574"
+}

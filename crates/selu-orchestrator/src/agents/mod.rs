@@ -15,4 +15,5 @@ pub mod personality;
 pub mod profile;
 pub mod storage;
 pub mod thread;
+pub mod told;
 pub mod toolbox;

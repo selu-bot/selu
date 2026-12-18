@@ -271,11 +271,11 @@ pub struct Origin {
 }
 
 /// What a provider declared about where something was seen.
-struct DeclaredLabels {
+pub(crate) struct DeclaredLabels {
     /// The kind's label when it declared one, its own otherwise.
-    label: (String, String),
+    pub(crate) label: (String, String),
     /// The kind's `seen_in`, which completes "Seen in … on 12 Dec".
-    seen_in: Option<(String, String)>,
+    pub(crate) seen_in: Option<(String, String)>,
 }
 
 fn label_pair(label: &crate::providers::contract::Label) -> (String, String) {
@@ -292,7 +292,7 @@ fn label_pair(label: &crate::providers::contract::Label) -> (String, String) {
 
 /// The labels a provider declared, in both languages. Core knows no
 /// provider; it only reads the stored declaration.
-async fn declared_labels(
+pub(crate) async fn declared_labels(
     db: &SqlitePool,
     provider_id: &str,
     kind: Option<&str>,

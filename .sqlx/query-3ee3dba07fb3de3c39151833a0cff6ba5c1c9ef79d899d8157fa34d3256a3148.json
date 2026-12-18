@@ -1,11 +1,22 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT role, content, tool_call_id, tool_calls_json FROM messages\n         WHERE thread_id = ? AND pipe_id = ? AND compacted = 0\n           AND (? IS NULL OR created_at > ? OR (created_at = ? AND rowid > ?))\n         ORDER BY created_at DESC, rowid DESC\n         LIMIT ?",
+  "query": "SELECT id AS \"id!\", role, content, card_id FROM messages\n           WHERE thread_id = ? AND compacted = 0\n             AND (? IS NULL OR created_at > ? OR (created_at = ? AND rowid > ?))\n           ORDER BY created_at ASC, rowid ASC\n           LIMIT ?",
   "describe": {
     "columns": [
       {
-        "name": "role",
+        "name": "id!",
         "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "role",
+        "ordinal": 1,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -16,7 +27,7 @@
       },
       {
         "name": "content",
-        "ordinal": 1,
+        "ordinal": 2,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -26,37 +37,26 @@
         }
       },
       {
-        "name": "tool_call_id",
-        "ordinal": 2,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "messages",
-            "name": "tool_call_id"
-          }
-        }
-      },
-      {
-        "name": "tool_calls_json",
+        "name": "card_id",
         "ordinal": 3,
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "messages",
-            "name": "tool_calls_json"
+            "name": "card_id"
           }
         }
       }
     ],
     "parameters": {
-      "Right": 7
+      "Right": 6
     },
     "nullable": [
-      false,
-      false,
       true,
+      false,
+      false,
       true
     ]
   },
-  "hash": "2553d2b359c89041045b55d502966d8b877cac86accfffa6f0f2b8577d1b127d"
+  "hash": "3ee3dba07fb3de3c39151833a0cff6ba5c1c9ef79d899d8157fa34d3256a3148"
 }
