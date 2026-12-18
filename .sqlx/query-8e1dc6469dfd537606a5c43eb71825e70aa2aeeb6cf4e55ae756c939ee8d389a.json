@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE sources SET stopped_by_user = 0, failures = 0, paused_until = NULL, last_error = NULL,\n                        last_error_cause = NULL, first_failed_at = NULL, last_failed_at = NULL, failed_polls = 0,\n                        next_poll_at = CASE WHEN mode = 'watch' THEN ? ELSE next_poll_at END\n                 WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "8e1dc6469dfd537606a5c43eb71825e70aa2aeeb6cf4e55ae756c939ee8d389a"
+}

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT s.id as \"id!\", s.name, s.mode, s.pace, s.pace_reason, s.poll_every_s, s.last_ok_at,\n                  s.last_error, s.paused_until, s.sensitivity, s.created_by, s.provider_id, s.target,\n                  s.enabled as \"enabled: bool\", s.stopped_by_user as \"stopped: bool\",\n                  s.user_id, s.decl_id, s.listen_state, p.origin as \"origin?\"\n           FROM sources s LEFT JOIN providers p ON p.id = s.provider_id WHERE s.id = ?",
+  "query": "SELECT s.id as \"id!\", s.name, s.mode, s.pace, s.pace_reason, s.poll_every_s, s.last_ok_at,\n                  s.last_error, s.paused_until, s.first_failed_at, s.next_poll_at, s.sensitivity, s.created_by, s.provider_id, s.target,\n                  s.enabled as \"enabled: bool\", s.stopped_by_user as \"stopped: bool\",\n                  s.user_id, s.decl_id, s.listen_state, p.origin as \"origin?\"\n           FROM sources s LEFT JOIN providers p ON p.id = s.provider_id WHERE s.id = ?",
   "describe": {
     "columns": [
       {
@@ -103,8 +103,30 @@
         }
       },
       {
-        "name": "sensitivity",
+        "name": "first_failed_at",
         "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "first_failed_at"
+          }
+        }
+      },
+      {
+        "name": "next_poll_at",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "next_poll_at"
+          }
+        }
+      },
+      {
+        "name": "sensitivity",
+        "ordinal": 11,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -115,7 +137,7 @@
       },
       {
         "name": "created_by",
-        "ordinal": 10,
+        "ordinal": 12,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -126,7 +148,7 @@
       },
       {
         "name": "provider_id",
-        "ordinal": 11,
+        "ordinal": 13,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -137,7 +159,7 @@
       },
       {
         "name": "target",
-        "ordinal": 12,
+        "ordinal": 14,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -148,7 +170,7 @@
       },
       {
         "name": "enabled: bool",
-        "ordinal": 13,
+        "ordinal": 15,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -159,7 +181,7 @@
       },
       {
         "name": "stopped: bool",
-        "ordinal": 14,
+        "ordinal": 16,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -170,7 +192,7 @@
       },
       {
         "name": "user_id",
-        "ordinal": 15,
+        "ordinal": 17,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -181,7 +203,7 @@
       },
       {
         "name": "decl_id",
-        "ordinal": 16,
+        "ordinal": 18,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -192,7 +214,7 @@
       },
       {
         "name": "listen_state",
-        "ordinal": 17,
+        "ordinal": 19,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -203,7 +225,7 @@
       },
       {
         "name": "origin?",
-        "ordinal": 18,
+        "ordinal": 20,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -226,6 +248,8 @@
       true,
       true,
       true,
+      true,
+      true,
       false,
       false,
       false,
@@ -238,5 +262,5 @@
       true
     ]
   },
-  "hash": "7e363f666868efa491d7348c6db480c9319efac4c3cae2a3c2e125f09eabd7b1"
+  "hash": "2140f44a2c5bf1bf23bc819a05a578cf6d1df56bfa056bb46d7d9feffae47469"
 }

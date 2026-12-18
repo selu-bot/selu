@@ -867,7 +867,7 @@ async fn list_item(
 ) -> Result<Option<Value>> {
     let Some(row) = sqlx::query!(
         r#"SELECT s.id as "id!", s.name, s.mode, s.pace, s.pace_reason, s.poll_every_s, s.last_ok_at,
-                  s.last_error, s.paused_until, s.sensitivity, s.created_by, s.provider_id, s.target,
+                  s.last_error, s.paused_until, s.first_failed_at, s.next_poll_at, s.sensitivity, s.created_by, s.provider_id, s.target,
                   s.enabled as "enabled: bool", s.stopped_by_user as "stopped: bool",
                   s.user_id, s.decl_id, s.listen_state, p.origin as "origin?"
            FROM sources s LEFT JOIN providers p ON p.id = s.provider_id WHERE s.id = ?"#,
@@ -931,6 +931,30 @@ async fn list_item(
     } else {
         "watching"
     };
+    // What is wrong, in one sentence — and for something that is looked at
+    // on a timer: whether looking again can help, whether a look is running
+    // right now, since when it could not be read and when the next try is.
+    let problem_code = row
+        .last_error
+        .as_deref()
+        .filter(|_| polled || (listened && live != Some("listening")));
+    let problem = match problem_code {
+        None => None,
+        Some(code) => {
+            let watched = polled && row.enabled && !row.stopped;
+            let can_retry = watched && crate::providers::watch::can_try_again(code);
+            let retrying = watched && crate::providers::watch::is_polling(db, &row.id).await?;
+            Some(json!({
+                "code": code,
+                "message": problem_message(code, language),
+                "can_retry": can_retry,
+                "retrying": retrying,
+                "since": row.first_failed_at.as_deref().filter(|_| polled),
+                // Only said where a try by itself can work, and not while one runs.
+                "next_try_at": row.next_poll_at.as_deref().filter(|_| can_retry && !retrying),
+            }))
+        }
+    };
     Ok(Some(json!({
         "id": row.id,
         "name": row.name,
@@ -947,10 +971,7 @@ async fn list_item(
         // "waiting" (as many as this Selu holds open are open).
         "live": if state == "watching" || state == "busy" { live } else { None },
         "last_checked_at": row.last_ok_at,
-        "problem": row.last_error.as_deref().filter(|_| polled || (listened && live != Some("listening"))).map(|code| json!({
-            "code": code,
-            "message": problem_message(code, language),
-        })),
+        "problem": problem,
         "stopped_by_user": row.stopped,
         "only_on_my_machine": row.sensitivity == "private",
         "added_by_selu": row.created_by == "selu" && row.origin.as_deref() == Some("core") && row.mode != "inbound",
@@ -1054,6 +1075,85 @@ pub async fn list(db: &SqlitePool, user_id: &str, now: DateTime<Utc>) -> Result<
     Ok(json!({ "watching": groups }))
 }
 
+/// `GET /api/v1/system/checks`: everything anyone's Selu watches on a timer
+/// that could not be read last time, for whoever looks after this Selu.
+/// Which case it was is a code core knows by itself; what a tool or the
+/// outside world said is not kept anywhere and so is not here either.
+pub async fn failing_checks(db: &SqlitePool, language: &str, now: DateTime<Utc>) -> Result<Value> {
+    let now_text = to_rfc3339_utc(now);
+    let rows = sqlx::query!(
+        r#"SELECT s.id as "id!", s.name, s.provider_id, s.decl_id, s.last_error as "code!",
+                  s.last_error_cause, s.first_failed_at, s.last_failed_at, s.failed_polls,
+                  s.failures, s.paused_until, s.next_poll_at, s.last_ok_at,
+                  p.origin as "origin?", p.declaration_json as "declaration_json?",
+                  u.display_name as "person?"
+           FROM sources s
+           LEFT JOIN providers p ON p.id = s.provider_id
+           LEFT JOIN users u ON u.id = s.user_id
+           WHERE s.mode = 'watch' AND s.last_error IS NOT NULL
+             AND s.enabled = 1 AND s.stopped_by_user = 0 AND s.declined_at IS NULL
+           ORDER BY COALESCE(s.last_failed_at, s.created_at) DESC, s.id LIMIT 200"#
+    )
+    .fetch_all(db)
+    .await?;
+    let lang = if german(language) { "de" } else { "en" };
+    let checks: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            let declaration: Value = row
+                .declaration_json
+                .as_deref()
+                .and_then(|raw| serde_json::from_str(raw).ok())
+                .unwrap_or(Value::Null);
+            let provider_name = declaration
+                .get("label")
+                .and_then(|label| label.get(lang))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    row.provider_id
+                        .split_once(':')
+                        .map_or(row.provider_id.as_str(), |(_, id)| id)
+                        .to_string()
+                });
+            // The declared tool, for finding the failed polls in the log.
+            let tool = ["watchers", "context"].iter().find_map(|key| {
+                declaration
+                    .get(key)?
+                    .as_array()?
+                    .iter()
+                    .find(|entry| entry.get("id").and_then(Value::as_str) == Some(&row.decl_id))?
+                    .get("tool")?
+                    .as_str()
+                    .map(str::to_string)
+            });
+            let resting = row
+                .paused_until
+                .as_deref()
+                .is_some_and(|until| until > now_text.as_str());
+            json!({
+                "id": row.id,
+                "name": row.name,
+                "person": row.person,
+                "provider": { "id": row.provider_id, "origin": row.origin, "name": provider_name },
+                "watch": row.decl_id,
+                "tool": tool,
+                // The code the person's row is worded from, and which case it was.
+                "code": row.code,
+                "cause": row.last_error_cause.unwrap_or_else(|| row.code.clone()),
+                "first_failed_at": row.first_failed_at,
+                "last_failed_at": row.last_failed_at,
+                "failed_count": row.failed_polls,
+                "in_a_row": row.failures,
+                "resting_until": row.paused_until.filter(|_| resting),
+                "next_try_at": row.next_poll_at,
+                "last_ok_at": row.last_ok_at,
+            })
+        })
+        .collect();
+    Ok(json!({ "checks": checks }))
+}
+
 /// What the user may change about something that is watched: stop it (and
 /// start it again), and keep it to models on their own machine.
 #[derive(Debug, Clone, Copy, Default)]
@@ -1094,6 +1194,7 @@ pub async fn change_source(
             let now_text = to_rfc3339_utc(now);
             sqlx::query!(
                 "UPDATE sources SET stopped_by_user = 0, failures = 0, paused_until = NULL, last_error = NULL,
+                        last_error_cause = NULL, first_failed_at = NULL, last_failed_at = NULL, failed_polls = 0,
                         next_poll_at = CASE WHEN mode = 'watch' THEN ? ELSE next_poll_at END
                  WHERE id = ?",
                 now_text,

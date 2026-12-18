@@ -29,6 +29,22 @@ export type WatchProvider = {
   declared?: DeclaredThing[] | null
 }
 
+/**
+ * What is wrong with a row, in the server's own sentence. For something that
+ * is looked at on a timer the server also says whether looking again can
+ * help, whether a look is running right now, since when it could not be read
+ * and when the next try by itself is. A server that says none of that offers
+ * no "try again".
+ */
+export type WatchProblem = {
+  code: 'tool_failed' | 'bad_result' | 'not_set_up' | 'blocked' | (string & {})
+  message: string
+  can_retry?: boolean
+  retrying?: boolean
+  since?: string | null
+  next_try_at?: string | null
+}
+
 /** `suggested`: the Selu's idea; nothing is looked at until the person says yes. */
 export type WatchState = 'watching' | 'resting' | 'stopped' | 'paused' | 'busy' | 'suggested'
 export type WatchItem = {
@@ -44,7 +60,7 @@ export type WatchItem = {
   /** One finished sentence: "You're waiting for the roofer's offer." */
   reason: string | null
   last_checked_at: string | null
-  problem: { code: string; message: string } | null
+  problem: WatchProblem | null
   stopped_by_user: boolean
   only_on_my_machine: boolean
   added_by_selu: boolean
@@ -92,9 +108,81 @@ export const watchingApi = {
   }),
   /** Take a page or a feed away for good. */
   remove: (id: string) => apiRequest<void>(`/api/v1/sources/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  /** "Try again": the rest is over and it is looked at once now. Answers with the row as it is then — well again, still not readable, or still trying. */
+  retry: async (id: string) => (await apiRequest<{ item: WatchItem }>(`/api/v1/sources/${encodeURIComponent(id)}/retry`, { method: 'POST' })).item,
+  /** For administrators: what anyone's Selu could not read last time it looked, and which case it was. */
+  failingChecks: async () => (await apiRequest<{ checks: FailingCheck[] }>('/api/v1/system/checks')).checks,
   change: async (id: string, change: WatchChange) => (await apiRequest<{ item: WatchItem }>(`/api/v1/sources/${encodeURIComponent(id)}`, {
     method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change),
   })).item,
+}
+
+/**
+ * Something that could not be read last time, as an administrator sees it:
+ * whose it is, which case it was (`cause`, a fixed code — never what a skill
+ * or a page said), since when and how often.
+ */
+export type FailingCheck = {
+  id: string
+  name: string
+  person: string | null
+  provider: { id: string; origin: string | null; name: string }
+  watch: string
+  tool: string | null
+  code: string
+  cause: string
+  first_failed_at: string | null
+  last_failed_at: string | null
+  failed_count: number
+  in_a_row: number
+  resting_until: string | null
+  next_try_at: string | null
+  last_ok_at: string | null
+}
+export const FAILING_CHECKS_KEY = ['system', 'checks'] as const
+
+/** What a row with a problem offers: one more look, the way to where it is put right, or nothing. */
+export function problemHelp(item: Pick<WatchItem, 'problem'>): 'retry' | 'fix' | null {
+  const problem = item.problem
+  if (!problem) return null
+  if (problem.code === 'not_set_up' || problem.code === 'blocked') return 'fix'
+  return problem.can_retry ? 'retry' : null
+}
+
+/** Whether a look is running on any row, so the list is asked for again until it is over. */
+export function anyRetrying(list: WatchList | undefined): boolean {
+  return Boolean(list?.watching.some((group) => group.items.some((item) => item.problem?.retrying)))
+}
+
+/** When the next try by itself is, if that is still ahead and worth saying. */
+export function nextTryAt(item: Pick<WatchItem, 'problem'>, now: number): string | null {
+  const problem = item.problem
+  if (!problem?.can_retry || problem.retrying || !problem.next_try_at) return null
+  const at = Date.parse(problem.next_try_at)
+  return Number.isFinite(at) && at > now ? problem.next_try_at : null
+}
+
+/** How a fixed cause code is worded for an administrator. Unknown codes fall under `other`. */
+export type CauseKind = 'timedOut' | 'startFailed' | 'busy' | 'callFailed' | 'toolError' | 'badAnswer' | 'notStored' | 'badAddress' | 'notPublic' | 'unreachable' | 'tooLarge' | 'notOffered' | 'notInstalled' | 'notSetUp' | 'blocked' | 'other'
+export function causeKind(cause: string): CauseKind {
+  if (cause.startsWith('call_failed')) return 'callFailed'
+  switch (cause) {
+    case 'timed_out': return 'timedOut'
+    case 'start_failed': return 'startFailed'
+    case 'busy': return 'busy'
+    case 'tool_error': return 'toolError'
+    case 'not_json': case 'items_missing': case 'not_readable': case 'bad_result': return 'badAnswer'
+    case 'not_stored': return 'notStored'
+    case 'bad_address': return 'badAddress'
+    case 'not_public': return 'notPublic'
+    case 'unreachable': return 'unreachable'
+    case 'too_large': return 'tooLarge'
+    case 'unknown_tool': case 'no_longer_declared': return 'notOffered'
+    case 'not_installed': return 'notInstalled'
+    case 'not_set_up': return 'notSetUp'
+    case 'blocked': return 'blocked'
+    default: return 'other'
+  }
 }
 
 /** The kinds of new things the web can name. Anything else is left to the Selu to ask about in chat. */
