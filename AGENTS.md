@@ -59,7 +59,7 @@ Security is non-negotiable but must never get in the way of usability.
 - The SPA shell is public so React can render login, setup, and expired-session states; protected data and mutations live behind authenticated JSON APIs.
 - Use `ApiPrincipal` for authenticated `/api/v1` handlers and `ApiAdmin` for administrator-only handlers (see `api/auth.rs`).
 - Legacy management GET URLs and the unversioned management API are gone; `/app/*` and `/api/v1` are the only surfaces. Do not add compatibility redirects, legacy form mutations, or HTML renderers.
-- Sessions use HttpOnly cookies (`selu_session`) with a 7-day TTL, stored in the `web_sessions` SQLite table.
+- Sessions use HttpOnly cookies (`selu_session`), stored in the `web_sessions` SQLite table. A sign-in slides: using Selu extends it (row and cookie, at most once a day), and it ends only after 90 days without use, on sign-out, or when the password changes. Never give it a fixed lifetime.
 - Passwords are hashed with Argon2id in `services/auth.rs`.
 
 **Credentials and secrets:**

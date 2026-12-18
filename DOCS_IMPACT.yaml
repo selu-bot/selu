@@ -8798,3 +8798,47 @@ entries:
       The app's side (ends the activity when it sees the run finish, shows
       "Open to see how it went" once the stale date has passed) is in
       selu-ios.
+  - id: 2026-12-18-stay-signed-in-and-lessons-language
+    date: 2026-12-18
+    pr:
+    area: security
+    type: changed
+    audience: both
+    summary: "A browser stays signed in while Selu is used in it (signed out only after 90 days without use); lessons are written in the person's language"
+    affected_files:
+      - crates/selu-orchestrator/src/services/auth.rs
+      - crates/selu-orchestrator/src/api/auth.rs
+      - crates/selu-orchestrator/src/api/mod.rs
+      - crates/selu-orchestrator/src/agents/improvement.rs
+    docs_sections:
+      - user-guide/security/authentication
+      - user-guide/channels/web-chat
+      - user-guide/selu/how-i-decide
+      - reference/api
+    details: |
+      Signing in on the web:
+        - A web sign-in used to end seven days after signing in, however
+          much Selu was used. It now slides: a request with the session
+          cookie pushes the end out to 90 days from then. To keep writes
+          off ordinary requests this happens at most once a day per
+          sign-in; the answer to the request that extended it sets the
+          `selu_session` cookie again with `Max-Age` of 90 days (same
+          `HttpOnly`, `SameSite=Lax`, `Secure` over HTTPS, same path).
+          Opening the events stream counts as use too.
+        - A sign-in ends after 90 days without any use, on **Sign out**,
+          when the password is changed (the other browsers; a reset from
+          the command line ends all), and when the person is removed.
+        - Sign-ins from before the update are carried over the first time
+          they are used: nobody has to sign in again because of it.
+        - Unchanged, now tested: a restart or update signs nobody out, and
+          signing in on a second browser leaves the first signed in.
+        - Phones are not affected: a device token never expired.
+      Lessons ("What I learned about working with you"):
+        - The Selu was never told the person's language when it wrote a
+          lesson down, so lessons came out in English. New lessons are
+          written in the person's language.
+        - Lessons already written stay as they are: they are the Selu's own
+          sentences, and nothing translates them. A lesson in the wrong
+          language still applies; **That's wrong** drops it.
+      Docs written in selu-site (branch
+      `docs-stay-signed-in-and-lessons-language`), English and German.

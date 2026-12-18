@@ -487,6 +487,23 @@ pub async fn process_turn_signal(
 }
 
 async fn extract_insights(db: &SqlitePool, creds: &CredentialStore, user_id: &str) -> Result<()> {
+    let provider = crate::llm::usage::utility_provider(
+        db,
+        creds,
+        crate::llm::usage::purpose::REFLECT,
+        Some(user_id),
+        None,
+    )
+    .await?;
+    extract_insights_with(db, provider.as_ref(), user_id).await
+}
+
+/// Look back at the last turns with `provider` and write down what it finds.
+async fn extract_insights_with(
+    db: &SqlitePool,
+    provider: &dyn crate::llm::provider::LlmProvider,
+    user_id: &str,
+) -> Result<()> {
     let signals = recent_signals(db, user_id, REFLECTION_INTERVAL).await?;
     if signals.is_empty() {
         return Ok(());
@@ -520,47 +537,11 @@ async fn extract_insights(db: &SqlitePool, creds: &CredentialStore, user_id: &st
         ));
     }
 
-    let system_prompt = format!(
-        r#"You analyse recent interactions between an AI agent and a user to identify behavioral lessons the agent should learn.
+    // The lessons are shown to the person under "How I decide": they are
+    // written in their language, not in the language of this prompt.
+    let language = crate::i18n::user_language(db, user_id).await;
+    let system_prompt = reflection_prompt(&signal_summary, &existing_lessons, &language);
 
-A behavioral lesson must be:
-- Specific and actionable (not vague like "be more helpful")
-- Supported by at least 2 of the recent signals below
-- About AGENT behavior (tool use, communication style, workflow, or error prevention)
-- NOT a user fact or preference (those are handled by the user profile)
-- Different from every existing lesson, including paused and suggested lessons
-
-Recent interaction signals:
-{signals}
-
-Existing lessons (do not duplicate or reword):
-{existing}
-
-Respond with a JSON array. Each element must have:
-- "lesson": a clear, specific instruction for the agent
-- "evidence_summary": which signals support it
-- "supporting_signals": integer from 2 to 5
-- "type": one of "tool_usage", "communication_style", "workflow_pattern", "error_prevention"
-- "confidence": 0.0 to 1.0
-
-If no new lesson is justified, respond with: []
-Respond ONLY with the JSON array."#,
-        signals = signal_summary,
-        existing = if existing_lessons.is_empty() {
-            "(none yet)".to_string()
-        } else {
-            existing_lessons
-        },
-    );
-
-    let provider = crate::llm::usage::utility_provider(
-        db,
-        creds,
-        crate::llm::usage::purpose::REFLECT,
-        Some(user_id),
-        None,
-    )
-    .await?;
     use crate::llm::provider::{ChatMessage, LlmResponse};
 
     let response = provider
@@ -614,6 +595,47 @@ Respond ONLY with the JSON array."#,
     }
 
     Ok(())
+}
+
+/// What the model is asked when it looks back at the last turns. `language`
+/// is the person's: the lesson is a sentence they read.
+fn reflection_prompt(signals: &str, existing_lessons: &str, language: &str) -> String {
+    let language_name = if language.starts_with("en") {
+        "English"
+    } else {
+        "German (Deutsch)"
+    };
+    format!(
+        r#"You analyse recent interactions between an AI agent and a user to identify behavioral lessons the agent should learn.
+
+A behavioral lesson must be:
+- Specific and actionable (not vague like "be more helpful")
+- Supported by at least 2 of the recent signals below
+- About AGENT behavior (tool use, communication style, workflow, or error prevention)
+- NOT a user fact or preference (those are handled by the user profile)
+- Different from every existing lesson, including paused and suggested lessons
+
+Recent interaction signals:
+{signals}
+
+Existing lessons (do not duplicate or reword; a lesson that says the same in another language is a duplicate too):
+{existing}
+
+Respond with a JSON array. Each element must have:
+- "lesson": a clear, specific instruction for the agent, written in {language_name}. The user reads this sentence, and {language_name} is their language, whatever language the signals or the existing lessons are in.
+- "evidence_summary": which signals support it
+- "supporting_signals": integer from 2 to 5
+- "type": one of "tool_usage", "communication_style", "workflow_pattern", "error_prevention"
+- "confidence": 0.0 to 1.0
+
+If no new lesson is justified, respond with: []
+Respond ONLY with the JSON array."#,
+        existing = if existing_lessons.is_empty() {
+            "(none yet)"
+        } else {
+            existing_lessons
+        },
+    )
 }
 
 pub async fn build_context_block(db: &SqlitePool, user_id: &str) -> Result<Option<String>> {
@@ -908,5 +930,82 @@ mod tests {
         let context = build_context_block(&db, "user-1").await.unwrap().unwrap();
         assert!(context.contains("Always include timezone"));
         assert!(context.contains("supported by 2 observations"));
+    }
+
+    /// Five turns of `language`'s reader, with the model answering `lesson`:
+    /// what the model was asked, and what was written down.
+    async fn reflect_for(language: &str, lesson: &str) -> (String, Vec<Insight>) {
+        let app = crate::proactive::test_support::test_app().await;
+        let db = &app.state.db;
+        sqlx::query("UPDATE users SET language = ? WHERE id = ?")
+            .bind(language)
+            .bind(&app.user_id)
+            .execute(db)
+            .await
+            .unwrap();
+        app.model
+            .push(crate::llm::provider::LlmResponse::Text(
+                serde_json::json!([{
+                    "lesson": lesson,
+                    "evidence_summary": "turns 1 and 2",
+                    "supporting_signals": 2,
+                    "type": "communication_style",
+                    "confidence": 0.9
+                }])
+                .to_string(),
+            ))
+            .await;
+
+        for _ in 0..REFLECTION_INTERVAL {
+            let data = TurnSignalData {
+                user_id: app.user_id.clone(),
+                ..sample_signal_data()
+            };
+            record_turn_signal(db, &data).await.unwrap();
+        }
+        extract_insights_with(db, app.model.as_ref(), &app.user_id)
+            .await
+            .unwrap();
+
+        let calls = app.model.calls().await;
+        assert_eq!(calls.len(), 1, "one look back after five turns");
+        let asked = calls[0].messages[0].content.as_text().to_string();
+        (asked, list_insights(db, &app.user_id).await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_lesson_is_asked_for_in_german_for_someone_who_reads_german() {
+        let (asked, lessons) =
+            reflect_for("de", "Nenne bei Terminen immer die Uhrzeit mit Zeitzone.").await;
+        assert!(
+            asked.contains("written in German (Deutsch)"),
+            "the model is not told the language: {asked}"
+        );
+        assert!(!asked.contains("written in English"));
+        // Written down as the model gave it: nothing translates it afterwards.
+        assert_eq!(lessons.len(), 1);
+        assert_eq!(
+            lessons[0].lesson_text,
+            "Nenne bei Terminen immer die Uhrzeit mit Zeitzone."
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lesson_is_asked_for_in_english_for_someone_who_reads_english() {
+        let (asked, lessons) = reflect_for("en", "Always include the time zone.").await;
+        assert!(asked.contains("written in English"), "{asked}");
+        assert!(!asked.contains("German"));
+        assert_eq!(lessons[0].lesson_text, "Always include the time zone.");
+    }
+
+    #[test]
+    fn the_look_back_treats_an_older_english_lesson_as_already_known() {
+        let asked = reflection_prompt(
+            "- Turn 1: hello | feedback: positive\n",
+            "- [active] Always include the time zone.",
+            "de",
+        );
+        assert!(asked.contains("- [active] Always include the time zone."));
+        assert!(asked.contains("says the same in another language is a duplicate"));
     }
 }

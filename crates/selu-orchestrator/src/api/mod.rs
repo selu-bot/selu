@@ -66,6 +66,10 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/api/artifacts/{artifact_id}/download",
             get(artifacts::download_artifact),
         )
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            auth::keep_signed_in,
+        ))
         .with_state(state)
 }
 

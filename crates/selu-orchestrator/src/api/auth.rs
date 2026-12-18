@@ -1,7 +1,8 @@
 use axum::{
     Json,
-    extract::{FromRef, FromRequestParts, State},
-    http::{HeaderMap, StatusCode, header, request::Parts},
+    extract::{FromRef, FromRequestParts, Request, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
+    middleware::Next,
     response::{IntoResponse, Response},
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
@@ -10,7 +11,7 @@ use sqlx::SqlitePool;
 
 use crate::{
     devices::registry,
-    services::auth::{self, SESSION_COOKIE, SESSION_TTL_DAYS, SessionUser, SetupOutcome},
+    services::auth::{self, SESSION_COOKIE, SESSION_IDLE_DAYS, SessionUser, SetupOutcome},
     state::AppState,
     web::ExternalOrigin,
 };
@@ -390,6 +391,43 @@ pub async fn logout(
         .into_response()
 }
 
+/// Wraps every API route. When answering a request extended the caller's
+/// sign-in (at most once a day, see `services::auth::resolve_session`), the
+/// answer carries the session cookie again with its full lifetime: the
+/// browser's copy has to live as long as the row. This also holds for the
+/// events stream, whose headers go out when the stream opens.
+pub async fn keep_signed_in(
+    State(state): State<AppState>,
+    ExternalOrigin(origin): ExternalOrigin,
+    request: Request,
+    next: Next,
+) -> Response {
+    let session_id = CookieJar::from_headers(request.headers())
+        .get(SESSION_COOKIE)
+        .map(|cookie| cookie.value().to_owned());
+    let (mut response, extended) = auth::noting_extension(next.run(request)).await;
+
+    // A handler that set the cookie itself (sign-out, a new sign-in) has the
+    // last word, and a refused request renews nothing.
+    let sets_session_cookie = response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|value| value.starts_with(&format!("{SESSION_COOKIE}=")));
+    if extended
+        && !sets_session_cookie
+        && response.status() != StatusCode::UNAUTHORIZED
+        && let Some(session_id) = session_id
+    {
+        let cookie = session_cookie(session_id, &state.base_path, origin.starts_with("https://"));
+        if let Ok(value) = HeaderValue::from_str(&cookie.to_string()) {
+            response.headers_mut().append(header::SET_COOKIE, value);
+        }
+    }
+    response
+}
+
 fn cookie_path(base_path: &str) -> String {
     if base_path.is_empty() {
         "/".to_string()
@@ -404,7 +442,7 @@ fn session_cookie(session_id: String, base_path: &str, secure: bool) -> Cookie<'
         .http_only(true)
         .secure(secure)
         .same_site(SameSite::Lax)
-        .max_age(time::Duration::days(SESSION_TTL_DAYS))
+        .max_age(time::Duration::days(SESSION_IDLE_DAYS))
         .build()
 }
 
@@ -674,8 +712,128 @@ mod tests {
         let cookie = session_cookie("session".to_string(), "/selu", true);
         assert_eq!(cookie.path(), Some("/selu/"));
         assert_eq!(cookie.same_site(), Some(SameSite::Lax));
-        assert_eq!(cookie.max_age(), Some(time::Duration::days(7)));
+        assert_eq!(cookie.max_age(), Some(time::Duration::days(90)));
         assert_eq!(cookie.http_only(), Some(true));
         assert_eq!(cookie.secure(), Some(true));
+    }
+
+    /// The session cookie an answer sets, if it sets one.
+    fn renewed_cookie(response: &Response) -> Option<Cookie<'static>> {
+        response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|value| Cookie::parse(value.to_str().ok()?.to_owned()).ok())
+            .find(|cookie| cookie.name() == SESSION_COOKIE)
+    }
+
+    #[tokio::test]
+    async fn use_renews_the_cookie_once_a_day_and_not_on_every_request() {
+        let app = crate::proactive::test_support::test_app().await;
+        let db = app.state.db.clone();
+        let session = auth::create_session(&db, &app.user_id).await.unwrap();
+        let api = crate::api::router(app.state.clone()).with_state(app.state.clone());
+        let cookie = ("cookie", format!("{SESSION_COOKIE}={session}"));
+        let state_request = || get_with("/api/v1/auth/state", &[cookie.clone()]);
+
+        // Just signed in: nothing to extend, no cookie sent again.
+        let response = api.clone().oneshot(state_request()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(renewed_cookie(&response), None);
+
+        // The sign-in was last extended three days ago.
+        sqlx::query(
+            "UPDATE web_sessions SET expires_at = datetime('now', '+87 days') WHERE id = ?",
+        )
+        .bind(&session)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        // The next use extends it and sends the same cookie with a full lifetime.
+        let response = api.clone().oneshot(state_request()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let renewed = renewed_cookie(&response).expect("the cookie is sent again");
+        assert_eq!(renewed.value(), session);
+        assert_eq!(renewed.max_age(), Some(time::Duration::days(90)));
+        assert_eq!(renewed.http_only(), Some(true));
+        assert_eq!(renewed.same_site(), Some(SameSite::Lax));
+        assert_eq!(renewed.path(), Some("/"));
+        let days_left: i64 = sqlx::query_scalar(
+            "SELECT CAST(julianday(expires_at) - julianday('now') + 0.5 AS INTEGER)
+             FROM web_sessions WHERE id = ?",
+        )
+        .bind(&session)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(days_left, 90);
+
+        // Right after, nothing is written and nothing is sent again.
+        let response = api.clone().oneshot(state_request()).await.unwrap();
+        assert_eq!(renewed_cookie(&response), None);
+    }
+
+    #[tokio::test]
+    async fn opening_the_events_stream_counts_as_use() {
+        let app = crate::proactive::test_support::test_app().await;
+        let db = app.state.db.clone();
+        let session = auth::create_session(&db, &app.user_id).await.unwrap();
+        sqlx::query("UPDATE web_sessions SET expires_at = datetime('now', '+2 days') WHERE id = ?")
+            .bind(&session)
+            .execute(&db)
+            .await
+            .unwrap();
+        let api = crate::api::router(app.state.clone()).with_state(app.state.clone());
+
+        let response = api
+            .oneshot(get_with(
+                "/api/v1/events?after=0",
+                &[("cookie", format!("{SESSION_COOKIE}={session}"))],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let renewed = renewed_cookie(&response).expect("the stream's answer renews the cookie");
+        assert_eq!(renewed.value(), session);
+        assert_eq!(renewed.max_age(), Some(time::Duration::days(90)));
+    }
+
+    #[tokio::test]
+    async fn signing_out_is_not_undone_by_the_renewal() {
+        let app = crate::proactive::test_support::test_app().await;
+        let db = app.state.db.clone();
+        let session = auth::create_session(&db, &app.user_id).await.unwrap();
+        sqlx::query("UPDATE web_sessions SET expires_at = datetime('now', '+2 days') WHERE id = ?")
+            .bind(&session)
+            .execute(&db)
+            .await
+            .unwrap();
+        let api = crate::api::router(app.state.clone()).with_state(app.state.clone());
+        let cookie = ("cookie", format!("{SESSION_COOKIE}={session}"));
+
+        let response = api
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/auth/logout")
+                    .header(cookie.0, &cookie.1)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let cleared = renewed_cookie(&response).expect("sign-out clears the cookie");
+        assert_eq!(cleared.value(), "");
+        assert_eq!(cleared.max_age(), Some(time::Duration::ZERO));
+
+        // The old cookie is worth nothing afterwards, and is not handed back.
+        let response = api
+            .oneshot(get_with("/api/v1/auth/state", &[cookie]))
+            .await
+            .unwrap();
+        assert_eq!(response_json(response).await["status"], "anonymous");
     }
 }
