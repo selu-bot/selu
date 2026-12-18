@@ -11,7 +11,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::api::auth::{ApiPrincipal, internal_error, json_error, json_error_in};
+use crate::api::auth::{ApiAdmin, ApiPrincipal, internal_error, json_error, json_error_in};
 use crate::providers::inbound::{self, Door, DoorError, Outcome, Refusal};
 use crate::state::AppState;
 
@@ -19,7 +19,9 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/sources", post(create).get(list))
         .route("/api/v1/sources/{id}", delete(remove).patch(change))
+        .route("/api/v1/sources/{id}/retry", post(retry))
         .route("/api/v1/watching", get(watching))
+        .route("/api/v1/system/checks", get(failing_checks))
         .route("/api/v1/signals/inbound/{source_id}", post(receive))
 }
 
@@ -365,14 +367,74 @@ async fn change(
                 .unwrap_or(item);
             Json(json!({ "item": item })).into_response()
         }
-        Ok(None) => json_error_in(
-            &principal.language,
-            StatusCode::NOT_FOUND,
-            "source.not_found",
-            "This is no longer there.",
-            "Das gibt es nicht mehr.",
-        ),
+        Ok(None) => not_there(&principal.language),
         Err(e) => failed("Could not change what is watched", e),
+    }
+}
+
+/// The row is not there, or not this person's.
+fn not_there(language: &str) -> Response {
+    json_error_in(
+        language,
+        StatusCode::NOT_FOUND,
+        "source.not_found",
+        "This is no longer there.",
+        "Das gibt es nicht mehr.",
+    )
+}
+
+/// How long "try again" waits for the look before it answers. A look that
+/// takes longer goes on by itself and shows on the row as still trying.
+const RETRY_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// `POST /api/v1/sources/{id}/retry` — "Try again" on something that could
+/// not be read: the rest is over and it is looked at once now. Answers with
+/// the row as it is then: without the problem, with it, or still trying.
+async fn retry(
+    principal: ApiPrincipal,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    use crate::providers::watch::{self, TryAgain};
+    match watch::try_again(&state, &principal.user_id, &id, RETRY_WAIT).await {
+        Ok(TryAgain::Looked) => {
+            match crate::proactive::watching::item(
+                &state.db,
+                &id,
+                &principal.language,
+                chrono::Utc::now(),
+            )
+            .await
+            {
+                Ok(Some(item)) => Json(json!({ "item": item })).into_response(),
+                Ok(None) => not_there(&principal.language),
+                Err(e) => failed("Could not read a row after trying again", e),
+            }
+        }
+        Ok(TryAgain::Gone) => not_there(&principal.language),
+        Ok(TryAgain::NotPossible) => json_error_in(
+            &principal.language,
+            StatusCode::CONFLICT,
+            "source.cannot_retry",
+            "Trying again won't help here. Have a look at what this row says is needed.",
+            "Noch einmal versuchen hilft hier nicht. Schau, was laut dieser Zeile gebraucht wird.",
+        ),
+        Err(e) => failed("Could not try again", e),
+    }
+}
+
+/// `GET /api/v1/system/checks` — for administrators: what anyone's Selu
+/// could not read last time it looked, and which case it was.
+async fn failing_checks(admin: ApiAdmin, State(state): State<AppState>) -> Response {
+    match crate::proactive::watching::failing_checks(
+        &state.db,
+        &admin.0.language,
+        chrono::Utc::now(),
+    )
+    .await
+    {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => failed("Could not list the checks that failed", e),
     }
 }
 
@@ -475,6 +537,160 @@ mod tests {
         assert_eq!(bearer_token(&headers), None);
         headers.insert(header::AUTHORIZATION, "Bearer ".parse().unwrap());
         assert_eq!(bearer_token(&headers), None);
+    }
+
+    /// "Try again" over HTTP, and the list of what could not be read for
+    /// whoever looks after this Selu.
+    #[tokio::test]
+    async fn trying_again_is_the_owners_and_the_failed_checks_are_the_administrators() {
+        use crate::proactive::test_support::{install_fixture, test_app};
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+
+        let app = test_app().await;
+        let fixture = install_fixture(&app, "ledger").await;
+        fixture.set_up(&app).await;
+        let tool = fixture.text("/watchers/0/tool");
+        fixture.fake.respond(&tool, json!({ "bookings": [] })).await;
+        crate::providers::watch::reconcile(&app.state)
+            .await
+            .unwrap();
+        let source_id = fixture
+            .source_id(&app, &fixture.text("/watchers/0/id"))
+            .await
+            .unwrap();
+        let db = &app.state.db;
+        sqlx::query("INSERT INTO users (id, username, display_name, password_hash, is_admin) VALUES ('other', 'other', 'Other', 'x', 0)")
+            .execute(db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE users SET is_admin = 1 WHERE id = ?")
+            .bind(&app.user_id)
+            .execute(db)
+            .await
+            .unwrap();
+        let mine = crate::services::auth::create_session(db, &app.user_id)
+            .await
+            .unwrap();
+        let theirs = crate::services::auth::create_session(db, "other")
+            .await
+            .unwrap();
+        let service = router().with_state(app.state.clone());
+        let call = |method: &'static str, uri: String, session: Option<String>| {
+            let service = service.clone();
+            async move {
+                let mut request = axum::http::Request::builder().method(method).uri(uri);
+                if let Some(session) = session {
+                    request = request.header(
+                        "cookie",
+                        format!("{}={session}", crate::services::auth::SESSION_COOKIE),
+                    );
+                }
+                let response = service
+                    .oneshot(request.body(axum::body::Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                let status = response.status();
+                let bytes = response.into_body().collect().await.unwrap().to_bytes();
+                (
+                    status,
+                    serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+                )
+            }
+        };
+        let retry = format!("/api/v1/sources/{source_id}/retry");
+
+        // It rests after three failed looks.
+        fixture.fake.fail_next(&tool, 3).await;
+        for _ in 0..3 {
+            crate::providers::watch::poll(&app.state, &source_id, chrono::Utc::now())
+                .await
+                .unwrap();
+        }
+
+        let (status, _) = call("POST", retry.clone(), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, body) = call("POST", retry.clone(), Some(theirs.clone())).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"]["code"], "source.not_found");
+
+        // Only an administrator sees which case it was — and never the text.
+        let (status, _) = call("GET", "/api/v1/system/checks".into(), Some(theirs)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, body) = call("GET", "/api/v1/system/checks".into(), Some(mine.clone())).await;
+        assert_eq!(status, StatusCode::OK);
+        let check = &body["checks"][0];
+        let mut keys: Vec<&str> = check
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "cause",
+                "code",
+                "failed_count",
+                "first_failed_at",
+                "id",
+                "in_a_row",
+                "last_failed_at",
+                "last_ok_at",
+                "name",
+                "next_try_at",
+                "person",
+                "provider",
+                "resting_until",
+                "tool",
+                "watch"
+            ]
+        );
+        assert_eq!(check["cause"], "tool_error");
+        assert_eq!(check["failed_count"], 3);
+        assert!(check["resting_until"].is_string());
+        assert!(!body.to_string().contains("told to fail"));
+        // The person's own row has the sentence and none of that.
+        let (_, list) = call("GET", "/api/v1/watching".into(), Some(mine.clone())).await;
+        let problem = &list["watching"][0]["items"][0]["problem"];
+        let mut keys: Vec<&str> = problem
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "can_retry",
+                "code",
+                "message",
+                "next_try_at",
+                "retrying",
+                "since"
+            ]
+        );
+
+        // The owner tries again: it is looked at now and the row comes back well.
+        let (status, body) = call("POST", retry.clone(), Some(mine.clone())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["item"]["id"], source_id);
+        assert!(body["item"]["problem"].is_null(), "{body}");
+        assert_eq!(body["item"]["state"], "watching");
+        let (_, body) = call("GET", "/api/v1/system/checks".into(), Some(mine.clone())).await;
+        assert_eq!(body["checks"], json!([]));
+
+        // Something the person stopped is not tried.
+        sqlx::query("UPDATE sources SET stopped_by_user = 1 WHERE id = ?")
+            .bind(&source_id)
+            .execute(db)
+            .await
+            .unwrap();
+        let (status, body) = call("POST", retry, Some(mine)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"]["code"], "source.cannot_retry");
     }
 
     /// "What I watch" over HTTP: the list, the veto and "only on my

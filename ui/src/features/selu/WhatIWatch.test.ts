@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '../../api'
 import { addedByLine, alreadyRemoved, asLine, declaredThings, liveLine, namedOnce, providerNotice, shownAddress, watchLines } from './WhatIWatch'
-import { destinationChoices, withChangedItem, withoutItem, type WatchGroup, type WatchItem } from './watchingApi'
+import { anyRetrying, causeKind, destinationChoices, nextTryAt, problemHelp, withChangedItem, withoutItem, type WatchGroup, type WatchItem } from './watchingApi'
 
 const copy = { stoppedByYou: 'You stopped this.', notWatching: 'Not looking here.', pausedLine: 'Taking a break.', suggestedLine: 'Shall I?' }
 const item = (changes: Partial<WatchItem> = {}): WatchItem => ({
@@ -148,5 +148,54 @@ describe('what the Selu watches by itself', () => {
     expect(withoutItem(list, 'p-1')!.watching[0].items.map((row) => row.id)).toEqual(['p-2'])
     // Anything else is still said: it may not be removed, the server is down, the network is gone.
     for (const other of [new ApiError(404, 'device.not_found'), new ApiError(404), new ApiError(409, 'source.not_found'), new ApiError(403, 'source.not_removable'), new ApiError(500), new Error('network'), null]) expect(alreadyRemoved(other)).toBe(false)
+  })
+})
+
+describe('a row that could not be read', () => {
+  const problem = (changes: Partial<NonNullable<WatchItem['problem']>> = {}) => ({ code: 'tool_failed', message: 'I can\'t read this at the moment.', can_retry: true, retrying: false, since: '2026-12-18T09:00:00Z', next_try_at: '2026-12-18T15:00:00Z', ...changes })
+  const now = Date.parse('2026-12-18T10:00:00Z')
+
+  it('offers one more look where a look can help', () => {
+    expect(problemHelp(item())).toBeNull()
+    expect(problemHelp(item({ problem: problem() }))).toBe('retry')
+    expect(problemHelp(item({ problem: problem({ code: 'bad_result' }) }))).toBe('retry')
+  })
+
+  it('leads to where it is put right instead when something has to be set up or allowed first', () => {
+    expect(problemHelp(item({ problem: problem({ code: 'not_set_up', can_retry: false }) }))).toBe('fix')
+    expect(problemHelp(item({ problem: problem({ code: 'blocked', can_retry: true }) }))).toBe('fix')
+  })
+
+  it('offers nothing on a server that does not say a look can help', () => {
+    expect(problemHelp(item({ problem: { code: 'tool_failed', message: 'I can\'t read this at the moment.' } }))).toBeNull()
+    expect(problemHelp(item({ problem: problem({ can_retry: false }) }))).toBeNull()
+  })
+
+  it('says when the next try by itself is only while that is ahead and nothing is running', () => {
+    expect(nextTryAt(item({ problem: problem() }), now)).toBe('2026-12-18T15:00:00Z')
+    expect(nextTryAt(item({ problem: problem({ next_try_at: '2026-12-18T09:30:00Z' }) }), now)).toBeNull()
+    expect(nextTryAt(item({ problem: problem({ retrying: true }) }), now)).toBeNull()
+    expect(nextTryAt(item({ problem: problem({ can_retry: false }) }), now)).toBeNull()
+    expect(nextTryAt(item({ problem: problem({ next_try_at: null }) }), now)).toBeNull()
+    expect(nextTryAt(item(), now)).toBeNull()
+  })
+
+  it('keeps asking for the list only while a look is running somewhere', () => {
+    expect(anyRetrying(undefined)).toBe(false)
+    expect(anyRetrying({ watching: [group()] })).toBe(false)
+    expect(anyRetrying({ watching: [group({}, [item({ problem: problem() })])] })).toBe(false)
+    expect(anyRetrying({ watching: [group(), group({ id: 'skill:letters' }, [item(), item({ id: 's-2', problem: problem({ retrying: true }) })])] })).toBe(true)
+  })
+
+  it('words every cause for an administrator, also one it does not know', () => {
+    expect(causeKind('timed_out')).toBe('timedOut')
+    expect(causeKind('start_failed')).toBe('startFailed')
+    expect(causeKind('call_failed.unavailable')).toBe('callFailed')
+    expect(causeKind('tool_error')).toBe('toolError')
+    expect(causeKind('not_json')).toBe('badAnswer')
+    expect(causeKind('items_missing')).toBe('badAnswer')
+    expect(causeKind('unreachable')).toBe('unreachable')
+    expect(causeKind('no_longer_declared')).toBe('notOffered')
+    expect(causeKind('something_new')).toBe('other')
   })
 })

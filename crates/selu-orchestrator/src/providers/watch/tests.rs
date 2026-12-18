@@ -587,6 +587,337 @@ async fn three_failures_in_a_row_pause_it_with_a_stable_code() {
     assert_eq!(fixture.fake.calls().await.len(), before);
 }
 
+#[test]
+fn a_failed_call_is_told_apart_by_where_it_stopped_never_by_its_text() {
+    use crate::capabilities::failure::{CallStage, at};
+    let said = || anyhow::anyhow!("the tool quoted a private letter");
+    for (stage, cause) in [
+        (CallStage::Start, "start_failed"),
+        (CallStage::Busy, "busy"),
+        (CallStage::ToolError, "tool_error"),
+        (CallStage::NotText, "not_json"),
+        (
+            CallStage::Transport(tonic::Code::Unavailable),
+            "call_failed.unavailable",
+        ),
+        (
+            CallStage::Transport(tonic::Code::DeadlineExceeded),
+            "call_failed.deadline_exceeded",
+        ),
+    ] {
+        let found = cause_of_call(&at(stage, said()));
+        assert_eq!(found, cause);
+        assert!(!found.contains("letter"));
+    }
+    // An error nobody marked stopped before a container was asked for.
+    assert_eq!(cause_of_call(&said()), causes::START_FAILED);
+    // Core's own watches have their cases too.
+    use crate::providers::core::{CoreError, fetch::FetchError};
+    assert_eq!(
+        core_failure(CoreError::Fetch(FetchError::Unreachable)),
+        Failure::new(errors::TOOL_FAILED, causes::UNREACHABLE)
+    );
+    assert_eq!(
+        core_failure(CoreError::NotReadable),
+        Failure::new(errors::BAD_RESULT, causes::NOT_READABLE)
+    );
+    // What needs the user is its own case and cannot be cured by a look.
+    assert!(!can_try_again(errors::NOT_SET_UP) && !can_try_again(errors::BLOCKED));
+    assert!(can_try_again(errors::TOOL_FAILED) && can_try_again(errors::NOT_INSTALLED));
+}
+
+#[tokio::test]
+async fn a_failed_poll_records_which_case_it_was_since_when_and_how_often() {
+    let app = test_app().await;
+    let (fixture, tool, watcher) = ledger(&app).await;
+    fixture.set_up(&app).await;
+    fixture.fake.respond(&tool, json!({ "bookings": [] })).await;
+    let now = Utc::now();
+    reconcile(&app.state).await.unwrap();
+    let source_id = fixture.source_id(&app, &watcher).await.unwrap();
+    watching::refresh(&app.state.db, &app.user_id, chrono_tz::UTC, now)
+        .await
+        .unwrap();
+
+    // The tool answers with an error.
+    fixture.fake.fail_next(&tool, 1).await;
+    let report = poll(&app.state, &source_id, now).await.unwrap();
+    assert_eq!(report.error, Some(errors::TOOL_FAILED));
+    assert_eq!(report.cause.as_deref(), Some(causes::TOOL_ERROR));
+    let first = source_field(&app, &source_id, "first_failed_at")
+        .await
+        .unwrap();
+    assert_eq!(first, to_rfc3339_utc(now));
+
+    // The answer has no list where the declaration says the items are.
+    fixture
+        .fake
+        .respond_once(&tool, json!({ "something": "else" }))
+        .await;
+    let later = now + Duration::minutes(40);
+    let report = poll(&app.state, &source_id, later).await.unwrap();
+    assert_eq!(report.error, Some(errors::BAD_RESULT));
+    assert_eq!(report.cause.as_deref(), Some(causes::ITEMS_MISSING));
+    assert_eq!(
+        source_field(&app, &source_id, "last_error_cause")
+            .await
+            .unwrap(),
+        causes::ITEMS_MISSING
+    );
+    // Since when stays the first time; the last time and the count move on.
+    assert_eq!(
+        source_field(&app, &source_id, "first_failed_at")
+            .await
+            .unwrap(),
+        first
+    );
+    assert_eq!(
+        source_field(&app, &source_id, "last_failed_at")
+            .await
+            .unwrap(),
+        to_rfc3339_utc(later)
+    );
+    assert_eq!(
+        source_field(&app, &source_id, "failed_polls")
+            .await
+            .unwrap(),
+        "2"
+    );
+
+    // Whoever looks after this Selu finds it, with the case and no text.
+    let checks = watching::failing_checks(&app.state.db, "en", later)
+        .await
+        .unwrap();
+    let check = &checks["checks"][0];
+    assert_eq!(checks["checks"].as_array().unwrap().len(), 1);
+    assert_eq!(check["id"], source_id);
+    assert_eq!(check["code"], errors::BAD_RESULT);
+    assert_eq!(check["cause"], causes::ITEMS_MISSING);
+    assert_eq!(check["tool"], tool);
+    assert_eq!(check["watch"], watcher);
+    assert_eq!(check["provider"]["id"], fixture.provider_id);
+    assert_eq!(check["failed_count"], 2);
+    assert_eq!(check["in_a_row"], 2);
+    assert_eq!(check["first_failed_at"], first);
+    // What the tool said is nowhere: not on the row, not in the job.
+    let kept: Vec<String> = sqlx::query_scalar(
+        "SELECT COALESCE(error_json, '') FROM jobs WHERE kind = 'watch_poll' AND status = 'failed'",
+    )
+    .fetch_all(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(kept.len(), 2);
+    assert!(kept[0].contains("\"cause\"") && kept[0].contains("duration_ms"));
+    let everything = format!("{checks} {kept:?}");
+    assert!(!everything.contains("told to fail"), "{everything}");
+
+    // A look that works forgets all of it.
+    let report = poll(&app.state, &source_id, later + Duration::minutes(40))
+        .await
+        .unwrap();
+    assert_eq!(report.error, None);
+    for column in ["last_error_cause", "first_failed_at", "last_failed_at"] {
+        assert_eq!(source_field(&app, &source_id, column).await, None);
+    }
+    assert_eq!(
+        source_field(&app, &source_id, "failed_polls")
+            .await
+            .unwrap(),
+        "0"
+    );
+    let checks = watching::failing_checks(&app.state.db, "en", later)
+        .await
+        .unwrap();
+    assert!(checks["checks"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn trying_again_ends_the_rest_and_looks_once_now() {
+    let app = test_app().await;
+    let (fixture, tool, watcher) = ledger(&app).await;
+    fixture.set_up(&app).await;
+    fixture.fake.respond(&tool, json!({ "bookings": [] })).await;
+    let now = Utc::now();
+    reconcile(&app.state).await.unwrap();
+    let source_id = fixture.source_id(&app, &watcher).await.unwrap();
+    watching::refresh(&app.state.db, &app.user_id, chrono_tz::UTC, now)
+        .await
+        .unwrap();
+    let wait = std::time::Duration::from_secs(20);
+    let row = || async {
+        watching::item(&app.state.db, &source_id, "en", Utc::now())
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let rest = || async {
+        fixture.fake.fail_next(&tool, 3).await;
+        for _ in 0..3 {
+            poll(&app.state, &source_id, Utc::now()).await.unwrap();
+        }
+        let item = row().await;
+        assert_eq!(item["state"], "paused");
+        item
+    };
+
+    // Nothing is wrong: asking is harmless and looks once.
+    let calls = fixture.fake.calls().await.len();
+    assert_eq!(
+        try_again(&app.state, &app.user_id, &source_id, wait)
+            .await
+            .unwrap(),
+        TryAgain::Looked
+    );
+    assert_eq!(fixture.fake.calls().await.len(), calls + 1);
+    assert!(row().await["problem"].is_null());
+
+    // It rests after three failures, and the row says what can be done.
+    let item = rest().await;
+    assert_eq!(item["problem"]["can_retry"], true);
+    assert_eq!(item["problem"]["retrying"], false);
+    let since = item["problem"]["since"].as_str().unwrap().to_string();
+    let next_try = item["problem"]["next_try_at"].as_str().unwrap();
+    assert_eq!(
+        Some(next_try.to_string()),
+        source_field(&app, &source_id, "paused_until").await
+    );
+
+    // Somebody else's row is not theirs to try.
+    assert_eq!(
+        try_again(&app.state, "someone-else", &source_id, wait)
+            .await
+            .unwrap(),
+        TryAgain::Gone
+    );
+    assert_eq!(row().await["state"], "paused");
+
+    // Trying again looks now; it works, and the sentence is gone.
+    assert_eq!(
+        try_again(&app.state, &app.user_id, &source_id, wait)
+            .await
+            .unwrap(),
+        TryAgain::Looked
+    );
+    let item = row().await;
+    assert!(item["problem"].is_null(), "{item}");
+    assert_ne!(item["state"], "paused");
+    assert_eq!(source_field(&app, &source_id, "paused_until").await, None);
+
+    // The cause is still there: the sentence stays, since when it failed
+    // too, and it backs off instead of resting for hours again.
+    let item = rest().await;
+    let since_again = item["problem"]["since"].as_str().unwrap().to_string();
+    assert_ne!(since_again, since);
+    fixture.fake.fail_next(&tool, 1).await;
+    try_again(&app.state, &app.user_id, &source_id, wait)
+        .await
+        .unwrap();
+    let item = row().await;
+    assert_eq!(item["problem"]["code"], errors::TOOL_FAILED);
+    assert_eq!(item["problem"]["since"], since_again);
+    assert_eq!(item["problem"]["retrying"], false);
+    assert_ne!(item["state"], "paused");
+    assert_eq!(
+        source_field(&app, &source_id, "failures").await.unwrap(),
+        "1"
+    );
+    assert_eq!(
+        source_field(&app, &source_id, "failed_polls")
+            .await
+            .unwrap(),
+        "4"
+    );
+
+    // A look that is running shows on the row, and is not started twice.
+    let job = JobService::new(app.state.db.clone());
+    let actor = JobActor::new(&app.user_id, false);
+    let running = job
+        .create(
+            actor,
+            NewJob {
+                owner_user_id: Some(&app.user_id),
+                kind: JOB_KIND,
+                resource_id: &source_id,
+                idempotency_key: None,
+                message_code: None,
+            },
+        )
+        .await
+        .unwrap()
+        .job
+        .id;
+    job.update(
+        actor,
+        &running,
+        JobUpdate {
+            status: JobStatus::Running,
+            message_code: None,
+        },
+    )
+    .await
+    .unwrap();
+    let item = row().await;
+    assert_eq!(item["problem"]["retrying"], true);
+    assert!(item["problem"]["next_try_at"].is_null());
+    let calls = fixture.fake.calls().await.len();
+    try_again(
+        &app.state,
+        &app.user_id,
+        &source_id,
+        std::time::Duration::from_millis(50),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fixture.fake.calls().await.len(), calls);
+    job.fail(actor, &running, json!({ "code": "tool_failed" }))
+        .await
+        .unwrap();
+
+    // What the user has to put right first is not cured by a look.
+    crate::permissions::tool_policy::set_policies(
+        &app.state.db,
+        &app.user_id,
+        &[(
+            fixture.capability_id.clone(),
+            tool.clone(),
+            crate::permissions::tool_policy::ToolPolicy::Block,
+        )],
+    )
+    .await
+    .unwrap();
+    poll(&app.state, &source_id, Utc::now()).await.unwrap();
+    let item = row().await;
+    assert_eq!(item["problem"]["code"], errors::BLOCKED);
+    assert_eq!(item["problem"]["can_retry"], false);
+    assert!(item["problem"]["next_try_at"].is_null());
+    assert_eq!(
+        try_again(&app.state, &app.user_id, &source_id, wait)
+            .await
+            .unwrap(),
+        TryAgain::NotPossible
+    );
+
+    // Nor is something the user stopped.
+    watching::change_source(
+        &app.state.db,
+        &app.user_id,
+        &source_id,
+        SourceChange {
+            stopped: Some(true),
+            ..SourceChange::default()
+        },
+        Utc::now(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        try_again(&app.state, &app.user_id, &source_id, wait)
+            .await
+            .unwrap(),
+        TryAgain::NotPossible
+    );
+}
+
 #[tokio::test]
 async fn a_source_that_floods_is_held_for_the_briefing() {
     let app = test_app().await;

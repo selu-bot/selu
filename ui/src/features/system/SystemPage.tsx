@@ -12,6 +12,7 @@ import { peopleApi } from '../people/api'
 import { AppPageShell } from '../shell/AppPageShell'
 import { skillsApi } from '../skills/api'
 import { updatesApi } from '../updates/api'
+import { FailingChecks } from './FailingChecks'
 import './system.css'
 import { aiServicesStatus, countText, messagingStatus, peopleStatus, skillsStatus, updatesStatus, type AreaTone } from './overview'
 
@@ -162,5 +163,6 @@ export function SystemPage() {
       meta={area.meta}
       actions={<Link className="selu-ui-button is-secondary is-sm system-link-button" to={area.to} aria-label={`${copy.open}: ${area.title}`}>{copy.open}</Link>}
     />)}</OverviewGrid>
+    <FailingChecks />
   </AppPageShell>
 }

@@ -8842,3 +8842,73 @@ entries:
           language still applies; **That's wrong** drops it.
       Docs written in selu-site (branch
       `docs-stay-signed-in-and-lessons-language`), English and German.
+
+  - id: 2026-12-18-watch-try-again
+    date: 2026-12-18
+    pr:
+    area: proactive
+    type: added
+    audience: both
+    summary: "What I watch: a row that could not be read gets Try again, says since when and when it tries by itself, and an administrator sees which case it was"
+    affected_files:
+      - crates/selu-orchestrator/src/providers/watch.rs
+      - crates/selu-orchestrator/src/proactive/watching.rs
+      - crates/selu-orchestrator/src/api/sources.rs
+      - crates/selu-orchestrator/src/capabilities/failure.rs
+      - crates/selu-orchestrator/migrations/0122_poll_failure_cause.sql
+      - ui/src/features/selu/WhatIWatch.tsx
+      - ui/src/features/system/FailingChecks.tsx
+    docs_sections:
+      - user-guide/selu/what-it-watches
+      - user-guide/channels/ios
+      - user-guide/self-hosting/settings
+      - developer-guide/capabilities/proactivity
+      - reference/api
+    details: |
+      For people (web and iPhone, "What I watch" / „Worauf ich achte"):
+      - A row that says "I can't read this at the moment." now has "Try
+        again". It ends the rest (after three failed looks in a row a row
+        rests for six hours) and looks once now. The row says that it is
+        trying, then loses the sentence or keeps it. Stopping and starting
+        the row is no longer needed for this.
+      - Under the sentence the row says since when it could not be read and
+        around when the Selu tries again by itself.
+      - A row that needs setting up again, or whose skill the person blocked,
+        has no "Try again": on the web an administrator gets a link to
+        Skills, everyone else is told who can put it right; the iPhone says
+        it is put right in the web app.
+      For administrators (web, System): a section "What Selu couldn't read"
+      appears while anything anyone's Selu watches on a timer is failing. Per
+      row: whose it is, which case it was in a sentence, since when, last
+      try, number of tries, until when it rests, and a line of codes for
+      looking it up in the log. It is not there when all is well.
+      API:
+      - `POST /api/v1/sources/{id}/retry` (signed-in person or paired phone,
+        no body). Waits up to 20 seconds for the look. `200 {"item": …}` with
+        the row as `GET /api/v1/watching` gives it; `404 source.not_found`;
+        `409 source.cannot_retry` for a row that is stopped, is not looked at
+        on a timer, or has `not_set_up` / `blocked`.
+      - A row's `problem` gains `can_retry` (bool), `retrying` (bool, a look
+        is running right now), `since` and `next_try_at` (RFC 3339 or null).
+        `code` and `message` are unchanged.
+      - `GET /api/v1/system/checks` (administrators): `{"checks": [{id, name,
+        person, provider: {id, origin, name}, watch, tool, code, cause,
+        first_failed_at, last_failed_at, failed_count, in_a_row,
+        resting_until, next_try_at, last_ok_at}]}`.
+      - `cause` is one of: `timed_out` (longer than 120 s), `start_failed`
+        (the skill's container could not be started), `busy` (no free slot
+        in a shared container), `call_failed.<status>` (the call did not get
+        through; `<status>` is the gRPC status, e.g. `unavailable`),
+        `tool_error` (the tool answered with an error), `not_json`,
+        `items_missing` (no list at the declared `items` path),
+        `not_stored`, and for pages and feeds `bad_address`, `not_public`,
+        `unreachable`, `too_large`, `not_readable`, `unknown_tool`; or one of
+        the existing codes `not_installed`, `no_longer_declared`,
+        `not_set_up`, `blocked`.
+      For skill developers and whoever reads the log: every failed look
+      writes one line "A poll failed" with `source_id`, `skill`, `watch`,
+      `tool`, `code`, `cause`, `duration_ms`, `failures` and `resting`. The
+      text of a tool's error is still neither logged by the poll nor stored;
+      a failed `watch_poll` job keeps `code`, `cause` and `duration_ms`.
+      Schema: `sources` gains `last_error_cause`, `first_failed_at`,
+      `last_failed_at`, `failed_polls`.

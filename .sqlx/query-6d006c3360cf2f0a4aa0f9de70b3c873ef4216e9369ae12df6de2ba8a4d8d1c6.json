@@ -1,0 +1,206 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT s.id as \"id!\", s.name, s.provider_id, s.decl_id, s.last_error as \"code!\",\n                  s.last_error_cause, s.first_failed_at, s.last_failed_at, s.failed_polls,\n                  s.failures, s.paused_until, s.next_poll_at, s.last_ok_at,\n                  p.origin as \"origin?\", p.declaration_json as \"declaration_json?\",\n                  u.display_name as \"person?\"\n           FROM sources s\n           LEFT JOIN providers p ON p.id = s.provider_id\n           LEFT JOIN users u ON u.id = s.user_id\n           WHERE s.mode = 'watch' AND s.last_error IS NOT NULL\n             AND s.enabled = 1 AND s.stopped_by_user = 0 AND s.declined_at IS NULL\n           ORDER BY COALESCE(s.last_failed_at, s.created_at) DESC, s.id LIMIT 200",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "provider_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "provider_id"
+          }
+        }
+      },
+      {
+        "name": "decl_id",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "decl_id"
+          }
+        }
+      },
+      {
+        "name": "code!",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "last_error"
+          }
+        }
+      },
+      {
+        "name": "last_error_cause",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "last_error_cause"
+          }
+        }
+      },
+      {
+        "name": "first_failed_at",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "first_failed_at"
+          }
+        }
+      },
+      {
+        "name": "last_failed_at",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "last_failed_at"
+          }
+        }
+      },
+      {
+        "name": "failed_polls",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "failed_polls"
+          }
+        }
+      },
+      {
+        "name": "failures",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "failures"
+          }
+        }
+      },
+      {
+        "name": "paused_until",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "paused_until"
+          }
+        }
+      },
+      {
+        "name": "next_poll_at",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "next_poll_at"
+          }
+        }
+      },
+      {
+        "name": "last_ok_at",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "last_ok_at"
+          }
+        }
+      },
+      {
+        "name": "origin?",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "providers",
+            "name": "origin"
+          }
+        }
+      },
+      {
+        "name": "declaration_json?",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "providers",
+            "name": "declaration_json"
+          }
+        }
+      },
+      {
+        "name": "person?",
+        "ordinal": 15,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "display_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "6d006c3360cf2f0a4aa0f9de70b3c873ef4216e9369ae12df6de2ba8a4d8d1c6"
+}

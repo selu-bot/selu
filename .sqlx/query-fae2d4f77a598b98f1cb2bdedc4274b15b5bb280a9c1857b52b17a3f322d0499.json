@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) FROM jobs\n         WHERE kind = 'watch_poll' AND resource_id = ? AND status = 'running'\n           AND julianday(started_at) > julianday('now', '-150 seconds')",
+  "describe": {
+    "columns": [
+      {
+        "name": "COUNT(*)",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "fae2d4f77a598b98f1cb2bdedc4274b15b5bb280a9c1857b52b17a3f322d0499"
+}

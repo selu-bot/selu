@@ -16,6 +16,8 @@ use std::time::Duration;
 use tonic::transport::Channel;
 use tracing::{debug, warn};
 
+use super::failure::{self, CallStage};
+
 use selu_capability::capability_client::CapabilityClient;
 use selu_capability::{
     ArtifactChunk, DownloadOutputArtifactRequest, InvokeChunk, InvokeRequest,
@@ -135,7 +137,10 @@ impl CapabilityGrpcClient {
                     tool = %tool_name,
                     "gRPC invoke failed: {}", e
                 );
-                anyhow!("gRPC invoke failed: {}", e)
+                failure::at(
+                    CallStage::Transport(e.code()),
+                    anyhow!("gRPC invoke failed: {}", e),
+                )
             })?
             .into_inner();
 
@@ -145,16 +150,23 @@ impl CapabilityGrpcClient {
                 tool = %tool_name,
                 "Capability returned error: {}", response.error
             );
-            return Err(anyhow!(
-                "Capability '{}' tool '{}' returned error: {}",
-                self.capability_id,
-                tool_name,
-                response.error
+            return Err(failure::at(
+                CallStage::ToolError,
+                anyhow!(
+                    "Capability '{}' tool '{}' returned error: {}",
+                    self.capability_id,
+                    tool_name,
+                    response.error
+                ),
             ));
         }
 
-        let result = String::from_utf8(response.result_json.to_vec())
-            .map_err(|_| anyhow!("Capability returned non-UTF8 result_json"))?;
+        let result = String::from_utf8(response.result_json.to_vec()).map_err(|_| {
+            failure::at(
+                CallStage::NotText,
+                anyhow!("Capability returned non-UTF8 result_json"),
+            )
+        })?;
         let result = Self::validate_result_json(&self.capability_id, tool_name, result)?;
 
         debug!(
@@ -187,8 +199,9 @@ impl CapabilityGrpcClient {
                 tool = %tool_name,
                 "Capability returned a legacy error in result_json"
             );
-            return Err(anyhow!(
-                "Capability '{capability_id}' tool '{tool_name}' reported an error"
+            return Err(failure::at(
+                CallStage::ToolError,
+                anyhow!("Capability '{capability_id}' tool '{tool_name}' reported an error"),
             ));
         }
 

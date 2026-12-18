@@ -17,6 +17,7 @@ use chrono::{DateTime, Duration, Timelike, Utc};
 use serde_json::{Map, Value, json};
 use sqlx::SqlitePool;
 
+use crate::capabilities::failure::{self, CallStage};
 use crate::capabilities::manifest::CapabilityManifest;
 use crate::permissions::resolve_credentials;
 use crate::permissions::tool_policy::{self, ToolPolicy};
@@ -54,6 +55,105 @@ pub mod errors {
     pub const BLOCKED: &str = "blocked";
     pub const TOOL_FAILED: &str = "tool_failed";
     pub const BAD_RESULT: &str = "bad_result";
+}
+
+/// Which case a failed poll was, for whoever looks after this Selu. Finer
+/// than [`errors`], and like them only what core knows by itself: a fixed
+/// set of codes, never what a tool or the outside world said.
+pub mod causes {
+    /// The call took longer than a poll may.
+    pub const TIMED_OUT: &str = "timed_out";
+    /// The skill's container could not be started.
+    pub const START_FAILED: &str = "start_failed";
+    /// A shared container had no free slot in time.
+    pub const BUSY: &str = "busy";
+    /// The call did not get through or did not come back. Followed by the
+    /// transport's own status: `call_failed.unavailable`.
+    pub const CALL_FAILED: &str = "call_failed";
+    /// The tool ran and answered with an error.
+    pub const TOOL_ERROR: &str = "tool_error";
+    /// The tool's answer is not JSON.
+    pub const NOT_JSON: &str = "not_json";
+    /// The answer has no list where the declaration says the items are.
+    pub const ITEMS_MISSING: &str = "items_missing";
+    /// The items were read but could not be taken in.
+    pub const NOT_STORED: &str = "not_stored";
+    /// One of core's own watches has no usable address.
+    pub const BAD_ADDRESS: &str = "bad_address";
+    /// The address is on this machine or a private network.
+    pub const NOT_PUBLIC: &str = "not_public";
+    /// The address did not answer, or answered with a failing status.
+    pub const UNREACHABLE: &str = "unreachable";
+    /// The address answered with more than core reads.
+    pub const TOO_LARGE: &str = "too_large";
+    /// What came back is not what this watch reads.
+    pub const NOT_READABLE: &str = "not_readable";
+    /// The declaration names a tool core does not have.
+    pub const UNKNOWN_TOOL: &str = "unknown_tool";
+}
+
+/// Why a poll did not work: the code the person's row is worded from, and
+/// the finer one kept for whoever looks after this Selu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Failure {
+    code: &'static str,
+    cause: String,
+}
+
+impl Failure {
+    fn new(code: &'static str, cause: &str) -> Self {
+        Self {
+            code,
+            cause: cause.to_string(),
+        }
+    }
+}
+
+/// A code that already says which case it is.
+impl From<&'static str> for Failure {
+    fn from(code: &'static str) -> Self {
+        Self::new(code, code)
+    }
+}
+
+/// The finer code for a failed tool call, from the stage it stopped at. The
+/// error's text is not looked at: it may quote the tool.
+fn cause_of_call(error: &anyhow::Error) -> String {
+    match failure::stage_of(error) {
+        Some(CallStage::Start) => causes::START_FAILED.to_string(),
+        Some(CallStage::Busy) => causes::BUSY.to_string(),
+        Some(CallStage::Transport(status)) => {
+            format!("{}.{}", causes::CALL_FAILED, transport_status(status))
+        }
+        Some(CallStage::ToolError) => causes::TOOL_ERROR.to_string(),
+        Some(CallStage::NotText) => causes::NOT_JSON.to_string(),
+        // Before a container was asked for at all.
+        None => causes::START_FAILED.to_string(),
+    }
+}
+
+/// The transport's status as a stable word.
+fn transport_status(status: tonic::Code) -> &'static str {
+    use tonic::Code;
+    match status {
+        Code::Ok => "ok",
+        Code::Cancelled => "cancelled",
+        Code::Unknown => "unknown",
+        Code::InvalidArgument => "invalid_argument",
+        Code::DeadlineExceeded => "deadline_exceeded",
+        Code::NotFound => "not_found",
+        Code::AlreadyExists => "already_exists",
+        Code::PermissionDenied => "permission_denied",
+        Code::ResourceExhausted => "resource_exhausted",
+        Code::FailedPrecondition => "failed_precondition",
+        Code::Aborted => "aborted",
+        Code::OutOfRange => "out_of_range",
+        Code::Unimplemented => "unimplemented",
+        Code::Internal => "internal",
+        Code::Unavailable => "unavailable",
+        Code::DataLoss => "data_loss",
+        Code::Unauthenticated => "unauthenticated",
+    }
 }
 
 /// Create the sources of every set-up skill for every user, and remove
@@ -217,6 +317,8 @@ pub struct PollReport {
     pub held_back: usize,
     /// A stable code when the poll did not work.
     pub error: Option<&'static str>,
+    /// Which case of it, for whoever looks after this Selu.
+    pub cause: Option<String>,
 }
 
 struct Polled {
@@ -283,14 +385,17 @@ pub async fn poll(state: &AppState, source_id: &str, now: DateTime<Utc>) -> Resu
     }
 
     let declaration = registry::get_declaration(db, &row.provider_id).await?;
+    let started = std::time::Instant::now();
     let outcome = match &declaration {
-        None => Err(errors::NO_LONGER_DECLARED),
+        None => Err(Failure::from(errors::NO_LONGER_DECLARED)),
         Some(declaration) => run(state, &source, &row, declaration, now).await,
     };
+    let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
     let report = match outcome {
         Ok(report) => report,
-        Err(code) => PollReport {
-            error: Some(code),
+        Err(failure) => PollReport {
+            error: Some(failure.code),
+            cause: Some(failure.cause),
             ..PollReport::default()
         },
     };
@@ -329,7 +434,8 @@ pub async fn poll(state: &AppState, source_id: &str, now: DateTime<Utc>) -> Resu
             let ok_at = to_rfc3339_utc(now);
             sqlx::query!(
                 "UPDATE sources SET poll_every_s = ?, next_poll_at = ?, last_ok_at = ?, last_error = NULL,
-                        failures = 0, paused_until = NULL
+                        failures = 0, paused_until = NULL,
+                        last_error_cause = NULL, first_failed_at = NULL, last_failed_at = NULL, failed_polls = 0
                  WHERE id = ?",
                 every,
                 next,
@@ -353,16 +459,42 @@ pub async fn poll(state: &AppState, source_id: &str, now: DateTime<Utc>) -> Resu
                 (Duration::seconds(base * (1 << failures.min(4))), None)
             };
             let next = to_rfc3339_utc(now + wait);
+            let failed_at = to_rfc3339_utc(now);
+            let cause = report.cause.as_deref().unwrap_or(code);
             sqlx::query!(
-                "UPDATE sources SET next_poll_at = ?, last_error = ?, failures = ?, paused_until = ? WHERE id = ?",
+                "UPDATE sources SET next_poll_at = ?, last_error = ?, failures = ?, paused_until = ?,
+                        last_error_cause = ?, first_failed_at = COALESCE(first_failed_at, ?),
+                        last_failed_at = ?, failed_polls = failed_polls + 1
+                 WHERE id = ?",
                 next,
                 code,
                 failures,
                 paused_until,
+                cause,
+                failed_at,
+                failed_at,
                 source_id
             )
             .execute(db)
             .await?;
+            // The one line per failed poll. Codes and numbers only: what the
+            // tool said is in none of them.
+            let tool = declaration
+                .as_ref()
+                .and_then(|declaration| declared_tool(declaration, &row.decl_id))
+                .unwrap_or_default();
+            tracing::warn!(
+                source_id,
+                skill = %row.provider_id,
+                watch = %row.decl_id,
+                tool,
+                code,
+                cause,
+                duration_ms,
+                failures,
+                resting = paused_until.is_some(),
+                "A poll failed"
+            );
         }
     }
 
@@ -376,10 +508,114 @@ pub async fn poll(state: &AppState, source_id: &str, now: DateTime<Utc>) -> Resu
                 )
                 .await
             }
-            Some(code) => jobs.fail(actor, job_id, json!({ "code": code })).await,
+            Some(code) => {
+                jobs.fail(
+                    actor,
+                    job_id,
+                    json!({ "code": code, "cause": report.cause, "duration_ms": duration_ms }),
+                )
+                .await
+            }
         };
     }
     Ok(report)
+}
+
+/// What became of the user asking for one more look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TryAgain {
+    /// Not one of the user's.
+    Gone,
+    /// Looking again cannot help: it is stopped, not something that is
+    /// looked at on a timer, or needs the user to put something right first.
+    NotPossible,
+    /// A look was started, or one was running already. Whether it is over
+    /// is on the row.
+    Looked,
+}
+
+/// Whether looking again can help with a poll's stable error code. Something
+/// that has to be set up or allowed first is not cured by another look.
+pub fn can_try_again(code: &str) -> bool {
+    !matches!(code, errors::NOT_SET_UP | errors::BLOCKED)
+}
+
+/// Whether a poll of this source is running right now. A job a restart left
+/// behind does not count for long.
+pub async fn is_polling(db: &SqlitePool, source_id: &str) -> Result<bool> {
+    let running = sqlx::query_scalar!(
+        "SELECT COUNT(*) FROM jobs
+         WHERE kind = 'watch_poll' AND resource_id = ? AND status = 'running'
+           AND julianday(started_at) > julianday('now', '-150 seconds')",
+        source_id
+    )
+    .fetch_one(db)
+    .await?;
+    Ok(running > 0)
+}
+
+/// The user's "try again" on something that could not be read: the rest is
+/// over, and it is looked at once now. Waits up to `wait` for that look; a
+/// longer one goes on by itself and shows on the row as still trying.
+///
+/// The strikes start over, so one more failure backs off instead of resting
+/// for hours again. Since when it failed stays until a look works.
+pub async fn try_again(
+    state: &AppState,
+    user_id: &str,
+    source_id: &str,
+    wait: std::time::Duration,
+) -> Result<TryAgain> {
+    let db = &state.db;
+    let Some(row) = sqlx::query!(
+        r#"SELECT mode, enabled as "enabled: bool", stopped_by_user as "stopped: bool",
+                  last_error, poll_every_s
+           FROM sources WHERE id = ? AND user_id = ?"#,
+        source_id,
+        user_id
+    )
+    .fetch_optional(db)
+    .await?
+    else {
+        return Ok(TryAgain::Gone);
+    };
+    let curable = row.last_error.as_deref().is_none_or(can_try_again);
+    if row.mode != "watch" || !row.enabled || row.stopped || !curable {
+        return Ok(TryAgain::NotPossible);
+    }
+    let deadline = tokio::time::Instant::now() + wait;
+    if !is_polling(db, source_id).await? {
+        // Claimed like a due poll, so the tick does not start a second one.
+        let now = Utc::now();
+        let claim_until = to_rfc3339_utc(
+            now + Duration::seconds(
+                row.poll_every_s
+                    .unwrap_or(900)
+                    .max(POLL_TIMEOUT_SECONDS as i64),
+            ),
+        );
+        sqlx::query!(
+            "UPDATE sources SET failures = 0, paused_until = NULL, next_poll_at = ? WHERE id = ?",
+            claim_until,
+            source_id
+        )
+        .execute(db)
+        .await?;
+        let state = state.clone();
+        let id = source_id.to_string();
+        let look = tokio::spawn(async move {
+            if let Err(error) = poll(&state, &id, Utc::now()).await {
+                tracing::error!(source_id = %id, "A poll could not be recorded: {error:#}");
+            }
+        });
+        let _ = tokio::time::timeout_at(deadline, look).await;
+        return Ok(TryAgain::Looked);
+    }
+    // One is on its way already: wait for that one.
+    while tokio::time::Instant::now() < deadline && is_polling(db, source_id).await? {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    }
+    Ok(TryAgain::Looked)
 }
 
 async fn in_quiet_hours(db: &SqlitePool, user_id: &str, now: DateTime<Utc>) -> bool {
@@ -410,13 +646,29 @@ impl Entry<'_> {
     }
 }
 
+/// The tool a declared entry is read with.
+fn declared_tool<'a>(declaration: &'a Declaration, decl_id: &str) -> Option<&'a str> {
+    declaration
+        .watchers
+        .iter()
+        .find(|watcher| watcher.id == decl_id)
+        .map(|watcher| watcher.tool.as_str())
+        .or_else(|| {
+            declaration
+                .context
+                .iter()
+                .find(|feed| feed.id == decl_id)
+                .and_then(|feed| feed.tool.as_deref())
+        })
+}
+
 async fn run(
     state: &AppState,
     source: &Source,
     row: &Polled,
     declaration: &Declaration,
     now: DateTime<Utc>,
-) -> Result<PollReport, &'static str> {
+) -> Result<PollReport, Failure> {
     let db = &state.db;
     let entry = declaration
         .watchers
@@ -451,20 +703,19 @@ async fn run(
     let result: Value = if crate::providers::core::is_own_watch(&row.provider_id) {
         match crate::providers::core::call(tool, &args).await {
             Ok(result) => result,
-            Err(crate::providers::core::CoreError::NotReadable) => {
-                return Err(errors::BAD_RESULT);
-            }
-            Err(_) => return Err(errors::TOOL_FAILED),
+            Err(error) => return Err(core_failure(error)),
         }
     } else {
-        let text = call_skill_tool(state, source, row, tool, args).await?;
-        serde_json::from_str(&text).map_err(|_| errors::BAD_RESULT)?
+        let text = call_skill_tool(state, row, tool, args).await?;
+        serde_json::from_str(&text)
+            .map_err(|_| Failure::new(errors::BAD_RESULT, causes::NOT_JSON))?
     };
     let tz = crate::proactive::user_time_zone(db, &row.user_id).await;
 
     match entry {
         Entry::Watcher(watcher) => {
-            let items = items_at(&result, watcher.items.as_deref()).ok_or(errors::BAD_RESULT)?;
+            let items = items_at(&result, watcher.items.as_deref())
+                .ok_or(Failure::new(errors::BAD_RESULT, causes::ITEMS_MISSING))?;
             let kind = declaration
                 .signals
                 .iter()
@@ -495,7 +746,7 @@ async fn run(
                     Ok(ingest::ItemOutcome::Unreadable) => report.skipped += 1,
                     Err(error) => {
                         tracing::error!(source_id = %source.id, "Could not take an item: {error:#}");
-                        return Err(errors::BAD_RESULT);
+                        return Err(Failure::new(errors::BAD_RESULT, causes::NOT_STORED));
                     }
                 }
             }
@@ -522,7 +773,8 @@ async fn run(
         }
         Entry::Feed(feed) => {
             let compiled = feed.compile().ok_or(errors::NO_LONGER_DECLARED)?;
-            let items = items_at(&result, feed.items.as_deref()).ok_or(errors::BAD_RESULT)?;
+            let items = items_at(&result, feed.items.as_deref())
+                .ok_or(Failure::new(errors::BAD_RESULT, causes::ITEMS_MISSING))?;
             let ingested = ingest::ingest_context(
                 db,
                 source,
@@ -543,7 +795,7 @@ async fn run(
             .context("ingest a context feed")
             .map_err(|error| {
                 tracing::error!(source_id = %source.id, "{error:#}");
-                errors::BAD_RESULT
+                Failure::new(errors::BAD_RESULT, causes::NOT_STORED)
             })?;
             Ok(PollReport {
                 items: items.len(),
@@ -551,6 +803,7 @@ async fn run(
                 skipped: ingested.skipped,
                 held_back: 0,
                 error: None,
+                cause: None,
             })
         }
     }
@@ -558,13 +811,34 @@ async fn run(
 
 /// Call a skill's declared tool for core itself: in the skill's container,
 /// as the user, with their credentials and egress rules.
+/// Why one of core's own watches could not be read.
+fn core_failure(error: crate::providers::core::CoreError) -> Failure {
+    use crate::providers::core::CoreError;
+    use crate::providers::core::fetch::FetchError;
+    match error {
+        CoreError::NotReadable => Failure::new(errors::BAD_RESULT, causes::NOT_READABLE),
+        CoreError::BadTarget | CoreError::Fetch(FetchError::BadAddress) => {
+            Failure::new(errors::TOOL_FAILED, causes::BAD_ADDRESS)
+        }
+        CoreError::Fetch(FetchError::NotPublic) => {
+            Failure::new(errors::TOOL_FAILED, causes::NOT_PUBLIC)
+        }
+        CoreError::Fetch(FetchError::Unreachable) => {
+            Failure::new(errors::TOOL_FAILED, causes::UNREACHABLE)
+        }
+        CoreError::Fetch(FetchError::TooLarge) => {
+            Failure::new(errors::TOOL_FAILED, causes::TOO_LARGE)
+        }
+        CoreError::UnknownTool => Failure::new(errors::TOOL_FAILED, causes::UNKNOWN_TOOL),
+    }
+}
+
 async fn call_skill_tool(
     state: &AppState,
-    source: &Source,
     row: &Polled,
     tool: &str,
     args: Value,
-) -> Result<String, &'static str> {
+) -> Result<String, Failure> {
     let db = &state.db;
     let loaded = state.skills.load_full();
     let (skill_id, manifest) =
@@ -574,20 +848,20 @@ async fn call_skill_tool(
     if !manifest.tools.iter().any(|declared| {
         declared.name == tool && declared.risk.as_deref() == Some(declared::RISK_READ)
     }) {
-        return Err(errors::NO_LONGER_DECLARED);
+        return Err(errors::NO_LONGER_DECLARED.into());
     }
     // A tool the user (or the admin for everyone) set to Block is not called.
     if matches!(
         tool_policy::get_effective_policy(db, &row.user_id, &manifest.id, tool).await,
         Ok(Some(ToolPolicy::Block))
     ) {
-        return Err(errors::BLOCKED);
+        return Err(errors::BLOCKED.into());
     }
     if resolve_credentials(&state.credentials, manifest, &row.user_id)
         .await
         .is_err()
     {
-        return Err(errors::NOT_SET_UP);
+        return Err(errors::NOT_SET_UP.into());
     }
     let manifests: HashMap<String, CapabilityManifest> =
         HashMap::from([(manifest.id.clone(), manifest.clone())]);
@@ -607,13 +881,10 @@ async fn call_skill_tool(
     );
     match tokio::time::timeout(std::time::Duration::from_secs(POLL_TIMEOUT_SECONDS), call).await {
         Ok(Ok(text)) => Ok(text),
-        Ok(Err(error)) => {
-            // The error may quote what the tool said: it is logged without
-            // the text and never stored.
-            tracing::warn!(source_id = %source.id, tool, "A poll's tool call failed ({} chars)", error.to_string().len());
-            Err(errors::TOOL_FAILED)
-        }
-        Err(_) => Err(errors::TOOL_FAILED),
+        // The error may quote what the tool said: only the stage it stopped
+        // at is kept, and the text is neither logged nor stored.
+        Ok(Err(error)) => Err(Failure::new(errors::TOOL_FAILED, &cause_of_call(&error))),
+        Err(_) => Err(Failure::new(errors::TOOL_FAILED, causes::TIMED_OUT)),
     }
 }
 

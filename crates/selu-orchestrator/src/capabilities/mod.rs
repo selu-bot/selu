@@ -1,5 +1,6 @@
 pub mod discovery;
 pub mod egress_proxy;
+pub mod failure;
 #[cfg(test)]
 pub mod fake;
 pub mod grpc;
@@ -202,9 +203,12 @@ impl CapabilityEngine {
             let permit = tokio::time::timeout(SHARED_SEMAPHORE_TIMEOUT, semaphore.acquire_owned())
                 .await
                 .map_err(|_| {
-                    anyhow!(
-                        "Shared capability '{}' is at max concurrency — timed out waiting for a slot",
-                        cap_id
+                    failure::at(
+                        failure::CallStage::Busy,
+                        anyhow!(
+                            "Shared capability '{}' is at max concurrency — timed out waiting for a slot",
+                            cap_id
+                        ),
                     )
                 })?
                 .map_err(|_| anyhow!("Shared capability '{}' semaphore closed", cap_id))?;
@@ -235,7 +239,8 @@ impl CapabilityEngine {
                 &egress_policy,
                 false,
             )
-            .await?;
+            .await
+            .map_err(|error| failure::at(failure::CallStage::Start, error))?;
 
         let result = client
             .invoke(&actual_tool, args, credentials, thread_id, thread_id)
@@ -262,7 +267,8 @@ impl CapabilityEngine {
                             &egress_policy,
                             false,
                         )
-                        .await?;
+                        .await
+                        .map_err(|error| failure::at(failure::CallStage::Start, error))?;
                     return client
                         .invoke(
                             &actual_tool,

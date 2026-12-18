@@ -10,7 +10,7 @@ import { Button, ConfirmDialog, Field, Input, StatusBadge } from '../../shared/u
 import { serverTime } from '../home/ForYou'
 import { ManagementSection, ManagementSheet } from '../management/Management'
 import { MEMORIES_KEY, memoriesApi } from './memoriesApi'
-import { DESTINATIONS_KEY, WATCHING_KEY, destinationChoices, watchingApi, withChangedItem, withoutItem, type Destination, type WatchGroup, type WatchItem, type WatchList } from './watchingApi'
+import { DESTINATIONS_KEY, WATCHING_KEY, anyRetrying, destinationChoices, nextTryAt, problemHelp, watchingApi, withChangedItem, withoutItem, type Destination, type WatchGroup, type WatchItem, type WatchList } from './watchingApi'
 import '../management/final-management.css'
 import './Activity.css'
 import './WhatIWatch.css'
@@ -21,6 +21,14 @@ const messages = defineTranslations(
     description: 'What I keep an eye on for you, how often and why. I decide that myself, so there is nothing to switch on — but you can stop anything here.',
     loadError: 'Couldn’t load what I watch.',
     retry: 'Try again',
+    trying: 'I’m trying again right now …',
+    nextTry: 'I’ll try again by myself around {time}.',
+    sinceLine: 'I haven’t been able to read this since {time}.',
+    readAgain: 'I can read this again',
+    stillNot: 'I still can’t read this',
+    stillTrying: 'This is taking a little longer. I’ll keep trying.',
+    retryError: 'Couldn’t try again',
+    fixAsk: 'The person who looks after this Selu can put this right under Skills.',
     empty: 'Nothing to watch yet',
     emptyBody: 'As soon as a skill that can keep an eye on something is set up, or a phone is paired, it shows up here on its own. You can also give me a web page or a feed to watch.',
     fromSkill: 'Skill',
@@ -104,6 +112,14 @@ const messages = defineTranslations(
     description: 'Worauf ich für dich achte, wie oft und warum. Das entscheide ich selbst, du musst also nichts einschalten – aber du kannst hier alles stoppen.',
     loadError: 'Worauf ich achte, konnte nicht geladen werden.',
     retry: 'Erneut versuchen',
+    trying: 'Ich versuche es gerade noch einmal …',
+    nextTry: 'Ich versuche es gegen {time} von selbst wieder.',
+    sinceLine: 'Seit {time} kann ich das nicht lesen.',
+    readAgain: 'Das kann ich wieder lesen',
+    stillNot: 'Das kann ich noch immer nicht lesen',
+    stillTrying: 'Das dauert etwas länger. Ich versuche es weiter.',
+    retryError: 'Erneut versuchen hat nicht geklappt',
+    fixAsk: 'Wer sich um dieses Selu kümmert, kann das unter Skills in Ordnung bringen.',
     empty: 'Noch nichts, worauf ich achten kann',
     emptyBody: 'Sobald ein Skill eingerichtet ist, der auf etwas achten kann, oder ein Handy verbunden ist, steht es hier von selbst. Du kannst mir auch eine Webseite oder einen Feed nennen, auf den ich achten soll.',
     fromSkill: 'Skill',
@@ -272,7 +288,8 @@ export function WhatIWatch() {
   const cache = useQueryClient()
   const session = useQuery({ queryKey: ['session'], queryFn: api.session, staleTime: Infinity })
   const timezone = session.data?.timezone ?? 'UTC'
-  const list = useQuery({ queryKey: WATCHING_KEY, queryFn: watchingApi.list })
+  // While a look is running on a row, the list is asked for again until it is over.
+  const list = useQuery({ queryKey: WATCHING_KEY, queryFn: watchingApi.list, refetchInterval: (query) => anyRetrying(query.state.data) ? 3000 : false })
   const groups = list.data?.watching ?? []
   const [stopping, setStopping] = useState<WatchItem | null>(null)
   const [forget, setForget] = useState(false)
@@ -284,6 +301,17 @@ export function WhatIWatch() {
     mutationFn: ({ id, ...changes }: { id: string; stopped?: boolean; only_on_my_machine?: boolean }) => watchingApi.change(id, changes),
     onSuccess: keep,
     onError: (error) => notices.error(error, copy.saveError),
+  })
+  // "Try again": the row comes back well, still with its sentence, or still trying.
+  const retry = useMutation({
+    mutationFn: ({ id }: { id: string }) => watchingApi.retry(id),
+    onSuccess: (item) => {
+      keep(item)
+      if (!item.problem) notices.success(copy.readAgain, item.name)
+      else if (item.problem.retrying) notices.notify({ kind: 'info', title: copy.stillTrying, body: item.name })
+      else notices.notify({ kind: 'info', title: copy.stillNot, body: item.problem.message })
+    },
+    onError: (error) => { notices.error(error, copy.retryError); void cache.invalidateQueries({ queryKey: WATCHING_KEY }) },
   })
   // Stopping first, forgetting second: if the second step fails the thing is
   // still stopped, and the person is told what is left to do.
@@ -341,7 +369,7 @@ export function WhatIWatch() {
   // The server's own sentence; the ones here are only for a server that sends none.
   const noticeText = (notice: Exclude<ProviderNotice, null>, group: WatchGroup) => group.provider.problem?.message?.trim()
     || (notice === 'newer' ? copy.needsNewer : notice === 'unreadable' ? copy.unreadable : notice === 'partial' ? copy.partial : notice === 'not_set_up' ? copy.notSetUp : copy.nothingHere)
-  const busyId = change.isPending ? change.variables.id : remove.isPending ? remove.variables.item.id : null
+  const busyId = change.isPending ? change.variables.id : remove.isPending ? remove.variables.item.id : retry.isPending ? retry.variables.id : null
 
   // "New events go to …": only shown where there is something to choose.
   const destinations = useQuery({ queryKey: DESTINATIONS_KEY, queryFn: watchingApi.destinations })
@@ -388,6 +416,9 @@ export function WhatIWatch() {
                 const address = shownAddress(item.address)
                 const notLive = suggested || stopped ? null : liveLine(item, copy)
                 const addedBy = addedByLine(item, copy)
+                const help = stopped || suggested ? null : problemHelp(item)
+                const trying = Boolean(item.problem?.retrying) || (retry.isPending && retry.variables.id === item.id)
+                const nextTry = nextTryAt(item, Date.now())
                 return <li key={item.id} className={`watch-row${stopped ? ' is-stopped' : ''}`}>
                   <div className="watch-copy">
                     <div className="watch-head">
@@ -398,7 +429,12 @@ export function WhatIWatch() {
                     {address && <a className="watch-address" href={address.href} target="_blank" rel="noopener noreferrer">{address.text}</a>}
                     {lines.often && <p>{lines.often}</p>}
                     {lines.why && <p className="watch-why">{lines.why}</p>}
-                    {item.problem && <p className="watch-problem"><AlertTriangle aria-hidden="true" /><span>{item.problem.message}</span></p>}
+                    {item.problem && <p className="watch-problem"><AlertTriangle aria-hidden="true" /><span>{item.problem.message}{help === 'fix' && <> {session.data?.is_admin
+                      ? <Link to="/app/system/skills" className="watch-link">{copy.openSkills}</Link>
+                      : copy.fixAsk}</>}</span></p>}
+                    {help === 'retry' && <p className="watch-why" role="status">{trying
+                      ? copy.trying
+                      : [item.problem?.since ? copy.sinceLine.replace('{time}', when(item.problem.since)) : null, nextTry ? copy.nextTry.replace('{time}', when(nextTry)) : null].filter(Boolean).join(' ')}</p>}
                     {notLive && <p className="watch-why">{notLive}</p>}
                     {item.very_busy && !stopped && <p className="watch-why">{copy.veryBusy}</p>}
                     <small>{[suggested ? null : lastSeen(item), addedBy].filter(Boolean).join(' · ')}</small>
@@ -412,6 +448,7 @@ export function WhatIWatch() {
                       <button type="button" role="switch" className="final-switch" aria-checked={item.only_on_my_machine} aria-label={`${copy.onlyMine}: ${item.name}`} disabled={pending}
                         onClick={() => change.mutate({ id: item.id, only_on_my_machine: !item.only_on_my_machine })} />
                     </label>
+                    {help === 'retry' && <Button size="sm" loading={trying} disabled={pending || trying} aria-label={`${copy.retry}: ${item.name}`} onClick={() => retry.mutate({ id: item.id })}>{copy.retry}</Button>}
                     {item.stopped_by_user
                       ? <Button size="sm" loading={pending && change.variables?.stopped === false} disabled={pending} onClick={() => change.mutate({ id: item.id, stopped: false })}>{copy.start}</Button>
                       : <Button size="sm" disabled={pending} onClick={() => { setForget(false); setStopping(item) }}>{copy.stop}</Button>}

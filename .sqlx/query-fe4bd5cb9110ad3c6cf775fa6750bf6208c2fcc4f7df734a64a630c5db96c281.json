@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE sources SET next_poll_at = ?, last_error = ?, failures = ?, paused_until = ?,\n                        last_error_cause = ?, first_failed_at = COALESCE(first_failed_at, ?),\n                        last_failed_at = ?, failed_polls = failed_polls + 1\n                 WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "fe4bd5cb9110ad3c6cf775fa6750bf6208c2fcc4f7df734a64a630c5db96c281"
+}
