@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COALESCE(started_at, created_at) as \"began!: String\"\n           FROM conversation_runs WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "began!: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d25bac29a2045a5024794851a06ce8a7eba85eda663aff6d3ef5f0b94006c7f7"
+}

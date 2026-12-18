@@ -481,9 +481,14 @@ pub async fn update(
         let run_id = clean(Some(activity.run_id), 80);
         match (run_id, clean(activity.token, 512)) {
             (Some(run_id), Some(token)) => {
+                // Said again for an activity that is known already, it
+                // counts as new: the phone still shows it, so an end that
+                // could not be sent before is tried once more.
                 sqlx::query!(
                     "INSERT INTO live_activities (device_id, run_id, push_token) VALUES (?, ?, ?)
-                     ON CONFLICT(device_id, run_id) DO UPDATE SET push_token = excluded.push_token",
+                     ON CONFLICT(device_id, run_id) DO UPDATE SET
+                         push_token = excluded.push_token,
+                         created_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')",
                     device_id,
                     run_id,
                     token

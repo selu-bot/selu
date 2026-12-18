@@ -66,7 +66,7 @@ const messages = defineTranslations(
     snoozeError: 'Das konnte nicht weggelegt werden',
     comesBack: 'Kommt wieder: {time}',
     statusActed: 'Erledigt',
-    statusDismissed: 'Ausgeblendet',
+    statusDismissed: 'Zur Seite gelegt',
     statusExpired: 'Nicht mehr aktuell',
     okayNeeded: 'Deine Zustimmung ist nötig',
     statusAllowed: 'Du hast das erlaubt',

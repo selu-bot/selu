@@ -643,6 +643,14 @@ async fn drain_at(state: &AppState, now: DateTime<Utc>) -> Result<()> {
         match send(state, &queued).await {
             Attempt::Sent => {
                 finish(db, &queued.id, "sent", None).await?;
+                // When it left, so that "it came late" can be told apart:
+                // late from here, or late on its way to the phone.
+                info!(
+                    channel = %queued.channel,
+                    attempts = queued.attempts + 1,
+                    waited_ms = (Utc::now() - created_at).num_milliseconds(),
+                    "A notification was handed over"
+                );
                 if let Some(card_id) = &queued.card_id {
                     cards::mark_delivered(db, card_id).await?;
                     if let Some(card) = cards::get(db, &queued.user_id, card_id).await? {
@@ -670,6 +678,14 @@ async fn drain_at(state: &AppState, now: DateTime<Utc>) -> Result<()> {
                 )
                 .execute(db)
                 .await?;
+                if status == "queued" {
+                    warn!(
+                        channel = %queued.channel,
+                        code,
+                        attempts,
+                        "A notification could not be handed over; it is tried again"
+                    );
+                }
                 if status == "failed" {
                     say_the_relay_did_not_take_it(&queued, code);
                 }

@@ -487,6 +487,23 @@ mod tests {
         assert_eq!(on("question", json!([])), json!({}));
         assert_eq!(on("briefing", json!([])), json!({}));
         assert!(on("heads_up", json!([])).get("primary").is_none());
+        // A card that only tells something — a reminder — can be rated and
+        // brought back later from its notification. Nothing there puts it
+        // aside: that is done on the card itself.
+        let telling = on("heads_up", json!([]));
+        let mut ids: Vec<&str> = telling
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["less_like_this", "snooze", "useful"]);
+        assert_eq!(
+            telling["snooze"]["body"],
+            json!({ "state": "snoozed", "for_minutes": 60 })
+        );
+        assert!(!telling.to_string().contains("dismissed"));
     }
 
     #[test]

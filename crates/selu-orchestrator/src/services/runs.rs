@@ -1072,6 +1072,13 @@ mod tests {
     async fn a_proactive_run_through_start_run_is_silent_and_marked_proactive() {
         let app = test_app().await;
         let (pipe_id, thread_id) = thread_on_home_pipe(&app).await;
+        // A phone that could be shown "working on it".
+        let device_id = crate::notifications::outbox::tests::pair_phone(&app, "push-token-1").await;
+        sqlx::query("UPDATE devices SET la_start_token = 'start-token-1' WHERE id = ?")
+            .bind(&device_id)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
         app.model
             .push_tool_call(
                 crate::proactive::tools::STAY_QUIET,
@@ -1107,6 +1114,15 @@ mod tests {
             ("wakeup", "proactive", Some("signal-1"), "completed")
         );
         assert!(journal(&app, &runs[0].0).await.is_empty());
+        // What the Selu does of its own accord is not put on a Lock Screen:
+        // nobody asked and is waiting, and what comes of it comes as a card.
+        let shown: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM notification_outbox WHERE channel = 'apns_live_activity'",
+        )
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+        assert_eq!(shown, 0);
         // It was offered the proactive tools, not the chat ones.
         let offered = &app.model.calls().await[0].tool_names;
         assert!(offered.iter().any(|name| name == "stay_quiet"));
