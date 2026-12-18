@@ -1040,7 +1040,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_phone_hands_over_the_tokens_for_what_it_shows_while_selu_works() {
+    async fn a_phone_hands_over_the_token_of_what_it_shows_and_an_old_start_token_is_read_past() {
         let (app, db) = test_app().await;
         let user = seed_user(&db).await;
         let session = session(&db, &user).await;
@@ -1059,7 +1059,10 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["has_la_start_token"], true);
+        // An app from before "working on it" left the Lock Screen still
+        // sends a token to start it with: taken without complaint, kept
+        // nowhere.
+        assert!(body.get("has_la_start_token").is_none());
         // Known to the server, never handed back.
         assert!(!body.to_string().contains("start-token-1"));
         assert!(!body.to_string().contains("activity-token-1"));

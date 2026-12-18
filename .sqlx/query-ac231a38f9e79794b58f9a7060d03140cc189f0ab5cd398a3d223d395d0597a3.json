@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id as \"id!\", name, platform, model, os_version, app_version, push_env, push_token,\n                  la_start_token, widget_push_token, capabilities_json, audio_route, last_seen_at, last_context_at, created_at\n           FROM devices WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC, id",
+  "query": "SELECT id as \"id!\", name, platform, model, os_version, app_version, push_env, push_token,\n                  widget_push_token, capabilities_json, audio_route, last_seen_at, last_context_at, created_at\n           FROM devices WHERE id = ? AND user_id = ? AND revoked_at IS NULL",
   "describe": {
     "columns": [
       {
@@ -92,19 +92,8 @@
         }
       },
       {
-        "name": "la_start_token",
-        "ordinal": 8,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "devices",
-            "name": "la_start_token"
-          }
-        }
-      },
-      {
         "name": "widget_push_token",
-        "ordinal": 9,
+        "ordinal": 8,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -115,7 +104,7 @@
       },
       {
         "name": "capabilities_json",
-        "ordinal": 10,
+        "ordinal": 9,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -126,7 +115,7 @@
       },
       {
         "name": "audio_route",
-        "ordinal": 11,
+        "ordinal": 10,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -137,7 +126,7 @@
       },
       {
         "name": "last_seen_at",
-        "ordinal": 12,
+        "ordinal": 11,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -148,7 +137,7 @@
       },
       {
         "name": "last_context_at",
-        "ordinal": 13,
+        "ordinal": 12,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -159,7 +148,7 @@
       },
       {
         "name": "created_at",
-        "ordinal": 14,
+        "ordinal": 13,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -170,13 +159,12 @@
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 2
     },
     "nullable": [
       true,
       false,
       false,
-      true,
       true,
       true,
       true,
@@ -190,5 +178,5 @@
       false
     ]
   },
-  "hash": "1d32dda8fbbc19f0bf15fc9afb380ffab91925d0da793a6514a47f0096ba3f0c"
+  "hash": "ac231a38f9e79794b58f9a7060d03140cc189f0ab5cd398a3d223d395d0597a3"
 }

@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) as \"n!: i64\" FROM cards\n                   WHERE user_id = ? AND run_id = ? AND kind = 'approval'\n                     AND status IN ('pending', 'delivered', 'seen', 'opened')",
+  "describe": {
+    "columns": [
+      {
+        "name": "n!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "89554b1ff8ee962175ce65a44c0b73709aa055a96203a7ec3446e783738d5312"
+}

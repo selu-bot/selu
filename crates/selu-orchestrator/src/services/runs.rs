@@ -88,7 +88,8 @@ impl RunMode {
 pub enum RunWatch {
     /// Somebody follows the run in an app: everything the engine reports is
     /// journaled as conversation events, approvals are asked for inline, and
-    /// the user's devices are told when it starts and ends.
+    /// when it is over — or stops to ask — the user's phones are told,
+    /// unless somebody has the conversation on screen.
     Live,
     /// Nothing is journaled. For threads no app shows.
     Silent,
@@ -455,35 +456,32 @@ impl Run {
             .await
             .context("start the run")?;
         let live = self.watch == RunWatch::Live;
-        if live {
-            crate::notifications::activity::run_started(
-                state,
-                &self.user_id,
-                &self.pipe_id,
-                &self.thread_id,
-                &self.id,
-                &input.text,
-            )
-            .await;
-        }
         let result = self.turn(state, input).await;
         if let (true, Err(error)) = (live, &result) {
             // Nobody else hears about it: the app only gets a stable code.
             tracing::error!(run_id = %self.id, "Conversation run failed: {error:#}");
         }
         let (status, error_code) = outcome_status(&result);
+        // Who has the conversation on screen from here on sees how it ended.
+        let ending = std::time::Instant::now();
         if let Err(error) = self.set_status(state, status, error_code).await {
             tracing::error!(run_id = %self.id, "Could not finish conversation run: {error:#}");
         }
         if live {
-            crate::notifications::activity::run_finished(
+            // Whoever asked and is not looking any more hears of it on
+            // their phone: the answer, or that it did not work.
+            crate::notifications::answer::run_ended(
                 state,
                 &self.user_id,
                 &self.pipe_id,
                 &self.thread_id,
                 &self.id,
-            )
-            .await;
+                result
+                    .as_ref()
+                    .ok()
+                    .map(|output| output.reply_text.as_str()),
+                ending,
+            );
         }
         result
     }
@@ -1227,15 +1225,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_proactive_run_is_silent_and_marked_proactive() {
-        let app = test_app().await;
+        let mut app = test_app().await;
         let (pipe_id, thread_id) = thread_on_home_pipe(&app).await;
-        // A phone that could be shown "working on it".
-        let device_id = crate::notifications::outbox::tests::pair_phone(&app, "push-token-1").await;
-        sqlx::query("UPDATE devices SET la_start_token = 'start-token-1' WHERE id = ?")
-            .bind(&device_id)
-            .execute(&app.state.db)
-            .await
-            .unwrap();
+        // A phone that could be told.
+        app.state.looking.grace = std::time::Duration::ZERO;
+        crate::notifications::outbox::tests::pair_phone(&app, "push-token-1").await;
         app.model
             .push_tool_call(
                 crate::proactive::tools::STAY_QUIET,
@@ -1271,15 +1265,15 @@ mod tests {
             ("wakeup", "proactive", Some("signal-1"), "completed")
         );
         assert!(journal(&app, &runs[0].0).await.is_empty());
-        // What the Selu does of its own accord is not put on a Lock Screen:
-        // nobody asked and is waiting, and what comes of it comes as a card.
-        let shown: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM notification_outbox WHERE channel = 'apns_live_activity'",
-        )
-        .fetch_one(&app.state.db)
-        .await
-        .unwrap();
-        assert_eq!(shown, 0);
+        // What the Selu does of its own accord sends no "your answer is
+        // ready": nobody asked and is waiting, and what comes of it comes
+        // as a card.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let told: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM notification_outbox")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+        assert_eq!(told, 0);
         // It was offered the proactive tools, not the chat ones.
         let offered = &app.model.calls().await[0].tool_names;
         assert!(offered.iter().any(|name| name == "stay_quiet"));

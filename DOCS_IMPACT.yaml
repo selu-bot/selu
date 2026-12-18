@@ -9367,3 +9367,115 @@ entries:
     waiting there is no number. Something dealt with on the web or run out
     while the phone was in the pocket leaves the number when the app is next
     opened or the next notification arrives.
+
+- id: 2026-12-18-answer-notification-no-working-activity
+  date: 2026-12-18
+  pr:
+  area: notifications
+  type: changed
+  audience: both
+  summary: "No \"working on it\" on the Lock Screen while the Selu answers; one notification when the answer is there"
+  affected_files:
+    - crates/selu-orchestrator/migrations/0126_no_run_activity.sql
+    - crates/selu-orchestrator/src/notifications/answer.rs
+    - crates/selu-orchestrator/src/notifications/activity.rs
+    - crates/selu-orchestrator/src/notifications/payload.rs
+    - crates/selu-orchestrator/src/notifications/relay.rs
+    - crates/selu-orchestrator/src/notifications/outbox.rs
+    - crates/selu-orchestrator/src/services/runs.rs
+    - crates/selu-orchestrator/src/services/approvals.rs
+    - crates/selu-orchestrator/src/api/conversations.rs
+    - crates/selu-orchestrator/src/devices/registry.rs
+    - ui/src/features/chat/useConversationThread.ts
+    - ui/src/api.ts
+  docs_sections:
+    - user-guide/channels/ios
+    - user-guide/channels/web-chat
+    - user-guide/selu/notifications
+    - user-guide/selu/approvals
+    - user-guide/selu/chat
+    - reference/push-relay
+    - reference/api
+  details: |
+    Removed: the Live Activity ("Working on it" / "Ich bin dran", then
+    "Done") that appeared on the iPhone's Lock Screen and Dynamic Island
+    while the Selu worked on something the person had just asked. The server
+    starts nothing for a run any more, sends no start, update or end for it
+    and keeps no token to start it with.
+
+    What stays on the Lock Screen (unchanged): the two things the Selu shows
+    of its own accord — "when to leave" (`leave_by`) and "something under
+    way" (`watching`), started with the tools `live_activity_start` /
+    `live_activity_update`. The "working on it" display inside the
+    conversation (app and web) stays as well.
+
+    Instead: one ordinary notification on the phone, headed with the Selu's
+    name. A tap opens that conversation.
+    - The answer is there: shows the beginning of the answer (plain words,
+      at most 240 characters).
+    - The Selu could not finish: "I couldn't finish that. Open the chat to
+      try again." / „Das habe ich nicht geschafft. Öffne den Chat und
+      versuch es noch einmal."
+    - The Selu stopped to ask for a yes or no in the conversation: shows the
+      question in words. (New: until now a question asked in a conversation
+      sent no notification at all — only the Lock Screen activity went on
+      saying "working".) When the run goes on and ends after the answer,
+      the answer notification follows as usual.
+    When it is NOT sent:
+    - Somebody has that conversation on screen: the app in front on it, or
+      the web chat showing it in a visible, focused window. They say so the
+      moment the answer (or the question, or the failure) reaches them; the
+      server waits 3 seconds for that word before it notifies the phones.
+      The app also holds the banner back itself when it is in front on that
+      conversation.
+    - Notifications for phones are switched off (the one existing switch).
+    - A question that was answered within those 3 seconds, or before the
+      notification could be sent.
+    - What the Selu does of its own accord (a closer look, a reminder): its
+      card is the notification, as before. A run that left its questions on
+      a card is announced by that card alone — never two notifications.
+    During the person's quiet hours it arrives without a sound
+    (`interruption-level: passive`); with the first-generation relay (`v1`),
+    which rings for everything, it is not sent in quiet hours. No new
+    setting. It does not add to the number on the app's icon: it carries the
+    current number of things under "For you" like every notification.
+
+    What the relay and the push service see (reference/push-relay): the
+    Selu's name and one of three lines that say nothing of the content —
+    "Your answer is ready" / „Deine Antwort ist da", "I need a yes or no
+    from you to go on" / „Ich brauche ein Ja oder Nein von dir, um
+    weiterzumachen", or the failure line above. That line is also all a
+    phone shows that cannot read the sealed part. Payload (v2 relay and own
+    push key), `push_type: alert`, `category: SELU_ANSWER`, `collapse_id`
+    the run id (for a question: the approval id):
+      {"aps":{"alert":{"title":"<Selu name>","body":"<line>"},
+              "mutable-content":1,"category":"SELU_ANSWER",
+              "interruption-level":"active"|"passive","thread-id":"t-…"},
+       "thread_id":"<conversation id>","v":1,"enc":"…"}
+    Inside `enc` (sealed for the one phone):
+      {"v":1,"kind":"answer"|"question"|"failed",
+       "conversation_id":"…","run_id":"…","body":"<text>","badge":<n>}
+    A body that does not fit is cut to 80 characters, then replaced by the
+    line; without a device key only the outer layer is sent. With the `v1`
+    relay it goes to `/push-device` with `thread_id` = the conversation id,
+    `title` = the Selu's name and `body` = the text in the clear (as cards
+    do on that relay), without `card_id`. The relay's `/start-activity` and
+    `/push` (activity end) endpoints are no longer called by the server.
+
+    API (reference/api):
+    - New: `POST /api/v1/conversations/{id}/seen` (session or device token),
+      no body → 204; 404 `conversation.not_found` for a conversation that is
+      not the caller's. Says "this conversation is in front of its person
+      right now". Clients call it when `run.updated` (completed/failed),
+      `run.error` or `approval.requested` for the conversation on screen
+      reaches them. Nothing is stored.
+    - `PATCH /api/v1/devices/{id}`: `la_start_token` is no longer used; an
+      older app that still sends it is not refused, the value is read past.
+      `has_la_start_token` is gone from the device object.
+      `live_activity {run_id, token}` stays for the Selu's own activities;
+      a token an older app reports for a run is used once to end that
+      activity and then forgotten, so no phone keeps one that never ends.
+    - Outbox channel `apns_conversation` (new) beside `apns_alert`.
+
+    Database: migration 0126 drops `devices.la_start_token`.
+    `live_activities` and `devices.selu_activity_start_token` stay.

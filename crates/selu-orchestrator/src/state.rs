@@ -80,6 +80,9 @@ pub struct AppState {
     /// Who waits for a device command, which devices are listening, and the
     /// way to a phone that is not (`devices::reach`).
     pub commands: crate::devices::commands::CommandHub,
+    /// Which conversations are on somebody's screen right now, so an answer
+    /// they are watching arrive is not also sent to their phones.
+    pub looking: crate::notifications::answer::Looking,
 }
 
 impl AppState {
@@ -120,6 +123,7 @@ impl AppState {
                 Arc::new(crate::notifications::reach::ThroughOutbox),
                 conversation_events,
             ),
+            looking: Default::default(),
         }
     }
 

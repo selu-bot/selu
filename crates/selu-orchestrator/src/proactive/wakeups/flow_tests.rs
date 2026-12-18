@@ -44,13 +44,7 @@ async fn a_reminder_is_told_at_its_time_by_core_without_a_model() {
     let mut app = test_app().await;
     let relay = RecordingRelay::failing(0);
     app.state.push_relay = relay.clone();
-    let device_id = pair_phone(&app, "push-token").await;
-    // The phone could be shown "working on it" as well.
-    sqlx::query("UPDATE devices SET la_start_token = 'start-token' WHERE id = ?")
-        .bind(&device_id)
-        .execute(&app.state.db)
-        .await
-        .unwrap();
+    pair_phone(&app, "push-token").await;
     set_local_hour(&app, 3).await;
     let db = app.state.db.clone();
 
@@ -122,11 +116,11 @@ async fn a_reminder_is_told_at_its_time_by_core_without_a_model() {
     let sent = relay.sent.lock().await;
     assert_eq!(sent.len(), 1);
     assert!(sent[0].title.ends_with("Stretch"));
-    // The notification is all the phone gets: nothing is working on
-    // anything, so nothing says so on the Lock Screen.
+    // The notification is all the phone gets: nothing is put on the Lock
+    // Screen, and no second notification says that "an answer is there".
     assert_eq!(relay.all.lock().await.len(), 1);
     let shown: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM notification_outbox WHERE channel = 'apns_live_activity'",
+        "SELECT COUNT(*) FROM notification_outbox WHERE channel <> 'apns_alert'",
     )
     .fetch_one(&db)
     .await

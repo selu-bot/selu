@@ -89,6 +89,9 @@ pub async fn ask(state: &AppState, new: &NewApproval<'_>, asked: Asked<'_>) -> R
     };
     match asked {
         Asked::InConversation { message } => {
+            // Who has the conversation on screen from here on sees the
+            // question.
+            let asking = std::time::Instant::now();
             if let (Some(thread_id), Some(run_id)) = (&approval.thread_id, &approval.run_id) {
                 let _ = runs::set_run_status(
                     state,
@@ -101,6 +104,26 @@ pub async fn ask(state: &AppState, new: &NewApproval<'_>, asked: Asked<'_>) -> R
                 .await;
             }
             publish_requested(state, &approval, message).await;
+            // The run waits. Whoever asked and is not looking any more
+            // hears on their phone that it needs them.
+            if let (Some(thread_id), Some(run_id)) = (&approval.thread_id, &approval.run_id) {
+                crate::notifications::answer::say_unless_seen(
+                    state,
+                    crate::notifications::answer::Word {
+                        user_id: approval.user_id.clone(),
+                        pipe_id: approval.pipe_id.clone().unwrap_or_default(),
+                        conversation_id: thread_id.clone(),
+                        run_id: run_id.clone(),
+                        kind: crate::notifications::payload::ConversationKind::Question,
+                        approval_id: Some(approval.id.clone()),
+                        text: message
+                            .filter(|message| !message.trim().is_empty())
+                            .unwrap_or(&approval.summary)
+                            .to_string(),
+                        since: asking,
+                    },
+                );
+            }
         }
         // Its card announces it.
         Asked::OnCard => {}

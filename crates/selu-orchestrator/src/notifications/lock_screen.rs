@@ -1,6 +1,7 @@
 //! What the Selu puts on the phone's Lock Screen of its own accord: when
 //! to leave (`leave_by`) and something under way the user cares about
-//! (`watching`). "Working on it" for a run is `notifications::activity`.
+//! (`watching`). These are the only things the server puts on a Lock
+//! Screen: a run that answers a question shows nothing there.
 //!
 //! A hint, never the truth: the card and the chat say the same and stay
 //! right when the push service is slow or the phone is off. The server
@@ -308,7 +309,7 @@ pub async fn start(
     for starter in starters {
         match push(
             state,
-            &starter.la_start_token,
+            &starter.start_token,
             starter.environment,
             // The start is always sent as "now".
             false,
@@ -321,7 +322,7 @@ pub async fn start(
                 devices::forget_selu_activity_start_token(
                     &state.db,
                     &starter.device_id,
-                    &starter.la_start_token,
+                    &starter.start_token,
                 )
                 .await?;
             }
@@ -621,8 +622,9 @@ mod tests {
         upkeep(&app.state, later + Duration::seconds(30))
             .await
             .unwrap();
-        // The run-activity sweep leaves it alone.
-        crate::notifications::activity::end_finished(&app.state)
+        // The sweep that ends what an older app shows for a run leaves it
+        // alone.
+        crate::notifications::activity::end_left_over(&app.state)
             .await
             .unwrap();
         crate::notifications::outbox::drain(&app.state).await;

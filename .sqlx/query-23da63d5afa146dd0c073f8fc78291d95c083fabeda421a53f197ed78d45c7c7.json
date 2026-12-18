@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE devices SET revoked_at = datetime('now'), push_token = NULL, widget_push_token = NULL,\n            selu_activity_start_token = NULL\n         WHERE id = ? AND user_id = ? AND revoked_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "23da63d5afa146dd0c073f8fc78291d95c083fabeda421a53f197ed78d45c7c7"
+}

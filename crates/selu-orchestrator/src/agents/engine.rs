@@ -136,9 +136,9 @@ pub(crate) fn reply_for_fact_extraction(reply: &str, read_source_content: bool) 
 }
 
 /// What a turn produced. The reply is stored and sent to whoever follows
-/// the conversation by the turn itself; only the tests read it from here.
+/// the conversation by the turn itself; from here its beginning goes into
+/// the notification that says the answer is there.
 pub struct TurnOutput {
-    #[cfg_attr(not(test), allow(dead_code))]
     pub reply_text: String,
 }
 

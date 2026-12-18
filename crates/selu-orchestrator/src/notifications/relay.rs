@@ -55,21 +55,16 @@ pub struct DevicePush {
 pub enum Legacy {
     /// A notification for one phone (`/push-device`).
     Card(DevicePush),
-    /// Show "working on it" on one phone (`/start-activity`).
-    ActivityStart {
+    /// Word for one phone about a conversation — an answer is there, the
+    /// Selu asks something, or it could not finish (`/push-device`). In the
+    /// clear, like a card on this relay; a tap opens the conversation.
+    Conversation {
         instance_id: String,
         device_token: String,
         pipe_id: String,
-        thread_id: String,
-        run_id: String,
+        /// The conversation, as the app is handed it under `thread_id`.
+        conversation_id: String,
         title: String,
-    },
-    /// The run is over, on every phone that shows it (`/push`).
-    ActivityEnd {
-        instance_id: String,
-        pipe_id: String,
-        thread_id: String,
-        run_id: String,
         body: String,
     },
 }
@@ -238,7 +233,7 @@ pub fn from_config(
 
 // ── v1 ───────────────────────────────────────────────────────────────────────
 
-/// The relay's v1 endpoints: `/push-device`, `/start-activity`, `/push`.
+/// The relay's v1 endpoint for a notification on one phone: `/push-device`.
 pub struct LegacyRelay {
     base_url: String,
     http: reqwest::Client,
@@ -277,41 +272,22 @@ impl PushRelay for LegacyRelay {
                     "body": card.body,
                 }),
             ),
-            Legacy::ActivityStart {
+            Legacy::Conversation {
                 instance_id,
                 device_token,
                 pipe_id,
-                thread_id,
-                run_id,
+                conversation_id,
                 title,
-            } => (
-                "start-activity",
-                instance_id,
-                json!({
-                    "instance_id": instance_id,
-                    "pipe_id": pipe_id,
-                    "thread_id": thread_id,
-                    "run_id": run_id,
-                    "thread_title": title,
-                    "device_token": device_token,
-                }),
-            ),
-            Legacy::ActivityEnd {
-                instance_id,
-                pipe_id,
-                thread_id,
-                run_id,
                 body,
             } => (
-                "push",
+                "push-device",
                 instance_id,
                 json!({
                     "instance_id": instance_id,
+                    "device_token": device_token,
                     "pipe_id": pipe_id,
-                    "thread_id": thread_id,
-                    "run_id": run_id,
-                    "event": "end",
-                    "title": "selu",
+                    "thread_id": conversation_id,
+                    "title": title,
                     "body": body,
                 }),
             ),
@@ -329,9 +305,6 @@ impl PushRelay for LegacyRelay {
         };
         if !response.status().is_success() {
             return RelayOutcome::Failed("relay.rejected");
-        }
-        if !matches!(legacy, Legacy::Card(_)) {
-            return RelayOutcome::Delivered;
         }
         // The relay answers 200 with `delivered: 0` when the push service
         // refused the notification.
@@ -517,6 +490,11 @@ pub(crate) mod tests {
                     return RelayOutcome::Failed(NOT_DELIVERED);
                 }
                 self.sent.lock().await.push(card.clone());
+            }
+            if let Push::V1(Legacy::Conversation { device_token, .. }) = push {
+                if self.undelivered.lock().await.contains(device_token) {
+                    return RelayOutcome::Failed(NOT_DELIVERED);
+                }
             }
             self.all.lock().await.push(push.clone());
             RelayOutcome::Delivered
@@ -745,11 +723,12 @@ pub(crate) mod tests {
             RelayOutcome::Unregistered
         );
         // A v1 push is not something this relay takes.
-        let v1 = Push::V1(Legacy::ActivityEnd {
+        let v1 = Push::V1(Legacy::Conversation {
             instance_id: instance_id.clone(),
+            device_token: "token-1".into(),
             pipe_id: "p".into(),
-            thread_id: "t".into(),
-            run_id: "r".into(),
+            conversation_id: "t".into(),
+            title: "Selu".into(),
             body: "done".into(),
         });
         assert_eq!(
@@ -870,10 +849,7 @@ pub(crate) mod tests {
                 },
             )
         };
-        let app = Router::new()
-            .route("/api/relay/push-device", record("push-device"))
-            .route("/api/relay/start-activity", record("start-activity"))
-            .route("/api/relay/push", record("push"));
+        let app = Router::new().route("/api/relay/push-device", record("push-device"));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -899,30 +875,23 @@ pub(crate) mod tests {
             relay.send(&Push::V1(Legacy::Card(card.clone()))).await,
             RelayOutcome::Failed("relay.not_delivered")
         );
+        let answer = |device_token: &str| {
+            Push::V1(Legacy::Conversation {
+                instance_id: "instance-1".into(),
+                device_token: device_token.into(),
+                pipe_id: "pipe-1".into(),
+                conversation_id: "thread-1".into(),
+                title: "Selu".into(),
+                body: "Lisbon is lovely in May.".into(),
+            })
+        };
         assert_eq!(
-            relay
-                .send(&Push::V1(Legacy::ActivityStart {
-                    instance_id: "instance-1".into(),
-                    device_token: "token-1".into(),
-                    pipe_id: "pipe-1".into(),
-                    thread_id: "thread-1".into(),
-                    run_id: "run-1".into(),
-                    title: "Plan the trip".into(),
-                }))
-                .await,
+            relay.send(&answer("token-1")).await,
             RelayOutcome::Delivered
         );
         assert_eq!(
-            relay
-                .send(&Push::V1(Legacy::ActivityEnd {
-                    instance_id: "instance-1".into(),
-                    pipe_id: "pipe-1".into(),
-                    thread_id: "thread-1".into(),
-                    run_id: "run-1".into(),
-                    body: "Agent completed".into(),
-                }))
-                .await,
-            RelayOutcome::Delivered
+            relay.send(&answer("dead")).await,
+            RelayOutcome::Failed("relay.not_delivered")
         );
         assert_eq!(
             relay.send(&signed_push("token-1")).await,
@@ -938,20 +907,14 @@ pub(crate) mod tests {
         assert_eq!(body["thread_id"], "card:card-1");
         assert_eq!(body["card_id"], "card-1");
         assert_eq!(body["instance_id"], "instance-1");
-        assert_eq!(received[2].0, "start-activity");
+        // Word about a conversation names the conversation where a card
+        // names itself, and no card.
+        assert_eq!(received[2].0, "push-device");
         assert_eq!(
             received[2].2,
             json!({
-                "instance_id": "instance-1", "pipe_id": "pipe-1", "thread_id": "thread-1",
-                "run_id": "run-1", "thread_title": "Plan the trip", "device_token": "token-1",
-            })
-        );
-        assert_eq!(received[3].0, "push");
-        assert_eq!(
-            received[3].2,
-            json!({
-                "instance_id": "instance-1", "pipe_id": "pipe-1", "thread_id": "thread-1",
-                "run_id": "run-1", "event": "end", "title": "selu", "body": "Agent completed",
+                "instance_id": "instance-1", "device_token": "token-1", "pipe_id": "pipe-1",
+                "thread_id": "thread-1", "title": "Selu", "body": "Lisbon is lovely in May.",
             })
         );
         assert_eq!(received.len(), 4);

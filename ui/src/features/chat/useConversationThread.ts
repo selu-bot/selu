@@ -66,6 +66,9 @@ export function useConversationThread(selected: string | null) {
       updateEphemeralState(event, setStreamedText, setStreamedParts, setProgressItems, streamedTextRef)
       applyEvent(cache, event)
       if (event.conversation_id !== selected) return
+      // Seen as it arrived: the phone need not say it again. Quiet when it
+      // cannot be said — the phone then notifies, which is the safe side.
+      if (isSomethingToSee(event) && pageIsInFront(document)) void api.seen(event.conversation_id).catch(() => undefined)
       if (event.type === 'run.created') { setFailed(false); setJustCompleted(false) }
       else if (event.type === 'run.error') setFailed(true)
       else if (event.type === 'run.updated') {
@@ -188,6 +191,20 @@ export function useConversationThread(selected: string | null) {
 }
 
 export type ConversationThread = ReturnType<typeof useConversationThread>
+
+/**
+ * What the phone would be notified of when nobody is looking: the answer is
+ * there, it did not work, or the Selu stopped to ask for a yes or no.
+ */
+export function isSomethingToSee(event: Pick<ConversationEvent, 'type' | 'payload'>): boolean {
+  if (event.type === 'approval.requested' || event.type === 'run.error') return true
+  return event.type === 'run.updated' && ['completed', 'failed'].includes(String(event.payload.status))
+}
+
+/** Whether somebody is looking at this page: it is showing and has the focus. */
+export function pageIsInFront(page: Pick<Document, 'visibilityState' | 'hasFocus'>): boolean {
+  return page.visibilityState === 'visible' && page.hasFocus()
+}
 
 function updateEphemeralState(event: ConversationEvent, setText: React.Dispatch<React.SetStateAction<Record<string, string>>>, setParts: React.Dispatch<React.SetStateAction<Record<string, string[]>>>, setProgress: React.Dispatch<React.SetStateAction<Record<string, string[]>>>, textRef: React.MutableRefObject<Record<string, string>>) {
   const id = event.conversation_id

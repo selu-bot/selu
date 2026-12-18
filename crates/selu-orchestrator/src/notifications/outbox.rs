@@ -46,11 +46,14 @@ pub const DEAD_AFTER_HOURS: i64 = 24;
 /// not counted against the token the phone registers next.
 const TOKEN_FORGOTTEN: &str = "device.token_forgotten";
 /// The longest text a notification carries; the card itself has the rest.
-const MAX_BODY_CHARS: usize = 240;
+pub(crate) const MAX_BODY_CHARS: usize = 240;
 
 const CHANNEL_APNS_ALERT: &str = "apns_alert";
 pub(crate) const CHANNEL_APNS_BACKGROUND: &str = "apns_background";
 pub(crate) const CHANNEL_APNS_LIVE_ACTIVITY: &str = "apns_live_activity";
+/// Word about a conversation: an answer is there, a question waits, or it
+/// did not work (`notifications::answer`).
+pub(crate) const CHANNEL_APNS_CONVERSATION: &str = "apns_conversation";
 
 /// What a notification says. Stored encrypted.
 #[derive(Debug, Serialize, Deserialize)]
@@ -59,7 +62,7 @@ struct Payload {
     body: String,
 }
 
-fn shorten(text: &str, max_chars: usize) -> String {
+pub(crate) fn shorten(text: &str, max_chars: usize) -> String {
     let text = text.trim();
     if text.chars().count() <= max_chars {
         return text.to_string();
@@ -455,8 +458,9 @@ pub(crate) struct Queued {
     created_at: String,
 }
 
-/// Something for a phone that is not a card: a hint to sync, or what the
-/// Lock Screen shows for a run. Queued like everything else, so it is sent
+/// Something for a phone that is not a card: a hint to sync, the word that
+/// an answer is there, or the end of what an older app still shows on the
+/// Lock Screen for a run. Queued like everything else, so it is sent
 /// by the one sender, retried, and never sent twice.
 pub(crate) struct Other<'a> {
     pub user_id: &'a str,
@@ -511,9 +515,10 @@ impl Queued {
 /// seconds from `main.rs`; one pass at a time.
 pub async fn drain(state: &AppState) {
     let _guard = state.outbox_lock.lock().await;
-    // A run that is over must not stay on a Lock Screen.
-    if let Err(e) = crate::notifications::activity::end_finished(state).await {
-        warn!("Could not queue the end of finished activities: {e:#}");
+    // "Working on it" that an older app still shows must not stay on a
+    // Lock Screen.
+    if let Err(e) = crate::notifications::activity::end_left_over(state).await {
+        warn!("Could not queue the end of left-over activities: {e:#}");
     }
     if let Err(e) = drain_at(state, Utc::now()).await {
         warn!("Notification outbox pass failed: {e:#}");
@@ -632,11 +637,12 @@ fn say_the_relay_did_not_take_it(given_up: &Queued, code: &str) {
 pub async fn last_push_not_taken(db: &SqlitePool, user_id: &str) -> Result<bool> {
     let last = sqlx::query_scalar!(
         r#"SELECT status as "status!" FROM notification_outbox
-           WHERE user_id = ? AND channel = ?
+           WHERE user_id = ? AND channel IN (?, ?)
              AND (status = 'sent' OR (status IN ('failed', 'dropped') AND last_error LIKE 'relay.%'))
            ORDER BY created_at DESC, rowid DESC LIMIT 1"#,
         user_id,
-        CHANNEL_APNS_ALERT
+        CHANNEL_APNS_ALERT,
+        CHANNEL_APNS_CONVERSATION
     )
     .fetch_optional(db)
     .await?;
@@ -656,13 +662,14 @@ async fn forget_token_nothing_reaches(state: &AppState, given_up: &Queued) -> Re
     let row = sqlx::query!(
         r#"SELECT COUNT(*) as "given_up!: i64", MIN(created_at) as "first: String"
            FROM notification_outbox
-           WHERE device_id = ?1 AND channel = ?2 AND status = 'failed' AND last_error = ?3
+           WHERE device_id = ?1 AND channel IN (?2, ?4) AND status = 'failed' AND last_error = ?3
              AND created_at > COALESCE(
                  (SELECT MAX(created_at) FROM notification_outbox
-                  WHERE device_id = ?1 AND channel = ?2 AND status = 'sent'), '')"#,
+                  WHERE device_id = ?1 AND channel IN (?2, ?4) AND status = 'sent'), '')"#,
         device_id,
         CHANNEL_APNS_ALERT,
-        NOT_DELIVERED
+        NOT_DELIVERED,
+        CHANNEL_APNS_CONVERSATION
     )
     .fetch_one(db)
     .await?;
@@ -688,10 +695,11 @@ async fn forget_token_nothing_reaches(state: &AppState, given_up: &Queued) -> Re
     }
     sqlx::query!(
         "UPDATE notification_outbox SET last_error = ?
-         WHERE device_id = ? AND channel = ? AND status = 'failed' AND last_error = ?",
+         WHERE device_id = ? AND channel IN (?, ?) AND status = 'failed' AND last_error = ?",
         TOKEN_FORGOTTEN,
         device_id,
         CHANNEL_APNS_ALERT,
+        CHANNEL_APNS_CONVERSATION,
         NOT_DELIVERED
     )
     .execute(db)
@@ -722,6 +730,9 @@ async fn send(state: &AppState, queued: &Queued) -> Attempt {
         }
         CHANNEL_APNS_LIVE_ACTIVITY => {
             return crate::notifications::activity::send(state, queued).await;
+        }
+        CHANNEL_APNS_CONVERSATION => {
+            return crate::notifications::answer::send(state, queued).await;
         }
         _ => {}
     }
@@ -860,7 +871,7 @@ async fn send_push(state: &AppState, queued: &Queued, payload: Payload) -> Attem
 
 /// Send one notification for one phone and say what became of it. A token
 /// the push service no longer knows is forgotten.
-async fn hand_to_relay(
+pub(crate) async fn hand_to_relay(
     state: &AppState,
     device_id: &str,
     push_token: &str,
@@ -1548,7 +1559,7 @@ pub(crate) mod tests {
     }
 
     /// What the phone reads in the one notification the relay was given.
-    async fn sealed_of_the_last(
+    pub(crate) async fn sealed_of_the_last(
         fake: &crate::notifications::relay::tests::FakeRelayV2,
     ) -> (Value, Value) {
         use base64::{Engine, engine::general_purpose::STANDARD};

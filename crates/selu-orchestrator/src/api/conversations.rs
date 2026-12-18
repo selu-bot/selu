@@ -47,6 +47,7 @@ pub fn router() -> Router<AppState> {
             "/api/v1/conversations/{conversation_id}/feedback",
             post(rate_latest_turn),
         )
+        .route("/api/v1/conversations/{conversation_id}/seen", post(seen))
         .route("/api/v1/commands", get(list_commands))
         .route("/api/v1/events", get(events))
         .route(
@@ -670,8 +671,8 @@ async fn send_message(
 }
 
 /// A slash command is a run like any other, so clients see the reply through
-/// the same events, but it completes without the agent engine and without
-/// Live Activity notifications.
+/// the same events, but it completes without the agent engine. Its reply
+/// is told to the phones like any answer, when nobody is looking.
 async fn execute_command_run(state: AppState, run: Run, text: String) {
     let run_id = run.id.as_str();
     if let Err(error) = run.set_status(&state, RunStatus::Running, None).await {
@@ -696,6 +697,7 @@ async fn execute_command_run(state: AppState, run: Run, text: String) {
             .await;
         return;
     };
+    let answer = reply.text.clone();
     let message = conversations::ConversationMessage {
         id: reply.reply_message_id.clone(),
         role: "assistant".to_owned(),
@@ -718,9 +720,19 @@ async fn execute_command_run(state: AppState, run: Run, text: String) {
     {
         tracing::warn!(run_id, "Could not publish command reply: {error:#}");
     }
+    let ending = std::time::Instant::now();
     if let Err(error) = run.set_status(&state, RunStatus::Completed, None).await {
         tracing::error!(run_id, "Could not finish command run: {error:#}");
     }
+    crate::notifications::answer::run_ended(
+        &state,
+        &run.user_id,
+        &run.pipe_id,
+        &run.thread_id,
+        run_id,
+        Some(&answer),
+        ending,
+    );
 }
 
 #[derive(Deserialize)]
@@ -769,6 +781,22 @@ async fn rate_latest_turn(
         ),
         Err(error) => internal_error(&user, error),
     }
+}
+
+/// An app or a browser has this conversation on screen, in front of its
+/// person, right now: said the moment an answer, a question or a failure
+/// reaches it there. The phones are then not notified of what was just
+/// seen (`notifications::answer`). Nothing is stored.
+async fn seen(
+    user: ApiPrincipal,
+    State(state): State<AppState>,
+    Path(conversation_id): Path<String>,
+) -> Response {
+    if !owns_conversation(&state, &user, &conversation_id).await {
+        return not_found(&user);
+    }
+    state.looking.note(&user.user_id, &conversation_id);
+    StatusCode::NO_CONTENT.into_response()
 }
 
 #[derive(Deserialize)]
@@ -1421,6 +1449,45 @@ mod main_conversation_tests {
 
     /// Every error of the conversation endpoints is the shared envelope,
     /// with a sentence in the caller's language.
+    /// An app or a browser says the conversation is in front of its
+    /// person; an answer that arrived just before is then not sent to the
+    /// phones as well.
+    #[tokio::test]
+    async fn saying_a_conversation_is_on_screen_is_only_for_its_owner() {
+        let app = test_app().await;
+        let session = session(&app, &app.user_id).await;
+        let (_, main) = call(
+            &app,
+            "GET",
+            "/api/v1/conversations/main",
+            Some(&session),
+            None,
+        )
+        .await;
+        let id = main["conversation"]["id"].as_str().unwrap().to_string();
+        let path = format!("/api/v1/conversations/{id}/seen");
+        let before = std::time::Instant::now();
+
+        // Not signed in: nothing is noted.
+        let (status, _) = call(&app, "POST", &path, None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // Somebody else's conversation is not there for them.
+        let stranger = crate::devices::registry::tests::seed_user(&app.state.db).await;
+        let other = crate::services::auth::create_session(&app.state.db, &stranger)
+            .await
+            .unwrap();
+        let (status, body) = call(&app, "POST", &path, Some(&other), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"]["code"], "conversation.not_found");
+        assert!(!app.state.looking.since(&app.user_id, &id, before));
+        assert!(!app.state.looking.since(&stranger, &id, before));
+
+        let (status, body) = call(&app, "POST", &path, Some(&session), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(body, Value::Null);
+        assert!(app.state.looking.since(&app.user_id, &id, before));
+    }
+
     #[tokio::test]
     async fn errors_use_the_shared_envelope_in_the_callers_language() {
         let app = test_app().await;
@@ -1450,6 +1517,7 @@ mod main_conversation_tests {
                 format!("{missing}/feedback"),
                 Some(json!({"rating": 1})),
             ),
+            ("POST", format!("{missing}/seen"), None),
             (
                 "GET",
                 format!("/api/v1/events?conversation_id={}", uuid::Uuid::new_v4()),

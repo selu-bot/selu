@@ -49,11 +49,8 @@ pub struct DeviceUpdate {
     pub push_env: Option<String>,
     #[serde(default)]
     pub capabilities: Option<Map<String, Value>>,
-    /// The token the push service starts a Live Activity on this device
-    /// with ("push-to-start").
-    #[serde(default)]
-    pub la_start_token: Option<String>,
-    /// The token of one Live Activity that is running on this device.
+    /// The token of one Live Activity that is running on this device. (An
+    /// older app also sends `la_start_token`; it is read past.)
     #[serde(default)]
     pub live_activity: Option<LiveActivityToken>,
     /// The token the push service starts, on this device, what the Selu
@@ -67,8 +64,11 @@ pub struct DeviceUpdate {
     pub widget_push_token: Option<String>,
 }
 
-/// The push token of the Live Activity a device shows for one run. Without
-/// a token: the activity is over on the device.
+/// The push token of one Live Activity a device shows: `run_id` is the id of
+/// what the Selu shows of its own accord (`selu_activities`). Without a
+/// token: the activity is over on the device. An app from before "working
+/// on it" left the Lock Screen names a run here; such an activity is ended
+/// at once (`notifications::activity`).
 #[derive(Debug, Clone, Deserialize)]
 pub struct LiveActivityToken {
     pub run_id: String,
@@ -101,8 +101,6 @@ pub struct Device {
     pub app_version: Option<String>,
     pub push_env: Option<String>,
     pub has_push_token: bool,
-    /// Whether the server can start a Live Activity on this device.
-    pub has_la_start_token: bool,
     /// Whether the server can tell this device's widgets to refresh.
     pub has_widget_push_token: bool,
     /// What the device says it may read and do, keyed by what it offers.
@@ -304,7 +302,6 @@ struct DeviceRow {
     app_version: Option<String>,
     push_env: Option<String>,
     push_token: Option<String>,
-    la_start_token: Option<String>,
     widget_push_token: Option<String>,
     capabilities_json: String,
     audio_route: Option<String>,
@@ -339,7 +336,6 @@ impl From<DeviceRow> for Device {
             app_version: row.app_version,
             push_env: row.push_env,
             has_push_token: row.push_token.is_some_and(|token| !token.is_empty()),
-            has_la_start_token: row.la_start_token.is_some_and(|token| !token.is_empty()),
             has_widget_push_token: row.widget_push_token.is_some_and(|token| !token.is_empty()),
             capabilities,
             shares,
@@ -398,7 +394,7 @@ pub async fn get(db: &SqlitePool, user_id: &str, device_id: &str) -> Result<Opti
     let row = sqlx::query_as!(
         DeviceRow,
         r#"SELECT id as "id!", name, platform, model, os_version, app_version, push_env, push_token,
-                  la_start_token, widget_push_token, capabilities_json, audio_route, last_seen_at, last_context_at, created_at
+                  widget_push_token, capabilities_json, audio_route, last_seen_at, last_context_at, created_at
            FROM devices WHERE id = ? AND user_id = ? AND revoked_at IS NULL"#,
         device_id,
         user_id
@@ -412,7 +408,7 @@ pub async fn list(db: &SqlitePool, user_id: &str) -> Result<Vec<Device>> {
     let rows = sqlx::query_as!(
         DeviceRow,
         r#"SELECT id as "id!", name, platform, model, os_version, app_version, push_env, push_token,
-                  la_start_token, widget_push_token, capabilities_json, audio_route, last_seen_at, last_context_at, created_at
+                  widget_push_token, capabilities_json, audio_route, last_seen_at, last_context_at, created_at
            FROM devices WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC, id"#,
         user_id
     )
@@ -469,7 +465,6 @@ pub async fn update(
     let os_version = clean(input.os_version, 40);
     let app_version = clean(input.app_version, 40);
     let push_env = clean(input.push_env, 20);
-    let la_start_token = clean(input.la_start_token, 512);
     let selu_activity_start_token = input
         .selu_activity_start_token
         .map(|token| token.trim().chars().take(512).collect::<String>());
@@ -508,11 +503,10 @@ pub async fn update(
             app_version = COALESCE(?4, app_version),
             push_token = COALESCE(?5, push_token),
             push_env = COALESCE(?6, push_env),
-            la_start_token = COALESCE(?10, la_start_token),
-            widget_push_token = CASE WHEN ?11 IS NULL THEN widget_push_token
-                                     ELSE NULLIF(?11, '') END,
-            selu_activity_start_token = CASE WHEN ?12 IS NULL THEN selu_activity_start_token
-                                             ELSE NULLIF(?12, '') END,
+            widget_push_token = CASE WHEN ?10 IS NULL THEN widget_push_token
+                                     ELSE NULLIF(?10, '') END,
+            selu_activity_start_token = CASE WHEN ?11 IS NULL THEN selu_activity_start_token
+                                             ELSE NULLIF(?11, '') END,
             capabilities_json = CASE WHEN ?7 IS NULL THEN capabilities_json
                                      ELSE json_patch(capabilities_json, ?7) END,
             last_seen_at = datetime('now')
@@ -526,7 +520,6 @@ pub async fn update(
         capabilities_json,
         device_id,
         user_id,
-        la_start_token,
         widget_push_token,
         selu_activity_start_token
     )
@@ -535,51 +528,17 @@ pub async fn update(
     get(db, user_id, device_id).await
 }
 
-/// A device on which the server can start a Live Activity.
+/// A device on which the server can start what the Selu shows of its own
+/// accord on the Lock Screen.
 #[derive(Debug, Clone)]
 pub struct ActivityStarter {
     pub device_id: String,
-    pub la_start_token: String,
+    pub start_token: String,
     pub environment: String,
 }
 
-/// The user's devices that gave the server a token to start activities with.
-pub async fn activity_starters(db: &SqlitePool, user_id: &str) -> Result<Vec<ActivityStarter>> {
-    let rows = sqlx::query!(
-        r#"SELECT id as "id!", la_start_token as "la_start_token!", push_env FROM devices
-           WHERE user_id = ? AND revoked_at IS NULL AND la_start_token IS NOT NULL AND la_start_token <> ''"#,
-        user_id
-    )
-    .fetch_all(db)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| ActivityStarter {
-            device_id: row.id,
-            la_start_token: row.la_start_token,
-            environment: push_environment(row.push_env.as_deref()),
-        })
-        .collect())
-}
-
-/// The token to start activities with on one device, if it still has one.
-pub async fn activity_starter(db: &SqlitePool, device_id: &str) -> Result<Option<ActivityStarter>> {
-    let row = sqlx::query!(
-        r#"SELECT id as "id!", la_start_token as "la_start_token!", push_env FROM devices
-           WHERE id = ? AND revoked_at IS NULL AND la_start_token IS NOT NULL AND la_start_token <> ''"#,
-        device_id
-    )
-    .fetch_optional(db)
-    .await?;
-    Ok(row.map(|row| ActivityStarter {
-        device_id: row.id,
-        la_start_token: row.la_start_token,
-        environment: push_environment(row.push_env.as_deref()),
-    }))
-}
-
 /// The user's devices on which the server can start what the Selu shows of
-/// its own accord. `la_start_token` carries that kind's own token here.
+/// its own accord.
 pub async fn selu_activity_starters(
     db: &SqlitePool,
     user_id: &str,
@@ -596,7 +555,7 @@ pub async fn selu_activity_starters(
         .into_iter()
         .map(|row| ActivityStarter {
             device_id: row.id,
-            la_start_token: row.token,
+            start_token: row.token,
             environment: push_environment(row.push_env.as_deref()),
         })
         .collect())
@@ -649,18 +608,6 @@ pub async fn forget_widget_push_token(db: &SqlitePool, device_id: &str, token: &
     Ok(())
 }
 
-/// The push service no longer knows the token activities are started with.
-pub async fn forget_la_start_token(db: &SqlitePool, device_id: &str, token: &str) -> Result<()> {
-    sqlx::query!(
-        "UPDATE devices SET la_start_token = NULL WHERE id = ? AND la_start_token = ?",
-        device_id,
-        token
-    )
-    .execute(db)
-    .await?;
-    Ok(())
-}
-
 /// The token of the activity one device shows for one run, with the world
 /// of the push service it belongs to.
 pub async fn activity_token(
@@ -697,7 +644,7 @@ pub async fn forget_activity(db: &SqlitePool, device_id: &str, run_id: &str) -> 
 /// forgotten together with signals about it that were still waiting.
 pub async fn revoke(db: &SqlitePool, user_id: &str, device_id: &str) -> Result<bool> {
     let result = sqlx::query!(
-        "UPDATE devices SET revoked_at = datetime('now'), push_token = NULL, la_start_token = NULL, widget_push_token = NULL,
+        "UPDATE devices SET revoked_at = datetime('now'), push_token = NULL, widget_push_token = NULL,
             selu_activity_start_token = NULL
          WHERE id = ? AND user_id = ? AND revoked_at IS NULL",
         device_id,

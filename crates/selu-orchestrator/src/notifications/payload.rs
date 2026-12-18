@@ -253,6 +253,140 @@ pub fn build(notice: &Notice<'_>, key: Option<&[u8; 32]>) -> Result<Value> {
     Ok(notice.outer(None))
 }
 
+/// The category of a notification about a conversation: an answer is
+/// there, the Selu asks something, or it could not finish.
+pub const CATEGORY_ANSWER: &str = "SELU_ANSWER";
+
+/// What a notification about a conversation tells of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConversationKind {
+    /// The Selu has answered what it was asked.
+    Answer,
+    /// The Selu has stopped to ask for a yes or no and waits.
+    Question,
+    /// The Selu could not finish.
+    Failed,
+}
+
+impl ConversationKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Answer => "answer",
+            Self::Question => "question",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "answer" => Some(Self::Answer),
+            "question" => Some(Self::Question),
+            "failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
+/// What a notification about a conversation says where the push service
+/// and the relay can read it: that there is an answer, never the answer.
+/// It is also all a phone shows that cannot read the rest, or whose owner
+/// does not want previews.
+pub fn conversation_line(language: &str, kind: ConversationKind) -> &'static str {
+    let de = language.starts_with("de");
+    match (kind, de) {
+        (ConversationKind::Answer, false) => "Your answer is ready",
+        (ConversationKind::Answer, true) => "Deine Antwort ist da",
+        (ConversationKind::Question, false) => "I need a yes or no from you to go on",
+        (ConversationKind::Question, true) => {
+            "Ich brauche ein Ja oder Nein von dir, um weiterzumachen"
+        }
+        (ConversationKind::Failed, false) => "I couldn't finish that. Open the chat to try again.",
+        (ConversationKind::Failed, true) => {
+            "Das habe ich nicht geschafft. Öffne den Chat und versuch es noch einmal."
+        }
+    }
+}
+
+/// Everything a notification about a conversation is built from.
+pub struct ConversationNotice<'a> {
+    /// Shown in the clear as the notification's title.
+    pub selu_name: &'a str,
+    pub language: &'a str,
+    pub kind: ConversationKind,
+    pub interruption: &'a str,
+    /// The conversation a tap opens.
+    pub conversation_id: &'a str,
+    pub run_id: &'a str,
+    /// The beginning of the answer, the question in words, or the line
+    /// that says it did not work. Only ever inside `enc`.
+    pub body: &'a str,
+    /// How many things wait under "For you" (`cards::count_waiting`).
+    pub badge: i64,
+    /// What notifications of one conversation are grouped under.
+    pub thread_key: &'a str,
+}
+
+impl ConversationNotice<'_> {
+    fn outer(&self, enc: Option<String>) -> Value {
+        let mut payload = json!({
+            "aps": {
+                "alert": {
+                    "title": self.selu_name,
+                    "body": conversation_line(self.language, self.kind),
+                },
+                "mutable-content": 1,
+                "category": CATEGORY_ANSWER,
+                "interruption-level": self.interruption,
+                "thread-id": self.thread_key,
+            },
+            // Where a tap leads. Every version of the app opens the
+            // conversation named here.
+            "thread_id": self.conversation_id,
+            "v": SEALED_VERSION,
+        });
+        if let Some(enc) = enc {
+            payload["enc"] = json!(enc);
+        }
+        payload
+    }
+
+    fn sealed(&self, body: &str) -> Value {
+        json!({
+            "v": SEALED_VERSION,
+            "kind": self.kind.as_str(),
+            "conversation_id": self.conversation_id,
+            "run_id": self.run_id,
+            "body": body,
+            "badge": self.badge,
+        })
+    }
+}
+
+/// The notification about a conversation for one device. With no key
+/// (`None`) it is the outer layer alone: that there is an answer.
+pub fn build_conversation(
+    notice: &ConversationNotice<'_>,
+    key: Option<&[u8; 32]>,
+) -> Result<Value> {
+    let Some(key) = key else {
+        return Ok(notice.outer(None));
+    };
+    // Shorter and shorter until it fits; in the end the line anyone may read.
+    let shorter: String = notice.body.chars().take(80).collect();
+    for body in [
+        notice.body,
+        shorter.as_str(),
+        conversation_line(notice.language, notice.kind),
+    ] {
+        let enc = crypto::seal(key, &serde_json::to_vec(&notice.sealed(body))?)?;
+        let payload = notice.outer(Some(enc));
+        if serde_json::to_vec(&payload)?.len() <= MAX_PAYLOAD_BYTES {
+            return Ok(payload);
+        }
+    }
+    Ok(notice.outer(None))
+}
+
 /// The category of a notification that offers something to do.
 pub const CATEGORY_DO: &str = "SELU_DO";
 
@@ -577,5 +711,76 @@ mod tests {
         assert!(key.starts_with("t-") && key.len() == 26);
         assert!(!key.contains("dentist"));
         assert_eq!(generic_line("de-DE"), "Etwas Neues für dich");
+    }
+
+    #[test]
+    fn word_about_a_conversation_says_what_only_inside_and_gets_shorter_until_it_fits() {
+        let key = [7u8; 32];
+        let open = |payload: &Value| -> Value {
+            serde_json::from_slice(&crypto::open(&key, payload["enc"].as_str().unwrap()).unwrap())
+                .unwrap()
+        };
+        let notice = |kind, body: &'static str| ConversationNotice {
+            selu_name: "Mia",
+            language: "de",
+            kind,
+            interruption: "active",
+            conversation_id: "thread-1",
+            run_id: "run-1",
+            body,
+            badge: 3,
+            thread_key: "t-abc",
+        };
+        let answer = notice(
+            ConversationKind::Answer,
+            "Lissabon ist im Mai am schönsten.",
+        );
+        let payload = build_conversation(&answer, Some(&key)).unwrap();
+        assert_eq!(
+            payload["aps"],
+            json!({
+                "alert": { "title": "Mia", "body": "Deine Antwort ist da" },
+                "mutable-content": 1,
+                "category": "SELU_ANSWER",
+                "interruption-level": "active",
+                "thread-id": "t-abc",
+            })
+        );
+        assert_eq!(payload["thread_id"], "thread-1");
+        assert!(!payload.to_string().contains("Lissabon"));
+        assert_eq!(
+            open(&payload),
+            json!({
+                "v": 1, "kind": "answer", "conversation_id": "thread-1", "run_id": "run-1",
+                "body": "Lissabon ist im Mai am schönsten.", "badge": 3,
+            })
+        );
+        // Without a key: that there is an answer, and where a tap leads.
+        let bare = build_conversation(&answer, None).unwrap();
+        assert!(bare.get("enc").is_none());
+        assert_eq!(bare["thread_id"], "thread-1");
+
+        // Too long for one push: its beginning.
+        let long: &'static str = Box::leak("ä".repeat(3000).into_boxed_str());
+        let payload =
+            build_conversation(&notice(ConversationKind::Question, long), Some(&key)).unwrap();
+        assert!(serde_json::to_vec(&payload).unwrap().len() <= MAX_PAYLOAD_BYTES);
+        let sealed = open(&payload);
+        assert_eq!(sealed["kind"], "question");
+        assert_eq!(sealed["body"].as_str().unwrap().chars().count(), 80);
+        assert_eq!(
+            payload["aps"]["alert"]["body"],
+            "Ich brauche ein Ja oder Nein von dir, um weiterzumachen"
+        );
+
+        for kind in [
+            ConversationKind::Answer,
+            ConversationKind::Question,
+            ConversationKind::Failed,
+        ] {
+            assert_eq!(ConversationKind::parse(kind.as_str()), Some(kind));
+            assert!(!conversation_line("en", kind).is_empty());
+        }
+        assert_eq!(ConversationKind::parse("card"), None);
     }
 }

@@ -165,6 +165,12 @@ export const api = {
   rateLatestTurn: (id: string, rating: TurnRating) => apiRequest<void>(`/api/v1/conversations/${id}/feedback`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rating }),
   }),
+  /**
+   * This conversation is on screen, in front of its person, right now. Said
+   * when an answer, a question or a failure arrives there, so the phone is
+   * not also notified of what was just seen.
+   */
+  seen: (id: string) => apiRequest<void>(`/api/v1/conversations/${id}/seen`, { method: 'POST' }),
   events: openEvents,
 }
 
