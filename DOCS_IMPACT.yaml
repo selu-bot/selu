@@ -8912,3 +8912,49 @@ entries:
       a failed `watch_poll` job keeps `code`, `cause` and `duration_ms`.
       Schema: `sources` gains `last_error_cause`, `first_failed_at`,
       `last_failed_at`, `failed_polls`.
+  - id: 2026-12-18-refused-device-token-names-its-selu
+    date: "2026-12-18"
+    pr:
+    area: api
+    type: changed
+    audience: both
+    summary: "A device token the Selu does not accept is answered with `device.not_accepted` and a fingerprint of the instance; the iPhone app signs out on that answer only"
+    affected_files:
+      - crates/selu-orchestrator/src/api/auth.rs
+      - crates/selu-orchestrator/src/api/devices.rs
+    docs_sections:
+      - developer-guide/api/devices
+      - user-guide/iphone/connecting
+    details: |
+      For people: the iPhone app stays connected until the person taps
+      Disconnect or the phone is removed on the Selu (`DELETE
+      /api/v1/devices/{id}`; the web has no button for it) ("Your Selu no longer
+      knows this phone — it was removed there. Scan the code … to connect it
+      again."). Nothing else ends it: not time, not a restart of the iPhone,
+      not a password change, not an update of the app or of Selu, not a
+      sign-in page or proxy in front of Selu answering in its place. Updating
+      from an app version before 14 Dec 2026 carries the sign-in over; where
+      it cannot (Selu out of reach and nothing usable saved), the connect
+      screen says "Please connect once more" and why. A restore of Selu from
+      a backup made before the phone was connected, and deleting the
+      person's account, still disconnect the phone — it is gone on the Selu.
+
+      API: every `/api/v1` request with `Authorization: Bearer <token>`
+      whose token is unknown or belongs to a removed device is answered
+      `401 {"error": {"code": "device.not_accepted", "message": "…",
+      "instance": "<64 hex>"}}` (was `code: "unauthorized"`). `instance` is
+      the SHA-256, in hex, of `selu-instance:<instance_id>` — the
+      `instance_id` a device gets from `POST /api/v1/devices` and
+      `GET /api/v1/instance`. The id itself is not sent to a caller that
+      has not proved who it is. A request without any credential, or with
+      a web session that ran out, is still `401 unauthorized` without
+      `instance`. If the instance id cannot be read the answer is
+      `500 internal_error`, never a 401.
+
+      Clients: treat only `device.not_accepted` with the fingerprint of the
+      instance the device was connected to as "this device was removed".
+      A 401 with any other body did not come from this Selu (a reverse
+      proxy, a tunnel's sign-in page, another Selu at that address) and
+      must not end the sign-in. The iOS app also still accepts
+      `unauthorized` in Selu's error envelope from a Selu that has not been
+      updated yet.
