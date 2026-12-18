@@ -431,15 +431,35 @@ pub async fn merge(
 /// States in which a card is still in front of the user.
 pub const OPEN_STATES: &[&str] = &["pending", "delivered", "seen", "opened"];
 
-/// How many cards are waiting for the user: the number on the app's icon.
-pub async fn count_open(db: &SqlitePool, user_id: &str) -> Result<i64> {
-    Ok(sqlx::query_scalar!(
+/// How many things are in front of the user under "For you": the number on
+/// the app's icon. Counted the way the app shows them, so the number never
+/// stands for something that cannot be seen or acted on any more:
+///
+/// - cards that are open and not past the moment they leave at, whether or
+///   not the sweep has closed them yet, and
+/// - questions a conversation waits on (asked there, not on a card, by a
+///   run somebody started), until they are answered or run out.
+pub async fn count_waiting(db: &SqlitePool, user_id: &str, now: DateTime<Utc>) -> Result<i64> {
+    let now = crate::services::timestamps::to_rfc3339_utc(now);
+    let cards = sqlx::query_scalar!(
         "SELECT COUNT(*) FROM cards
-         WHERE user_id = ? AND status IN ('pending', 'delivered', 'seen', 'opened')",
-        user_id
+         WHERE user_id = ? AND status IN ('pending', 'delivered', 'seen', 'opened')
+           AND (expires_at IS NULL OR expires_at > ?)",
+        user_id,
+        now
     )
     .fetch_one(db)
-    .await?)
+    .await?;
+    let questions = sqlx::query_scalar!(
+        "SELECT COUNT(*) FROM approvals
+         WHERE user_id = ? AND status = 'pending' AND mode <> 'proactive'
+           AND card_id IS NULL AND expires_at > ?",
+        user_id,
+        now
+    )
+    .fetch_one(db)
+    .await?;
+    Ok(cards + questions)
 }
 
 /// The matter a card is about, as its run named it.
@@ -860,6 +880,112 @@ mod tests {
             ("digest", "pending")
         );
         assert!(held.delivered_at.is_none());
+    }
+
+    /// The number on the app's icon: only what can still be seen and acted on.
+    #[tokio::test]
+    async fn the_count_is_what_waits_under_for_you_and_nothing_that_is_gone() {
+        use crate::permissions::approvals::{self, Mode, NewApproval};
+        let db = fixtures::test_db().await;
+        let user = fixtures::seed_user(&db).await;
+        let now = Utc::now();
+        let count = |at: DateTime<Utc>| {
+            let (db, user) = (db.clone(), user.clone());
+            async move { count_waiting(&db, &user, at).await.unwrap() }
+        };
+        assert_eq!(count(now).await, 0);
+
+        let mut ids = Vec::new();
+        for title in ["Stays", "Ran out", "Dismissed", "Acted on", "Put away"] {
+            let card = insert(&db, &user, &proposal(title), "notify", None, None, &[])
+                .await
+                .unwrap();
+            ids.push(card.id);
+        }
+        assert_eq!(count(now).await, 5);
+
+        // Past its moment, and the sweep has not closed it yet: it is not
+        // under "For you" on any screen, so it is not counted either.
+        let past = crate::services::timestamps::to_rfc3339_utc(now - Duration::minutes(5));
+        sqlx::query("UPDATE cards SET expires_at = ? WHERE id = ?")
+            .bind(&past)
+            .bind(&ids[1])
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(count(now).await, 4);
+        // One that leaves later still counts until then.
+        let later = crate::services::timestamps::to_rfc3339_utc(now + Duration::hours(1));
+        sqlx::query("UPDATE cards SET expires_at = ? WHERE id = ?")
+            .bind(&later)
+            .bind(&ids[0])
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(count(now).await, 4);
+        assert_eq!(count(now + Duration::hours(2)).await, 3);
+
+        set_state(&db, &user, &ids[2], UserState::Dismissed)
+            .await
+            .unwrap();
+        assert!(mark_acted(&db, &user, &ids[3]).await.unwrap());
+        snooze(&db, &user, &ids[4], now + Duration::hours(1))
+            .await
+            .unwrap();
+        assert_eq!(count(now).await, 1);
+
+        // A question a conversation waits on is under "For you" too …
+        let args = json!({});
+        let ask = |mode: Mode, card: bool| {
+            let (db, user, args) = (db.clone(), user.clone(), args.clone());
+            async move {
+                let asked = approvals::create(
+                    &db,
+                    &NewApproval {
+                        user_id: &user,
+                        run_id: Some("run-1"),
+                        thread_id: Some("thread-1"),
+                        pipe_id: None,
+                        mode,
+                        capability_id: "fixture-cap",
+                        tool_name: "send_it",
+                        call_name: "fixture-cap__send_it",
+                        args: &args,
+                        tool_label: "Send it",
+                        summary: "Send the offer to Anna",
+                        risk: "external",
+                    },
+                    now,
+                )
+                .await
+                .unwrap();
+                if card {
+                    approvals::attach_card(&db, std::slice::from_ref(&asked.id), "card-x")
+                        .await
+                        .unwrap();
+                }
+                asked
+            }
+        };
+        let waits = ask(Mode::Chat, false).await;
+        let answered = ask(Mode::Chat, false).await;
+        assert_eq!(count(now).await, 3);
+        // … one on a card is counted with its card, and what the Selu asks
+        // on its own before its card exists is not shown anywhere yet.
+        ask(Mode::Chat, true).await;
+        ask(Mode::Proactive, false).await;
+        assert_eq!(count(now).await, 3);
+        // Answered, or run out without the sweep having noticed: gone.
+        approvals::settle(&db, &user, &answered.id, true, "app", now)
+            .await
+            .unwrap();
+        assert_eq!(count(now).await, 2);
+        let run_out = crate::services::timestamps::parse_utc(&waits.expires_at).unwrap();
+        assert_eq!(count(run_out + Duration::seconds(1)).await, 0);
+
+        // Nobody else's.
+        let stranger = fixtures::seed_user(&db).await;
+        assert_eq!(count_waiting(&db, &stranger, now).await.unwrap(), 0);
     }
 
     #[tokio::test]

@@ -186,7 +186,7 @@ pub struct Notice<'a> {
     pub card: &'a Card,
     /// The Selu chat: where a typed reply goes.
     pub conversation_id: &'a str,
-    /// How many cards are waiting for the user.
+    /// How many things wait under "For you" (`cards::count_waiting`).
     pub badge: i64,
     /// The activity entry that takes back what the card says was done.
     pub undo_entry: Option<&'a str>,

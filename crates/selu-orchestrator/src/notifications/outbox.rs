@@ -797,7 +797,7 @@ async fn send_push(state: &AppState, queued: &Queued, payload: Payload) -> Attem
             };
             let (Ok((_, conversation_id)), Ok(badge)) = (
                 main_thread(&state.db, &queued.user_id).await,
-                cards::count_open(&state.db, &queued.user_id).await,
+                cards::count_waiting(&state.db, &queued.user_id, state.proactive.now()).await,
             ) else {
                 return Attempt::Retry("outbox.storage");
             };
@@ -912,7 +912,7 @@ async fn send_offer(state: &AppState, queued: &Queued, payload: Payload) -> Atte
     let language = crate::i18n::user_language(&state.db, &queued.user_id).await;
     let (Ok((_, conversation_id)), Ok(badge)) = (
         main_thread(&state.db, &queued.user_id).await,
-        cards::count_open(&state.db, &queued.user_id).await,
+        cards::count_waiting(&state.db, &queued.user_id, state.proactive.now()).await,
     ) else {
         return Attempt::Retry("outbox.storage");
     };
@@ -1500,6 +1500,51 @@ pub(crate) mod tests {
         assert_eq!(second["aps"]["thread-id"], group);
         assert!(second.get("enc").is_none());
         assert!(!accepted[1].raw.contains("Two things"));
+    }
+
+    /// The number a push sets on the app's icon is counted when the push is
+    /// sent: a card that was put away since is not in it.
+    #[tokio::test]
+    async fn the_number_on_the_icon_goes_down_with_what_was_put_away() {
+        let mut app = test_app().await;
+        let fake = with_relay_v2(&mut app).await;
+        pair_phone(&app, "push-token-1").await;
+        let first = new_card(&app, "First").await;
+        announce(&app.state, &app.user_id, &first, Decision::Notify).await;
+        drain(&app.state).await;
+        let second = new_card(&app, "Second").await;
+        announce(&app.state, &app.user_id, &second, Decision::Notify).await;
+        drain(&app.state).await;
+        assert_eq!(sealed_of_the_last(&fake).await.1["badge"], 2);
+
+        // Both are put away; the next thing is the only one that waits.
+        for card in [&first, &second] {
+            cards::set_state(
+                &app.state.db,
+                &app.user_id,
+                &card.id,
+                cards::UserState::Dismissed,
+            )
+            .await
+            .unwrap();
+        }
+        let third = new_card(&app, "Third").await;
+        announce(&app.state, &app.user_id, &third, Decision::Notify).await;
+        drain(&app.state).await;
+        assert_eq!(sealed_of_the_last(&fake).await.1["badge"], 1);
+
+        // One that has run out but was not swept yet is not counted.
+        let past = crate::services::timestamps::to_rfc3339_utc(Utc::now() - Duration::minutes(5));
+        sqlx::query("UPDATE cards SET expires_at = ? WHERE id = ?")
+            .bind(&past)
+            .bind(&third.id)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        let fourth = new_card(&app, "Fourth").await;
+        announce(&app.state, &app.user_id, &fourth, Decision::Notify).await;
+        drain(&app.state).await;
+        assert_eq!(sealed_of_the_last(&fake).await.1["badge"], 1);
     }
 
     /// What the phone reads in the one notification the relay was given.

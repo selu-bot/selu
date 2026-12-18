@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) FROM approvals\n         WHERE user_id = ? AND status = 'pending' AND mode <> 'proactive'\n           AND card_id IS NULL AND expires_at > ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "COUNT(*)",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8428d1c9f3be355b5f41b15fcb92963c4b9c6ca47b1bf6f90a52081953e12f76"
+}

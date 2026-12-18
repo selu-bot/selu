@@ -9326,3 +9326,44 @@ entries:
 
     Database: `skills.audience` (`everyone`|`chosen`) and the new table
     `skill_people (skill_id, user_id)`.
+
+- id: 2026-12-18-icon-number-what-waits
+  date: 2026-12-18
+  pr:
+  area: notifications
+  type: changed
+  audience: both
+  summary: "The number on the app's icon counts what waits under \"For you\" and no longer gets stuck"
+  affected_files:
+    - crates/selu-orchestrator/src/proactive/cards.rs
+    - crates/selu-orchestrator/src/notifications/outbox.rs
+    - crates/selu-orchestrator/src/notifications/payload.rs
+  docs_sections:
+    - reference/push-relay
+    - user-guide/channels/ios
+    - user-guide/selu/notifications
+  details: |
+    What was wrong: the number on the iPhone app's icon was only ever written
+    when a notification was read on the phone (the sealed `badge`), and
+    nothing lowered it again — a 1 stayed after the card was dealt with.
+
+    Server: `badge` in the sealed part of a notification (cards and "Tap to
+    do this" offers) is now the number of things the person can see and act
+    on under "For you" at the moment the notification is sent:
+    - cards that are open (`pending`, `delivered`, `seen`, `opened`) and not
+      past their `expires_at` — one that has run out is not counted even
+      before the sweep closes it;
+    - plus questions a conversation is waiting on (status `pending`, asked
+      in a conversation, not on a card, not asked by the Selu on its own,
+      not run out).
+    Before, it was every card in an open state, run out or not, and no
+    questions. reference/push-relay: the row for `badge` reads "How many
+    things wait under For you", not "How many cards are waiting".
+
+    For the user docs (the app does this part): the number on the icon is
+    what waits under "For you". It is counted again every time the app is
+    opened or comes back to the front and with every notification that
+    arrives, so it cannot stay on something that is gone; with nothing
+    waiting there is no number. Something dealt with on the web or run out
+    while the phone was in the pocket leaves the number when the app is next
+    opened or the next notification arrives.
