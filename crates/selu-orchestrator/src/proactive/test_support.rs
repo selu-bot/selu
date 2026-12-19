@@ -376,10 +376,21 @@ pub async fn age_signals(app: &TestApp) {
 }
 
 /// Move the user to a time zone where it is `hour` o'clock right now, so a
-/// test meets the daytime or the quiet hours whenever it runs.
+/// test meets the daytime or the quiet hours whenever it runs. What the Selu
+/// does by the hour follows the person's own clock, and a test user starts
+/// out in UTC: a test that leaves it there behaves differently in the UTC
+/// evening and night. Should the hour turn while the test runs, it is one
+/// later — still the daytime after 12, still the quiet hours after 23.
 pub async fn set_local_hour(app: &TestApp, hour: u32) {
+    set_local_hour_for(app, &app.user_id, hour).await;
+}
+
+/// The same for anybody in the house.
+pub async fn set_local_hour_for(app: &TestApp, user_id: &str, hour: u32) {
     use chrono::Timelike;
-    let utc_hour = chrono::Utc::now().hour() as i32;
+    // The clock the decisions are taken by, so this also holds where a test
+    // has fixed it.
+    let utc_hour = app.state.proactive.now().hour() as i32;
     let offset = (hour as i32 - utc_hour + 36) % 24 - 12;
     // `Etc/GMT-3` is three hours ahead of UTC: the sign is the other way round.
     let zone = match offset {
@@ -389,7 +400,7 @@ pub async fn set_local_hour(app: &TestApp, hour: u32) {
     };
     sqlx::query("UPDATE users SET timezone = ? WHERE id = ?")
         .bind(zone)
-        .bind(&app.user_id)
+        .bind(user_id)
         .execute(&app.state.db)
         .await
         .unwrap();
@@ -584,16 +595,47 @@ pub async fn install_fixture(app: &TestApp, name: &str) -> Fixture {
 #[derive(Clone, Default)]
 pub struct CapturedLog(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
+thread_local! {
+    /// The log the test on this thread keeps, while it keeps one.
+    static CAPTURING: std::cell::RefCell<Option<CapturedLog>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// While this lives, what the thread logs is kept.
+pub struct Capturing;
+
+impl Drop for Capturing {
+    fn drop(&mut self) {
+        CAPTURING.with(|capturing| capturing.borrow_mut().take());
+    }
+}
+
+/// Hands each line to the test on the thread that wrote it, if it keeps a log.
+struct ToTheTestOnThisThread;
+
 impl CapturedLog {
-    pub fn start() -> (Self, tracing::subscriber::DefaultGuard) {
+    /// One subscriber for the whole test process, which sorts by thread —
+    /// not one per test and thread. With only one of those alive, `tracing`
+    /// decides whether a log statement is wanted by asking whichever thread
+    /// reaches it first, and remembers the answer for everybody: a test
+    /// next door that got there first, keeping no log, switched the
+    /// statement off for the test that does.
+    pub fn start() -> (Self, Capturing) {
+        static INSTALLED: std::sync::Once = std::sync::Once::new();
+        INSTALLED.call_once(|| {
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_max_level(tracing::Level::INFO)
+                .with_writer(|| ToTheTestOnThisThread)
+                .finish();
+            tracing::subscriber::set_global_default(subscriber)
+                .expect("no test installs another log subscriber for the process");
+            // Statements reached while it was being installed are asked again.
+            tracing::callsite::rebuild_interest_cache();
+        });
         let log = Self::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::INFO)
-            .with_writer(log.clone())
-            .finish();
-        let guard = tracing::subscriber::set_default(subscriber);
-        (log, guard)
+        CAPTURING.with(|capturing| *capturing.borrow_mut() = Some(log.clone()));
+        (log, Capturing)
     }
 
     pub fn text(&self) -> String {
@@ -610,24 +652,20 @@ impl CapturedLog {
     }
 }
 
-impl std::io::Write for CapturedLog {
+impl std::io::Write for ToTheTestOnThisThread {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .extend_from_slice(bytes);
+        CAPTURING.with(|capturing| {
+            if let Some(log) = capturing.borrow().as_ref() {
+                log.0
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .extend_from_slice(bytes);
+            }
+        });
         Ok(bytes.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLog {
-    type Writer = CapturedLog;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
     }
 }

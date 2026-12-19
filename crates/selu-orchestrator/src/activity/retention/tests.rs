@@ -22,11 +22,85 @@ use crate::permissions::tool_policy;
 use crate::proactive::cards::{self, Proposal};
 use crate::proactive::deliberate::run_for_user;
 use crate::proactive::test_support::{
-    Fixture, TestApp, install_fixture, set_independence, test_app,
+    Fixture, TestApp, install_fixture, set_independence, set_local_hour_for, test_app,
 };
 use crate::proactive::tools::PROPOSE_CARD;
 use crate::providers::ingest::{SignalEnvelope, write_core_signal};
 use crate::services::skills::Viewer;
+
+/// The time of day where the people in a test are. In the daytime the Selu
+/// tells its person what came in; in their quiet hours it keeps it for the
+/// morning. What is removed afterwards is the same, and every test here
+/// runs at both, so none depends on the hour the suite is run at.
+#[derive(Clone, Copy)]
+enum When {
+    Day,
+    Night,
+}
+
+impl When {
+    async fn is_it_for(self, app: &TestApp, user_id: &str) {
+        let hour = match self {
+            When::Day => 12,
+            When::Night => 23,
+        };
+        set_local_hour_for(app, user_id, hour).await;
+    }
+
+    /// How "What I did" files what came in: told, or kept for the morning.
+    fn kind(self) -> &'static str {
+        match self {
+            When::Day => TOLD,
+            When::Night => HELD,
+        }
+    }
+
+    /// What is left of that line once its text is gone.
+    fn stripped(self) -> &'static str {
+        match self {
+            When::Day => "Told you something",
+            When::Night => "Kept something for your next briefing",
+        }
+    }
+}
+
+/// A test app whose user is at that time of day.
+async fn test_app_at(when: When) -> TestApp {
+    let app = test_app().await;
+    when.is_it_for(&app, &app.user_id).await;
+    app
+}
+
+/// Run each scenario in the daytime and in the quiet hours.
+macro_rules! by_day_and_at_night {
+    ($($scenario:ident),* $(,)?) => {
+        $(
+            mod $scenario {
+                use super::When;
+
+                #[tokio::test]
+                async fn by_day() {
+                    super::$scenario(When::Day).await;
+                }
+
+                #[tokio::test]
+                async fn at_night() {
+                    super::$scenario(When::Night).await;
+                }
+            }
+        )*
+    };
+}
+
+by_day_and_at_night!(
+    after_the_period_what_was_quoted_is_gone_and_what_was_done_is_still_on_record,
+    taking_back_still_works_until_the_text_goes_and_reads_right_afterwards,
+    disconnecting_takes_what_the_skill_left_behind_at_once_and_only_that_persons,
+    losing_the_skill_takes_it_too,
+    a_skill_that_is_uninstalled_leaves_nothing_of_its_content_with_anybody,
+    a_person_removes_their_own_card_or_entry_and_nobody_elses,
+    removing_a_card_that_still_asks_closes_its_question_unanswered,
+);
 
 struct Post {
     fixture: Fixture,
@@ -106,7 +180,7 @@ impl Post {
 }
 
 /// Somebody else in the house, with a Selu chat of their own.
-async fn person(app: &TestApp, id: &str) -> String {
+async fn person(app: &TestApp, id: &str, when: When) -> String {
     sqlx::query(
         "INSERT INTO users (id, username, display_name, password_hash, language, timezone)
          VALUES (?, ?, ?, 'x', 'en', 'UTC')",
@@ -118,6 +192,7 @@ async fn person(app: &TestApp, id: &str) -> String {
     .await
     .unwrap();
     crate::services::pipes::ensure_web_pipe(&app.state.db, id, "Test").await;
+    when.is_it_for(app, id).await;
     id.to_string()
 }
 
@@ -165,8 +240,8 @@ async fn newest_card(app: &TestApp, user_id: &str) -> String {
     .unwrap()
 }
 
-/// The skill reported that somebody wrote, and the Selu told its person.
-/// Returns the card.
+/// The skill reported that somebody wrote, and the Selu told its person —
+/// or, in their quiet hours, kept it for the morning. Returns the card.
 async fn told_about_a_letter(app: &TestApp, post: &Post, user_id: &str, secret: &str) -> String {
     let kind = post.fixture.text("/signals/0/kind");
     somebody_wrote(app, post.provider_id(), &kind, user_id, secret).await;
@@ -384,9 +459,8 @@ async fn own_reminder(app: &TestApp, user_id: &str) -> String {
     .id
 }
 
-#[tokio::test]
-async fn after_the_period_what_was_quoted_is_gone_and_what_was_done_is_still_on_record() {
-    let app = test_app().await;
+async fn after_the_period_what_was_quoted_is_gone_and_what_was_done_is_still_on_record(when: When) {
+    let app = test_app_at(when).await;
     let post = post(&app).await;
     let me = app.user_id.clone();
     post.link(&app, &me).await;
@@ -480,7 +554,7 @@ async fn after_the_period_what_was_quoted_is_gone_and_what_was_done_is_still_on_
         [(String::new(), "sent".to_string())]
     );
 
-    // "What I did" still says that something was told, asked and done —
+    // "What I did" still says that something was told (or kept), asked and done —
     // the last two in the tool's own words — and nothing of what was said.
     let log = entries(&app, &me).await;
     let line = |kind: &str| {
@@ -488,10 +562,10 @@ async fn after_the_period_what_was_quoted_is_gone_and_what_was_done_is_still_on_
             .find(|entry| entry.kind == kind)
             .unwrap_or_else(|| panic!("no {kind} entry: {log:?}"))
     };
-    assert_eq!(line(TOLD).summary, "Told you something");
+    assert_eq!(line(when.kind()).summary, when.stripped());
     assert_eq!(line(ASKED).summary, format!("Asked you: {label}"));
     assert_eq!(line(DID).summary, format!("Done: {label}"));
-    for kind in [TOLD, ASKED, DID] {
+    for kind in [when.kind(), ASKED, DID] {
         assert!(
             line(kind).text_removed && line(kind).why.is_none(),
             "{kind}"
@@ -529,9 +603,8 @@ async fn after_the_period_what_was_quoted_is_gone_and_what_was_done_is_still_on_
     );
 }
 
-#[tokio::test]
-async fn taking_back_still_works_until_the_text_goes_and_reads_right_afterwards() {
-    let app = test_app().await;
+async fn taking_back_still_works_until_the_text_goes_and_reads_right_afterwards(when: When) {
+    let app = test_app_at(when).await;
     let post = post(&app).await;
     let me = app.user_id.clone();
     post.link(&app, &me).await;
@@ -581,13 +654,14 @@ struct House {
     post: Post,
     me: String,
     ben: String,
+    when: When,
 }
 
-async fn house() -> House {
-    let app = test_app().await;
+async fn house(when: When) -> House {
+    let app = test_app_at(when).await;
     let post = post(&app).await;
     let me = app.user_id.clone();
-    let ben = person(&app, "ben").await;
+    let ben = person(&app, "ben", when).await;
     for user_id in [&me, &ben] {
         post.link(&app, user_id).await;
     }
@@ -609,7 +683,13 @@ async fn house() -> House {
         .await;
     run_for_user(&app.state, &me).await.unwrap().unwrap();
     settle_signals(&app).await;
-    House { app, post, me, ben }
+    House {
+        app,
+        post,
+        me,
+        ben,
+        when,
+    }
 }
 
 impl House {
@@ -625,7 +705,7 @@ impl House {
 
     /// Nothing of mine from the skill is left; what was done is on record.
     async fn mine_is_gone(&self) {
-        let House { app, me, .. } = self;
+        let House { app, me, when, .. } = self;
         assert_eq!(still_says(app, "sesame-mine").await, Vec::<&str>::new());
         assert_eq!(cards_of(app, me).await, ["An invoice (sesame-ledger)"]);
         let log = entries(app, me).await;
@@ -635,10 +715,10 @@ impl House {
         );
         assert!(
             log.iter()
-                .any(|entry| entry.kind == TOLD && entry.summary == "Told you something")
+                .any(|entry| entry.kind == when.kind() && entry.summary == when.stripped())
         );
         // What another skill brought is as it was.
-        assert!(log.iter().any(|entry| entry.kind == TOLD
+        assert!(log.iter().any(|entry| entry.kind == when.kind()
             && entry.summary.contains("sesame-ledger")
             && !entry.text_removed));
         assert!(still_says(app, "sesame-ledger").await.contains(&"cards"));
@@ -662,9 +742,8 @@ impl House {
     }
 }
 
-#[tokio::test]
-async fn disconnecting_takes_what_the_skill_left_behind_at_once_and_only_that_persons() {
-    let house = house().await;
+async fn disconnecting_takes_what_the_skill_left_behind_at_once_and_only_that_persons(when: When) {
+    let house = house(when).await;
     let House { app, post, me, .. } = &house;
     assert!(still_says(app, "sesame-mine").await.len() >= 6);
 
@@ -693,9 +772,8 @@ async fn disconnecting_takes_what_the_skill_left_behind_at_once_and_only_that_pe
     );
 }
 
-#[tokio::test]
-async fn losing_the_skill_takes_it_too() {
-    let house = house().await;
+async fn losing_the_skill_takes_it_too(when: When) {
+    let house = house(when).await;
     let House { app, post, ben, .. } = &house;
     let change =
         crate::agents::access::set_for_person(&app.state.db, &post.fixture.skill_id, ben, false)
@@ -711,7 +789,7 @@ async fn losing_the_skill_takes_it_too() {
     let log = entries(app, ben).await;
     assert!(
         log.iter()
-            .any(|entry| entry.kind == TOLD && entry.text_removed)
+            .any(|entry| entry.kind == when.kind() && entry.text_removed)
     );
     // Mine is untouched.
     let mine = still_says(app, "sesame-mine").await;
@@ -721,10 +799,11 @@ async fn losing_the_skill_takes_it_too() {
     );
 }
 
-#[tokio::test]
-async fn a_skill_that_is_uninstalled_leaves_nothing_of_its_content_with_anybody() {
-    let house = house().await;
-    let House { app, post, me, ben } = &house;
+async fn a_skill_that_is_uninstalled_leaves_nothing_of_its_content_with_anybody(when: When) {
+    let house = house(when).await;
+    let House {
+        app, post, me, ben, ..
+    } = &house;
     wipe_for_everyone(&app.state, post.provider_id())
         .await
         .unwrap();
@@ -769,12 +848,11 @@ async fn call(
     )
 }
 
-#[tokio::test]
-async fn a_person_removes_their_own_card_or_entry_and_nobody_elses() {
-    let app = test_app().await;
+async fn a_person_removes_their_own_card_or_entry_and_nobody_elses(when: When) {
+    let app = test_app_at(when).await;
     let post = post(&app).await;
     let me = app.user_id.clone();
-    let ben = person(&app, "ben").await;
+    let ben = person(&app, "ben", when).await;
     post.link(&app, &me).await;
     let card_id = told_about_a_letter(&app, &post, &me, "sesame-card").await;
     settle_signals(&app).await;
@@ -782,7 +860,7 @@ async fn a_person_removes_their_own_card_or_entry_and_nobody_elses() {
     let told = entries(&app, &me)
         .await
         .into_iter()
-        .find(|entry| entry.kind == TOLD)
+        .find(|entry| entry.kind == when.kind())
         .unwrap();
     let cards = crate::api::cards::router;
     let activity = crate::api::activity::router;
@@ -849,7 +927,7 @@ async fn a_person_removes_their_own_card_or_entry_and_nobody_elses() {
         .unwrap()
         .unwrap();
     assert!(entry.text_removed);
-    assert_eq!(entry.summary, "Told you something");
+    assert_eq!(entry.summary, when.stripped());
     // A second time there is nothing to remove.
     assert_eq!(
         call(&app, cards(), "DELETE", &card_path, Some(&me)).await.0,
@@ -895,9 +973,8 @@ async fn a_person_removes_their_own_card_or_entry_and_nobody_elses() {
     assert!(cards_of(&app, &me).await.is_empty());
 }
 
-#[tokio::test]
-async fn removing_a_card_that_still_asks_closes_its_question_unanswered() {
-    let app = test_app().await;
+async fn removing_a_card_that_still_asks_closes_its_question_unanswered(when: When) {
+    let app = test_app_at(when).await;
     let post = post(&app).await;
     let me = app.user_id.clone();
     post.link(&app, &me).await;

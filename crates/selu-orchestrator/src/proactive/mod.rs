@@ -92,7 +92,7 @@ impl ProactiveRuntime {
     }
 
     /// Play back at a fixed moment. Only the replay harness calls this, on
-    /// its own scratch state.
+    /// its own scratch state — and tests, to stand at a moment of their own.
     pub fn fix_now(&self, at: DateTime<Utc>) {
         if let Ok(mut fixed) = self.fixed_now.write() {
             *fixed = Some(at);

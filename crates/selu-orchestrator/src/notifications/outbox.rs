@@ -1601,10 +1601,23 @@ pub(crate) mod tests {
         (body, sealed)
     }
 
+    /// In the daytime the question rings; in the person's quiet hours it is
+    /// on the phone without a sound. What it offers is the same.
     #[tokio::test]
     async fn a_question_goes_out_with_allow_and_not_now_and_what_was_done_with_undo() {
+        a_question_and_what_was_done(12, "active").await;
+    }
+
+    #[tokio::test]
+    async fn at_night_the_question_and_what_was_done_go_out_the_same_without_a_sound() {
+        a_question_and_what_was_done(23, "passive").await;
+    }
+
+    async fn a_question_and_what_was_done(local_hour: u32, the_question_goes_out: &str) {
         use crate::permissions::approvals::{self, Mode, NewApproval};
+        use crate::proactive::test_support::set_local_hour;
         let mut app = test_app().await;
+        set_local_hour(&app, local_hour).await;
         let fake = with_relay_v2(&mut app).await;
         pair_phone(&app, "push-token-1").await;
         let db = &app.state.db;
@@ -1639,7 +1652,7 @@ pub(crate) mod tests {
         let (body, sealed) = sealed_of_the_last(&fake).await;
         assert_eq!(body["category"], "SELU_APPROVAL");
         assert_eq!(body["payload"]["aps"]["category"], "SELU_APPROVAL");
-        assert_eq!(body["interruption_level"], "active");
+        assert_eq!(body["interruption_level"], the_question_goes_out);
         assert!(!fake.accepted.lock().await[0].raw.contains("Anna"));
         assert_eq!(sealed["body"], "Send the offer to Anna");
         assert_eq!(sealed["card"]["kind"], "approval");
@@ -2002,6 +2015,69 @@ pub(crate) mod tests {
         )
         .await
         .unwrap()
+    }
+
+    /// Quiet hours are the person's own evening and night, by the clock where
+    /// they are — whatever the hour or the date is in UTC at that moment.
+    #[tokio::test]
+    async fn quiet_hours_follow_the_persons_own_clock_through_midnight_and_the_change_of_date() {
+        let app = test_app().await;
+        let db = &app.state.db;
+        // As it comes: from 22:00 to 07:00.
+        let policy = Policy::for_user(db, &app.user_id).await;
+        assert_eq!(
+            (policy.quiet_start_minute, policy.quiet_end_minute),
+            (22 * 60, 7 * 60)
+        );
+        for (zone, at, quiet) in [
+            // Where the clock reads as UTC does.
+            ("UTC", "2026-12-19T21:59:59Z", false),
+            ("UTC", "2026-12-19T22:00:00Z", true),
+            ("UTC", "2026-12-19T22:30:00Z", true),
+            ("UTC", "2026-12-19T23:59:59Z", true),
+            ("UTC", "2026-12-20T00:00:00Z", true),
+            ("UTC", "2026-12-20T06:59:59Z", true),
+            ("UTC", "2026-12-20T07:00:00Z", false),
+            ("UTC", "2026-12-20T12:00:00Z", false),
+            // Berlin in winter, an hour ahead: its evening starts at 21:00
+            // UTC, and from 23:00 UTC it is already the next day there.
+            ("Europe/Berlin", "2026-12-19T20:59:59Z", false),
+            ("Europe/Berlin", "2026-12-19T21:00:00Z", true),
+            ("Europe/Berlin", "2026-12-19T22:59:59Z", true),
+            ("Europe/Berlin", "2026-12-19T23:00:00Z", true),
+            ("Europe/Berlin", "2026-12-20T05:59:59Z", true),
+            ("Europe/Berlin", "2026-12-20T06:00:00Z", false),
+            ("Europe/Berlin", "2026-12-20T06:30:00Z", false),
+            // And in summer, two hours ahead.
+            ("Europe/Berlin", "2026-06-19T19:59:59Z", false),
+            ("Europe/Berlin", "2026-06-19T20:00:00Z", true),
+            ("Europe/Berlin", "2026-06-20T04:59:59Z", true),
+            ("Europe/Berlin", "2026-06-20T05:00:00Z", false),
+            // Los Angeles: the UTC evening is the afternoon there, and the
+            // UTC morning is the night.
+            ("America/Los_Angeles", "2026-12-19T22:30:00Z", false),
+            ("America/Los_Angeles", "2026-12-20T05:59:59Z", false),
+            ("America/Los_Angeles", "2026-12-20T06:00:00Z", true),
+            ("America/Los_Angeles", "2026-12-20T12:00:00Z", true),
+            ("America/Los_Angeles", "2026-12-20T15:00:00Z", false),
+            // Tokyo: the UTC afternoon is the night there.
+            ("Asia/Tokyo", "2026-12-19T12:59:59Z", false),
+            ("Asia/Tokyo", "2026-12-19T13:00:00Z", true),
+            ("Asia/Tokyo", "2026-12-19T22:30:00Z", false),
+        ] {
+            sqlx::query("UPDATE users SET timezone = ? WHERE id = ?")
+                .bind(zone)
+                .bind(&app.user_id)
+                .execute(db)
+                .await
+                .unwrap();
+            app.state.proactive.fix_now(at.parse().unwrap());
+            assert_eq!(
+                quiet_now(&app.state, &app.user_id, &policy).await,
+                quiet,
+                "{zone} at {at}"
+            );
+        }
     }
 
     /// A notification about a card rings exactly when it may interrupt:
