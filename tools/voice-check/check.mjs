@@ -7,7 +7,6 @@
 
 import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
-import http2 from 'node:http2'
 import os from 'node:os'
 import path from 'node:path'
 import readline from 'node:readline'
@@ -18,7 +17,6 @@ import {
   InvokeModelWithBidirectionalStreamCommand,
 } from '@aws-sdk/client-bedrock-runtime'
 import { fromIni } from '@aws-sdk/credential-providers'
-import { EventStreamCodec } from '@smithy/eventstream-codec'
 import { NodeHttp2Handler } from '@smithy/node-http-handler'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -627,136 +625,52 @@ async function runRust(binary, mode, opts, env) {
   return { lines, heard, firstEventMs, stderr, sentSpeech: opts.handshakeOnly ? undefined : describeSent(24000) }
 }
 
-/**
- * A stand-in for AWS's address on this machine: takes Selu's request
- * exactly as the adapter sends it, notes it, passes it on to AWS unchanged
- * and notes the answer. The adapter itself keeps only the status.
- */
-function startRelay(region) {
-  const host = `bedrock-runtime.${region}.amazonaws.com`
-  const seen = { frames: [], headers: {}, body: '' }
-  const codec = new EventStreamCodec(
-    (bytes) => Buffer.from(bytes).toString('utf8'),
-    (text) => Buffer.from(text, 'utf8'),
-  )
-  const server = http2.createServer()
-  let upstream
-  server.on('stream', (stream, headers) => {
-    seen.path = headers[':path']
-    seen.method = headers[':method']
-    for (const [name, value] of Object.entries(headers)) {
-      if (name.startsWith(':')) continue
-      seen.headers[name] = name === 'authorization' ? `${String(value).split(' ')[0]} [hidden]` : String(value)
-    }
-    upstream = http2.connect(`https://${host}`)
-    const fail = (error) => {
-      seen.relayError ??= error.message
-      stream.close()
-    }
-    upstream.on('error', fail)
-    const forwarded = { ...headers, ':scheme': 'https', ':authority': host }
-    delete forwarded.host
-    const request = upstream.request(forwarded, { endStream: false })
-    request.on('error', fail)
-    let pending = Buffer.alloc(0)
-    stream.on('data', (data) => {
-      request.write(data)
-      if (seen.frames.length >= 12) return
-      pending = Buffer.concat([pending, data])
-      while (pending.length >= 4 && pending.length >= pending.readUInt32BE(0)) {
-        const length = pending.readUInt32BE(0)
-        try {
-          const message = codec.decode(pending.subarray(0, length))
-          const names = Object.keys(message.headers)
-          let event = '?'
-          if (names.includes(':chunk-signature')) event = 'signed envelope'
-          else {
-            const inner = JSON.parse(Buffer.from(JSON.parse(Buffer.from(message.body).toString()).bytes, 'base64').toString())
-            event = Object.keys(inner.event ?? {})[0] ?? '?'
-          }
-          seen.frames.push(event)
-          seen.frameHeaders ??= names
-            .map((name) => `${name}=${message.headers[name].type === 'string' ? message.headers[name].value : `<${message.headers[name].type}>`}`)
-            .join(', ')
-        } catch {
-          seen.frames.push('(unreadable)')
-        }
-        pending = pending.subarray(length)
-      }
-    })
-    stream.on('end', () => request.end())
-    stream.on('close', () => request.close())
-    request.on('response', (answer) => {
-      seen.status = answer[':status']
-      seen.requestId = answer['x-amzn-requestid']
-      seen.errorType = answer['x-amzn-errortype']
-      seen.contentType = answer['content-type']
-      const back = { ...answer }
-      delete back.connection
-      if (!stream.destroyed) stream.respond(back)
-    })
-    request.on('data', (data) => {
-      if (seen.status !== 200 && seen.body.length < 4000) seen.body += data.toString('utf8')
-      if (!stream.destroyed) stream.write(data)
-    })
-    request.on('end', () => {
-      if (!stream.destroyed) stream.end()
-    })
-  })
-  return new Promise((resolve) => {
-    server.listen(0, '127.0.0.1', () => {
-      resolve({
-        address: `http://127.0.0.1:${server.address().port}`,
-        host,
-        seen,
-        stop() {
-          upstream?.destroy()
-          server.close()
-        },
-      })
-    })
-  })
-}
-
-async function seluAttempt(opts, binary, token) {
-  const relay = await startRelay(opts.region)
-  const result = { sent: [] }
-  try {
-    const ran = await runRust(binary, 'adapter', opts, { AWS_BEARER_TOKEN_BEDROCK: token, VC_ENDPOINT: relay.address })
-    const { seen } = relay
-    if (seen.path) {
-      const headers = Object.entries(seen.headers).map(([name, value]) => `${name}: ${value}`).join('; ')
-      result.sent.push(
-        `${seen.method} https://${relay.host}${seen.path}`,
-        headers,
-        `first frames (unsigned; ${seen.frameHeaders ?? 'none seen'}): ${seen.frames.join(', ') || 'none seen'}`,
-      )
-    }
-    result.status = seen.status
-    result.requestId = seen.requestId
-    if (seen.status && seen.status !== 200) {
-      result.errorType = seen.errorType
-      result.message = messageOf(seen.body)
-    }
-    const refused = ran.lines.find((line) => line.type === 'refused')
-    const failed = ran.lines.find((line) => line.type === 'error')
-    const closed = ran.lines.find((line) => line.type === 'closed')
-    if (refused) result.adapterSays = refused.adapter_says
-    if (failed) result.adapterSays = failed.message
-    if (!seen.status) {
-      result.local = true
-      result.message = seen.relayError ?? failed?.message ?? refused?.adapter_says ?? (safe(ran.stderr).trim().split('\n').pop() || 'the adapter ended without a word')
-    }
-    if (seen.status === 200 && closed && closed.reason !== 'closed' && !ran.heard.audio.length) {
-      result.errorType = 'error during the session'
-      result.message = `the adapter closed the conversation: ${closed.reason}`
-    }
-    result.firstEventMs = ran.firstEventMs
-    result.sentSpeech = seen.status === 200 ? ran.sentSpeech : undefined
-    ran.heard.into(result, 'selu', opts.out)
-  } finally {
-    relay.stop()
+async function seluAttempt(opts, binary, iam) {
+  // Straight to AWS: the adapter signs the address it calls, so nothing can
+  // stand in between. What AWS refuses with is in the adapter's own log
+  // line (status, error type, body) — the line the server writes too.
+  const result = {
+    sent: [
+      `POST ${opts.endpoint ?? `https://bedrock-runtime.${opts.region}.amazonaws.com`}/model/${opts.model.replace(':', '%3A')}/invoke-with-bidirectional-stream`,
+      "Authorization: AWS4-HMAC-SHA256 [hidden], over the hash of an empty body (as AWS's Rust SDK signs it); every frame inside a signed envelope (:date, :chunk-signature)",
+    ],
   }
+  const ran = await runRust(binary, 'adapter', opts, {
+    AWS_ACCESS_KEY_ID: iam.accessKeyId,
+    AWS_SECRET_ACCESS_KEY: iam.secretAccessKey,
+    VC_ENDPOINT: opts.endpoint ?? '',
+  })
+  const refused = ran.lines.find((line) => line.type === 'refused')
+  const connected = ran.lines.find((line) => line.type === 'connected')
+  const failed = ran.lines.find((line) => line.type === 'error')
+  const closed = ran.lines.find((line) => line.type === 'closed')
+  // The adapter's log, as the server would write it.
+  const logged = safe(ran.stderr)
+    .split('\n')
+    .filter((line) => line.includes('refused') || line.includes('WARN') || line.includes('ERROR'))
+    .map((line) => line.trim())
+  if (refused) {
+    // `… status=403 error_type="AccessDeniedException" body={"message":"…"} reason="…"`
+    const line = logged.findLast((entry) => entry.includes('refused the connection')) ?? ''
+    const status = Number(line.match(/\bstatus=(\d+)/)?.[1])
+    result.adapterSays = refused.adapter_says
+    result.status = status || undefined
+    result.errorType = line.match(/\berror_type="([^"]*)"/)?.[1] || 'refused when connecting'
+    result.message = messageOf(line.match(/\bbody=(.*?)(?: reason="?\w+"?)?$/)?.[1] ?? '') || refused.adapter_says
+    if (!status) result.local = true
+  } else if (connected) {
+    result.status = 200
+    result.firstEventMs = ran.firstEventMs
+    result.sentSpeech = ran.sentSpeech
+    if (closed && closed.reason !== 'closed' && !ran.heard.audio.length) {
+      result.errorType = 'error during the session'
+      result.message = `the adapter closed the conversation: ${closed.reason}${logged.length ? ` — ${logged.at(-1)}` : ''}`
+    }
+  } else {
+    result.local = true
+    result.message = failed?.message ?? (safe(ran.stderr).trim().split('\n').pop() || 'the adapter ended without a word')
+  }
+  ran.heard.into(result, 'selu', opts.out)
   return result
 }
 
@@ -861,17 +775,19 @@ async function main() {
     },
     {
       name: 'selu',
-      title: "Selu's own adapter, as it is in this repository (its real code, driven from a small Rust program), with the Bedrock API key",
+      title: "Selu's own adapter, as it is in this repository (its real code, driven from a small Rust program), with an IAM access key (SigV4)",
       run: () => {
-        if (!token) return { skipped: 'no Bedrock API key: set AWS_BEARER_TOKEN_BEDROCK' }
-        if (opts.endpoint) return { skipped: 'not part of the self-test' }
+        if (!iam.value) return { skipped: iam.missing }
+        if (iam.value.sessionToken) {
+          return { skipped: "Selu's voice settings hold an access key of an IAM user (key ID and secret), not temporary credentials with a session token" }
+        }
         const rust = buildRust()
-        return rust.missing ? { skipped: rust.missing } : seluAttempt(opts, rust.file, token)
+        return rust.missing ? { skipped: rust.missing } : seluAttempt(opts, rust.file, iam.value)
       },
     },
     {
       name: 'signed',
-      title: "Selu's request and frames, signed with IAM credentials (SigV4) — what the adapter would have to send",
+      title: "Selu's frames, signed independently of the adapter with IAM credentials (SigV4), the body announced as AWS's JavaScript SDK does",
       run: () => {
         if (!iam.value) return { skipped: iam.missing }
         const rust = buildRust()

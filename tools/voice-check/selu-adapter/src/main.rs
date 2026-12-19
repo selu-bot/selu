@@ -1,12 +1,16 @@
 //! The Rust half of the voice check. Started by `check.mjs`, never by hand.
 //!
 //! `adapter`: drives Selu's real Nova Sonic adapter — the server's own
-//! file, compiled in unchanged — against the address it is given (the
-//! check's recording relay, which passes everything on to AWS).
+//! file, compiled in unchanged — against AWS, or against the address it is
+//! given (the self-test's stand-in).
 //!
-//! `signed`: the same request and the same frames, but signed with IAM
+//! `signed`: the same frames, signed independently of the adapter with IAM
 //! credentials (SigV4 for the request, a signature chain for the frames),
-//! sent straight to AWS. This is what the adapter would have to do.
+//! sent straight to AWS. It announces the body the way AWS's JavaScript SDK
+//! does (`x-amz-content-sha256: STREAMING-AWS4-HMAC-SHA256-EVENTS`); the
+//! adapter signs the way AWS's Rust SDK does (the hash of an empty body, no
+//! such header). Run both: if one is let in and the other is not, that
+//! difference is the reason.
 //!
 //! Both write one JSON object per line to standard output for the check to
 //! read. Credentials come from the environment and are never written out.
@@ -23,7 +27,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use serde_json::{Value, json};
 
-use voice::link::{Down, Endpoints, Kind, ProviderAccess, Setup, Up};
+use voice::link::{AwsAccess, Down, Endpoints, Kind, ProviderAccess, Setup, Up};
 
 /// What both attempts are run with.
 pub struct Run {
@@ -100,6 +104,12 @@ impl Clock {
 
 #[tokio::main]
 async fn main() {
+    // The adapter's log, on standard error and without colours, for the
+    // check to read. It never holds a credential.
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .init();
     let mode = std::env::args().nth(1).unwrap_or_default();
     let run = Run {
         region: var("VC_REGION").unwrap_or_else(|| "us-east-1".into()),
@@ -123,8 +133,11 @@ async fn main() {
 
 /// Selu's adapter, called the way the server calls it.
 async fn adapter(run: &Run) -> anyhow::Result<()> {
-    let key = var("AWS_BEARER_TOKEN_BEDROCK")
-        .ok_or_else(|| anyhow::anyhow!("no Bedrock API key in the environment"))?;
+    let (Some(access_key_id), Some(secret_access_key)) =
+        (var("AWS_ACCESS_KEY_ID"), var("AWS_SECRET_ACCESS_KEY"))
+    else {
+        return Err(anyhow::anyhow!("no AWS access key in the environment"));
+    };
     let endpoints = match &run.endpoint {
         Some(address) => Endpoints {
             bedrock: address.clone(),
@@ -133,9 +146,15 @@ async fn adapter(run: &Run) -> anyhow::Result<()> {
         },
         None => Endpoints::default(),
     };
+    // What the server reads from its voice settings: an access key of an
+    // IAM user and the region. It signs the request and every frame.
     let access = ProviderAccess {
-        api_key: key,
-        base_url: Some(run.region.clone()),
+        api_key: String::new(),
+        aws: Some(AwsAccess {
+            access_key_id,
+            secret_access_key,
+            region: run.region.clone(),
+        }),
     };
     let setup = Setup {
         kind: Kind::SpeechToSpeech,
@@ -150,7 +169,7 @@ async fn adapter(run: &Run) -> anyhow::Result<()> {
     let mut link = match voice::nova_sonic::connect(&endpoints, &access, setup).await {
         Ok(link) => link,
         Err(error) => {
-            // The adapter keeps only the status; the relay has the rest.
+            // What AWS said is in the adapter's log line, just written.
             tell(json!({ "type": "refused", "adapter_says": error.to_string() }));
             return Ok(());
         }

@@ -22,8 +22,8 @@ It tries four ways of connecting, one after another:
 |---|------|------|------------|
 | 1 | `sdk-key` | AWS SDK for JavaScript over HTTP/2 | Bedrock API key (bearer) |
 | 2 | `sdk-iam` | the same SDK | IAM credentials, SigV4 |
-| 3 | `selu` | Selu's own adapter: the server's real file, compiled in unchanged and driven from a small Rust program | Bedrock API key (bearer) |
-| 4 | `signed` | Selu's request and frames, signed (Rust, `reqwest` + `aws-sigv4`): what the adapter would have to send | IAM credentials, SigV4 |
+| 3 | `selu` | Selu's own adapter: the server's real file, compiled in unchanged and driven from a small Rust program. It signs the request and every frame, the way AWS's Rust SDK does (over the hash of an empty body) | IAM access key, SigV4 (no session token: Selu's voice settings hold none) |
+| 4 | `signed` | Selu's frames, signed independently of the adapter (Rust, `reqwest` + `aws-sigv4`), the body announced the way AWS's JavaScript SDK does (`x-amz-content-sha256: STREAMING-AWS4-HMAC-SHA256-EVENTS`) | IAM credentials, SigV4 |
 
 For each it prints what was sent (never the credential), the HTTP status,
 AWS's error type and message, the request id, and a one-line reading. An
@@ -70,6 +70,8 @@ is enough; creating a long-term Bedrock API key makes such a user, named
   AWS's SDK and through Selu's adapter, and the same for a made-up key —
   while the same made-up key on Converse gets "Invalid API Key format". So
   it is a rule of the operation, not the key, the account or Selu's frames.
+- Since then Selu's adapter signs with an IAM access key (attempt 3 used
+  to send the Bedrock API key and was refused like attempt 1).
 - The signed attempts could not be run for real: no IAM credentials were
   available. With AWS's documented example key both get as far as `403
   UnrecognizedClientException`, "The security token included in the request
@@ -81,26 +83,31 @@ is enough; creating a long-term Bedrock API key makes such a user, named
 cd tools/voice-check && npm run selftest
 ```
 
-Calls nothing at AWS and costs nothing. It runs attempts 2 and 4 against a
-stand-in on this machine which checks, with AWS's own JavaScript signer,
+Calls nothing at AWS and costs nothing. It runs attempts 2, 3 and 4 against
+a stand-in on this machine which checks, with AWS's own JavaScript signer,
 the signature of the request and of every frame, and plays back a canned
-answer. It shows that the Rust attempt signs the way AWS's SDK does and
-that the check reads an answer; it cannot show that AWS lets an account in.
+answer. It shows that Selu's adapter and the Rust attempt sign the way
+AWS's SDKs do and that the check reads an answer; it cannot show that AWS
+lets an account in.
+
+Attempts 3 and 4 differ in one thing: how the request says what its body
+is. Both ways are what one of AWS's SDKs sends. If AWS lets one in and not
+the other, that difference is the reason, and the adapter has to follow.
 
 ## What a run costs
 
 A refused attempt costs nothing. An attempt that connects holds one session
 for 10 to 20 seconds (40 at most): about six seconds of speech in, one
 short sentence out, billed by AWS per speech and text token; the check
-prints the token counts AWS reports. With both signed attempts connecting,
-that is two such sessions. `--handshake-only` sends no speech.
+prints the token counts AWS reports. With all three signed attempts connecting,
+that is three such sessions. `--handshake-only` sends no speech.
 
 ## What is here
 
 - `run` — the one command.
-- `check.mjs` — the check: attempts 1 and 2, the report, and a recording
-  relay for attempt 3 (Selu's adapter keeps only the status of a refusal;
-  the relay passes its request on to AWS unchanged and notes the answer).
+- `check.mjs` — the check: attempts 1 and 2 and the report. For attempt 3
+  it reads the adapter's own log line about a refusal (status, error type,
+  body) — the line the server writes too.
 - `selu-adapter/` — the Rust half, a crate of its own outside Selu's
   workspace. `src/main.rs` includes the server's `nova_sonic.rs` by path
   and drives it; `src/voice/link.rs` holds copies of the few types that

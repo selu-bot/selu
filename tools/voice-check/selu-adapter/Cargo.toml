@@ -21,9 +21,11 @@ serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 tokio-stream = "0.1"
 tracing = "0.1"
+# Shows the adapter's own log lines, which say what AWS refused with.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 uuid = { version = "1", features = ["v4"] }
 # For the signed attempt only.
 aws-credential-types = "1"
-aws-sigv4 = { version = "1", features = ["sign-http", "sign-eventstream"] }
+aws-sigv4 = { version = "1", features = ["sign-http", "sign-eventstream", "http1"] }
 http = "1"
 aws-smithy-runtime-api = { version = "1", features = ["client"] }

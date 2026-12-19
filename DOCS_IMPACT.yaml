@@ -11652,8 +11652,8 @@ entries:
       else; it had no zone, so a browser showed the time off by its
       offset until the next reload.
 
-- id: 2026-12-20-voice-one-question-one-answer
-  date: 2026-12-20
+- id: 2026-12-19-voice-one-question-one-answer
+  date: 2026-12-19
   pr:
   area: voice
   type: changed
@@ -11729,8 +11729,8 @@ entries:
     next real conversation with a question that needs several tools is
     the proof.
 
-- id: 2026-12-20-voice-amazon-access-key-and-check
-  date: 2026-12-20
+- id: 2026-12-19-voice-amazon-access-key-and-check
+  date: 2026-12-19
   pr:
   area: voice
   type: changed
@@ -11760,10 +11760,16 @@ entries:
     AWS does not accept that kind of key for the call Nova Sonic speaks
     through: "Amazon Bedrock API keys … You can't use them with the
     following API operations: InvokeModelWithBidirectionalStream"
-    (Bedrock user guide, "Supported … API keys", read 2026-12-20). It
+    (Bedrock user guide, "Supported … API keys", read 2026-12-19). It
     takes an AWS access key and signed requests. (The model card of Nova
     2.5 Sonic shows a sample with an API key; that contradicts the page
-    above, and the 403 agrees with the page.)
+    above, and the 403 agrees with the page.) AWS itself said so when
+    asked on 2026-12-19 in us-east-1 (`tools/voice-check`): 403
+    AccessDeniedException, "This operation does not support API Keys".
+    The repository's standalone check (`tools/voice-check/run`) now runs
+    Selu's own signing adapter with an access key and prints what AWS
+    answers; its self-test has AWS's JavaScript signer confirm the
+    adapter's request and frame signatures without calling AWS.
 
     WHAT AN ADMINISTRATOR DOES NOW (web app → System → AI services →
     "How Selu talks with you" → Voice → Change, with Amazon Bedrock as
@@ -11845,8 +11851,8 @@ entries:
     from the request's signature; a signed empty frame ends the stream.
     The signing is AWS's own crate (`aws-sigv4`).
 
-- id: 2026-12-20-voice-contract-additions
-  date: 2026-12-20
+- id: 2026-12-19-voice-contract-additions
+  date: 2026-12-19
   pr:
   area: voice
   type: changed
@@ -11900,7 +11906,7 @@ entries:
       been held with OpenAI from the iPhone app against a Selu behind
       nginx. The iPhone page can describe live conversations — with
       OpenAI. Amazon's voice has not held a real conversation yet
-      (`2026-12-20-voice-amazon-access-key-and-check`).
+      (`2026-12-19-voice-amazon-access-key-and-check`).
     - The contract entry (section 8, and "Timing" in section 9) says the
       app ends a session itself after 30 seconds of silence. It does
       not: the Selu ends a quiet session after `silence_seconds`; the
@@ -11916,7 +11922,7 @@ entries:
       header of point 1 it can read the code directly.
 
     4. TWO THINGS THE CONTRACT SAID AND THE SELU NOW DOES
-    (`2026-12-20-voice-one-question-one-answer`): a question said aloud
+    (`2026-12-19-voice-one-question-one-answer`): a question said aloud
     is never stored; in a voice-front session no assistant lines of an
     answer follow its final line.
 
@@ -11925,8 +11931,8 @@ entries:
     real client with the ignored test `voice::stage` (added by the web
     session), which now also gives Amazon's stand-in its access key.
 
-- id: 2026-12-20-voice-reverse-proxy-nginx
-  date: 2026-12-20
+- id: 2026-12-19-voice-reverse-proxy-nginx
+  date: 2026-12-19
   pr:
   area: self-hosting
   type: changed

@@ -1,8 +1,8 @@
 //! Stand-ins for the types Selu's Nova Sonic adapter takes from the voice
 //! module (`crates/selu-orchestrator/src/voice/link.rs`), so that the
 //! adapter file itself can be compiled here unchanged. The definitions are
-//! copied from the server as of 2026-12-19; what reaches the database and
-//! the other voice services is left out. No logic lives here.
+//! copied from the server as of 2026-12-19, with how it reads a refusal;
+//! what reaches the database and the other voice services is left out.
 #![allow(dead_code)]
 
 use std::time::Duration;
@@ -56,13 +56,17 @@ pub struct Setup {
 pub enum Up {
     /// The microphone: 16-bit PCM, mono, 24 kHz.
     Audio(Bytes),
-    /// What a tool answered, for the call the model made.
+    /// What a tool answered, for the call the model made. The model is
+    /// not asked to go on by this: one answer may have asked for several
+    /// tools, and it answers once, when all of them have ([`Up::Respond`]).
     ToolResult {
         call_id: String,
         output: String,
-        /// Let the model go on speaking now.
-        respond: bool,
     },
+    /// Everything the model asked for has been answered: go on. Sent once
+    /// for all the calls of one answer. A service whose model goes on by
+    /// itself after a tool result has no use for it.
+    Respond,
     /// A call and what it answered, told after the fact: the call was
     /// carried out once the person said yes, or the connection that asked
     /// for it is gone.
@@ -215,10 +219,165 @@ impl Default for Endpoints {
     }
 }
 
-/// The key and address stored for a model provider, which its voice
-/// service is reached with.
+/// Why a voice service did not let the Selu in. This is what an
+/// administrator is told; the details go to the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// The key is wrong, expired, or of a kind the service does not take.
+    Credentials,
+    /// The key is fine, but may not do this.
+    NotPermitted,
+    /// The model is not there: not switched on for the account, not in
+    /// this region, or no longer offered.
+    ModelUnavailable,
+    /// The service could not be reached at all.
+    Unreachable,
+    Other,
+}
+
+impl Refusal {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Credentials => "credentials",
+            Self::NotPermitted => "not_permitted",
+            Self::ModelUnavailable => "model_unavailable",
+            Self::Unreachable => "unreachable",
+            Self::Other => "other",
+        }
+    }
+
+    /// From what a service answered a connection with: the HTTP status,
+    /// the name it gives the error, and what it wrote about it.
+    pub fn from_answer(status: u16, kind: &str, message: &str) -> Self {
+        let kind = kind.to_ascii_lowercase();
+        let message = message.to_ascii_lowercase();
+        let about_model = || {
+            ["model", "inference profile", "region"]
+                .iter()
+                .any(|word| message.contains(word))
+        };
+        let names = |words: &[&str]| words.iter().any(|word| kind.contains(word));
+        if names(&[
+            "invalidclienttokenid",
+            "unrecognizedclient",
+            "invalidsignature",
+            "signaturedoesnotmatch",
+            "incompletesignature",
+            "missingauthenticationtoken",
+            "expiredtoken",
+            "requestexpired",
+            "invalid_api_key",
+            "incorrect_api_key",
+            "invalid_authentication",
+        ]) || status == 401
+        {
+            return Self::Credentials;
+        }
+        if names(&[
+            "resourcenotfound",
+            "modelnotready",
+            "model_not_found",
+            "invalid_model",
+        ]) || status == 404
+        {
+            return Self::ModelUnavailable;
+        }
+        if names(&["accessdenied"]) || status == 403 {
+            // AWS answers "access denied" for a kind of key the operation
+            // does not take (seen on 2026-12-19: "This operation does not
+            // support API Keys"), for a key that may not call the service,
+            // and for a model the account has no access to.
+            return if message.contains("does not support api key") {
+                Self::Credentials
+            } else if about_model() && message.contains("access to") {
+                Self::ModelUnavailable
+            } else {
+                Self::NotPermitted
+            };
+        }
+        if names(&["validation"]) && about_model() {
+            return Self::ModelUnavailable;
+        }
+        Self::Other
+    }
+
+    /// From the reason a connection ended with, when it says one.
+    pub fn from_reason(reason: &str) -> Option<Self> {
+        match reason.strip_prefix("refused:")? {
+            "credentials" => Some(Self::Credentials),
+            "not_permitted" => Some(Self::NotPermitted),
+            "model_unavailable" => Some(Self::ModelUnavailable),
+            "unreachable" => Some(Self::Unreachable),
+            _ => Some(Self::Other),
+        }
+    }
+
+    pub fn as_reason(self) -> String {
+        format!("refused:{}", self.code())
+    }
+}
+
+/// A connection that was not opened, and why.
+#[derive(Debug)]
+pub struct NotOpened(pub Refusal);
+
+impl std::fmt::Display for NotOpened {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the voice service did not open a connection ({})",
+            self.0.code()
+        )
+    }
+}
+
+impl std::error::Error for NotOpened {}
+
+/// Why opening failed, as far as the error says.
+pub fn refusal_of(error: &anyhow::Error) -> Refusal {
+    error
+        .downcast_ref::<NotOpened>()
+        .map_or(Refusal::Other, |not_opened| not_opened.0)
+}
+
+/// Write down what a service refused a connection with — never the key —
+/// and turn it into the reason an administrator is given.
+pub fn refused(service: &str, status: u16, kind: &str, body: &str) -> anyhow::Error {
+    // Enough to see the cause; a service's answer holds no secret of ours.
+    let body: String = body.chars().take(2000).collect();
+    let message = serde_json::from_str::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|value| {
+            value["message"]
+                .as_str()
+                .or_else(|| value["Message"].as_str())
+                .or_else(|| value["error"]["message"].as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| body.clone());
+    let why = Refusal::from_answer(status, kind, &message);
+    tracing::warn!(
+        service,
+        status,
+        error_type = kind,
+        body = %body,
+        reason = why.code(),
+        "The voice service refused the connection"
+    );
+    anyhow::Error::new(NotOpened(why))
+}
+
+/// An AWS access key: what Amazon's voice is reached with.
+pub struct AwsAccess {
+    pub access_key_id: String,
+    pub secret_access_key: String,
+    pub region: String,
+}
+
+/// What a voice service is reached with.
 pub struct ProviderAccess {
+    /// The key stored for the model provider of the same name (OpenAI).
     pub api_key: String,
-    /// For Bedrock: the region.
-    pub base_url: Option<String>,
+    /// The access key stored with the voice settings (Amazon).
+    pub aws: Option<AwsAccess>,
 }

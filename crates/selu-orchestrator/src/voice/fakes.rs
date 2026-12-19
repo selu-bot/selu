@@ -14,7 +14,7 @@
 //! to the test, which plays the person and the model.
 //!
 //! The Nova Sonic stand-in is as strict about who calls as AWS says it is
-//! (read 2026-12-20): a Bedrock key as bearer token is answered with 403,
+//! (read 2026-12-19): a Bedrock key as bearer token is answered with 403,
 //! and every frame has to arrive signed — wrapped in a frame with `:date`
 //! and `:chunk-signature`, each signature made over the one before it,
 //! beginning with the request's. The stand-in works the signatures out

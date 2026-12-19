@@ -63,7 +63,7 @@ pub struct VoiceSettings {
     pub aws_access_key_set: bool,
 }
 
-/// Where Nova Sonic exists (model cards, read 2026-12-20).
+/// Where Nova Sonic exists (model cards, read 2026-12-19).
 pub const NOVA_SONIC_REGIONS: &[&str] = &["us-east-1", "us-west-2", "eu-north-1", "ap-northeast-1"];
 
 pub const MIN_SILENCE: i64 = 10;

@@ -41,6 +41,10 @@ const utf8 = [(bytes) => Buffer.from(bytes).toString('utf8'), (text) => Buffer.f
 const codec = new EventStreamCodec(...utf8)
 const marshaller = new HeaderMarshaller(...utf8)
 const signer = new SignatureV4({ credentials: KEY, region: REGION, service: 'bedrock', sha256: Sha256 })
+// AWS's signer adds `x-amz-content-sha256` to a request without one. Selu's
+// adapter sends none, as AWS's Rust SDK does on this operation, and signs
+// over the hash of an empty body: that is checked without the addition.
+const plainSigner = new SignatureV4({ credentials: KEY, region: REGION, service: 'bedrock', sha256: Sha256, applyChecksum: false })
 
 function frame(event) {
   const text = { type: 'string' }
@@ -95,7 +99,7 @@ server.on('stream', async (stream, headers) => {
   let expected = ''
   try {
     const [hostname, port] = String(signed.host).split(':')
-    const again = await signer.sign(
+    const again = await ('x-amz-content-sha256' in headers ? signer : plainSigner).sign(
       { method: headers[':method'], protocol: 'http:', hostname, port: Number(port), path: headers[':path'], query: {}, headers: { ...signed } },
       { signingDate: when },
     )
@@ -165,7 +169,7 @@ server.listen(0, '127.0.0.1', () => {
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'selu-voice-check-selftest-'))
   const child = spawn(
     process.execPath,
-    [path.join(HERE, 'check.mjs'), '--endpoint', `http://127.0.0.1:${server.address().port}`, '--only', 'sdk-iam,signed', '--region', REGION, '--out', out],
+    [path.join(HERE, 'check.mjs'), '--endpoint', `http://127.0.0.1:${server.address().port}`, '--only', 'sdk-iam,selu,signed', '--region', REGION, '--out', out],
     {
       stdio: ['ignore', 'pipe', 'inherit'],
       env: { PATH: process.env.PATH, HOME: process.env.HOME, AWS_ACCESS_KEY_ID: KEY.accessKeyId, AWS_SECRET_ACCESS_KEY: KEY.secretAccessKey },
@@ -178,8 +182,8 @@ server.listen(0, '127.0.0.1', () => {
     fs.rmSync(out, { recursive: true, force: true })
     console.log(output.trimEnd().split('\n').map((line) => `  | ${line}`).join('\n'))
     console.log()
-    const names = ["AWS's JavaScript SDK", "Selu's frames, signed in Rust"]
-    let good = connections.length === 2
+    const names = ["AWS's JavaScript SDK", "Selu's own adapter", "Selu's frames, signed in Rust"]
+    let good = connections.length === 3
     connections.forEach((seen, index) => {
       const fine = seen.requestSigned && seen.frames > 0 && seen.badFrames === 0 && seen.ended
       good &&= fine
@@ -189,8 +193,8 @@ server.listen(0, '127.0.0.1', () => {
       )
     })
     const conversations = (output.match(/WORKED \(conversation\)/g) ?? []).length
-    good &&= conversations === 2
-    console.log(`${conversations === 2 ? 'ok  ' : 'FAIL'} the check read a spoken answer in ${conversations} of 2 attempts`)
+    good &&= conversations === 3
+    console.log(`${conversations === 3 ? 'ok  ' : 'FAIL'} the check read a spoken answer in ${conversations} of 3 attempts`)
     console.log(good ? '\nSelf-test passed (no call to AWS was made).' : '\nSelf-test FAILED.')
     process.exit(good ? 0 : 1)
   })

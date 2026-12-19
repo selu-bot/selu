@@ -273,9 +273,13 @@ impl Refusal {
             return Self::ModelUnavailable;
         }
         if names(&["accessdenied"]) || status == 403 {
-            // AWS answers "access denied" both for a key that may not call
-            // the service and for a model the account has no access to.
-            return if about_model() && message.contains("access to") {
+            // AWS answers "access denied" for a kind of key the operation
+            // does not take (seen on 2026-12-19: "This operation does not
+            // support API Keys"), for a key that may not call the service,
+            // and for a model the account has no access to.
+            return if message.contains("does not support api key") {
+                Self::Credentials
+            } else if about_model() && message.contains("access to") {
                 Self::ModelUnavailable
             } else {
                 Self::NotPermitted
@@ -457,5 +461,61 @@ async fn open(state: &crate::state::AppState, provider_id: &str, setup: Setup) -
             super::openai_live::connect(&endpoints, &access, setup).await
         }
         _ => Err(anyhow::anyhow!("this provider has no voice of this kind")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Refusal;
+
+    #[test]
+    fn what_a_service_answers_becomes_the_reason_an_administrator_is_given() {
+        // What AWS really answered a Bedrock API key with on this operation.
+        assert_eq!(
+            Refusal::from_answer(
+                403,
+                "AccessDeniedException",
+                "This operation does not support API Keys."
+            ),
+            Refusal::Credentials
+        );
+        assert_eq!(
+            Refusal::from_answer(
+                403,
+                "UnrecognizedClientException",
+                "The security token included in the request is invalid."
+            ),
+            Refusal::Credentials
+        );
+        assert_eq!(
+            Refusal::from_answer(
+                403,
+                "AccessDeniedException",
+                "User: arn:aws:iam::1:user/x is not authorized to perform: bedrock:InvokeModel"
+            ),
+            Refusal::NotPermitted
+        );
+        assert_eq!(
+            Refusal::from_answer(
+                403,
+                "AccessDeniedException",
+                "You don't have access to the model with the specified model ID."
+            ),
+            Refusal::ModelUnavailable
+        );
+        assert_eq!(
+            Refusal::from_answer(
+                400,
+                "ValidationException",
+                "The provided model identifier is invalid."
+            ),
+            Refusal::ModelUnavailable
+        );
+        assert_eq!(Refusal::from_answer(401, "", ""), Refusal::Credentials);
+        assert_eq!(Refusal::from_answer(404, "", ""), Refusal::ModelUnavailable);
+        assert_eq!(
+            Refusal::from_answer(500, "InternalServerException", "oops"),
+            Refusal::Other
+        );
     }
 }

@@ -15,10 +15,10 @@
 //! Not with the Bedrock key the written Bedrock calls use. AWS says so in
 //! as many words ("Amazon Bedrock API keys … You can't use them with the
 //! following API operations: InvokeModelWithBidirectionalStream", Bedrock
-//! user guide, `api-keys-supported`, read 2026-12-20), and the first real
+//! user guide, `api-keys-supported`, read 2026-12-19), and the first real
 //! try was answered with 403. It takes an AWS access key and Signature
 //! Version 4, the way AWS's own SDK does it for this operation (read in
-//! `aws-sdk-bedrockruntime` and `aws-sigv4`, 2026-12-20):
+//! `aws-sdk-bedrockruntime` and `aws-sigv4`, 2026-12-19):
 //!
 //! - the request is signed for the service name `bedrock`, with the hash
 //!   of an empty body and the path's model id percent-encoded;
@@ -29,6 +29,8 @@
 //!
 //! The signing itself is AWS's own code (`aws-sigv4`). What has not been
 //! tried is the whole of it against AWS: nobody here holds a key.
+//! `tools/voice-check` runs this very file against AWS with an access key
+//! (its attempt `selu`) and says what AWS answers.
 
 use std::collections::HashMap;
 use std::time::Duration;
