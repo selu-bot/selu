@@ -12172,7 +12172,11 @@ entries:
        final `transcript`) can announce a message that belongs BEFORE one
        already shown. A client that shows the conversation must place
        spoken messages (`spoken: true`) by `created_at`, not append them.
-       The web app does from this change on. `GET
+       The web app does from this change on. For apps that append (the
+       released iPhone app does), the server publishes
+       `conversation.changed` whenever a message belongs before one that
+       is stored already; both apps read the conversation again on that
+       event and then have the order right. `GET
        /api/v1/conversations/{id}` always returned them in order. No two
        messages of one voice conversation carry the same time.
 

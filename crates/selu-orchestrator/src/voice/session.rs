@@ -280,6 +280,8 @@ struct Session {
     held: bool,
     /// The last time a message of this conversation was given.
     last_stamp: chrono::DateTime<chrono::Utc>,
+    /// The time of the newest message this conversation has stored.
+    newest_stored: String,
     exchange: Exchange,
     /// A reply whose question had not been recognised yet when it ended.
     unlearned: Option<(String, Vec<ChatMessage>)>,
@@ -516,6 +518,7 @@ pub async fn run(
         heard_ms: None,
         held: false,
         last_stamp: chrono::Utc::now(),
+        newest_stored: String::new(),
         exchange: Exchange::default(),
         unlearned: None,
         asking: None,
@@ -763,6 +766,12 @@ impl Session {
             Some(at) => at,
             None => self.stamp(),
         };
+        // A time handed in is the time it was said: the message may belong
+        // before others that are in the conversation already.
+        let said_earlier = created_at < self.newest_stored;
+        if !said_earlier {
+            self.newest_stored = created_at.clone();
+        }
         let stored = sqlx::query!(
             "INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at, spoken) VALUES (?, ?, ?, ?, ?, ?, ?)",
             id,
@@ -816,6 +825,23 @@ impl Session {
                 json!({ "message": message }),
             )
             .await;
+        if said_earlier {
+            // An app that adds new messages at the end reads the
+            // conversation again and has it in the right order.
+            let _ = self
+                .state
+                .conversation_events
+                .publish(
+                    &self.state.db,
+                    &self.who.user_id,
+                    &self.who.thread_id,
+                    run_id.as_deref(),
+                    "conversation.changed",
+                    run_id.as_deref(),
+                    json!({}),
+                )
+                .await;
+        }
         if spoken {
             self.transcript(role, content, Some(&id)).await;
             if role == "assistant" {
@@ -836,6 +862,7 @@ impl Session {
             .then(|| serde_json::to_string(&message.tool_calls).ok())
             .flatten();
         let created_at = self.stamp();
+        self.newest_stored = created_at.clone();
         let stored = sqlx::query!(
             "INSERT INTO messages (id, pipe_id, thread_id, role, content, tool_call_id, tool_calls_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             id,

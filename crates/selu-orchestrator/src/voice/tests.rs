@@ -2043,8 +2043,23 @@ async fn words_recognised_late_stand_where_the_person_spoke() {
     let second = conn.user_speaks();
     conn.selu_says("Tomorrow it will rain.").await;
     talk.during(Duration::from_millis(200)).await;
+    talk.during(Duration::from_millis(50)).await;
     conn.recognises(&first, "What time is it?");
+    // An app that adds what is new at the end is told to read the
+    // conversation again: this line belongs before the answers.
+    let mut bus = voice.app.state.conversation_events.subscribe();
     conn.recognises(&second, "And the weather?");
+    let told = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let event = bus.recv().await.unwrap();
+            if event.event_type == "conversation.changed" {
+                return event;
+            }
+        }
+    })
+    .await
+    .expect("word that the conversation changed");
+    assert_eq!(told.conversation_id, talk.thread_id);
     eventually("everything is stored", async || {
         said_in_order(&talk, &voice).await.len() == 4
     })
