@@ -292,6 +292,9 @@ async fn main() -> Result<()> {
             {
                 tracing::error!("Approval expiry error: {e:#}");
             }
+            // The number on the app's icon: whatever no event said — a card
+            // whose time has passed, a number that did not get through.
+            notifications::badge::tell_everyone(&commands_state).await;
         }
     });
 

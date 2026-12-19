@@ -5,6 +5,7 @@
 
 pub mod activity;
 pub mod answer;
+pub mod badge;
 pub mod crypto;
 pub mod lock_screen;
 pub mod outbox;

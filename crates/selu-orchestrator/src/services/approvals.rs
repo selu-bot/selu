@@ -316,6 +316,8 @@ async fn publish(state: &AppState, approval: &Approval, event_type: &str, payloa
     if let Err(error) = published.await {
         tracing::warn!(approval_id = %approval.id, "Could not publish {event_type}: {error:#}");
     }
+    // A question a conversation waits on is counted on the app's icon.
+    crate::notifications::badge::changed(state, &approval.user_id);
 }
 
 /// A card is done with once nothing on it waits any more: used when the

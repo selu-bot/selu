@@ -9535,3 +9535,60 @@ entries:
     Reference (push relay): `sound` in the v2 payload examples, a sound
     column in the interruption level table, the quiet-hours levels of
     `SELU_DO` and of `approval`/`question` cards, and the foreground rule.
+
+  - id: 2026-12-19-icon-number-follows
+    date: 2026-12-19
+    pr:
+    area: notifications
+    type: changed
+    audience: both
+    summary: "The number on the app's icon goes down by itself: the Selu tells the phone the new number whenever it changes, also with the app closed"
+    affected_files:
+      - crates/selu-orchestrator/src/notifications/badge.rs
+      - crates/selu-orchestrator/src/notifications/outbox.rs
+      - crates/selu-orchestrator/src/services/approvals.rs
+      - crates/selu-orchestrator/src/devices/registry.rs
+      - crates/selu-orchestrator/src/main.rs
+    docs_sections:
+      - user-guide/channels/ios
+      - user-guide/selu/notifications
+      - reference/push-relay
+    details: |
+      The number on the icon (open cards that have not run out plus
+      questions a conversation stopped at, `cards::count_waiting`) was only
+      ever sent inside a notification, sealed. A notification is only sent
+      when there is something new to say, so when the number went down with
+      the app closed — a card ran out, something was answered or put away
+      in the web app — the phone kept the old number until the app was
+      opened. On top of that the app, woken by a silent push, counted a
+      copy kept from when it was last open and could put back a number
+      that was no longer true.
+
+      - New push with protocol `v2`: `{"aps":{"badge":N}}`, `push_type`
+        `alert`, `collapse_id` `badge`, to the phone's `push_token`. No
+        text, no sound, no `enc`; iOS sets the number without starting the
+        app or its extension. Sent when the number is not the one the phone
+        was last told: about 2 s after a card or a question came or went
+        (`card.created` / `card.updated`, `approval.requested` /
+        `approval.decided`), and in a round once a minute that also catches
+        a card whose time passed before the sweep closed it. What was told
+        is remembered in memory only: after a restart every phone is told
+        once. Not sent with `v1`, to phones that do not allow
+        notifications, or with notifications switched off for the instance.
+      - The number in this push is readable by the relay and the push
+        service (iOS reads `aps.badge` only in the clear). What the things
+        are stays sealed. Before, the number was listed as "sealed for your
+        phone alone".
+      - The iPhone app (selu-ios): woken by a silent push or a
+        notification's button, it reads `GET /api/v1/home` and
+        `GET /api/v1/approvals?status=pending` and counts cards and
+        questions; when the Selu cannot be read the number is left alone
+        (the kept copy is not counted any more). The Today tab carries the
+        same number as the icon. Several counts in a row reach the icon in
+        their order.
+
+      User guide (iOS, notifications): the number goes down by itself
+      within about a minute, also with the app closed; the Today tab shows
+      the same number; the number alone is readable on the way. Reference
+      (push relay): the new payload, when it is sent, the row in "What the
+      relay can read", and that it is not queued in the outbox.

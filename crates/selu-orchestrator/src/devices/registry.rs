@@ -724,6 +724,16 @@ pub async fn quiet_since(db: &SqlitePool, user_id: &str, since: &str) -> Result<
     .await?)
 }
 
+/// Everybody who has a phone a push can be sent to.
+pub async fn users_with_a_phone_to_notify(db: &SqlitePool) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT DISTINCT user_id as "user_id!" FROM devices
+           WHERE revoked_at IS NULL AND push_token IS NOT NULL AND push_token <> ''"#
+    )
+    .fetch_all(db)
+    .await?)
+}
+
 pub async fn push_targets(db: &SqlitePool, user_id: &str) -> Result<Vec<PushTarget>> {
     let rows = sqlx::query!(
         r#"SELECT id as "id!", push_token as "push_token!", push_env, capabilities_json FROM devices

@@ -175,8 +175,10 @@ pub async fn publish_card(state: &AppState, user_id: &str, event_type: &str, car
     if let Err(e) = published.await {
         warn!(card_id = %card.id, "Could not publish {event_type}: {e:#}");
     }
-    // The phone's widgets show the same cards.
+    // The phone's widgets show the same cards, and the number on the app's
+    // icon counts them.
     crate::notifications::widgets::content_changed(state, user_id);
+    crate::notifications::badge::changed(state, user_id);
 }
 
 /// The card as an assistant message in the user's one `main` thread.
