@@ -748,11 +748,28 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
     .await?;
     // What was kept for the briefing has now been looked at. A run that
     // failed leaves it for the next moment.
+    let mut held_closed = 0;
     if let (Some(briefing), None, true) = (&briefing, error_code, is_digest) {
         digest::close_signals(db, &run_id, &briefing.material.held_signals, &reason).await?;
+        held_closed = briefing.material.held_signals.len();
     }
     run.set_status(state, run_status, error_code).await?;
-    tracing::info!(user_id, run_id, signals = signal_ids.len(), outcome = %reason, "Proactive run finished");
+    // What made it look, as kinds: a moment of the day, a look around, or
+    // what a source reported.
+    let mut kinds: Vec<&str> = signals.iter().map(|signal| signal.kind.as_str()).collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    tracing::info!(
+        user_id,
+        run_id,
+        signals = signal_ids.len(),
+        kinds = %kinds.join(","),
+        moment = briefing.as_ref().map(|briefing| briefing.moment.as_str()).unwrap_or("-"),
+        held_shown = briefing.as_ref().map(|briefing| briefing.material.held_signals.len()).unwrap_or(0),
+        held_closed,
+        outcome = %reason,
+        "Proactive run finished"
+    );
     Ok(Some(run_id))
 }
 

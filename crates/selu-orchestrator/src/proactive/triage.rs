@@ -528,6 +528,69 @@ pub async fn private_readable(db: &SqlitePool) -> bool {
     true
 }
 
+/// How the people a signal names stand with the user, for the log: whether
+/// anyone is known and how much they matter — never who they are.
+pub fn sender_standing(people: &[NamedPerson]) -> String {
+    let Some(best) = people.iter().max_by_key(|person| {
+        (
+            person.importance.unwrap_or(-1),
+            person.importance.is_some() && person.by_identifier,
+        )
+    }) else {
+        return "nobody named".to_string();
+    };
+    match (best.importance, best.by_identifier) {
+        (None, _) => "not known".to_string(),
+        (Some(importance), true) => format!("known, importance {importance}"),
+        (Some(importance), false) => format!("not confirmed, importance {importance}"),
+    }
+}
+
+/// One signal and what a tier made of it, as it is written to the log.
+///
+/// The log is read by whoever runs the server, so it says where a signal
+/// came from, what kind it is and what became of it, and nothing of what it
+/// says: no title, no name, no rule in the user's words and nothing a model
+/// wrote. Those stay in the database, with the signal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JudgedLine<'a> {
+    pub tier: u8,
+    pub user_id: &'a str,
+    pub signal_id: &'a str,
+    /// The provider and the declared thing the signal came through.
+    pub provider_id: &'a str,
+    pub watched: Option<&'a str>,
+    pub kind: &'a str,
+    /// `dropped`, `held`, `escalated`, or `waits` for the cheap tier.
+    pub verdict: &'a str,
+    /// The rule that decided, in core's own fixed words; for the cheap
+    /// tier whether the model answered at all.
+    pub why: &'a str,
+    pub score: Option<i64>,
+    pub sender: String,
+    /// The cheap tier said it belongs to something the user waits for.
+    pub belongs_to_loop: bool,
+}
+
+impl JudgedLine<'_> {
+    pub fn write(&self) {
+        tracing::info!(
+            tier = self.tier,
+            user_id = self.user_id,
+            signal_id = self.signal_id,
+            provider = self.provider_id,
+            watched = self.watched.unwrap_or("-"),
+            kind = self.kind,
+            verdict = self.verdict,
+            why = self.why,
+            score = self.score,
+            sender = %self.sender,
+            belongs_to_loop = self.belongs_to_loop,
+            "Signal judged"
+        );
+    }
+}
+
 /// Run tier 0 over every signal that has not been judged yet.
 pub async fn run_tier0(db: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
     // What each new signal relates to is looked up first: the rules read it.
@@ -535,7 +598,7 @@ pub async fn run_tier0(db: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
     let rows = sqlx::query!(
         r#"SELECT g.id as "id!", g.user_id, g.provider_id, g.kind, g.title, g.people_json, g.refs_json,
                   g.hint_importance, g.recall_json, g.expires_at, g.payload_json, g.sensitivity,
-                  g.source_id, g.occurred_at,
+                  g.source_id, g.occurred_at, s.decl_id AS "watched?",
                   (g.source_id IS NOT NULL AND (s.id IS NULL OR s.enabled = 0 OR s.stopped_by_user = 1)) AS "unwatched!: bool"
            FROM signals g LEFT JOIN sources s ON s.id = g.source_id
            WHERE g.status = 'new' AND g.tier IS NULL ORDER BY g.received_at LIMIT 500"#
@@ -613,6 +676,7 @@ pub async fn run_tier0(db: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
             recall: read_recall(row.recall_json.as_deref()),
             people: named_people(db, &row.user_id, &row.people_json).await?,
         };
+        let sender = sender_standing(&facts.people);
         let (status, reason) = match tier0(&facts, now) {
             Verdict::Dropped(reason) => ("dropped", Some(reason)),
             Verdict::Held(reason) => ("held", Some(reason)),
@@ -643,6 +707,20 @@ pub async fn run_tier0(db: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
         } else {
             (status, reason)
         };
+        JudgedLine {
+            tier: 0,
+            user_id: &row.user_id,
+            signal_id: &row.id,
+            provider_id: &row.provider_id,
+            watched: row.watched.as_deref(),
+            kind: &row.kind,
+            verdict: if status == "new" { "waits" } else { status },
+            why: reason.unwrap_or("no rule decided, the cheap tier is asked"),
+            score: None,
+            sender,
+            belongs_to_loop: false,
+        }
+        .write();
         let reason = match asked.filter(|_| rule_id.is_some()) {
             Some(rule) => Some(
                 format!("you asked to be told: {}", rule.rule_text)
@@ -1283,10 +1361,11 @@ pub async fn run_tier1_for_user(
     loop {
         let limit = MAX_BATCH as i64;
         let rows = sqlx::query!(
-            r#"SELECT id as "id!", kind, title, hint_importance, hint_urgency, people_json, recall_json,
-                      sensitivity
-               FROM signals WHERE user_id = ? AND status = 'new' AND tier = 0
-               ORDER BY (hint_urgency = 'now') DESC, received_at LIMIT ?"#,
+            r#"SELECT g.id as "id!", g.kind, g.title, g.hint_importance, g.hint_urgency, g.people_json,
+                      g.recall_json, g.sensitivity, g.provider_id, s.decl_id AS "watched?"
+               FROM signals g LEFT JOIN sources s ON s.id = g.source_id
+               WHERE g.user_id = ? AND g.status = 'new' AND g.tier = 0
+               ORDER BY (g.hint_urgency = 'now') DESC, g.received_at LIMIT ?"#,
             user_id,
             limit
         )
@@ -1299,7 +1378,10 @@ pub async fn run_tier1_for_user(
             .iter()
             .any(|row| row.sensitivity == crate::providers::ingest::PREFERS_LOCAL);
         let mut batch = Vec::with_capacity(rows.len());
+        // Where each came from, for the log only.
+        let mut origins = Vec::with_capacity(rows.len());
         for row in rows {
+            origins.push((row.provider_id, row.watched));
             batch.push(Tier1Signal {
                 people: named_people(db, user_id, &row.people_json).await?,
                 recall: read_recall(row.recall_json.as_deref()),
@@ -1323,7 +1405,8 @@ pub async fn run_tier1_for_user(
             }
         };
         let answers = judge(model.as_ref(), &kinds, &picture, &batch).await?;
-        for (signal, answer) in batch.iter().zip(answers) {
+        for ((signal, answer), (provider_id, watched)) in batch.iter().zip(answers).zip(&origins) {
+            let answered = answer.is_some();
             let (status, score, reason, loop_id) = match answer {
                 Some(judgement) => {
                     let status = match judgement.decision {
@@ -1352,6 +1435,26 @@ pub async fn run_tier1_for_user(
                 "held" => report.held += 1,
                 _ => report.escalated += 1,
             }
+            JudgedLine {
+                tier: 1,
+                user_id,
+                signal_id: &signal.id,
+                provider_id,
+                watched: watched.as_deref(),
+                kind: &signal.kind,
+                verdict: status,
+                // What the model gave as its reason may quote the signal:
+                // it is kept with the signal, not written here.
+                why: if answered {
+                    "the cheap model decided"
+                } else {
+                    "the cheap model gave no answer, so it is kept"
+                },
+                score,
+                sender: sender_standing(&signal.people),
+                belongs_to_loop: loop_id.is_some(),
+            }
+            .write();
             // "Belongs to loop X": remembered beside what recall found, so
             // the deliberation run sees the loop.
             let recall_json = match loop_id {

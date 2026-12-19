@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id as \"id!\", kind, title, hint_importance, hint_urgency, people_json, recall_json,\n                      sensitivity\n               FROM signals WHERE user_id = ? AND status = 'new' AND tier = 0\n               ORDER BY (hint_urgency = 'now') DESC, received_at LIMIT ?",
+  "query": "SELECT g.id as \"id!\", g.kind, g.title, g.hint_importance, g.hint_urgency, g.people_json,\n                      g.recall_json, g.sensitivity, g.provider_id, s.decl_id AS \"watched?\"\n               FROM signals g LEFT JOIN sources s ON s.id = g.source_id\n               WHERE g.user_id = ? AND g.status = 'new' AND g.tier = 0\n               ORDER BY (g.hint_urgency = 'now') DESC, g.received_at LIMIT ?",
   "describe": {
     "columns": [
       {
@@ -90,6 +90,28 @@
             "name": "sensitivity"
           }
         }
+      },
+      {
+        "name": "provider_id",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "provider_id"
+          }
+        }
+      },
+      {
+        "name": "watched?",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "decl_id"
+          }
+        }
       }
     ],
     "parameters": {
@@ -103,8 +125,10 @@
       true,
       false,
       true,
-      false
+      false,
+      false,
+      true
     ]
   },
-  "hash": "4f5eae5db0d74d37d8855dd40bb01bcd2f7bb454fc9168d54cfb1cc3b091dd9c"
+  "hash": "e0e97bcb9bb10329488ac3b53f59f183f533251896c5fa022d3dada437467d9a"
 }

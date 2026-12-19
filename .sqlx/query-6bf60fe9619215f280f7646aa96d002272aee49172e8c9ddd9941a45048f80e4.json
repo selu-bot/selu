@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT g.id as \"id!\", g.user_id, g.provider_id, g.kind, g.title, g.people_json, g.refs_json,\n                  g.hint_importance, g.recall_json, g.expires_at, g.payload_json, g.sensitivity,\n                  g.source_id, g.occurred_at,\n                  (g.source_id IS NOT NULL AND (s.id IS NULL OR s.enabled = 0 OR s.stopped_by_user = 1)) AS \"unwatched!: bool\"\n           FROM signals g LEFT JOIN sources s ON s.id = g.source_id\n           WHERE g.status = 'new' AND g.tier IS NULL ORDER BY g.received_at LIMIT 500",
+  "query": "SELECT g.id as \"id!\", g.user_id, g.provider_id, g.kind, g.title, g.people_json, g.refs_json,\n                  g.hint_importance, g.recall_json, g.expires_at, g.payload_json, g.sensitivity,\n                  g.source_id, g.occurred_at, s.decl_id AS \"watched?\",\n                  (g.source_id IS NOT NULL AND (s.id IS NULL OR s.enabled = 0 OR s.stopped_by_user = 1)) AS \"unwatched!: bool\"\n           FROM signals g LEFT JOIN sources s ON s.id = g.source_id\n           WHERE g.status = 'new' AND g.tier IS NULL ORDER BY g.received_at LIMIT 500",
   "describe": {
     "columns": [
       {
@@ -158,8 +158,19 @@
         }
       },
       {
-        "name": "unwatched!: bool",
+        "name": "watched?",
         "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "decl_id"
+          }
+        }
+      },
+      {
+        "name": "unwatched!: bool",
+        "ordinal": 15,
         "type_info": "Integer",
         "origin": "Expression"
       }
@@ -182,8 +193,9 @@
       false,
       true,
       false,
+      true,
       false
     ]
   },
-  "hash": "32cdb9690236b86d9b3e32e47f1ad03f626d76c68ff9797a192ec629b1069c35"
+  "hash": "6bf60fe9619215f280f7646aa96d002272aee49172e8c9ddd9941a45048f80e4"
 }

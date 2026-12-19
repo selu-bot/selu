@@ -350,6 +350,12 @@ async fn listen(state: AppState, source_id: String, mut stop: stop_signal::Recei
             Ended::Stopped => break,
             Ended::Broke { code, healthy } => {
                 failures = if healthy { 1 } else { failures + 1 };
+                tracing::info!(
+                    source_id,
+                    code,
+                    failures,
+                    "Listening: the stream ended and is opened again after a pause"
+                );
                 let failed = i64::from(failures);
                 // The watcher this stood in for takes over until it is back.
                 let _ = sqlx::query!(
@@ -368,6 +374,10 @@ async fn listen(state: AppState, source_id: String, mut stop: stop_signal::Recei
             }
         }
     }
+    tracing::info!(
+        source_id,
+        "Listening: stopped, nothing asks for it any more"
+    );
     let _ = sqlx::query!(
         "UPDATE sources SET listen_state = NULL WHERE id = ? AND listen_state IN ('open', 'retrying')",
         source_id
@@ -501,6 +511,13 @@ async fn listen_once(
         _ = stop.changed() => return Ended::Stopped,
     };
 
+    tracing::info!(
+        source_id,
+        user_id = %row.user_id,
+        provider = %row.provider_id,
+        listener = %row.decl_id,
+        "Listening: the stream is open"
+    );
     let opened_at = Instant::now();
     let mut brought_something = false;
     let ok_at = to_rfc3339_utc(Utc::now());
@@ -561,7 +578,21 @@ async fn listen_once(
                     }
                     let now = Utc::now();
                     match take_chunk(db, &own, stands_in_for.as_deref(), listener, &kind, &chunk, &mut cursor, now).await {
-                        Ok(new) => brought_something |= new > 0,
+                        Ok(new) => {
+                            // How much came, never what: an empty chunk
+                            // (the first one usually is) says nothing.
+                            if new > 0 {
+                                tracing::info!(
+                                    source_id,
+                                    provider = %row.provider_id,
+                                    listener = %row.decl_id,
+                                    kind = %listener.emits,
+                                    new,
+                                    "Listening: something new arrived"
+                                );
+                            }
+                            brought_something |= new > 0;
+                        }
                         Err(error) => {
                             tracing::error!(source_id, "A listener's chunk could not be taken: {error:#}");
                         }

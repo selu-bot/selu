@@ -1244,3 +1244,140 @@ async fn signals_the_rules_drop_never_reach_a_model() {
     assert_eq!(report, Tier1Report::default());
     assert!(app.model.calls().await.is_empty());
 }
+
+#[test]
+fn the_log_says_how_a_sender_stands_and_never_who_they_are() {
+    assert_eq!(sender_standing(&[]), "nobody named");
+    assert_eq!(sender_standing(&[person(None, false)]), "not known");
+    assert_eq!(
+        sender_standing(&[person(Some(0), false)]),
+        "not confirmed, importance 0"
+    );
+    // Whoever matters most among the named decides.
+    assert_eq!(
+        sender_standing(&[
+            person(None, false),
+            person(Some(1), false),
+            person(Some(2), true)
+        ]),
+        "known, importance 2"
+    );
+}
+
+/// Every signal leaves one line per tier in the log: where it came from,
+/// its kind and what became of it — and nothing of what it says, who wrote
+/// it, or what the model gave as its reason.
+#[tokio::test]
+async fn each_judged_signal_is_one_line_in_the_log_without_what_it_says() {
+    use crate::proactive::test_support::CapturedLog;
+
+    let app = test_app().await;
+    let db = &app.state.db;
+    declare_bank(&app).await;
+    sqlx::query(
+        "INSERT INTO sources (id, user_id, provider_id, decl_id, mode, name)
+         VALUES ('src-bookings', ?, ?, 'bookings', 'listen', 'Mirabelle''s account')",
+    )
+    .bind(&app.user_id)
+    .bind(BANK)
+    .execute(db)
+    .await
+    .unwrap();
+    let (log, _guard) = CapturedLog::start();
+
+    let asked = add_signal(
+        &app,
+        NewSignal {
+            kind: BANK_KIND,
+            title: "Mirabelle: can you pay the plumber today?",
+            source_id: Some("src-bookings"),
+            people: Some(json!([{ "name": "Mirabelle Quince", "role": "sender" }])),
+            ..NewSignal::default()
+        },
+    )
+    .await;
+    let advert = add_signal(
+        &app,
+        NewSignal {
+            kind: BANK_KIND,
+            title: "Zanzibar loans for you",
+            source_id: Some("src-bookings"),
+            hint_importance: Some("low"),
+            ..NewSignal::default()
+        },
+    )
+    .await;
+    let unanswered = add_signal(
+        &app,
+        NewSignal {
+            kind: BANK_KIND,
+            title: "Something from Quorvex",
+            ..NewSignal::default()
+        },
+    )
+    .await;
+    run_tier0(db, now()).await.unwrap();
+
+    // The rule tier: what it dropped says which rule, what it left says so.
+    let line = |id: &str, tier: &str| {
+        let found = log.lines_with(&["Signal judged", id, tier]);
+        assert_eq!(found.len(), 1, "one line for {id} at {tier}: {found:?}");
+        found[0].clone()
+    };
+    let dropped = line(&advert, "tier=0");
+    for part in [
+        "INFO",
+        "provider=\"skill:bank\"",
+        "watched=\"bookings\"",
+        "kind=\"skill:bank.booking\"",
+        "verdict=\"dropped\"",
+        "why=\"its source marked it as unimportant\"",
+        "sender=nobody named",
+    ] {
+        assert!(dropped.contains(part), "{part} in {dropped}");
+    }
+    let waits = line(&asked, "tier=0");
+    assert!(waits.contains("verdict=\"waits\""), "{waits}");
+    assert!(waits.contains("sender=not known"), "{waits}");
+    assert!(line(&unanswered, "tier=0").contains("watched=\"-\""));
+
+    // The cheap tier: its verdict and score, not its words.
+    age_signals(&app).await;
+    app.model
+        .push(LlmResponse::Text(
+            json!({ "results": [
+                { "id": "s1", "score": 72, "decision": "escalate", "reason": "Mirabelle asks for the plumber today", "loop": null }
+            ]})
+            .to_string(),
+        ))
+        .await;
+    // The second one is asked again on its own and still gets no answer.
+    app.model.push(LlmResponse::Text("{}".to_string())).await;
+    let report = run_tier1_for_user(&app.state, &app.user_id, now())
+        .await
+        .unwrap();
+    assert_eq!((report.escalated, report.unanswered), (1, 1));
+    let escalated = line(&asked, "tier=1");
+    for part in [
+        "verdict=\"escalated\"",
+        "score=72",
+        "why=\"the cheap model decided\"",
+        "watched=\"bookings\"",
+        "belongs_to_loop=false",
+    ] {
+        assert!(escalated.contains(part), "{part} in {escalated}");
+    }
+    let kept = line(&unanswered, "tier=1");
+    assert!(kept.contains("verdict=\"held\""), "{kept}");
+    assert!(
+        kept.contains("why=\"the cheap model gave no answer, so it is kept\""),
+        "{kept}"
+    );
+
+    // Nothing a signal says, nobody it names, no name the user gave a
+    // watched thing and nothing the model wrote is in the log.
+    let text = log.text();
+    for private in ["Mirabelle", "plumber", "Zanzibar", "Quorvex", "Quince"] {
+        assert!(!text.contains(private), "{private} is in the log");
+    }
+}

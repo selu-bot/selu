@@ -946,3 +946,58 @@ async fn a_real_container_is_held_while_core_listens_and_stopped_afterwards() {
     assert_eq!(signals(&app, &kind).await.len(), settled);
     println!("{settled} signals in all; nothing left running");
 }
+
+/// Whoever runs the server can read from its log that a stream is open,
+/// that something arrived on it and how much — never what.
+#[tokio::test]
+async fn the_log_says_when_a_stream_opens_and_how_much_it_brought_never_what() {
+    use crate::proactive::test_support::CapturedLog;
+
+    let app = test_app().await;
+    let gate = gate(&app).await;
+    let (log, _guard) = CapturedLog::start();
+    tick(&app, Utc::now()).await;
+    opened(&app, &gate, &gate.urgent_tool, &gate.urgent).await;
+    let source_id = gate.source(&app, &gate.urgent).await;
+    let listener = format!("listener={}", gate.urgent);
+    let open = log.lines_with(&["Listening: the stream is open", &source_id, &listener]);
+    assert_eq!(open.len(), 1, "{}", log.text());
+    assert!(open[0].contains(&format!("provider={}", gate.fixture.provider_id)));
+
+    gate.fixture
+        .fake
+        .send(
+            &gate.urgent_tool,
+            json!({ "items": [
+                { "ring_id": "r-1", "who": "Mirabelle Quince" },
+                { "ring_id": "r-2", "who": "Zanzibar Couriers" }
+            ]}),
+        )
+        .await;
+    let kind = gate.fixture.kind(2);
+    until(SOON, "both rings arrived", || async {
+        signals(&app, &kind).await.len() == 2
+    })
+    .await;
+    until(SOON, "the log says so", || async {
+        !log.lines_with(&["Listening: something new arrived"])
+            .is_empty()
+    })
+    .await;
+    let arrived = log.lines_with(&["Listening: something new arrived", &source_id, &listener]);
+    assert_eq!(arrived.len(), 1, "{}", log.text());
+    assert!(arrived[0].contains("new=2"), "{}", arrived[0]);
+
+    // A stream that breaks says why, as a code.
+    gate.fixture.fake.kill_streams(&gate.urgent_tool).await;
+    until(SOON, "the break is in the log", || async {
+        !log.lines_with(&["Listening: the stream ended", &source_id, "stream_ended"])
+            .is_empty()
+    })
+    .await;
+
+    let text = log.text();
+    for private in ["Mirabelle", "Quince", "Zanzibar"] {
+        assert!(!text.contains(private), "{private} is in the log");
+    }
+}
