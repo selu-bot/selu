@@ -30,6 +30,7 @@ pub mod sources;
 pub mod system_updates;
 pub mod timezone;
 pub mod usage;
+pub mod voice;
 
 pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
@@ -61,6 +62,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .nest("/api/v1", cache_admin::router())
         .merge(provider_admin::router())
         .merge(usage::router())
+        .merge(voice::router())
         .merge(timezone::router())
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),

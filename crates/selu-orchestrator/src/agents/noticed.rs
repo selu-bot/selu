@@ -59,6 +59,9 @@ pub struct RunTrail {
     run_id: Option<String>,
     signal_ids: Arc<Vec<String>>,
     proactive: bool,
+    /// A live voice conversation in which a voice model is the mind: what
+    /// it reads stays in its context for the whole conversation.
+    voice: bool,
     state: Arc<Mutex<TrailState>>,
 }
 
@@ -77,8 +80,42 @@ impl RunTrail {
             run_id: Some(run_id),
             signal_ids: Arc::new(signal_ids),
             proactive: true,
+            voice: false,
             state: Arc::default(),
         }
+    }
+
+    /// The trail of a voice conversation in which the voice model itself
+    /// thinks. It spans the whole conversation: once a skill's answer is in
+    /// the model's context it stays there, so what was read counts for
+    /// every exchange that follows.
+    pub fn voice(run_id: String) -> Self {
+        Self {
+            run_id: Some(run_id),
+            voice: true,
+            ..Self::default()
+        }
+    }
+
+    /// The same trail under the next run of the same voice conversation:
+    /// what was read before still counts.
+    pub async fn continued(&self, db: &SqlitePool, run_id: String) -> Self {
+        let next = Self {
+            run_id: Some(run_id.clone()),
+            ..self.clone()
+        };
+        if next.has_read_source_content() {
+            let _ =
+                sqlx::query("UPDATE conversation_runs SET read_source_content = 1 WHERE id = ?")
+                    .bind(&run_id)
+                    .execute(db)
+                    .await;
+        }
+        next
+    }
+
+    pub fn is_voice(&self) -> bool {
+        self.voice
     }
 
     pub fn is_proactive(&self) -> bool {
@@ -113,7 +150,7 @@ impl RunTrail {
             let mut state = self.state();
             !std::mem::replace(&mut state.read_source_content, true)
         };
-        let (true, Some(run_id)) = (first, self.run_id.as_deref()) else {
+        let (true, Some(run_id)) = (first || self.voice, self.run_id.as_deref()) else {
             return;
         };
         if let Err(error) = sqlx::query!(

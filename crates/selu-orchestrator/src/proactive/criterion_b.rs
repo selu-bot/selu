@@ -440,6 +440,7 @@ async fn a_skill_with_no_proactivity_block_behaves_exactly_as_before() {
             proactive: None,
             run_id: None,
             trail: Default::default(),
+            extras: Default::default(),
         },
         noop_sender(),
     )

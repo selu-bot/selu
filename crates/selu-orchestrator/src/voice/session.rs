@@ -1,0 +1,2113 @@
+//! One voice conversation: a client on one side, a voice service on the
+//! other, and the Selu in between.
+//!
+//! The session is a single task. It relays the microphone to the service
+//! and the service's voice to the client, writes down what was said, and
+//! does on the server everything that has consequences: tool calls go
+//! through the same policy check as a written turn, and a yes is only ever
+//! taken from the person's own recognised words — never from what the
+//! voice model says.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use bytes::Bytes;
+use serde_json::{Value, json};
+use tokio::sync::{broadcast, mpsc, oneshot};
+
+use crate::agents::engine::{self, ChannelKind, TurnExtras, TurnOutput, VoiceDesk};
+use crate::agents::noticed::RunTrail;
+use crate::llm::provider::{ChatMessage, ToolCall, ToolSpec};
+use crate::llm::tool_loop::{APPROVAL_ID_ARGUMENT, StopSignal, ToolDispatchResult};
+use crate::proactive::deliberate::{FENCE_CLOSE, FENCE_OPEN, defuse};
+use crate::services::conversations::{self, ConversationEvent};
+use crate::services::runs::{self, RunInput, RunMode, RunRequest, RunStatus, RunTrigger, RunWatch};
+use crate::state::AppState;
+
+use super::consent::{self, Answer};
+use super::link::{self, Down, Earlier, Link, Setup, Up, Used};
+use super::settings::{self, Kind, VoiceSettings};
+use super::spoken::SpeechChunker;
+use super::{SAMPLE_RATE, Timing, prompt, say, usage};
+
+/// What a client sends.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FromClient {
+    /// The microphone: 16-bit PCM, mono, 24 kHz.
+    Audio(Bytes),
+    /// The person wants the Selu to stop: what it says, and what it does.
+    Interrupt,
+    /// The client stopped playing `item_id` after this much of it.
+    Cleared { item_id: String, played_ms: u64 },
+    /// The person ended the conversation.
+    End,
+}
+
+/// What a client gets.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ToClient {
+    /// The Selu's voice: 16-bit PCM, mono, 24 kHz.
+    Audio(Bytes),
+    /// One event, as JSON with a `type`.
+    Event(Value),
+}
+
+/// Whose conversation is spoken in. The caller has made sure the
+/// conversation belongs to the person.
+#[derive(Debug, Clone)]
+pub struct Who {
+    pub user_id: String,
+    pub thread_id: String,
+    pub pipe_id: String,
+}
+
+const CONVERSATION_SEARCH: &str = "conversation_search";
+const PUT_IN_CHAT: &str = "put_in_chat";
+/// Risks a spoken yes is enough for. Anything else needs a tap.
+const SPOKEN_YES_UP_TO: &[&str] = &["own", "read", "personal_detail", "write", "external"];
+/// Earlier messages a voice front is given.
+const FRONT_HISTORY_MESSAGES: usize = 40;
+const FRONT_HISTORY_CHARS: usize = 10_000;
+
+fn event(kind: &str, mut body: Value) -> ToClient {
+    body["type"] = json!(kind);
+    ToClient::Event(body)
+}
+
+/// The tools only a spoken conversation has.
+fn own_tools() -> Vec<ToolSpec> {
+    vec![
+        ToolSpec {
+            name: CONVERSATION_SEARCH.to_string(),
+            description: "Look up what was said earlier in this conversation, beyond what you \
+                          remember. Give a few words to look for."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": { "query": { "type": "string", "description": "Words to look for." } },
+                "required": ["query"]
+            }),
+        },
+        ToolSpec {
+            name: PUT_IN_CHAT.to_string(),
+            description: "Write something into the conversation for the user to read: a table, \
+                          a list, code, a link, an address — anything that is for the eye. Say \
+                          one short sentence that it is there; do not read it out."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": { "content": { "type": "string", "description": "The text, as Markdown." } },
+                "required": ["content"]
+            }),
+        },
+    ]
+}
+
+/// A call the voice model made.
+#[derive(Debug, Clone)]
+struct Call {
+    call_id: String,
+    name: String,
+    arguments: Value,
+    trail: RunTrail,
+}
+
+enum Inner {
+    /// A call was carried out, or has to be asked for.
+    ToolDone {
+        link_no: u64,
+        call: Call,
+        result: Result<ToolDispatchResult>,
+        /// The person said yes to this call before.
+        after_yes: bool,
+    },
+    /// The Selu's own turn is over (voice front).
+    RunEnded {
+        run_id: String,
+        output: Result<TurnOutput>,
+    },
+}
+
+enum Phase {
+    /// The question is being said.
+    Saying {
+        since: Instant,
+        first_audio: Option<Instant>,
+        audio_ms: u64,
+        last_audio: Option<Instant>,
+        /// The service said it finished speaking.
+        done: bool,
+        /// The person spoke while it was being said.
+        cut: bool,
+    },
+    /// The question was said; the person's next words are the answer.
+    Listening {
+        since: Instant,
+        until: Instant,
+        words: String,
+        last_word: Option<Instant>,
+    },
+    /// Only a tap answers this one.
+    Tap { until: Instant },
+    /// The answer is recorded; what follows from it is under way.
+    Deciding,
+}
+
+struct Asking {
+    approval_id: String,
+    risk: String,
+    question: String,
+    call: Option<Call>,
+    receiver: Option<oneshot::Receiver<bool>>,
+    phase: Phase,
+    asked_again: u8,
+}
+
+impl Asking {
+    fn spoken_yes(&self) -> bool {
+        SPOKEN_YES_UP_TO.contains(&self.risk.as_str())
+    }
+}
+
+#[derive(Default)]
+struct Exchange {
+    run: Option<(String, RunTrail)>,
+    artifacts_before: HashSet<String>,
+    user_text: String,
+    reply: String,
+    tool_messages: Vec<ChatMessage>,
+    /// Calls being carried out right now.
+    open_calls: usize,
+}
+
+struct FrontRun {
+    run_id: String,
+    delegation_id: Option<String>,
+    chunker: SpeechChunker,
+    stop: StopSignal,
+    /// What the person said while it ran.
+    over: String,
+    stopping: bool,
+}
+
+struct Session {
+    state: AppState,
+    who: Who,
+    id: String,
+    settings: VoiceSettings,
+    kind: Kind,
+    voice: String,
+    language: String,
+    timing: Timing,
+    silence: Duration,
+    to_client: mpsc::Sender<ToClient>,
+    desk: Arc<VoiceDesk>,
+    /// What the voice model has read, for the whole conversation.
+    trail: RunTrail,
+    link: Link,
+    link_no: u64,
+    connected: Instant,
+    lifetime: Option<Duration>,
+    started: Instant,
+    renewals: i64,
+    used_done: Used,
+    used_link: Used,
+    last_activity: Instant,
+    last_checkpoint: Instant,
+    client_state: &'static str,
+    /// The piece of speech the client was last sent.
+    item: Option<String>,
+    last_audio: Option<Instant>,
+    user_speaking: bool,
+    speech_started: Option<Instant>,
+    /// The service says when the person starts to speak.
+    sees_speech: bool,
+    /// When the person stopped speaking: where their words belong.
+    heard_at: Option<String>,
+    exchange: Exchange,
+    /// A reply whose question had not been recognised yet when it ended.
+    unlearned: Option<(String, Vec<ChatMessage>)>,
+    asking: Option<Asking>,
+    waiting: VecDeque<Asking>,
+    /// The wording of questions, as they were announced.
+    questions: HashMap<String, String>,
+    inner_tx: mpsc::Sender<Inner>,
+    // Voice front.
+    heard: String,
+    said: String,
+    last_words: Option<Instant>,
+    delegated: Option<(String, Instant)>,
+    run: Option<FrontRun>,
+    next_request: Option<(String, String)>,
+    ending: Option<(&'static str, bool)>,
+}
+
+enum Got {
+    Replaced,
+    Client(Option<FromClient>),
+    Down(Option<Down>),
+    Inner(Inner),
+    Bus(Result<ConversationEvent, broadcast::error::RecvError>),
+    Answer(Option<bool>),
+    Tick,
+}
+
+async fn answered(asking: &mut Option<Asking>) -> Option<bool> {
+    match asking.as_mut().and_then(|asking| asking.receiver.as_mut()) {
+        Some(receiver) => receiver.await.ok(),
+        None => std::future::pending().await,
+    }
+}
+
+fn now_stamp() -> String {
+    chrono::Utc::now()
+        .format("%Y-%m-%dT%H:%M:%S%.3f")
+        .to_string()
+}
+
+fn safety_identifier(user_id: &str) -> String {
+    let digest = ring::digest::digest(
+        &ring::digest::SHA256,
+        format!("selu-voice:{user_id}").as_bytes(),
+    );
+    digest.as_ref()[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Hold one voice conversation until it ends. Everything the client has to
+/// know arrives as events, the last of which is `session.ended`.
+pub async fn run(
+    state: AppState,
+    who: Who,
+    mut from_client: mpsc::Receiver<FromClient>,
+    to_client: mpsc::Sender<ToClient>,
+) {
+    let ended = |reason: &str, fallback: bool| {
+        event(
+            "session.ended",
+            json!({ "reason": reason, "fallback": fallback.then_some(settings::ON_DEVICE) }),
+        )
+    };
+    let settings = match settings::load(&state.db).await {
+        Ok(settings) if settings.kind != Kind::Off => settings,
+        _ => {
+            let _ = to_client.send(ended("not_available", true)).await;
+            return;
+        }
+    };
+    let id = uuid::Uuid::new_v4().to_string();
+    let trail = RunTrail::voice(format!("voice-session:{id}"));
+    let desk = match VoiceDesk::open(
+        &state,
+        &who.user_id,
+        &who.thread_id,
+        &who.pipe_id,
+        trail.clone(),
+    )
+    .await
+    {
+        Ok(desk) => Arc::new(desk),
+        Err(error) => {
+            tracing::error!("Could not open a voice conversation: {error:#}");
+            let _ = to_client.send(ended("failed", true)).await;
+            return;
+        }
+    };
+    let voice = settings::voice_of(&state.db, &who.user_id, &settings).await;
+    let language = desk.language.clone();
+    let timing = state.voice.timing();
+    let silence = timing
+        .silence
+        .unwrap_or(Duration::from_secs(settings.silence_seconds.max(1) as u64));
+
+    let setup = match build_setup(&state, &who, &settings, &voice, &language, &desk).await {
+        Ok(setup) => setup,
+        Err(error) => {
+            tracing::error!("Could not prepare a voice conversation: {error:#}");
+            let _ = to_client.send(ended("failed", true)).await;
+            return;
+        }
+    };
+    let link = match link::connect(&state, &settings.provider_id, setup).await {
+        Ok(link) => link,
+        Err(error) => {
+            tracing::warn!("The voice service could not be reached: {error:#}");
+            let _ = to_client.send(ended("provider_unreachable", true)).await;
+            return;
+        }
+    };
+    if let Err(error) = usage::opened(
+        &state.db,
+        &usage::Opened {
+            id: &id,
+            user_id: &who.user_id,
+            thread_id: &who.thread_id,
+            kind: settings.kind.as_str(),
+            provider_id: &settings.provider_id,
+            model_id: &settings.model_id,
+        },
+    )
+    .await
+    {
+        tracing::warn!("Could not record a voice conversation: {error:#}");
+    }
+    let replaced = state.voice.take(&who.thread_id, &id);
+    let mut bus = state.conversation_events.subscribe();
+    let (inner_tx, mut inner_rx) = mpsc::channel(64);
+    let now = Instant::now();
+    let mut session = Session {
+        kind: settings.kind,
+        sees_speech: settings.kind == Kind::SpeechToSpeech
+            && settings.provider_id == settings::OPENAI,
+        state: state.clone(),
+        who,
+        id,
+        settings,
+        voice,
+        language,
+        timing,
+        silence,
+        to_client,
+        desk,
+        trail,
+        link,
+        link_no: 0,
+        connected: now,
+        lifetime: None,
+        started: now,
+        renewals: 0,
+        used_done: Used::default(),
+        used_link: Used::default(),
+        last_activity: now,
+        last_checkpoint: now,
+        client_state: "",
+        item: None,
+        last_audio: None,
+        user_speaking: false,
+        speech_started: None,
+        heard_at: None,
+        exchange: Exchange::default(),
+        unlearned: None,
+        asking: None,
+        waiting: VecDeque::new(),
+        questions: HashMap::new(),
+        inner_tx,
+        heard: String::new(),
+        said: String::new(),
+        last_words: None,
+        delegated: None,
+        run: None,
+        next_request: None,
+        ending: None,
+    };
+    session
+        .tell(event(
+            "session.ready",
+            json!({
+                "session_id": session.id,
+                "mode": session.kind.as_str(),
+                "conversation_id": session.who.thread_id,
+                "voice": session.voice,
+                "language": session.language,
+                "audio": { "format": "pcm16", "sample_rate": SAMPLE_RATE, "channels": 1 },
+                "silence_seconds": session.silence.as_secs(),
+            }),
+        ))
+        .await;
+    session.set_state("listening").await;
+
+    let mut tick = tokio::time::interval(session.timing.tick);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    while session.ending.is_none() {
+        let got = tokio::select! {
+            biased;
+            _ = replaced.notified() => Got::Replaced,
+            client = from_client.recv() => Got::Client(client),
+            down = session.link.down.recv() => Got::Down(down),
+            Some(inner) = inner_rx.recv() => Got::Inner(inner),
+            event = bus.recv() => Got::Bus(event),
+            answer = answered(&mut session.asking) => Got::Answer(answer),
+            _ = tick.tick() => Got::Tick,
+        };
+        match got {
+            Got::Replaced => session.ending = Some(("replaced", false)),
+            Got::Client(None) => session.ending = Some(("client_gone", false)),
+            Got::Client(Some(message)) => session.on_client(message).await,
+            Got::Down(None) => session.lost("connection_lost").await,
+            Got::Down(Some(down)) => session.on_down(down).await,
+            Got::Inner(inner) => {
+                // What was announced before this happened is known first.
+                while let Ok(event) = bus.try_recv() {
+                    session.on_bus(event).await;
+                }
+                session.on_inner(inner).await;
+            }
+            Got::Bus(Ok(event)) => session.on_bus(event).await,
+            Got::Bus(Err(_)) => {}
+            Got::Answer(answer) => session.on_answer(answer).await,
+            Got::Tick => session.on_tick().await,
+        }
+    }
+    let (reason, fallback) = session.ending.unwrap_or(("ended", false));
+    session.finish(reason).await;
+    let _ = session.to_client.send(ended(reason, fallback)).await;
+}
+
+/// What a connection is opened with, from what is stored right now. A
+/// renewed connection is opened the same way: what was said meanwhile is
+/// in the conversation by then.
+async fn build_setup(
+    state: &AppState,
+    who: &Who,
+    settings: &VoiceSettings,
+    voice: &str,
+    language: &str,
+    desk: &VoiceDesk,
+) -> Result<Setup> {
+    let (instructions, history, tools) = match settings.kind {
+        Kind::VoiceFront => {
+            let (persona, _) =
+                crate::persona::prompt_parts(&state.db, &who.user_id, language).await;
+            let messages = conversations::list_messages(&state.db, &who.thread_id, 120).await?;
+            let mut kept: Vec<Earlier> = Vec::new();
+            let mut size = 0;
+            for message in messages.iter().rev() {
+                let role = match message.role.as_str() {
+                    "user" => "user",
+                    "assistant" => "assistant",
+                    _ => continue,
+                };
+                let text = message.content.trim();
+                if text.is_empty() || message.tool_calls.is_some() {
+                    continue;
+                }
+                size += text.chars().count();
+                if kept.len() >= FRONT_HISTORY_MESSAGES || size > FRONT_HISTORY_CHARS {
+                    break;
+                }
+                kept.push(Earlier {
+                    role,
+                    text: text.to_string(),
+                });
+            }
+            kept.reverse();
+            while kept.first().is_some_and(|first| first.role != "user") {
+                kept.remove(0);
+            }
+            (prompt::voice_front(&persona, language), kept, Vec::new())
+        }
+        _ => {
+            let (selu, toolbox) = desk.prompt_sources();
+            let context = crate::agents::context::build(
+                &state.db,
+                selu,
+                toolbox,
+                &who.pipe_id,
+                &who.thread_id,
+                &who.user_id,
+                language,
+                None,
+                false,
+                state.proactive.now(),
+            )
+            .await?;
+            let (instructions, history) = prompt::speech_to_speech(&context, language);
+            let mut tools = desk.specs().to_vec();
+            tools.extend(own_tools());
+            (instructions, history, tools)
+        }
+    };
+    Ok(Setup {
+        kind: settings.kind,
+        model_id: settings.model_id.clone(),
+        voice: voice.to_string(),
+        language: language.to_string(),
+        instructions,
+        history,
+        tools,
+        safety_identifier: safety_identifier(&who.user_id),
+    })
+}
+
+impl Session {
+    async fn tell(&mut self, message: ToClient) {
+        if self.to_client.send(message).await.is_err() && self.ending.is_none() {
+            self.ending = Some(("client_gone", false));
+        }
+    }
+
+    async fn up(&mut self, up: Up) {
+        // A connection that is gone is noticed where it is read.
+        let _ = self.link.up.send(up).await;
+    }
+
+    async fn set_state(&mut self, state: &'static str) {
+        if self.client_state != state {
+            self.client_state = state;
+            self.tell(event("state", json!({ "state": state }))).await;
+        }
+    }
+
+    fn active(&mut self) {
+        self.last_activity = Instant::now();
+    }
+
+    fn used(&self) -> Used {
+        let mut used = self.used_done;
+        used.add(&self.used_link);
+        used
+    }
+
+    fn s(&self, english: &'static str, german: &'static str) -> &'static str {
+        say(&self.language, english, german)
+    }
+
+    // ── What is written down ──────────────────────────────────────────────
+
+    /// Store one message of the conversation and tell everyone who has it
+    /// open. Returns its id.
+    async fn store_message(
+        &mut self,
+        role: &str,
+        content: &str,
+        spoken: bool,
+        at: Option<String>,
+    ) -> Option<String> {
+        let content = content.trim();
+        if content.is_empty() {
+            return None;
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let created_at = at.unwrap_or_else(now_stamp);
+        let stored = sqlx::query!(
+            "INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at, spoken) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            id,
+            self.who.pipe_id,
+            self.who.thread_id,
+            role,
+            content,
+            created_at,
+            spoken
+        )
+        .execute(&self.state.db)
+        .await;
+        if let Err(error) = stored {
+            tracing::error!("Could not store what was said: {error}");
+            return None;
+        }
+        let _ = sqlx::query!(
+            "UPDATE threads SET started_at = COALESCE(started_at, ?) WHERE id = ? AND user_id = ?",
+            created_at,
+            self.who.thread_id,
+            self.who.user_id
+        )
+        .execute(&self.state.db)
+        .await;
+        let message = conversations::ConversationMessage {
+            id: id.clone(),
+            role: role.to_string(),
+            content: content.to_string(),
+            created_at,
+            tool_calls: None,
+            tool_call_id: None,
+            attachments: None,
+            compacted: false,
+            card_id: None,
+            spoken,
+        };
+        let run_id = self.exchange.run.as_ref().map(|(run_id, _)| run_id.clone());
+        let _ = self
+            .state
+            .conversation_events
+            .publish(
+                &self.state.db,
+                &self.who.user_id,
+                &self.who.thread_id,
+                run_id.as_deref(),
+                "message.created",
+                Some(&id),
+                json!({ "message": message }),
+            )
+            .await;
+        Some(id)
+    }
+
+    async fn store_tool_message(&mut self, message: ChatMessage) {
+        engine::persist_tool_message_incremental(
+            &self.state.db,
+            &self.who.pipe_id,
+            &self.who.thread_id,
+            &message,
+        )
+        .await;
+        self.exchange.tool_messages.push(message);
+        let run_id = self.exchange.run.as_ref().map(|(run_id, _)| run_id.clone());
+        let _ = self
+            .state
+            .conversation_events
+            .publish(
+                &self.state.db,
+                &self.who.user_id,
+                &self.who.thread_id,
+                run_id.as_deref(),
+                "conversation.changed",
+                run_id.as_deref(),
+                json!({}),
+            )
+            .await;
+    }
+
+    /// What follows a written exchange follows a spoken one.
+    async fn learn(&self, user_text: &str, reply: &str, tool_messages: &[ChatMessage]) {
+        engine::after_exchange(
+            &self.state,
+            &engine::Exchange {
+                user_id: &self.who.user_id,
+                thread_id: &self.who.thread_id,
+                language: &self.language,
+                user_text,
+                proactive: false,
+                read_source_content: self.trail.has_read_source_content(),
+                spoken: true,
+            },
+            reply,
+            tool_messages,
+        )
+        .await;
+    }
+
+    // ── The client ────────────────────────────────────────────────────────
+
+    async fn on_client(&mut self, message: FromClient) {
+        match message {
+            FromClient::Audio(pcm) => self.up(Up::Audio(pcm)).await,
+            FromClient::Cleared { item_id, played_ms } => {
+                self.up(Up::Heard { item_id, played_ms }).await;
+            }
+            FromClient::Interrupt => {
+                self.active();
+                self.up(Up::Cancel).await;
+                self.clear_output().await;
+                self.stop_run().await;
+            }
+            FromClient::End => self.ending = Some(("ended", false)),
+        }
+    }
+
+    /// Tell the client to stop playing what it has.
+    async fn clear_output(&mut self) {
+        if let Some(item_id) = self.item.clone() {
+            self.tell(event("output.clear", json!({ "item_id": item_id })))
+                .await;
+        }
+    }
+
+    // ── The voice service ─────────────────────────────────────────────────
+
+    async fn on_down(&mut self, down: Down) {
+        match down {
+            Down::Ready { lifetime } => {
+                self.lifetime = lifetime;
+                self.connected = Instant::now();
+            }
+            Down::Audio { item_id, pcm } => {
+                let now = Instant::now();
+                self.active();
+                if self.item.as_deref() != Some(item_id.as_str()) {
+                    self.item = Some(item_id.clone());
+                    self.tell(event("output.started", json!({ "item_id": item_id })))
+                        .await;
+                }
+                if let Some(Asking {
+                    phase:
+                        Phase::Saying {
+                            first_audio,
+                            audio_ms,
+                            last_audio,
+                            ..
+                        },
+                    ..
+                }) = &mut self.asking
+                {
+                    first_audio.get_or_insert(now);
+                    *last_audio = Some(now);
+                    *audio_ms += pcm.len() as u64 * 1000 / (u64::from(SAMPLE_RATE) * 2);
+                }
+                self.last_audio = Some(now);
+                self.set_state("speaking").await;
+                self.tell(ToClient::Audio(pcm)).await;
+            }
+            Down::SpeechStarted => {
+                self.active();
+                self.user_speaking = true;
+                self.speech_started = Some(Instant::now());
+                self.tell(event("speech.started", json!({}))).await;
+                self.talked_over().await;
+                self.set_state("listening").await;
+            }
+            Down::SpeechStopped => {
+                self.user_speaking = false;
+                self.heard_at = Some(now_stamp());
+                self.tell(event("speech.stopped", json!({}))).await;
+                self.set_state("thinking").await;
+            }
+            Down::Interrupted => {
+                self.active();
+                self.talked_over().await;
+            }
+            Down::UserSaid {
+                item_id,
+                text,
+                done,
+            } => {
+                self.active();
+                self.tell(event(
+                    "transcript.user",
+                    json!({ "item_id": item_id, "text": text, "final": done }),
+                ))
+                .await;
+                if self.kind == Kind::VoiceFront {
+                    self.front_heard(&text).await;
+                } else if done {
+                    self.heard_whole(text).await;
+                }
+            }
+            Down::SeluSaid {
+                item_id,
+                text,
+                done,
+            } => {
+                self.active();
+                self.tell(event(
+                    "transcript.assistant",
+                    json!({ "item_id": item_id, "text": text, "final": done }),
+                ))
+                .await;
+                if self.kind == Kind::VoiceFront {
+                    // Only what answers small talk is kept from here: what
+                    // the Selu's own turn answered is stored by that turn.
+                    if !self.heard.trim().is_empty() && self.run.is_none() {
+                        self.said.push_str(&text);
+                        self.last_words = Some(Instant::now());
+                    }
+                } else if done && !text.trim().is_empty() {
+                    if !self.exchange.reply.is_empty() {
+                        self.exchange.reply.push(' ');
+                    }
+                    self.exchange.reply.push_str(text.trim());
+                }
+            }
+            Down::ToolCall {
+                call_id,
+                name,
+                arguments,
+            } => self.start_call(call_id, name, arguments).await,
+            Down::ResponseStarted => {}
+            Down::ResponseDone { used } => {
+                self.used_done.add(&used);
+                if let Some(Asking {
+                    phase: Phase::Saying { done, .. },
+                    ..
+                }) = &mut self.asking
+                {
+                    *done = true;
+                }
+                if self.kind == Kind::SpeechToSpeech {
+                    self.maybe_finish_exchange().await;
+                }
+                if self.exchange.open_calls == 0 {
+                    self.set_state("listening").await;
+                }
+            }
+            Down::UsedSoFar(used) => self.used_link = used,
+            Down::Delegation { id } => {
+                self.active();
+                self.delegated = Some((id, Instant::now()));
+                self.set_state("thinking").await;
+            }
+            Down::Trouble { code } => {
+                tracing::warn!(code, "The voice service reported a problem");
+                self.tell(event("error", json!({ "code": "voice.provider_problem" })))
+                    .await;
+            }
+            Down::Closed { reason } => self.lost(&reason).await,
+        }
+    }
+
+    /// The person talks while the Selu speaks.
+    async fn talked_over(&mut self) {
+        self.clear_output().await;
+        if let Some(Asking {
+            phase: Phase::Saying { cut, .. },
+            ..
+        }) = &mut self.asking
+        {
+            *cut = true;
+        }
+    }
+
+    /// Speech to speech: one utterance of the person, recognised.
+    async fn heard_whole(&mut self, text: String) {
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let at = self.heard_at.take();
+        self.store_message("user", &text, true, at).await;
+        if let Some((reply, tool_messages)) = self.unlearned.take() {
+            self.learn(&text, &reply, &tool_messages).await;
+        } else {
+            if !self.exchange.user_text.is_empty() {
+                self.exchange.user_text.push(' ');
+            }
+            self.exchange.user_text.push_str(&text);
+        }
+        // Words count as an answer only when they were begun after the
+        // question had been said.
+        let spoken_after = |since: Instant, started: Option<Instant>, sees: bool| {
+            !sees || started.is_some_and(|started| started >= since)
+        };
+        let (started, sees) = (self.speech_started, self.sees_speech);
+        match self.asking.as_ref().map(|asking| &asking.phase) {
+            Some(Phase::Listening { since, .. }) if spoken_after(*since, started, sees) => {
+                self.answer_in_words(&text).await;
+            }
+            Some(Phase::Tap { .. }) if consent::classify(&text) == Answer::No => {
+                self.decide(false).await;
+            }
+            Some(Phase::Saying { .. }) => self.talked_over().await,
+            _ => {}
+        }
+    }
+
+    // ── Tools (speech to speech) ──────────────────────────────────────────
+
+    async fn ensure_run(&mut self) -> Option<RunTrail> {
+        if let Some((_, trail)) = &self.exchange.run {
+            return Some(trail.clone());
+        }
+        let run_id =
+            match runs::open_voice_exchange(&self.state, &self.who.user_id, &self.who.thread_id)
+                .await
+            {
+                Ok(run_id) => run_id,
+                Err(error) => {
+                    tracing::error!("Could not record a spoken exchange: {error:#}");
+                    return None;
+                }
+            };
+        let trail = self.trail.continued(&self.state.db, run_id.clone()).await;
+        self.exchange.artifacts_before = crate::agents::artifacts::list_thread_artifacts(
+            &self.state.artifacts,
+            &self.who.user_id,
+            &self.who.thread_id,
+            256,
+        )
+        .await
+        .into_iter()
+        .map(|artifact| artifact.artifact_id)
+        .collect();
+        self.exchange.run = Some((run_id, trail.clone()));
+        Some(trail)
+    }
+
+    async fn start_call(&mut self, call_id: String, name: String, arguments: String) {
+        self.active();
+        let arguments: Value = serde_json::from_str(&arguments)
+            .ok()
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}));
+        let Some(trail) = self.ensure_run().await else {
+            self.up(Up::ToolResult {
+                call_id,
+                output: "Tool error: this could not be done right now.".to_string(),
+                respond: true,
+            })
+            .await;
+            return;
+        };
+        self.store_tool_message(ChatMessage::assistant_with_tool_calls(
+            "",
+            vec![ToolCall {
+                id: call_id.clone(),
+                name: name.clone(),
+                arguments: arguments.clone(),
+            }],
+        ))
+        .await;
+        let label = self.desk.label(&name);
+        self.tell(event(
+            "tool.progress",
+            json!({ "call_id": call_id, "label": label, "state": "started" }),
+        ))
+        .await;
+        self.set_state("working").await;
+        self.exchange.open_calls += 1;
+        let call = Call {
+            call_id,
+            name,
+            arguments,
+            trail,
+        };
+        self.dispatch(call, false);
+    }
+
+    /// Carry a call out beside the conversation, so that listening and
+    /// speaking go on while it runs.
+    fn dispatch(&self, call: Call, after_yes: bool) {
+        let (state, who, desk) = (self.state.clone(), self.who.clone(), self.desk.clone());
+        let (inner, link_no) = (self.inner_tx.clone(), self.link_no);
+        tokio::spawn(async move {
+            let result = match call.name.as_str() {
+                CONVERSATION_SEARCH => Ok(ToolDispatchResult::Done(
+                    search_conversation(&state, &who, &call.arguments).await,
+                )),
+                // Written by the session itself, where the conversation is.
+                PUT_IN_CHAT => Ok(ToolDispatchResult::Done(String::new())),
+                _ => {
+                    let mut arguments = call.arguments.clone();
+                    if !after_yes {
+                        // Only the server names the yes a call is made for.
+                        if let Some(arguments) = arguments.as_object_mut() {
+                            arguments.remove(APPROVAL_ID_ARGUMENT);
+                        }
+                    }
+                    desk.call(call.trail.clone(), &call.name, arguments, after_yes)
+                        .await
+                }
+            };
+            let _ = inner
+                .send(Inner::ToolDone {
+                    link_no,
+                    call,
+                    result,
+                    after_yes,
+                })
+                .await;
+        });
+    }
+
+    async fn on_inner(&mut self, inner: Inner) {
+        self.active();
+        match inner {
+            Inner::ToolDone {
+                link_no,
+                call,
+                result,
+                after_yes,
+            } => self.tool_done(link_no, call, result, after_yes).await,
+            Inner::RunEnded { run_id, output } => self.run_ended(run_id, output).await,
+        }
+    }
+
+    async fn tool_done(
+        &mut self,
+        link_no: u64,
+        call: Call,
+        result: Result<ToolDispatchResult>,
+        after_yes: bool,
+    ) {
+        let (stored, for_model) = match result {
+            Ok(ToolDispatchResult::Queued {
+                approval_id,
+                receiver,
+            }) => {
+                self.exchange.open_calls = self.exchange.open_calls.saturating_sub(1);
+                self.queue_question(approval_id, Some(call.clone()), Some(receiver))
+                    .await;
+                // The model is told at once that the person is being asked,
+                // by the server and in the approval's words.
+                self.up(Up::ToolResult {
+                    call_id: call.call_id,
+                    output: json!({
+                        "status": "waiting_for_user",
+                        "note": "The user is being asked about this right now, by the system. \
+                                 Do not ask them yourself, do not say it was done, and do not \
+                                 call this tool again. You will be told what they decided."
+                    })
+                    .to_string(),
+                    respond: false,
+                })
+                .await;
+                return;
+            }
+            Ok(ToolDispatchResult::Done(text) | ToolDispatchResult::DoneAndReturn(text)) => {
+                if call.name == PUT_IN_CHAT {
+                    let content = call.arguments["content"].as_str().unwrap_or_default();
+                    let written = self.store_message("assistant", content, false, None).await;
+                    let text = if written.is_some() {
+                        "It is in the conversation now. Say one short sentence that it is there."
+                    } else {
+                        "Nothing was written: `content` was empty."
+                    };
+                    (
+                        ChatMessage::tool_result(&call.call_id, text),
+                        text.to_string(),
+                    )
+                } else if self.desk.is_skill_tool(&call.name) || call.name == CONVERSATION_SEARCH {
+                    // What a skill answers may have been written by anyone:
+                    // it is data, and is shown to the model as such.
+                    let fenced = format!("{FENCE_OPEN}\n{}\n{FENCE_CLOSE}", defuse(&text));
+                    (ChatMessage::tool_result(&call.call_id, text), fenced)
+                } else {
+                    (ChatMessage::tool_result(&call.call_id, text.clone()), text)
+                }
+            }
+            Ok(ToolDispatchResult::Blocked(text)) => {
+                (ChatMessage::tool_error(&call.call_id, text.clone()), text)
+            }
+            Err(error) => {
+                tracing::warn!(tool = %call.name, "A tool call in a voice conversation failed: {error:#}");
+                let text = format!("Tool error: {error}");
+                (ChatMessage::tool_error(&call.call_id, text.clone()), text)
+            }
+        };
+        self.store_tool_message(stored).await;
+        self.exchange.open_calls = self.exchange.open_calls.saturating_sub(1);
+        self.tell(event(
+            "tool.progress",
+            json!({ "call_id": call.call_id, "label": self.desk.label(&call.name), "state": "finished" }),
+        ))
+        .await;
+        if after_yes || link_no != self.link_no {
+            // The call the model made has its answer already, or was made
+            // on a connection that is gone: it is told as something that
+            // happened.
+            self.up(Up::ToolOutcome {
+                name: call.name,
+                arguments: crate::permissions::approvals::public_args(&call.arguments).to_string(),
+                output: for_model,
+            })
+            .await;
+        } else {
+            let respond = self.exchange.open_calls == 0 && self.asking.is_none();
+            self.up(Up::ToolResult {
+                call_id: call.call_id,
+                output: for_model,
+                respond,
+            })
+            .await;
+        }
+    }
+
+    async fn maybe_finish_exchange(&mut self) {
+        if self.exchange.open_calls == 0 && self.asking.is_none() && self.waiting.is_empty() {
+            self.finish_exchange().await;
+        }
+    }
+
+    /// The Selu has answered: store the reply, close the run, and let
+    /// what follows a reply follow.
+    async fn finish_exchange(&mut self) {
+        let exchange = std::mem::take(&mut self.exchange);
+        // Kept for what is stored under it below.
+        self.exchange.run = exchange.run.clone();
+        let reply_id = self
+            .store_message("assistant", &exchange.reply, true, None)
+            .await;
+        self.exchange.run = None;
+        if let Some((run_id, _)) = &exchange.run {
+            engine::store_new_artifacts(
+                &self.state,
+                &self.who.user_id,
+                &self.who.thread_id,
+                &exchange.artifacts_before,
+                &HashSet::new(),
+                reply_id.as_deref(),
+            )
+            .await;
+            let _ = runs::set_run_status(
+                &self.state,
+                &self.who.user_id,
+                &self.who.thread_id,
+                run_id,
+                RunStatus::Completed,
+                None,
+            )
+            .await;
+        }
+        if exchange.reply.trim().is_empty() {
+            // Nothing was answered; the person's words wait for what is.
+            self.exchange.user_text = exchange.user_text;
+            return;
+        }
+        if exchange.user_text.is_empty() && self.sees_speech {
+            // The words this answers are still being recognised.
+            self.unlearned = Some((exchange.reply, exchange.tool_messages));
+        } else {
+            self.learn(
+                &exchange.user_text,
+                &exchange.reply,
+                &exchange.tool_messages,
+            )
+            .await;
+        }
+    }
+
+    // ── Questions ─────────────────────────────────────────────────────────
+
+    async fn queue_question(
+        &mut self,
+        approval_id: String,
+        call: Option<Call>,
+        receiver: Option<oneshot::Receiver<bool>>,
+    ) {
+        if self
+            .asking
+            .iter()
+            .chain(self.waiting.iter())
+            .any(|asking| asking.approval_id == approval_id)
+        {
+            return;
+        }
+        let approval =
+            crate::permissions::approvals::get(&self.state.db, &self.who.user_id, &approval_id)
+                .await
+                .ok()
+                .flatten();
+        let Some(approval) = approval else {
+            return;
+        };
+        let mut question = self
+            .questions
+            .remove(&approval_id)
+            .filter(|message| !message.trim().is_empty())
+            .unwrap_or_else(|| approval.summary.clone())
+            .trim()
+            .to_string();
+        if !question.ends_with('?') {
+            question.push_str(self.s(" Shall I do that?", " Soll ich das machen?"));
+        }
+        self.waiting.push_back(Asking {
+            approval_id,
+            risk: approval.risk,
+            question,
+            call,
+            receiver,
+            phase: Phase::Deciding,
+            asked_again: 0,
+        });
+        self.ask_next().await;
+    }
+
+    async fn ask_next(&mut self) {
+        if self.asking.is_some() {
+            return;
+        }
+        let Some(asking) = self.waiting.pop_front() else {
+            return;
+        };
+        let spoken_yes = asking.spoken_yes();
+        self.tell(event(
+            "approval.requested",
+            json!({
+                "approval_id": asking.approval_id,
+                "question": asking.question,
+                "risk": asking.risk,
+                "spoken_yes": spoken_yes,
+            }),
+        ))
+        .await;
+        self.asking = Some(asking);
+        self.up(Up::Hold(true)).await;
+        self.say_question(false).await;
+    }
+
+    async fn say_question(&mut self, again: bool) {
+        let Some(asking) = &mut self.asking else {
+            return;
+        };
+        let mut text = String::new();
+        if again {
+            text.push_str(say(
+                &self.language,
+                "Sorry, I need a clear yes or no. ",
+                "Entschuldige, ich brauche ein klares Ja oder Nein. ",
+            ));
+        }
+        text.push_str(&asking.question);
+        if !asking.spoken_yes() {
+            text.push_str(say(
+                &self.language,
+                " For this one I need a tap on your phone.",
+                " Dafür brauche ich einen Tipp auf deinem Handy.",
+            ));
+        }
+        asking.phase = Phase::Saying {
+            since: Instant::now(),
+            first_audio: None,
+            audio_ms: 0,
+            last_audio: None,
+            done: false,
+            cut: false,
+        };
+        self.up(Up::Speak { text }).await;
+    }
+
+    /// The person's words after the question, as recognised.
+    async fn answer_in_words(&mut self, words: &str) {
+        let Some(asking) = &self.asking else {
+            return;
+        };
+        match consent::classify(words) {
+            // A yes in words is enough only up to what others can see.
+            Answer::Yes if asking.spoken_yes() => self.decide(true).await,
+            Answer::No => self.decide(false).await,
+            _ => {
+                if asking.asked_again == 0 {
+                    if let Some(asking) = &mut self.asking {
+                        asking.asked_again += 1;
+                    }
+                    self.say_question(true).await;
+                } else {
+                    self.leave_open().await;
+                }
+            }
+        }
+    }
+
+    /// Record the person's answer. The server decides here; nothing a
+    /// model said takes part.
+    async fn decide(&mut self, approved: bool) {
+        let Some(asking) = &mut self.asking else {
+            return;
+        };
+        asking.phase = Phase::Deciding;
+        let approval_id = asking.approval_id.clone();
+        let has_receiver = asking.receiver.is_some();
+        let decided = crate::services::approvals::decide(
+            &self.state,
+            &self.who.user_id,
+            &approval_id,
+            approved,
+            "voice",
+        )
+        .await;
+        match decided {
+            Ok(decided) if decided.is_settled() => {
+                // A call that waits here hears it through its receiver; a
+                // run that waits (voice front) through its own.
+                if !has_receiver {
+                    self.settled(approved).await;
+                }
+            }
+            Ok(_) => self.close_question("answered_elsewhere").await,
+            Err(error) => {
+                tracing::error!("Could not record a spoken answer: {error:#}");
+                self.leave_open().await;
+            }
+        }
+    }
+
+    async fn on_answer(&mut self, answer: Option<bool>) {
+        if let Some(asking) = &mut self.asking {
+            asking.receiver = None;
+        }
+        match answer {
+            Some(approved) => self.settled(approved).await,
+            // Nobody will answer this call here any more.
+            None => self.close_question("unanswered").await,
+        }
+    }
+
+    /// The question was answered — here in words, or with a tap.
+    async fn settled(&mut self, approved: bool) {
+        let Some(asking) = self.asking.take() else {
+            return;
+        };
+        self.active();
+        self.tell(event(
+            "approval.decided",
+            json!({ "approval_id": asking.approval_id, "outcome": if approved { "approved" } else { "denied" } }),
+        ))
+        .await;
+        self.up(Up::Hold(false)).await;
+        if let Some(call) = asking.call {
+            if approved {
+                let mut call = call;
+                if let Some(arguments) = call.arguments.as_object_mut() {
+                    arguments.insert(
+                        APPROVAL_ID_ARGUMENT.to_string(),
+                        Value::String(asking.approval_id.clone()),
+                    );
+                }
+                self.exchange.open_calls += 1;
+                self.set_state("working").await;
+                self.dispatch(call, true);
+            } else {
+                let text = "The user denied this action. Do NOT retry it. Acknowledge the \
+                            denial and ask how they'd like to proceed.";
+                self.store_tool_message(ChatMessage::tool_error(&call.call_id, text))
+                    .await;
+                self.up(Up::Context {
+                    text: format!("About `{}`: {text}", call.name),
+                    respond: self.waiting.is_empty(),
+                })
+                .await;
+            }
+        }
+        self.ask_next().await;
+    }
+
+    /// Nobody gave a clear answer: the question stays open in the apps,
+    /// and nothing is done.
+    async fn leave_open(&mut self) {
+        if let Some(asking) = &self.asking {
+            // Whoever says yes later has the stored call carried out then.
+            self.state.approvals.forget(&asking.approval_id);
+        }
+        self.close_question("unanswered").await;
+    }
+
+    async fn close_question(&mut self, outcome: &str) {
+        let Some(asking) = self.asking.take() else {
+            return;
+        };
+        self.tell(event(
+            "approval.decided",
+            json!({ "approval_id": asking.approval_id, "outcome": outcome }),
+        ))
+        .await;
+        self.up(Up::Hold(false)).await;
+        let text = "The user has not answered yet, so this was not done. The question stays \
+                    open for them in the app: if they say yes later, it is carried out then \
+                    and they are told. Do NOT retry it, and say that it waits for their yes.";
+        if let Some(call) = asking.call {
+            self.store_tool_message(ChatMessage::tool_result(&call.call_id, text))
+                .await;
+            self.up(Up::Context {
+                text: format!("About `{}`: {text}", call.name),
+                respond: self.waiting.is_empty(),
+            })
+            .await;
+        } else {
+            let line = self.s(
+                "That is waiting for your yes in the app.",
+                "Das wartet in der App auf dein Ja.",
+            );
+            self.up(Up::Speak {
+                text: line.to_string(),
+            })
+            .await;
+        }
+        self.ask_next().await;
+    }
+
+    // ── The conversation's events ─────────────────────────────────────────
+
+    async fn on_bus(&mut self, event_: ConversationEvent) {
+        // Only this person's events of this conversation are ever looked at.
+        if event_.user_id != self.who.user_id || event_.conversation_id != self.who.thread_id {
+            return;
+        }
+        let of_run = self
+            .run
+            .as_ref()
+            .is_some_and(|run| event_.run_id.as_deref() == Some(run.run_id.as_str()));
+        match event_.event_type.as_str() {
+            "message.created" => {
+                self.tell(event(
+                    "message.created",
+                    json!({ "message": event_.payload["message"] }),
+                ))
+                .await;
+            }
+            "approval.requested" => {
+                let Some(approval_id) = event_.payload["approval_id"].as_str() else {
+                    return;
+                };
+                if let Some(message) = event_.payload["message"].as_str() {
+                    self.questions
+                        .insert(approval_id.to_string(), message.to_string());
+                }
+                if of_run {
+                    self.queue_question(approval_id.to_string(), None, None)
+                        .await;
+                }
+            }
+            "approval.decided" => {
+                let approval_id = event_.payload["approval_id"].as_str().unwrap_or_default();
+                let approved = event_.payload["status"] == "approved";
+                self.waiting.retain(|asking| {
+                    asking.receiver.is_some() || asking.approval_id != approval_id
+                });
+                if self.asking.as_ref().is_some_and(|asking| {
+                    asking.receiver.is_none()
+                        && asking.call.is_none()
+                        && asking.approval_id == approval_id
+                }) {
+                    self.settled(approved).await;
+                }
+            }
+            "message.text_delta" if of_run => {
+                self.active();
+                let pieces = match &mut self.run {
+                    Some(run) if !run.stopping => run
+                        .chunker
+                        .push(event_.payload["text"].as_str().unwrap_or_default()),
+                    _ => Vec::new(),
+                };
+                let delegation_id = self.run.as_ref().and_then(|run| run.delegation_id.clone());
+                for text in pieces {
+                    self.up(Up::Commentary {
+                        delegation_id: delegation_id.clone(),
+                        text,
+                    })
+                    .await;
+                }
+            }
+            "run.progress" if of_run => {
+                self.active();
+                self.tell(event(
+                    "tool.progress",
+                    json!({ "label": event_.payload["label"], "state": "started" }),
+                ))
+                .await;
+                self.set_state("working").await;
+            }
+            _ => {}
+        }
+    }
+
+    // ── Voice front ───────────────────────────────────────────────────────
+
+    /// A piece of what the person says, as it is recognised.
+    async fn front_heard(&mut self, text: &str) {
+        let now = Instant::now();
+        self.last_words = Some(now);
+        match self.asking.as_mut().map(|asking| &mut asking.phase) {
+            Some(Phase::Listening {
+                words, last_word, ..
+            }) => {
+                words.push_str(text);
+                *last_word = Some(now);
+                return;
+            }
+            Some(Phase::Saying { cut, .. }) => {
+                *cut = true;
+                return;
+            }
+            Some(Phase::Tap { .. }) => {
+                self.heard.push_str(text);
+                if consent::classify(&self.heard) == Answer::No {
+                    let words = std::mem::take(&mut self.heard);
+                    self.store_message("user", &words, true, None).await;
+                    self.decide(false).await;
+                }
+                return;
+            }
+            _ => {}
+        }
+        if let Some(run) = &mut self.run {
+            // Said while the Selu works or answers: the person talks over it.
+            run.over.push_str(text);
+            if !run.stopping && consent::interrupts(&run.over) {
+                self.clear_output().await;
+                self.stop_run().await;
+            }
+            return;
+        }
+        // The service does not say when the person starts to speak: words
+        // that come while the voice is still going are the sign.
+        if self
+            .last_audio
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(600))
+        {
+            self.clear_output().await;
+        }
+        self.heard.push_str(text);
+    }
+
+    /// Stop the Selu's own turn, when one runs.
+    async fn stop_run(&mut self) {
+        if let Some(run) = &mut self.run {
+            if !run.stopping {
+                run.stopping = true;
+                run.stop.stop();
+                let _ = runs::stop_runs(&self.state, &self.who.user_id, &self.who.thread_id).await;
+            }
+        }
+    }
+
+    /// Hand what the person said to the Selu's own turn.
+    async fn start_run(&mut self, delegation_id: String, text: String) {
+        let text = text.trim().to_string();
+        self.said.clear();
+        if text.is_empty() {
+            // The voice asked for the Selu without recognised words, as it
+            // does around a yes or a no. There is nothing to think about.
+            return;
+        }
+        if !runs::wait_until_free(&self.state, &self.who.thread_id, Duration::ZERO).await {
+            let line = self.s(
+                "I'm still busy with something else in this conversation. One moment.",
+                "Ich bin in diesem Gespräch noch mit etwas anderem beschäftigt. Einen Moment.",
+            );
+            self.up(Up::Commentary {
+                delegation_id: Some(delegation_id),
+                text: line.to_string(),
+            })
+            .await;
+            self.heard = text;
+            return;
+        }
+        let stop = StopSignal::default();
+        let model = (!self.settings.thinking_provider_id.is_empty()
+            && !self.settings.thinking_model_id.is_empty())
+        .then(|| {
+            (
+                self.settings.thinking_provider_id.clone(),
+                self.settings.thinking_model_id.clone(),
+            )
+        });
+        let request = RunRequest {
+            user_id: self.who.user_id.clone(),
+            thread_id: self.who.thread_id.clone(),
+            pipe_id: self.who.pipe_id.clone(),
+            trigger: RunTrigger::UserMessage,
+            trigger_ref: None,
+            mode: RunMode::Chat,
+            input: RunInput {
+                text,
+                client_message_id: Some(uuid::Uuid::new_v4().to_string()),
+                extras: TurnExtras {
+                    stop: stop.clone(),
+                    model,
+                    spoken: true,
+                },
+                ..RunInput::default()
+            },
+            channel_kind: ChannelKind::Interactive,
+            watch: RunWatch::Live,
+        };
+        let run = match runs::open_run(&self.state, &request).await {
+            Ok(run) => run,
+            Err(error) => {
+                tracing::error!(
+                    "Could not start the Selu's turn for a voice conversation: {error:#}"
+                );
+                let line = self.s(
+                    "Sorry, that didn't work. Try again?",
+                    "Entschuldige, das hat nicht geklappt. Versuchst du es noch einmal?",
+                );
+                self.up(Up::Commentary {
+                    delegation_id: Some(delegation_id),
+                    text: line.to_string(),
+                })
+                .await;
+                return;
+            }
+        };
+        self.run = Some(FrontRun {
+            run_id: run.id.clone(),
+            delegation_id: Some(delegation_id),
+            chunker: SpeechChunker::new(&self.language),
+            stop,
+            over: String::new(),
+            stopping: false,
+        });
+        let (state, inner, run_id) = (self.state.clone(), self.inner_tx.clone(), run.id.clone());
+        tokio::spawn(async move {
+            let output = run.drive(&state, request.input).await;
+            let _ = inner.send(Inner::RunEnded { run_id, output }).await;
+        });
+    }
+
+    async fn run_ended(&mut self, run_id: String, output: Result<TurnOutput>) {
+        let Some(run) = self.run.take_if(|run| run.run_id == run_id) else {
+            return;
+        };
+        let mut run = run;
+        // A question the turn had is not waited on any more.
+        if self
+            .asking
+            .as_ref()
+            .is_some_and(|asking| asking.call.is_none())
+        {
+            self.asking = None;
+            self.up(Up::Hold(false)).await;
+        }
+        self.waiting.retain(|asking| asking.call.is_some());
+        let delegation_id = run.delegation_id.clone();
+        match output {
+            Ok(output) if output.stopped || run.stopping => {
+                // What was done before the stop is said: it happened.
+                let done = sqlx::query_scalar!(
+                    "SELECT summary FROM activity_log
+                     WHERE user_id = ? AND run_id = ? AND kind = 'did' ORDER BY created_at",
+                    self.who.user_id,
+                    run.run_id
+                )
+                .fetch_all(&self.state.db)
+                .await
+                .unwrap_or_default();
+                let line = if done.is_empty() {
+                    self.s(
+                        "Okay, I've stopped. Nothing had been done yet.",
+                        "Okay, ich habe aufgehört. Es war noch nichts erledigt.",
+                    )
+                    .to_string()
+                } else {
+                    format!(
+                        "{} {}",
+                        self.s(
+                            "Okay, I've stopped. This was already done:",
+                            "Okay, ich habe aufgehört. Das war schon erledigt:",
+                        ),
+                        done.join(" ")
+                    )
+                };
+                self.store_message("assistant", &line, true, None).await;
+                self.up(Up::Speak { text: line }).await;
+                // What the person said over it is where they go on from.
+                self.heard = std::mem::take(&mut run.over);
+            }
+            Ok(_) => {
+                let rest = run.chunker.finish();
+                if !rest.text.trim().is_empty() {
+                    self.up(Up::Commentary {
+                        delegation_id,
+                        text: rest.text,
+                    })
+                    .await;
+                }
+            }
+            Err(error) => {
+                tracing::warn!("The Selu's turn in a voice conversation failed: {error:#}");
+                let line = self.s(
+                    "Sorry, something went wrong there. Try again?",
+                    "Entschuldige, da ist etwas schiefgegangen. Versuchst du es noch einmal?",
+                );
+                self.up(Up::Speak {
+                    text: line.to_string(),
+                })
+                .await;
+            }
+        }
+        self.set_state("listening").await;
+        if let Some((delegation_id, text)) = self.next_request.take() {
+            self.start_run(delegation_id, text).await;
+        }
+    }
+
+    /// Small talk the voice answered by itself is written down like
+    /// everything else that was said.
+    async fn store_small_talk(&mut self) {
+        let heard = std::mem::take(&mut self.heard);
+        let said = std::mem::take(&mut self.said);
+        if heard.trim().is_empty() {
+            return;
+        }
+        self.store_message("user", &heard, true, None).await;
+        if self
+            .store_message("assistant", &said, true, None)
+            .await
+            .is_some()
+        {
+            self.learn(heard.trim(), said.trim(), &[]).await;
+        }
+    }
+
+    // ── The clocks ────────────────────────────────────────────────────────
+
+    async fn on_tick(&mut self) {
+        let now = Instant::now();
+        let timing = self.timing.clone();
+
+        // The question: has it been said, and has the person answered?
+        enum Step {
+            Nothing,
+            Said { cut: bool, heard_nothing: bool },
+            Words(String),
+            Over,
+        }
+        let step = match self.asking.as_ref().map(|asking| &asking.phase) {
+            Some(Phase::Saying {
+                since,
+                first_audio,
+                audio_ms,
+                last_audio,
+                done,
+                cut,
+            }) => {
+                let finished =
+                    *done || last_audio.is_some_and(|at| now.duration_since(at) >= timing.said_gap);
+                match first_audio {
+                    // It counts as said once the person can have heard all
+                    // of it: the audio is as long as it is.
+                    Some(first)
+                        if finished
+                            && now.duration_since(*first) >= Duration::from_millis(*audio_ms)
+                            && !self.user_speaking =>
+                    {
+                        Step::Said {
+                            cut: *cut,
+                            heard_nothing: false,
+                        }
+                    }
+                    None if now.duration_since(*since) >= Duration::from_secs(15) => Step::Said {
+                        cut: false,
+                        heard_nothing: true,
+                    },
+                    _ => Step::Nothing,
+                }
+            }
+            Some(Phase::Listening {
+                until,
+                words,
+                last_word,
+                ..
+            }) => {
+                if !words.trim().is_empty()
+                    && last_word.is_some_and(|at| now.duration_since(at) >= timing.words_pause)
+                {
+                    Step::Words(words.clone())
+                } else if now >= *until && words.trim().is_empty() && !self.user_speaking {
+                    Step::Over
+                } else {
+                    Step::Nothing
+                }
+            }
+            Some(Phase::Tap { until }) if now >= *until => Step::Over,
+            _ => Step::Nothing,
+        };
+        match step {
+            Step::Nothing => {}
+            Step::Said {
+                heard_nothing: true,
+                ..
+            } => self.leave_open().await,
+            Step::Said { cut: true, .. } => {
+                let again = self
+                    .asking
+                    .as_mut()
+                    .map(|asking| {
+                        asking.asked_again += 1;
+                        asking.asked_again <= 2
+                    })
+                    .unwrap_or(false);
+                if again {
+                    self.say_question(false).await;
+                } else {
+                    self.leave_open().await;
+                }
+            }
+            Step::Said { .. } => {
+                let mut waiting = None;
+                if let Some(asking) = &mut self.asking {
+                    let spoken_yes = asking.spoken_yes();
+                    asking.phase = if spoken_yes {
+                        Phase::Listening {
+                            since: now,
+                            until: now + timing.approval_wait,
+                            words: String::new(),
+                            last_word: None,
+                        }
+                    } else {
+                        Phase::Tap {
+                            until: now + timing.tap_wait,
+                        }
+                    };
+                    waiting = Some((asking.approval_id.clone(), spoken_yes));
+                }
+                // From here on the person's words are the answer.
+                if let Some((approval_id, spoken_yes)) = waiting {
+                    self.tell(event(
+                        "approval.waiting",
+                        json!({
+                            "approval_id": approval_id,
+                            "for": if spoken_yes { "answer" } else { "tap" },
+                        }),
+                    ))
+                    .await;
+                }
+            }
+            Step::Words(words) => {
+                if let Some(Asking {
+                    phase: Phase::Listening { words, .. },
+                    ..
+                }) = &mut self.asking
+                {
+                    words.clear();
+                }
+                self.store_message("user", &words, true, None).await;
+                self.answer_in_words(&words).await;
+            }
+            Step::Over => self.leave_open().await,
+        }
+
+        if self.kind == Kind::VoiceFront {
+            let quiet_for = self.last_words.map(|at| now.duration_since(at));
+            // The request is taken once its last words have arrived.
+            if let Some((_, at)) = &self.delegated {
+                if quiet_for.is_none_or(|quiet| quiet >= timing.words_pause)
+                    || now.duration_since(*at) >= timing.small_talk_pause
+                {
+                    let delegation_id = self
+                        .delegated
+                        .take()
+                        .map(|(delegation_id, _)| delegation_id)
+                        .unwrap_or_default();
+                    let text = std::mem::take(&mut self.heard);
+                    if self.asking.is_some() {
+                        // Words around a question are its answer, not a request.
+                        self.heard = text;
+                    } else if self.run.is_some() {
+                        if !text.trim().is_empty() {
+                            self.next_request = Some((delegation_id, text));
+                            self.stop_run().await;
+                        }
+                    } else {
+                        self.start_run(delegation_id, text).await;
+                    }
+                }
+            } else if self.run.is_none()
+                && self.asking.is_none()
+                && !self.heard.trim().is_empty()
+                && !self.said.trim().is_empty()
+                && quiet_for.is_some_and(|quiet| quiet >= timing.small_talk_pause)
+            {
+                self.store_small_talk().await;
+            }
+        }
+
+        let busy = self.exchange.open_calls > 0
+            || self.run.is_some()
+            || self.asking.is_some()
+            || self.user_speaking;
+        if busy {
+            self.active();
+        }
+        let speaking = self
+            .last_audio
+            .is_some_and(|at| now.duration_since(at) < Duration::from_millis(800));
+
+        // A connection that runs out is replaced before it does, at a
+        // quiet moment if there is one.
+        if let Some(lifetime) = self.lifetime {
+            let age = now.duration_since(self.connected);
+            let ahead = timing.renew_ahead.min(lifetime / 4);
+            let last = Duration::from_secs(5).min(lifetime / 10);
+            let quiet = !busy && !speaking && self.exchange.reply.is_empty();
+            if age >= lifetime.saturating_sub(last)
+                || (age >= lifetime.saturating_sub(ahead) && quiet)
+            {
+                self.replace_link("renewed").await;
+                return;
+            }
+        }
+
+        if !busy && !speaking && now.duration_since(self.last_activity) >= self.silence {
+            self.ending = Some(("silence", false));
+        }
+        if now.duration_since(self.last_checkpoint) >= Duration::from_secs(20) {
+            self.last_checkpoint = now;
+            usage::update(
+                &self.state.db,
+                &self.id,
+                self.started.elapsed().as_secs() as i64,
+                self.renewals,
+                &self.used(),
+                None,
+            )
+            .await;
+        }
+    }
+
+    // ── The connection ────────────────────────────────────────────────────
+
+    async fn lost(&mut self, reason: &str) {
+        if self.ending.is_some() {
+            return;
+        }
+        tracing::info!(
+            reason,
+            "The connection to the voice service ended; opening the next"
+        );
+        self.replace_link("reconnected").await;
+    }
+
+    /// Open the next connection and go on with it. What was said so far is
+    /// stored, so the new connection is told the conversation as it stands.
+    async fn replace_link(&mut self, why: &'static str) {
+        if self.kind == Kind::SpeechToSpeech {
+            if !self.exchange.reply.is_empty()
+                && self.exchange.open_calls == 0
+                && self.asking.is_none()
+            {
+                self.finish_exchange().await;
+            }
+        } else if self.run.is_none() {
+            self.store_small_talk().await;
+        }
+        let mut next = None;
+        for attempt in 0..3 {
+            if attempt > 0 {
+                tokio::time::sleep(self.timing.reconnect_pause).await;
+            }
+            let setup = build_setup(
+                &self.state,
+                &self.who,
+                &self.settings,
+                &self.voice,
+                &self.language,
+                &self.desk,
+            )
+            .await;
+            let opened = match setup {
+                Ok(setup) => link::connect(&self.state, &self.settings.provider_id, setup).await,
+                Err(error) => Err(error),
+            };
+            match opened {
+                Ok(link) => {
+                    next = Some(link);
+                    break;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        attempt,
+                        "Could not open the next voice connection: {error:#}"
+                    );
+                }
+            }
+        }
+        let Some(next) = next else {
+            self.ending = Some(("provider_unreachable", true));
+            return;
+        };
+        let old = std::mem::replace(&mut self.link, next);
+        let _ = old.up.send(Up::Close).await;
+        self.link_no += 1;
+        self.renewals += 1;
+        self.used_done.add(&self.used_link);
+        self.used_link = Used::default();
+        self.connected = Instant::now();
+        self.lifetime = None;
+        self.user_speaking = false;
+        self.active();
+        // The new connection does not know the old one's request ids.
+        if let Some(run) = &mut self.run {
+            run.delegation_id = None;
+        }
+        self.delegated = None;
+        self.tell(event("session.renewed", json!({ "reason": why })))
+            .await;
+        if self.asking.is_some() {
+            self.up(Up::Hold(true)).await;
+            self.say_question(false).await;
+        }
+    }
+
+    /// The conversation is over: write down what is left, let go of what
+    /// waited, and close the connection.
+    async fn finish(&mut self, reason: &str) {
+        if let Some(run) = &self.run {
+            // The person is gone; the turn finishes and its answer waits
+            // in the conversation. Only a talk-over stops it.
+            tracing::debug!(run_id = %run.run_id, "A voice conversation ended while the Selu was still answering");
+        }
+        // Questions stay open in the apps; nothing waits for them here.
+        let open: Vec<Asking> = self
+            .asking
+            .take()
+            .into_iter()
+            .chain(self.waiting.drain(..))
+            .collect();
+        for asking in open {
+            if asking.call.is_some() {
+                self.state.approvals.forget(&asking.approval_id);
+                if let Some(call) = &asking.call {
+                    let text = "The user has not answered yet, so this was not done. The \
+                                question stays open for them.";
+                    self.store_tool_message(ChatMessage::tool_result(&call.call_id, text))
+                        .await;
+                }
+            }
+        }
+        if self.kind == Kind::SpeechToSpeech {
+            if self.exchange.run.is_some() || !self.exchange.reply.is_empty() {
+                self.finish_exchange().await;
+            }
+        } else {
+            self.store_small_talk().await;
+        }
+        self.up(Up::Close).await;
+        self.state.voice.release(&self.who.thread_id, &self.id);
+        usage::update(
+            &self.state.db,
+            &self.id,
+            self.started.elapsed().as_secs() as i64,
+            self.renewals,
+            &self.used(),
+            Some(reason),
+        )
+        .await;
+    }
+}
+
+/// Earlier messages of this conversation that contain the words asked for.
+/// Only ever this person's own conversation.
+async fn search_conversation(state: &AppState, who: &Who, arguments: &Value) -> String {
+    let words: Vec<String> = arguments["query"]
+        .as_str()
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(|word| {
+            word.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        })
+        .filter(|word| word.chars().count() >= 3)
+        .take(5)
+        .collect();
+    if words.is_empty() {
+        return "Give a few words to look for.".to_string();
+    }
+    // Five places for words; the ones not used match nothing.
+    let mut patterns = words.iter().map(|word| {
+        let escaped = word
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        format!("%{escaped}%")
+    });
+    let mut next = || patterns.next().unwrap_or_else(|| "\u{1}".to_string());
+    let query = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT m.role, m.content, m.created_at FROM messages m
+         JOIN threads t ON t.id = m.thread_id
+         WHERE m.thread_id = ? AND t.user_id = ? AND m.role IN ('user', 'assistant')
+           AND m.content != ''
+           AND (LOWER(m.content) LIKE ? ESCAPE '\\' OR LOWER(m.content) LIKE ? ESCAPE '\\'
+                OR LOWER(m.content) LIKE ? ESCAPE '\\' OR LOWER(m.content) LIKE ? ESCAPE '\\'
+                OR LOWER(m.content) LIKE ? ESCAPE '\\')
+         ORDER BY julianday(m.created_at) DESC LIMIT 8",
+    )
+    .bind(&who.thread_id)
+    .bind(&who.user_id)
+    .bind(next())
+    .bind(next())
+    .bind(next())
+    .bind(next())
+    .bind(next());
+    let rows = match query.fetch_all(&state.db).await {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!("Could not search a conversation: {error}");
+            return "The conversation could not be searched right now.".to_string();
+        }
+    };
+    if rows.is_empty() {
+        return "Nothing was found.".to_string();
+    }
+    rows.into_iter()
+        .rev()
+        .map(|(role, content, at)| {
+            let text: String = content.chars().take(500).collect();
+            format!("[{at}] {role}: {text}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}

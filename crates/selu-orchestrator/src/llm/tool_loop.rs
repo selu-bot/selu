@@ -44,6 +44,53 @@ pub enum ToolDispatchResult {
     },
 }
 
+// ── Stopping a loop ───────────────────────────────────────────────────────────
+
+/// The word that a turn should stop. Whoever holds a clone can say it; the
+/// loop hears it between its steps: a model that is still writing is cut
+/// off, a tool that is already running is let finish (what it did cannot be
+/// taken back by not listening), and nothing new is started.
+#[derive(Clone, Default)]
+pub struct StopSignal(Arc<StopInner>);
+
+#[derive(Default)]
+struct StopInner {
+    stopped: std::sync::atomic::AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+impl StopSignal {
+    pub fn stop(&self) {
+        self.0
+            .stopped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.0.notify.notify_waiters();
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.0.stopped.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Returns once somebody said stop; never, if nobody does.
+    pub async fn stopped(&self) {
+        loop {
+            let notified = self.0.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.is_stopped() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+impl std::fmt::Debug for StopSignal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "StopSignal({})", self.is_stopped())
+    }
+}
+
 // ── Loop events ───────────────────────────────────────────────────────────────
 
 /// Status updates sent back to the caller during the agentic loop
@@ -92,6 +139,9 @@ pub struct LoopOutput {
     pub iterations_used: u32,
     /// Wall-clock seconds elapsed during the loop.
     pub elapsed_secs: f64,
+    /// The loop was told to stop before it was done: `reply` is what had
+    /// been written until then, which may be nothing.
+    pub stopped: bool,
 }
 
 /// Runs the agentic tool-call loop.
@@ -124,6 +174,7 @@ pub async fn run_loop(
     tx: LoopSender,
     enable_streaming: bool,
     status_language: String,
+    stop: StopSignal,
     tool_status_labeler: impl Fn(&str) -> String + Send + Sync + 'static,
     tool_dispatcher: impl Fn(
         String,
@@ -149,6 +200,17 @@ pub async fn run_loop(
                 "Tool loop exceeded {} iterations without completion",
                 max_iterations
             ));
+        }
+        let stopped_output = |reply: String, messages: &[ChatMessage], iteration: u32| LoopOutput {
+            reply,
+            tool_messages: messages[initial_message_count..].to_vec(),
+            iterations_used: iteration,
+            elapsed_secs: loop_start.elapsed().as_secs_f64(),
+            stopped: true,
+        };
+        if stop.is_stopped() {
+            info!(iteration, "Tool loop stopped before calling the model");
+            return Ok(stopped_output(String::new(), &messages, iteration));
         }
         let iteration_start = Instant::now();
         info!(
@@ -201,7 +263,13 @@ pub async fn run_loop(
                         //    without waiting the full 45s
                         let chunk_timeout = STREAM_CHUNK_TIMEOUT_SECS;
 
-                        let next = timeout(Duration::from_secs(chunk_timeout), stream.next()).await;
+                        let next = tokio::select! {
+                            next = timeout(Duration::from_secs(chunk_timeout), stream.next()) => next,
+                            _ = stop.stopped() => {
+                                stream_reason = "stopped";
+                                break;
+                            }
+                        };
                         let Some(chunk) = (match next {
                             Ok(item) => item,
                             Err(_) => {
@@ -355,6 +423,17 @@ pub async fn run_loop(
             }
         }
 
+        // Told to stop while the model was writing: what it wrote so far is
+        // the reply, and a tool it was about to call is not called.
+        if stop.is_stopped() {
+            info!(
+                iteration,
+                text_len = streamed_text.len(),
+                "Tool loop stopped while the model was answering"
+            );
+            return Ok(stopped_output(streamed_text, &messages, iteration));
+        }
+
         // ── Handle the streamed result ───────────────────────────────────
 
         if stream_ok && pending_tool_calls.is_empty() {
@@ -373,6 +452,7 @@ pub async fn run_loop(
                     tool_messages: messages[initial_message_count..].to_vec(),
                     iterations_used: iteration,
                     elapsed_secs: loop_start.elapsed().as_secs_f64(),
+                    stopped: false,
                 });
             }
             // Stream completed but returned no text and no tool calls — fall through to non-streaming
@@ -450,7 +530,8 @@ pub async fn run_loop(
                     "Streamed tool args incomplete, falling back to non-streaming LLM call"
                 );
                 let llm_start = Instant::now();
-                let response = fallback_chat(&provider, &messages, &tools, temperature).await?;
+                let response =
+                    fallback_chat(&provider, &messages, &tools, temperature, &stop).await?;
                 let fallback_ms = llm_start.elapsed().as_millis();
                 debug!(
                     iteration,
@@ -467,12 +548,15 @@ pub async fn run_loop(
                 match response {
                     LlmResponse::Text(text) => {
                         info!(iteration, fallback_ms, "LLM returned text via fallback");
-                        let _ = tx.send(LoopEvent::Token(text.clone())).await;
+                        if !text.is_empty() {
+                            let _ = tx.send(LoopEvent::Token(text.clone())).await;
+                        }
                         return Ok(LoopOutput {
                             reply: text,
                             tool_messages: messages[initial_message_count..].to_vec(),
                             iterations_used: iteration,
                             elapsed_secs: loop_start.elapsed().as_secs_f64(),
+                            stopped: stop.is_stopped(),
                         });
                     }
                     LlmResponse::ToolCalls(c) => {
@@ -496,9 +580,9 @@ pub async fn run_loop(
             );
             let llm_start = Instant::now();
             let response = if enable_streaming {
-                fallback_chat(&provider, &messages, &tools, temperature).await?
+                fallback_chat(&provider, &messages, &tools, temperature, &stop).await?
             } else {
-                provider.chat(&messages, &tools, temperature).await?
+                fallback_chat(&provider, &messages, &tools, temperature, &stop).await?
             };
             let fallback_ms = llm_start.elapsed().as_millis();
             info!(
@@ -511,12 +595,15 @@ pub async fn run_loop(
             match response {
                 LlmResponse::Text(text) => {
                     info!(iteration, fallback_ms, "LLM returned text (non-streaming)");
-                    let _ = tx.send(LoopEvent::Token(text.clone())).await;
+                    if !text.is_empty() {
+                        let _ = tx.send(LoopEvent::Token(text.clone())).await;
+                    }
                     return Ok(LoopOutput {
                         reply: text,
                         tool_messages: messages[initial_message_count..].to_vec(),
                         iterations_used: iteration,
                         elapsed_secs: loop_start.elapsed().as_secs_f64(),
+                        stopped: stop.is_stopped(),
                     });
                 }
                 LlmResponse::ToolCalls(c) => {
@@ -748,24 +835,27 @@ pub async fn run_loop(
                 "Waiting for the user's answer"
             );
 
-            let answer = match timeout(
-                Duration::from_secs(CONFIRMATION_TIMEOUT_SECS),
-                deferred.receiver,
-            )
-            .await
-            {
-                Ok(Ok(approved)) => Some(approved),
-                // Nobody will answer this run any more.
-                Ok(Err(_)) => None,
-                Err(_) => {
-                    info!(
-                        tool = %call.name,
-                        approval_id = %deferred.approval_id,
-                        timeout_s = CONFIRMATION_TIMEOUT_SECS,
-                        "No answer yet; the question stays open"
-                    );
-                    None
-                }
+            let answer = tokio::select! {
+                waited = timeout(
+                    Duration::from_secs(CONFIRMATION_TIMEOUT_SECS),
+                    deferred.receiver,
+                ) => match waited {
+                    Ok(Ok(approved)) => Some(approved),
+                    // Nobody will answer this run any more.
+                    Ok(Err(_)) => None,
+                    Err(_) => {
+                        info!(
+                            tool = %call.name,
+                            approval_id = %deferred.approval_id,
+                            timeout_s = CONFIRMATION_TIMEOUT_SECS,
+                            "No answer yet; the question stays open"
+                        );
+                        None
+                    }
+                },
+                // Told to stop while waiting: like nobody answering, the
+                // question stays open and nothing is done now.
+                _ = stop.stopped() => None,
             };
 
             match answer {
@@ -864,7 +954,12 @@ pub async fn run_loop(
                 tool_messages: messages[initial_message_count..].to_vec(),
                 iterations_used: iteration,
                 elapsed_secs: loop_start.elapsed().as_secs_f64(),
+                stopped: false,
             });
+        }
+        if stop.is_stopped() {
+            info!(iteration, "Tool loop stopped after its tools had run");
+            return Ok(stopped_output(String::new(), &messages, iteration + 1));
         }
         info!(
             iteration,
@@ -890,8 +985,13 @@ async fn fallback_chat(
     messages: &[ChatMessage],
     tools: &[ToolSpec],
     temperature: f32,
+    stop: &StopSignal,
 ) -> Result<LlmResponse> {
-    provider.chat(messages, tools, temperature).await
+    tokio::select! {
+        response = provider.chat(messages, tools, temperature) => response,
+        // Nothing was written: the loop ends with an empty reply.
+        _ = stop.stopped() => Ok(LlmResponse::Text(String::new())),
+    }
 }
 
 fn parse_streamed_tool_args(args_json: &str) -> Result<serde_json::Value> {

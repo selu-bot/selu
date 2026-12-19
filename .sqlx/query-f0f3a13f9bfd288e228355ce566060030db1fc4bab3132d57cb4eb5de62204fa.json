@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT kind, provider_id, model_id, voice, thinking_provider_id, thinking_model_id,\n                silence_seconds\n         FROM voice_settings WHERE id = 'global'",
+  "describe": {
+    "columns": [
+      {
+        "name": "kind",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "voice_settings",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "provider_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "voice_settings",
+            "name": "provider_id"
+          }
+        }
+      },
+      {
+        "name": "model_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "voice_settings",
+            "name": "model_id"
+          }
+        }
+      },
+      {
+        "name": "voice",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "voice_settings",
+            "name": "voice"
+          }
+        }
+      },
+      {
+        "name": "thinking_provider_id",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "voice_settings",
+            "name": "thinking_provider_id"
+          }
+        }
+      },
+      {
+        "name": "thinking_model_id",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "voice_settings",
+            "name": "thinking_model_id"
+          }
+        }
+      },
+      {
+        "name": "silence_seconds",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "voice_settings",
+            "name": "silence_seconds"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "f0f3a13f9bfd288e228355ce566060030db1fc4bab3132d57cb4eb5de62204fa"
+}

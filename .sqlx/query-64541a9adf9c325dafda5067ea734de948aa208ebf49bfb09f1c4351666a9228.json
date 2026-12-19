@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO voice_settings\n            (id, kind, provider_id, model_id, voice, thinking_provider_id, thinking_model_id,\n             silence_seconds, updated_at)\n         VALUES ('global', ?, ?, ?, ?, ?, ?, ?, datetime('now'))\n         ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, provider_id = excluded.provider_id,\n            model_id = excluded.model_id, voice = excluded.voice,\n            thinking_provider_id = excluded.thinking_provider_id,\n            thinking_model_id = excluded.thinking_model_id,\n            silence_seconds = excluded.silence_seconds, updated_at = excluded.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "64541a9adf9c325dafda5067ea734de948aa208ebf49bfb09f1c4351666a9228"
+}

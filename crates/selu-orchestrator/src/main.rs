@@ -24,6 +24,7 @@ mod telemetry;
 #[cfg(test)]
 mod test_scratch;
 mod updater;
+mod voice;
 mod web;
 
 use capabilities::{CapabilityEngine, egress_proxy, runner::CapabilityRunner};

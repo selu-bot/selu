@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT summary FROM activity_log\n                     WHERE user_id = ? AND run_id = ? AND kind = 'did' ORDER BY created_at",
+  "describe": {
+    "columns": [
+      {
+        "name": "summary",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "activity_log",
+            "name": "summary"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "647a71b54388221e9ad4f788f2b69248004e35065266ccc99b8950acc1bd7232"
+}

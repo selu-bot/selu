@@ -423,6 +423,7 @@ pub async fn perform_action_with(
             location_context: None,
             client_message_id: Some(Uuid::new_v4().to_string()),
             skip_user_persist: false,
+            extras: Default::default(),
         },
         channel_kind: ChannelKind::Interactive,
         watch: RunWatch::Live,

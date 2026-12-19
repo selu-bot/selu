@@ -131,6 +131,7 @@ async fn selu_chat_turn(app: &TestApp, message: &str) -> RecordedCall {
         TurnParams {
             run_id: None,
             trail: Default::default(),
+            extras: Default::default(),
             pipe_id,
             user_id: app.user_id.clone(),
             message: message.to_string(),

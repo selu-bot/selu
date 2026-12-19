@@ -174,6 +174,10 @@ pub struct ConversationMessage {
     /// The card this message shows, when the Selu put one into the chat.
     /// Always present; `null` for every ordinary message.
     pub card_id: Option<String>,
+    /// The message was spoken in a voice conversation: recognised from the
+    /// person's voice, or said aloud by the Selu.
+    #[serde(default)]
+    pub spoken: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -471,8 +475,8 @@ pub async fn list_messages(
     conversation_id: &str,
     limit: i64,
 ) -> Result<Vec<ConversationMessage>> {
-    let rows = sqlx::query_as::<_, (String, String, String, String, Option<String>, Option<String>, Option<String>, i64, Option<String>)>(
-        "SELECT id, role, content, created_at, tool_calls_json, tool_call_id, attachments_json, compacted, card_id FROM messages WHERE thread_id = ? ORDER BY julianday(created_at) DESC, id DESC LIMIT ?",
+    let rows = sqlx::query_as::<_, (String, String, String, String, Option<String>, Option<String>, Option<String>, i64, Option<String>, i64)>(
+        "SELECT id, role, content, created_at, tool_calls_json, tool_call_id, attachments_json, compacted, card_id, spoken FROM messages WHERE thread_id = ? ORDER BY julianday(created_at) DESC, id DESC LIMIT ?",
     )
     .bind(conversation_id)
     .bind(limit.clamp(1, 200))
@@ -493,6 +497,7 @@ pub async fn list_messages(
                 attachments: r.6.and_then(|v| serde_json::from_str(&v).ok()),
                 compacted: r.7 != 0,
                 card_id: r.8,
+                spoken: r.9 != 0,
             }
             .canonicalized()
         })

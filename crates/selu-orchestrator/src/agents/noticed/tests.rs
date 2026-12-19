@@ -164,6 +164,7 @@ async fn chat_turn_with(app: &TestApp, message: &str, trail: RunTrail) -> TurnOu
             proactive: None,
             run_id: None,
             trail,
+            extras: Default::default(),
         },
         noop_sender(),
     )

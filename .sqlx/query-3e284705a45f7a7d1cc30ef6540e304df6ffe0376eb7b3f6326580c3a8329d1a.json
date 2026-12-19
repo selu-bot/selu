@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO conversation_runs\n           (id, thread_id, user_id, client_message_id, status, created_at, \"trigger\", mode)\n           VALUES (?, ?, ?, ?, 'queued', ?, ?, 'chat')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "3e284705a45f7a7d1cc30ef6540e304df6ffe0376eb7b3f6326580c3a8329d1a"
+}

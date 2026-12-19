@@ -45,6 +45,7 @@ pub struct ScriptedModel {
     calls: Mutex<Vec<RecordedCall>>,
     failures: Mutex<u32>,
     options: Mutex<Vec<CallOptions>>,
+    holds: Mutex<VecDeque<Arc<tokio::sync::Notify>>>,
 }
 
 impl ScriptedModel {
@@ -60,6 +61,14 @@ impl ScriptedModel {
             arguments,
         }]))
         .await;
+    }
+
+    /// Make the next call wait, as a model that is still thinking would,
+    /// until the returned handle is notified (`notify_one`).
+    pub async fn hold_next(&self) -> Arc<tokio::sync::Notify> {
+        let hold = Arc::new(tokio::sync::Notify::new());
+        self.holds.lock().await.push_back(hold.clone());
+        hold
     }
 
     /// Make the next `count` calls fail, as an unreachable AI service would.
@@ -99,6 +108,10 @@ impl LlmProvider for ScriptedModel {
                 *failures -= 1;
                 anyhow::bail!("the scripted model is unreachable");
             }
+        }
+        let hold = self.holds.lock().await.pop_front();
+        if let Some(hold) = hold {
+            hold.notified().await;
         }
         let next = self.script.lock().await.pop_front();
         Ok(next.unwrap_or_else(|| LlmResponse::Text("Nothing more to add.".to_string())))
@@ -298,6 +311,7 @@ pub async fn chat(app: &TestApp, message: &str) -> crate::agents::engine::TurnOu
             proactive: None,
             run_id: None,
             trail: Default::default(),
+            extras: Default::default(),
         },
         crate::agents::engine::noop_sender(),
     )

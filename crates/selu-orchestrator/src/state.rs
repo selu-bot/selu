@@ -85,6 +85,11 @@ pub struct AppState {
     pub looking: crate::notifications::answer::Looking,
     /// The connect steps skills are driving for people right now.
     pub connects: crate::services::connect::Sessions,
+    /// The runs under way that can be told to stop.
+    pub run_stops: crate::services::runs::RunStops,
+    /// Voice conversations: where the voice services are, and which
+    /// conversations are being spoken in.
+    pub voice: crate::voice::VoiceRuntime,
 }
 
 impl AppState {
@@ -127,6 +132,8 @@ impl AppState {
             ),
             looking: Default::default(),
             connects: Default::default(),
+            run_stops: Default::default(),
+            voice: Default::default(),
         }
     }
 

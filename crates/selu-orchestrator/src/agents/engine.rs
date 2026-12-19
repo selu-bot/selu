@@ -98,6 +98,21 @@ pub struct TurnParams {
     /// writes was seen, and whether it has read source content. One trail
     /// spans all turns of a run.
     pub trail: crate::agents::noticed::RunTrail,
+    /// What only some callers set; everybody else leaves the defaults.
+    pub extras: TurnExtras,
+}
+
+/// The parts of a turn most callers have nothing to say about.
+#[derive(Default, Clone)]
+pub struct TurnExtras {
+    /// Somebody may tell the turn to stop while it runs.
+    pub stop: crate::llm::tool_loop::StopSignal,
+    /// The model that answers instead of the main one (the voice model of a
+    /// spoken conversation). `None`: the main model.
+    pub model: Option<(String, String)>,
+    /// The message was spoken and recognised, and the reply will be read
+    /// aloud by a voice in front (see `voice`).
+    pub spoken: bool,
 }
 
 /// What may happen after a turn's reply is stored.
@@ -140,6 +155,8 @@ pub(crate) fn reply_for_fact_extraction(reply: &str, read_source_content: bool) 
 /// the notification that says the answer is there.
 pub struct TurnOutput {
     pub reply_text: String,
+    /// The turn was told to stop before it was done.
+    pub stopped: bool,
 }
 
 pub struct InboundAttachmentInput {
@@ -160,6 +177,7 @@ struct Turn {
     enable_streaming: bool,
     proactive: Option<crate::proactive::tools::ProactiveTurn>,
     trail: crate::agents::noticed::RunTrail,
+    extras: TurnExtras,
     /// The message as it was written, before attachment notes were added.
     user_text: String,
     user_language: String,
@@ -244,6 +262,7 @@ async fn prepare(
         proactive,
         run_id,
         trail,
+        extras,
     } = params;
     info!(
         turn_id = %turn_id,
@@ -258,27 +277,13 @@ async fn prepare(
     let toolbox_start = Instant::now();
     // Only the skills this person has are on the table: a skill that is for
     // chosen people brings neither tools nor instructions to anyone else.
-    let access = crate::agents::access::Access::load(&state.db)
-        .await
-        .context("Could not read who has which skill")?;
-    let (selu, mut toolbox) = {
-        let installed = access.skills_of(&state.skills.load(), &user_id);
-        let Some(selu) = installed.get(SELU_ID).cloned() else {
-            let _ = tx
-                .send(LoopEvent::Error(
-                    "The assistant's own definition is missing".to_string(),
-                ))
-                .await;
-            return Err(anyhow::anyhow!("The assistant's own definition is missing"));
-        };
-        (selu, Toolbox::assemble(&installed))
+    let (selu, toolbox, user_language) = match load_toolbox(state, &user_id).await {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            let _ = tx.send(LoopEvent::Error(error.to_string())).await;
+            return Err(error);
+        }
     };
-    toolbox.load_discovered_tools(&state.db).await;
-    let user_language = crate::i18n::user_language(&state.db, &user_id).await;
-    toolbox.taken = crate::agents::access::taken_from(state, &access, &user_id, &user_language)
-        .await
-        .context("Could not read which skills were taken from this person")?;
-    let toolbox = Arc::new(toolbox);
     let toolbox_ms = toolbox_start.elapsed().as_millis();
 
     let mut turn = Turn {
@@ -291,6 +296,7 @@ async fn prepare(
         enable_streaming,
         proactive,
         trail,
+        extras,
         user_text: message,
         user_language,
         selu,
@@ -326,7 +332,13 @@ async fn prepare(
         run_id,
     )
     .await?;
-    let tool_specs = offered_tool_specs(state, &turn).await;
+    let tool_specs = offered_tool_specs(
+        state,
+        &turn.toolbox,
+        &turn.user_id,
+        turn.proactive.is_some(),
+    )
+    .await;
 
     debug!(
         setup_ms = turn.started.elapsed().as_millis(),
@@ -341,6 +353,30 @@ async fn prepare(
             tool_specs,
         },
     ))
+}
+
+/// The assistant and the tools of the skills this person has, with the
+/// language they are spoken to in.
+async fn load_toolbox(
+    state: &AppState,
+    user_id: &str,
+) -> Result<(Arc<SkillDefinition>, Arc<Toolbox>, String)> {
+    let access = crate::agents::access::Access::load(&state.db)
+        .await
+        .context("Could not read who has which skill")?;
+    let (selu, mut toolbox) = {
+        let installed = access.skills_of(&state.skills.load(), user_id);
+        let Some(selu) = installed.get(SELU_ID).cloned() else {
+            return Err(anyhow::anyhow!("The assistant's own definition is missing"));
+        };
+        (selu, Toolbox::assemble(&installed))
+    };
+    toolbox.load_discovered_tools(&state.db).await;
+    let user_language = crate::i18n::user_language(&state.db, user_id).await;
+    toolbox.taken = crate::agents::access::taken_from(state, &access, user_id, &user_language)
+        .await
+        .context("Could not read which skills were taken from this person")?;
+    Ok((selu, Arc::new(toolbox), user_language))
 }
 
 /// Store what came in: attachments as thread artifacts first, then the user
@@ -423,8 +459,8 @@ async fn store_inbound_message(
             .format("%Y-%m-%dT%H:%M:%S%.3f")
             .to_string();
         match sqlx::query!(
-            "INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-            msg_id, pipe_id, thread_id, user_role, effective_user_text, now_ms
+            "INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at, spoken) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            msg_id, pipe_id, thread_id, user_role, effective_user_text, now_ms, turn.extras.spoken
         )
         .execute(&state.db)
         .await
@@ -497,7 +533,12 @@ async fn build_model_input(
 
     let provider_fut = async {
         let start = Instant::now();
-        let resolved = crate::agents::model::resolve_model(&state.db).await?;
+        let mut resolved = crate::agents::model::resolve_model(&state.db).await?;
+        // A spoken conversation may think with a quicker model of its own.
+        if let Some((provider_id, model_id)) = &turn.extras.model {
+            resolved.provider_id = provider_id.clone();
+            resolved.model_id = model_id.clone();
+        }
         let provider = state
             .provider_cache
             .get_or_load(
@@ -536,6 +577,17 @@ async fn build_model_input(
         (ms, result?)
     };
     let (provider_ms, provider, temperature) = provider_result?;
+    if turn.extras.spoken {
+        // Behind the stable prompt, so the cached part stays the same.
+        let at = messages
+            .iter()
+            .position(|message| message.role != "system")
+            .unwrap_or(messages.len());
+        messages.insert(
+            at,
+            ChatMessage::system(crate::voice::prompt::spoken_turn_note(&turn.user_language)),
+        );
+    }
     if let Some(parts) = multimodal_parts {
         inject_multimodal_user_message(&mut messages, text_for_model, parts);
     }
@@ -570,16 +622,20 @@ async fn build_model_input(
 
 /// The tools this turn is offered: every skill's tools plus the built-ins,
 /// or the proactive set.
-async fn offered_tool_specs(state: &AppState, turn: &Turn) -> Vec<ToolSpec> {
-    let is_proactive = turn.proactive.is_some();
+async fn offered_tool_specs(
+    state: &AppState,
+    toolbox: &Toolbox,
+    user_id: &str,
+    is_proactive: bool,
+) -> Vec<ToolSpec> {
     let mut tool_specs = if is_proactive {
         // A proactive turn gets the tools whose skill said what kind of
         // thing they do: it reads in full what it was told about, and what
         // changes something goes through the risk classes — once it has read
         // source content, nothing acts without the user's yes.
-        crate::capabilities::build_classified_tool_specs(&turn.toolbox.manifests)
+        crate::capabilities::build_classified_tool_specs(&toolbox.manifests)
     } else {
-        build_tool_specs(&turn.toolbox.manifests)
+        build_tool_specs(&toolbox.manifests)
     };
     if is_proactive {
         tool_specs.push(memory::search_tool_spec());
@@ -616,7 +672,7 @@ async fn offered_tool_specs(state: &AppState, turn: &Turn) -> Vec<ToolSpec> {
     // Reading what is known about a shared concept, whoever supplied it.
     tool_specs.extend(crate::proactive::concept_tools::tool_specs());
     // What can be done with one, by whoever declared that they do it.
-    tool_specs.extend(crate::providers::tools::tool_specs(state, &turn.user_id).await);
+    tool_specs.extend(crate::providers::tools::tool_specs(state, user_id).await);
     tool_specs.push(crate::agents::noticed::tool_spec(is_proactive));
     let tool_names: Vec<String> = tool_specs.iter().map(|t| t.name.clone()).collect();
     info!(
@@ -715,6 +771,7 @@ async fn run_loop(
         loop_tx,
         turn.enable_streaming,
         turn.user_language.clone(),
+        turn.extras.stop.clone(),
         move |tool_name| {
             if let Some((cap_id, bare_tool)) = tool_name.split_once("__") {
                 let owner = status_toolbox
@@ -1480,6 +1537,7 @@ async fn persist(
                 tool_messages,
                 iterations_used,
                 elapsed_secs,
+                stopped,
             },
         tool_loop_ms,
     } = finished;
@@ -1496,7 +1554,22 @@ async fn persist(
     // one, as they happened.
     let persist_start = Instant::now();
     let reply_msg_id = store_reply(state, &turn, &reply).await;
-    start_post_turn_steps(state, &turn, &reply, &tool_messages, iterations_used).await;
+    start_post_turn_steps(
+        state,
+        &Exchange {
+            user_id: &turn.user_id,
+            thread_id: &turn.thread_id,
+            language: &turn.user_language,
+            user_text: &turn.user_text,
+            proactive: turn.proactive.is_some(),
+            read_source_content: turn.trail.has_read_source_content(),
+            spoken: turn.extras.spoken,
+        },
+        &reply,
+        &tool_messages,
+        iterations_used,
+    )
+    .await;
     let persist_ms = persist_start.elapsed().as_millis();
 
     info!(
@@ -1505,7 +1578,15 @@ async fn persist(
     );
 
     let artifacts_scan_start = Instant::now();
-    let merged_attachments = store_new_artifacts(state, &turn, reply_msg_id.as_deref()).await;
+    let merged_attachments = store_new_artifacts(
+        state,
+        &turn.user_id,
+        &turn.thread_id,
+        &turn.artifacts_before,
+        &turn.inbound_artifact_ids,
+        reply_msg_id.as_deref(),
+    )
+    .await;
     let artifacts_scan_ms = artifacts_scan_start.elapsed().as_millis();
 
     // Emit structured artifact event before Done so all transports receive it
@@ -1540,7 +1621,10 @@ async fn persist(
         attachments = merged_attachments.len(),
         "Turn timing breakdown"
     );
-    Ok(TurnOutput { reply_text: reply })
+    Ok(TurnOutput {
+        reply_text: reply,
+        stopped,
+    })
 }
 
 /// Store the assistant's reply. An empty reply stores nothing.
@@ -1554,8 +1638,8 @@ async fn store_reply(state: &AppState, turn: &Turn, reply: &str) -> Option<Strin
         .format("%Y-%m-%dT%H:%M:%S%.3f")
         .to_string();
     if let Err(e) = sqlx::query!(
-        "INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-        reply_id, turn.pipe_id, turn.thread_id, asst_role, reply, now_ms
+        "INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at, spoken) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        reply_id, turn.pipe_id, turn.thread_id, asst_role, reply, now_ms, turn.extras.spoken
     )
     .execute(&state.db)
     .await
@@ -1567,14 +1651,37 @@ async fn store_reply(state: &AppState, turn: &Turn, reply: &str) -> Option<Strin
 
 /// Start what happens after a reply, in the background: profile facts, the
 /// lesson signal, and a title for a new conversation.
+pub(crate) struct Exchange<'a> {
+    pub user_id: &'a str,
+    pub thread_id: &'a str,
+    pub language: &'a str,
+    /// What the person wrote or said.
+    pub user_text: &'a str,
+    pub proactive: bool,
+    pub read_source_content: bool,
+    /// The person's words were recognised from speech.
+    pub spoken: bool,
+}
+
+/// Everything that follows a reply, for an exchange that did not go
+/// through a written turn: a spoken exchange with a voice model.
+pub(crate) async fn after_exchange(
+    state: &AppState,
+    exchange: &Exchange<'_>,
+    reply: &str,
+    tool_messages: &[ChatMessage],
+) {
+    start_post_turn_steps(state, exchange, reply, tool_messages, 1).await;
+}
+
 async fn start_post_turn_steps(
     state: &AppState,
-    turn: &Turn,
+    turn: &Exchange<'_>,
     reply: &str,
     tool_messages: &[ChatMessage],
     iterations_used: u32,
 ) {
-    let post_turn = post_turn_steps(reply.is_empty(), turn.proactive.is_some());
+    let post_turn = post_turn_steps(reply.is_empty(), turn.proactive);
 
     // ── What stays pending (best-effort, non-blocking) ─────────────────────
     // Chat turns only: a proactive run's "conversation" is text from the
@@ -1582,9 +1689,9 @@ async fn start_post_turn_steps(
     if post_turn.notice_open_loops {
         let db = state.db.clone();
         let creds = state.credentials.clone();
-        let uid = turn.user_id.clone();
-        let thread = turn.thread_id.clone();
-        let conv_msg = turn.user_text.clone();
+        let uid = turn.user_id.to_string();
+        let thread = turn.thread_id.to_string();
+        let conv_msg = turn.user_text.to_string();
         let conv_reply = reply.to_string();
         tokio::spawn(async move {
             let noticed = async {
@@ -1617,11 +1724,11 @@ async fn start_post_turn_steps(
     if post_turn.extract_profile_facts {
         let db = state.db.clone();
         let creds = state.credentials.clone();
-        let uid = turn.user_id.clone();
-        let conv_msg = turn.user_text.clone();
-        let conv_reply =
-            reply_for_fact_extraction(reply, turn.trail.has_read_source_content()).to_string();
-        let lang = turn.user_language.clone();
+        let uid = turn.user_id.to_string();
+        let conv_msg = turn.user_text.to_string();
+        let conv_reply = reply_for_fact_extraction(reply, turn.read_source_content).to_string();
+        let lang = turn.language.to_string();
+        let spoken = turn.spoken;
         tokio::spawn(async move {
             if let Err(e) = crate::agents::personality::extract_from_conversation(
                 &db,
@@ -1631,6 +1738,7 @@ async fn start_post_turn_steps(
                 &conv_msg,
                 &conv_reply,
                 &lang,
+                spoken,
             )
             .await
             {
@@ -1643,8 +1751,8 @@ async fn start_post_turn_steps(
     if post_turn.record_lesson_signal {
         let db = state.db.clone();
         let creds = state.credentials.clone();
-        let uid = turn.user_id.clone();
-        let tid = turn.thread_id.clone();
+        let uid = turn.user_id.to_string();
+        let tid = turn.thread_id.to_string();
         let preview = turn.user_text.chars().take(200).collect::<String>();
 
         // Count tool calls and failures from tool_messages
@@ -1684,9 +1792,9 @@ async fn start_post_turn_steps(
 
     // ── Auto-generate thread title (first reply only) ────────────────────
     if post_turn.generate_title {
-        let tid = &turn.thread_id;
+        let tid = turn.thread_id;
         let title_needed = sqlx::query("SELECT title FROM threads WHERE id = ?")
-            .bind(tid.as_str())
+            .bind(tid)
             .fetch_optional(&state.db)
             .await
             .ok()
@@ -1702,9 +1810,9 @@ async fn start_post_turn_steps(
         if title_needed {
             let db = state.db.clone();
             let creds = state.credentials.clone();
-            let tid = tid.clone();
-            let msg = turn.user_text.clone();
-            let uid = turn.user_id.clone();
+            let tid = tid.to_string();
+            let msg = turn.user_text.to_string();
+            let uid = turn.user_id.to_string();
             tokio::spawn(async move {
                 if let Err(e) = generate_thread_title(&db, &creds, &tid, &msg, &uid).await {
                     debug!("Failed to generate thread title: {e}");
@@ -1714,33 +1822,27 @@ async fn start_post_turn_steps(
     }
 
     // ── Rolling summary of the one ongoing chat (best-effort) ────────────
-    super::main_thread::summarise_after_turn(
-        state,
-        &turn.thread_id,
-        &turn.user_id,
-        &turn.user_language,
-    );
+    super::main_thread::summarise_after_turn(state, turn.thread_id, turn.user_id, turn.language);
 }
 
 /// Find the artifacts this turn produced, keep them beyond the in-memory
 /// TTL, and note them on the reply so they survive a reload.
-async fn store_new_artifacts(
+pub(crate) async fn store_new_artifacts(
     state: &AppState,
-    turn: &Turn,
+    user_id: &str,
+    thread_id: &str,
+    artifacts_before: &HashSet<String>,
+    inbound_artifact_ids: &HashSet<String>,
     reply_msg_id: Option<&str>,
 ) -> Vec<crate::agents::artifacts::ArtifactRef> {
-    let after_artifacts = crate::agents::artifacts::list_thread_artifacts(
-        &state.artifacts,
-        &turn.user_id,
-        &turn.thread_id,
-        256,
-    )
-    .await;
+    let after_artifacts =
+        crate::agents::artifacts::list_thread_artifacts(&state.artifacts, user_id, thread_id, 256)
+            .await;
     let merged_attachments = after_artifacts
         .into_iter()
         .filter(|a| {
-            !turn.artifacts_before.contains(&a.artifact_id)
-                && !turn.inbound_artifact_ids.contains(&a.artifact_id)
+            !artifacts_before.contains(&a.artifact_id)
+                && !inbound_artifact_ids.contains(&a.artifact_id)
         })
         .collect::<Vec<_>>();
     if merged_attachments.is_empty() {
@@ -1750,8 +1852,8 @@ async fn store_new_artifacts(
         &state.db,
         &state.artifacts,
         &state.config.database.url,
-        &turn.thread_id,
-        &turn.user_id,
+        thread_id,
+        user_id,
         &merged_attachments,
     )
     .await;
@@ -1778,7 +1880,7 @@ async fn store_new_artifacts(
 /// Persist a single tool interaction message to the database immediately.
 /// Used by the forwarder task to write tool messages as they happen during
 /// the loop, rather than waiting for the turn to complete.
-async fn persist_tool_message_incremental(
+pub(crate) async fn persist_tool_message_incremental(
     db: &sqlx::SqlitePool,
     pipe_id: &str,
     thread_id: &str,
@@ -1983,7 +2085,7 @@ where
     // reaches nobody without the user's yes — whatever its independence, and
     // whatever the user allowed this tool in general.
     let because_of_a_source = policy == Some(ToolPolicy::Allow)
-        && asking.trail.is_proactive()
+        && (asking.trail.is_proactive() || asking.trail.is_voice())
         && asking.trail.has_read_source_content()
         && !risk.is_some_and(tool_policy::Risk::only_reads);
     let policy = if because_of_a_source {
@@ -2255,6 +2357,115 @@ pub async fn run_tool_for_user(
             state.approvals.forget(&approval_id);
             Err(anyhow::anyhow!("the stored call asked a second time"))
         }
+    }
+}
+
+/// The tools of a person for a voice conversation in which a voice model
+/// is the mind: the same tools a written turn is offered, each call made
+/// through the same policy check, by the same code.
+#[derive(Clone)]
+pub struct VoiceDesk {
+    dispatch: ToolDispatch,
+    specs: Arc<Vec<ToolSpec>>,
+    pub language: String,
+}
+
+impl VoiceDesk {
+    /// Assemble the tools `user_id` has, for the conversation `thread_id`.
+    pub async fn open(
+        state: &AppState,
+        user_id: &str,
+        thread_id: &str,
+        pipe_id: &str,
+        trail: crate::agents::noticed::RunTrail,
+    ) -> Result<Self> {
+        let (selu, toolbox, language) = load_toolbox(state, user_id).await?;
+        let mut specs = offered_tool_specs(state, &toolbox, user_id, false).await;
+        // A reply that is spoken cannot be withheld after the fact.
+        specs.retain(|spec| spec.name != "suppress_reply");
+        specs.sort_by(|a, b| a.name.cmp(&b.name));
+        let dispatch = ToolDispatch {
+            state: state.clone(),
+            toolbox,
+            selu,
+            thread_id: thread_id.to_string(),
+            user_id: user_id.to_string(),
+            // The person is there and is asked, aloud.
+            channel: ChannelKind::Interactive,
+            language: language.clone(),
+            pipe_id: pipe_id.to_string(),
+            asked: Arc::default(),
+            approval_id: None,
+            takes_back: false,
+            proactive: None,
+            trail,
+            offered: Arc::new(specs.iter().map(|spec| spec.name.clone()).collect()),
+        };
+        Ok(Self {
+            dispatch,
+            specs: Arc::new(specs),
+            language,
+        })
+    }
+
+    pub fn specs(&self) -> &[ToolSpec] {
+        &self.specs
+    }
+
+    /// The assistant's own definition and the person's skills, for
+    /// building what the voice model is told.
+    pub fn prompt_sources(&self) -> (&SkillDefinition, &Toolbox) {
+        (&self.dispatch.selu, &self.dispatch.toolbox)
+    }
+
+    /// The tool as the person would call it.
+    pub fn label(&self, tool_name: &str) -> String {
+        if let Some((cap_id, bare_tool)) = tool_name.split_once("__") {
+            let owner = self
+                .dispatch
+                .toolbox
+                .owner(cap_id)
+                .map(|owner| owner.as_ref())
+                .unwrap_or(&self.dispatch.selu);
+            return localization::localized_tool_display_name(
+                owner,
+                cap_id,
+                bare_tool,
+                &humanize_identifier(bare_tool),
+                &self.dispatch.language,
+            );
+        }
+        humanize_identifier(tool_name)
+    }
+
+    /// Whether what this tool answers comes from a skill, and so is
+    /// content other people may have written.
+    pub fn is_skill_tool(&self, tool_name: &str) -> bool {
+        tool_name
+            .split_once("__")
+            .is_some_and(|(cap_id, _)| self.dispatch.toolbox.manifests.contains_key(cap_id))
+    }
+
+    /// Make one call the voice model asked for, under `trail` (the run of
+    /// this exchange). `approved` is only ever true for a call the person
+    /// said yes to; `arguments` then carry the id of that yes.
+    pub async fn call(
+        &self,
+        trail: crate::agents::noticed::RunTrail,
+        name: &str,
+        arguments: serde_json::Value,
+        approved: bool,
+    ) -> Result<ToolDispatchResult> {
+        if !self.dispatch.offered.contains(name) {
+            return Ok(ToolDispatchResult::Blocked(format!(
+                "There is no tool called '{name}'."
+            )));
+        }
+        let dispatch = ToolDispatch {
+            trail,
+            ..self.dispatch.clone()
+        };
+        dispatch_tool(dispatch, name.to_string(), arguments, approved).await
     }
 }
 
@@ -2811,6 +3022,7 @@ mod tests {
                 proactive: None,
                 run_id: None,
                 trail: Default::default(),
+                extras: Default::default(),
             },
             noop_sender(),
         )
@@ -2936,6 +3148,7 @@ mod tests {
                 proactive: None,
                 run_id: None,
                 trail: Default::default(),
+                extras: Default::default(),
             },
             noop_sender(),
         )

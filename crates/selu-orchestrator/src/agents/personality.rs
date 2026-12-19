@@ -12,6 +12,15 @@ use crate::agents::profile;
 use crate::llm::provider::{ChatMessage, LlmResponse};
 use crate::permissions::store::CredentialStore;
 
+/// Added when the user's words were recognised from speech.
+const SPOKEN_CARE: &str = r#"
+CAREFUL: the user's side of this conversation was SPOKEN and written down by a speech recogniser. It can mishear, especially names of people and places, numbers, dates, and words from another language. Therefore:
+- Extract only what is stated plainly and makes sense in context.
+- Do NOT extract a fact that hinges on a name, a number, a date or a spelling unless the assistant's reply repeats it and the user did not correct it.
+- Ignore fragments, half sentences and anything that reads like a recognition error.
+- When in doubt, extract nothing.
+"#;
+
 // ── Auto-extraction ───────────────────────────────────────────────────────────
 
 /// Extract personality facts from a conversation exchange.
@@ -28,6 +37,7 @@ pub async fn extract_from_conversation(
     user_message: &str,
     assistant_reply: &str,
     user_language: &str,
+    spoken: bool,
 ) -> Result<()> {
     // Skip very short exchanges (unlikely to contain personality info)
     if user_message.len() < 10 {
@@ -78,14 +88,15 @@ Respond with a JSON array. Each element must have:
 IMPORTANT: Always write the facts in {lang}. This is the user's preferred language.
 
 If there are NO new facts to extract, respond with an empty array: []
-
+{spoken_care}
 Respond ONLY with the JSON array, nothing else."#,
         existing = if existing_summary.is_empty() {
             "(none yet)".to_string()
         } else {
             existing_summary
         },
-        lang = lang_name
+        lang = lang_name,
+        spoken_care = if spoken { SPOKEN_CARE } else { "" },
     );
 
     let messages = vec![

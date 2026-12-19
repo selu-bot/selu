@@ -21,7 +21,7 @@ use crate::agents::engine::{
     ChannelKind, InboundAttachmentInput, TurnOutput, TurnParams, noop_sender, run_turn,
 };
 use crate::agents::noticed::RunTrail;
-use crate::llm::tool_loop::LoopEvent;
+use crate::llm::tool_loop::{LoopEvent, StopSignal};
 use crate::proactive::tools::ProactiveTurn;
 use crate::services::conversations::{ConversationMessage, ConversationRun};
 use crate::state::AppState;
@@ -105,6 +105,10 @@ pub enum RunStatus {
     WaitingForApproval,
     Completed,
     Failed,
+    /// Somebody said stop; the run is winding down.
+    Cancelling,
+    /// The run was stopped before it was done.
+    Cancelled,
 }
 
 impl RunStatus {
@@ -115,6 +119,8 @@ impl RunStatus {
             Self::WaitingForApproval => "waiting_for_approval",
             Self::Completed => "completed",
             Self::Failed => "failed",
+            Self::Cancelling => "cancelling",
+            Self::Cancelled => "cancelled",
         }
     }
 }
@@ -133,6 +139,8 @@ pub struct RunInput {
     /// The text is an instruction rather than something the user wrote in
     /// this conversation, and is not stored as their message.
     pub skip_user_persist: bool,
+    /// What only some callers set: another model, a spoken message.
+    pub extras: crate::agents::engine::TurnExtras,
 }
 
 impl RunInput {
@@ -177,6 +185,99 @@ pub struct Run {
     /// What core knows about the run across its turns: where a note it
     /// writes was seen, and whether it has read source content.
     trail: RunTrail,
+    /// How the run is told to stop.
+    stop: StopSignal,
+    stops: RunStops,
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        // Nothing can be stopped once nobody drives it any more.
+        self.stops.remove(&self.id);
+    }
+}
+
+/// The runs that can be told to stop right now, by id.
+#[derive(Clone, Default)]
+pub struct RunStops(
+    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, StopSignal>>>,
+);
+
+impl RunStops {
+    fn map(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, StopSignal>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn add(&self, run_id: &str, stop: StopSignal) {
+        self.map().insert(run_id.to_string(), stop);
+    }
+
+    fn remove(&self, run_id: &str) {
+        self.map().remove(run_id);
+    }
+
+    fn get(&self, run_id: &str) -> Option<StopSignal> {
+        self.map().get(run_id).cloned()
+    }
+}
+
+/// Tell the runs of a conversation that are under way to stop. Returns the
+/// ids of the runs that were told. A model that is writing is cut off; a
+/// tool that is already running finishes, and what it did stays done.
+pub async fn stop_runs(state: &AppState, user_id: &str, thread_id: &str) -> Result<Vec<String>> {
+    let active: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM conversation_runs
+         WHERE thread_id = ? AND user_id = ?
+           AND status IN ('queued','running','waiting_for_approval')",
+    )
+    .bind(thread_id)
+    .bind(user_id)
+    .fetch_all(&state.db)
+    .await
+    .context("read the runs to stop")?;
+    let mut told = Vec::new();
+    for run_id in active {
+        let Some(stop) = state.run_stops.get(&run_id) else {
+            continue;
+        };
+        set_run_status(
+            state,
+            user_id,
+            thread_id,
+            &run_id,
+            RunStatus::Cancelling,
+            None,
+        )
+        .await?;
+        stop.stop();
+        told.push(run_id);
+    }
+    Ok(told)
+}
+
+/// Wait until no run of the conversation is under way any more, at most
+/// `patience`. Returns whether the conversation is free.
+pub async fn wait_until_free(state: &AppState, thread_id: &str, patience: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + patience;
+    loop {
+        let active: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM conversation_runs WHERE thread_id = ?
+             AND status IN ('queued','running','waiting_for_approval','cancelling')",
+        )
+        .bind(thread_id)
+        .fetch_one(&state.db)
+        .await
+        .unwrap_or(1);
+        if active == 0 {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
 }
 
 /// The row key of a run no app sent a message for.
@@ -252,8 +353,12 @@ pub async fn open_run(state: &AppState, request: &RunRequest) -> Result<Run> {
         tracing::error!(run_id = %id, "Could not see what the run is shown: {error:#}");
         trail.read_source_content(&state.db).await;
     }
+    let stop = request.input.extras.stop.clone();
+    state.run_stops.add(&id, stop.clone());
     let run = Run {
         trail,
+        stop,
+        stops: state.run_stops.clone(),
         proactive: match &request.mode {
             RunMode::Chat => None,
             RunMode::Proactive { signal_ids } => {
@@ -298,6 +403,7 @@ pub async fn open_run(state: &AppState, request: &RunRequest) -> Result<Run> {
                 attachments: None,
                 compacted: false,
                 card_id: None,
+                spoken: false,
             };
             run.publish(
                 state,
@@ -309,6 +415,58 @@ pub async fn open_run(state: &AppState, request: &RunRequest) -> Result<Run> {
         }
     }
     Ok(run)
+}
+
+/// Record the run of one spoken exchange in which the voice model itself
+/// uses tools (see `voice::session`): there is no turn to drive, the voice
+/// session carries the calls out and closes the run when the exchange is
+/// over. Returns the run's id; it is already running.
+pub async fn open_voice_exchange(
+    state: &AppState,
+    user_id: &str,
+    thread_id: &str,
+) -> Result<String> {
+    let id = Uuid::new_v4().to_string();
+    let created_at = now_rfc3339();
+    let client_message_id = format!("voice:{id}");
+    let trigger = RunTrigger::UserMessage.as_str();
+    sqlx::query!(
+        r#"INSERT INTO conversation_runs
+           (id, thread_id, user_id, client_message_id, status, created_at, "trigger", mode)
+           VALUES (?, ?, ?, ?, 'queued', ?, ?, 'chat')"#,
+        id,
+        thread_id,
+        user_id,
+        client_message_id,
+        created_at,
+        trigger
+    )
+    .execute(&state.db)
+    .await
+    .context("record the spoken exchange")?;
+    let record = ConversationRun {
+        id: id.clone(),
+        client_message_id,
+        status: RunStatus::Queued.as_str().to_owned(),
+        error_code: None,
+        created_at,
+        started_at: None,
+        completed_at: None,
+    };
+    state
+        .conversation_events
+        .publish(
+            &state.db,
+            user_id,
+            thread_id,
+            Some(&id),
+            "run.created",
+            Some(&id),
+            serde_json::json!({ "run": record }),
+        )
+        .await?;
+    set_run_status(state, user_id, thread_id, &id, RunStatus::Running, None).await?;
+    Ok(id)
 }
 
 /// Put a run that somebody watches into a new status and journal it. For
@@ -461,13 +619,19 @@ impl Run {
             // Nobody else hears about it: the app only gets a stable code.
             tracing::error!(run_id = %self.id, "Conversation run failed: {error:#}");
         }
-        let (status, error_code) = outcome_status(&result);
+        let stopped = matches!(&result, Ok(output) if output.stopped);
+        let (status, error_code) = if stopped {
+            (RunStatus::Cancelled, None)
+        } else {
+            outcome_status(&result)
+        };
         // Who has the conversation on screen from here on sees how it ended.
         let ending = std::time::Instant::now();
         if let Err(error) = self.set_status(state, status, error_code).await {
             tracing::error!(run_id = %self.id, "Could not finish conversation run: {error:#}");
         }
-        if live {
+        // Whoever stopped it knows; nobody is told on their phone.
+        if live && !stopped {
             // Whoever asked and is not looking any more hears of it on
             // their phone: the answer, or that it did not work.
             crate::notifications::answer::run_ended(
@@ -505,6 +669,10 @@ impl Run {
             proactive: self.proactive.clone(),
             run_id: Some(self.id.clone()),
             trail: self.trail.clone(),
+            extras: crate::agents::engine::TurnExtras {
+                stop: self.stop.clone(),
+                ..input.extras
+            },
         };
         if self.watch != RunWatch::Live {
             let output = run_turn(state, params, noop_sender()).await;
@@ -637,6 +805,7 @@ fn persisted_user_message(
         attachments: (!attachments.is_empty()).then(|| serde_json::json!(attachments)),
         compacted: false,
         card_id: None,
+        spoken: false,
     }
 }
 
@@ -901,6 +1070,69 @@ mod tests {
                 "run.progress",
                 "run.updated:failed"
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_run_that_is_told_to_stop_ends_cancelled_and_frees_the_conversation() {
+        let app = test_app().await;
+        let (pipe_id, thread_id) = thread_on_home_pipe(&app).await;
+        // The model never gets to answer.
+        let _thinking = app.model.hold_next().await;
+        let request = RunRequest {
+            input: RunInput {
+                text: "Write me a very long story.".into(),
+                client_message_id: Some(Uuid::new_v4().to_string()),
+                ..RunInput::default()
+            },
+            channel_kind: ChannelKind::Interactive,
+            watch: RunWatch::Live,
+            ..chat_request(&app, &pipe_id, &thread_id, "")
+        };
+        let run = open_run(&app.state, &request).await.unwrap();
+        let run_id = run.id.clone();
+        let state = app.state.clone();
+        let driving = tokio::spawn(async move { run.drive(&state, request.input).await });
+        // Wait until the model is being asked.
+        for _ in 0..200 {
+            if !app.model.calls().await.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // Somebody else's stop does nothing; the person's own stops it.
+        let told = stop_runs(&app.state, "someone-else", &thread_id)
+            .await
+            .unwrap();
+        assert!(told.is_empty());
+        let told = stop_runs(&app.state, &app.user_id, &thread_id)
+            .await
+            .unwrap();
+        assert_eq!(told, vec![run_id.clone()]);
+        let output = driving.await.unwrap().unwrap();
+        assert!(output.stopped);
+        assert_eq!(output.reply_text, "");
+
+        let runs = run_rows(&app).await;
+        assert_eq!(runs[0].4, "cancelled");
+        assert!(runs[0].7.is_some(), "a stopped run is over");
+        let journal = journal(&app, &run_id).await;
+        assert!(
+            journal.ends_with(&[
+                "run.updated:cancelling".to_string(),
+                "run.output_finished".to_string(),
+                "run.updated:cancelled".to_string()
+            ]),
+            "{journal:?}"
+        );
+        assert!(wait_until_free(&app.state, &thread_id, Duration::from_secs(1)).await);
+        // Nothing is left to stop.
+        assert!(
+            stop_runs(&app.state, &app.user_id, &thread_id)
+                .await
+                .unwrap()
+                .is_empty()
         );
     }
 

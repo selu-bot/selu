@@ -1,0 +1,92 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT kind, provider_id, model_id,\n                  COUNT(*) AS \"conversations!: i64\",\n                  COALESCE(SUM(seconds), 0) AS \"seconds!: i64\",\n                  COALESCE(SUM(input_audio_tokens), 0) AS \"input_audio_tokens!: i64\",\n                  COALESCE(SUM(output_audio_tokens), 0) AS \"output_audio_tokens!: i64\",\n                  COALESCE(SUM(input_text_tokens), 0) AS \"input_text_tokens!: i64\",\n                  COALESCE(SUM(output_text_tokens), 0) AS \"output_text_tokens!: i64\"\n           FROM voice_sessions\n           WHERE started_at >= ?\n           GROUP BY kind, provider_id, model_id\n           ORDER BY 5 DESC",
+  "describe": {
+    "columns": [
+      {
+        "name": "kind",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "voice_sessions",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "provider_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "voice_sessions",
+            "name": "provider_id"
+          }
+        }
+      },
+      {
+        "name": "model_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "voice_sessions",
+            "name": "model_id"
+          }
+        }
+      },
+      {
+        "name": "conversations!: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "seconds!: i64",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "input_audio_tokens!: i64",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "output_audio_tokens!: i64",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "input_text_tokens!: i64",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "output_text_tokens!: i64",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "f36573299d0eec7a69be2d0c51a1278d2c8c4527320209fa018094856dcfb17c"
+}

@@ -58,6 +58,8 @@ pub struct UsagePeriod {
     pub by_role: Vec<RoleUsage>,
     /// Models that were called in the period, busiest first.
     pub by_model: Vec<ModelUsage>,
+    /// Voice conversations held through a voice service in the period.
+    pub voice: crate::voice::usage::VoicePeriod,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -152,5 +154,6 @@ async fn period(db: &SqlitePool, since: DateTime<Utc>) -> Result<UsagePeriod> {
             })
             .collect(),
         by_model,
+        voice: crate::voice::usage::period(db, since).await?,
     })
 }

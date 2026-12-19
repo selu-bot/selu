@@ -233,6 +233,7 @@ async fn post_to_main_thread(state: &AppState, user_id: &str, card: &Card) -> Re
                     attachments: None,
                     compacted: false,
                     card_id: Some(card.id.clone()),
+                    spoken: false,
                 },
             }),
         )

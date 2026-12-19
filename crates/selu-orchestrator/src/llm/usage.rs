@@ -598,6 +598,7 @@ mod tests {
                 proactive: None,
                 run_id: None,
                 trail: Default::default(),
+                extras: Default::default(),
             },
             noop_sender(),
         )

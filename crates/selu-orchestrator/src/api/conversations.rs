@@ -48,6 +48,7 @@ pub fn router() -> Router<AppState> {
             post(rate_latest_turn),
         )
         .route("/api/v1/conversations/{conversation_id}/seen", post(seen))
+        .route("/api/v1/conversations/{conversation_id}/stop", post(stop))
         .route("/api/v1/commands", get(list_commands))
         .route("/api/v1/events", get(events))
         .route(
@@ -490,6 +491,10 @@ struct SendMessageRequest {
     client_message_id: String,
     #[serde(default)]
     attachments: Vec<PhotoUpload>,
+    /// The Selu is still answering the message before: stop that and take
+    /// this one instead of refusing it.
+    #[serde(default)]
+    interrupt: bool,
 }
 
 #[derive(Deserialize)]
@@ -636,7 +641,17 @@ async fn send_message(
         Err(error) => return internal_error(&user, error.into()),
     };
     if active > 0 {
-        return refused(&user, StatusCode::CONFLICT, "conversation.run_in_progress");
+        // New words replace the unfinished request, when the sender says so.
+        let freed = request.interrupt
+            && match runs::stop_runs(&state, &user.user_id, &conversation_id).await {
+                Ok(_) => {
+                    runs::wait_until_free(&state, &conversation_id, Duration::from_secs(20)).await
+                }
+                Err(error) => return internal_error(&user, error),
+            };
+        if !freed {
+            return refused(&user, StatusCode::CONFLICT, "conversation.run_in_progress");
+        }
     }
 
     let is_command = commands::is_command(&text);
@@ -653,6 +668,7 @@ async fn send_message(
             location_context: None,
             client_message_id: Some(request.client_message_id),
             skip_user_persist: false,
+            extras: Default::default(),
         },
         channel_kind: ChannelKind::Interactive,
         watch: RunWatch::Live,
@@ -713,6 +729,7 @@ async fn execute_command_run(state: AppState, run: Run, text: String) {
         attachments: None,
         compacted: false,
         card_id: None,
+        spoken: false,
     };
     if let Err(error) = run
         .publish(
@@ -802,6 +819,30 @@ async fn seen(
     }
     state.looking.note(&user.user_id, &conversation_id);
     StatusCode::NO_CONTENT.into_response()
+}
+
+#[derive(Serialize)]
+struct StopResponse {
+    /// The runs that were told to stop; empty when nothing was under way.
+    stopped_run_ids: Vec<String>,
+}
+
+/// Stop what the Selu is doing in this conversation. What it wrote so far
+/// stays; a tool that is already running finishes, and what it did stays
+/// done. Each stopped run goes `cancelling`, then `cancelled`, on the
+/// events stream.
+async fn stop(
+    user: ApiPrincipal,
+    State(state): State<AppState>,
+    Path(conversation_id): Path<String>,
+) -> Response {
+    if !owns_conversation(&state, &user, &conversation_id).await {
+        return not_found(&user);
+    }
+    match runs::stop_runs(&state, &user.user_id, &conversation_id).await {
+        Ok(stopped_run_ids) => Json(StopResponse { stopped_run_ids }).into_response(),
+        Err(error) => internal_error(&user, error),
+    }
 }
 
 #[derive(Deserialize)]
