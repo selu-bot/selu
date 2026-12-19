@@ -71,6 +71,8 @@ pub struct AppState {
     pub artifacts: crate::agents::artifacts::ArtifactStore,
     /// Which users have a proactive run in flight.
     pub proactive: crate::proactive::ProactiveRuntime,
+    /// The number each phone's icon was last told.
+    pub badge: crate::notifications::badge::Remembered,
     /// The push relay notifications for paired phones go through.
     pub push_relay: Arc<dyn crate::notifications::relay::PushRelay>,
     /// Serialises the notification sender, so a row is never sent twice.
@@ -121,6 +123,7 @@ impl AppState {
             provider_cache: ProviderCache::new(),
             artifacts: crate::agents::artifacts::new_store(),
             proactive: crate::proactive::ProactiveRuntime::default(),
+            badge: Default::default(),
             push_relay,
             outbox_lock: Arc::new(Mutex::new(())),
             door_limiter: Default::default(),

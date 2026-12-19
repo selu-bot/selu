@@ -13,7 +13,7 @@
 //! notification carries and the app counts when it is open.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -37,16 +37,11 @@ struct Memory {
     told: HashMap<String, i64>,
 }
 
-fn memory() -> &'static Mutex<Memory> {
-    static MEMORY: OnceLock<Mutex<Memory>> = OnceLock::new();
-    MEMORY.get_or_init(Default::default)
-}
-
-/// A key per database, so that two instances in one process (tests) do not
-/// share what they remember.
-fn key(state: &AppState, of: &str) -> String {
-    format!("{:p}:{of}", std::sync::Arc::as_ptr(&state.config))
-}
+/// What one Selu remembers about the numbers it told. It belongs to the
+/// running instance (`AppState::badge`), so that two instances in one
+/// process (tests) never share it.
+#[derive(Clone, Default)]
+pub struct Remembered(Arc<Mutex<Memory>>);
 
 /// The push: nothing but the number.
 pub fn payload(waiting: i64) -> Value {
@@ -62,9 +57,9 @@ pub fn changed(state: &AppState, user_id: &str) {
     if cfg!(test) || state.push_relay.protocol() != Protocol::V2 {
         return;
     }
-    let planned = key(state, user_id);
+    let planned = user_id.to_string();
     {
-        let Ok(mut memory) = memory().lock() else {
+        let Ok(mut memory) = state.badge.0.lock() else {
             return;
         };
         if !memory.planned.insert(planned.clone()) {
@@ -74,7 +69,7 @@ pub fn changed(state: &AppState, user_id: &str) {
     let (state, user_id) = (state.clone(), user_id.to_string());
     tokio::spawn(async move {
         tokio::time::sleep(SETTLE).await;
-        if let Ok(mut memory) = memory().lock() {
+        if let Ok(mut memory) = state.badge.0.lock() {
             memory.planned.remove(&planned);
         }
         tell(&state, &user_id).await;
@@ -102,8 +97,10 @@ pub(crate) async fn tell(state: &AppState, user_id: &str) -> usize {
     };
     let mut told = 0;
     for target in targets {
-        let phone = key(state, &target.push_token);
-        let known = memory()
+        let phone = target.push_token.clone();
+        let known = state
+            .badge
+            .0
             .lock()
             .ok()
             .and_then(|memory| memory.told.get(&phone).copied());
@@ -122,7 +119,7 @@ pub(crate) async fn tell(state: &AppState, user_id: &str) -> usize {
         });
         match state.push_relay.send(&push).await {
             RelayOutcome::Delivered => {
-                if let Ok(mut memory) = memory().lock() {
+                if let Ok(mut memory) = state.badge.0.lock() {
                     memory.told.insert(phone, waiting);
                 }
                 told += 1;
