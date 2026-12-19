@@ -81,6 +81,8 @@ pub async fn load_discovered_tools(
             recommended_policy: recommended,
             terminal_on_success: false,
             risk,
+            draft: None,
+            recipient: None,
         });
     }
 

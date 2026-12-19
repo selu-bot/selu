@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE skill_stores SET status = 'wiping' WHERE user_id = ? AND capability_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "a8bada9de886277a71fd0c273328c87147e21f0393f6399af00f17e92dc4d5ac"
+}

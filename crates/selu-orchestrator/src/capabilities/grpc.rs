@@ -50,6 +50,21 @@ const LISTEN_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(20);
 /// Timeout for establishing the initial gRPC channel connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// What core tells the container about a call, as it goes on the wire:
+/// nothing at all when there is nothing to tell.
+fn encode_context(context: &Value) -> Result<Vec<u8>> {
+    let empty = match context {
+        Value::Null => true,
+        Value::Object(object) => object.is_empty(),
+        _ => false,
+    };
+    Ok(if empty {
+        Vec::new()
+    } else {
+        serde_json::to_vec(context)?
+    })
+}
+
 impl CapabilityGrpcClient {
     /// Connect to a container by its gRPC address (e.g. `http://127.0.0.1:55001`).
     pub async fn connect(grpc_addr: &str, capability_id: impl Into<String>) -> Result<Self> {
@@ -105,6 +120,7 @@ impl CapabilityGrpcClient {
         tool_name: &str,
         args: Value,
         credentials: Value,
+        context: &Value,
         scope_id: &str,
         thread_id: &str,
     ) -> Result<String> {
@@ -120,6 +136,7 @@ impl CapabilityGrpcClient {
             session_id: scope_id.to_string(),
             capability_id: self.capability_id.clone(),
             thread_id: thread_id.to_string(),
+            context_json: encode_context(context)?,
         };
 
         debug!(
@@ -218,6 +235,7 @@ impl CapabilityGrpcClient {
         tool_name: &str,
         args: Value,
         credentials: Value,
+        context: &Value,
         scope_id: &str,
         thread_id: &str,
     ) -> Result<futures::stream::BoxStream<'static, Result<String>>> {
@@ -233,6 +251,7 @@ impl CapabilityGrpcClient {
             session_id: scope_id.to_string(),
             capability_id: self.capability_id.clone(),
             thread_id: thread_id.to_string(),
+            context_json: encode_context(context)?,
         };
 
         debug!(

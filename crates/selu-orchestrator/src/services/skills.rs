@@ -652,6 +652,25 @@ async fn run_check(
         .unwrap_or_else(nothing_to_try))
 }
 
+/// Remove what a skill kept for one person by itself: every private store
+/// its capabilities have for them. Used when the person loses the skill and
+/// when they disconnect it. A store that cannot be removed this moment
+/// stays marked — nothing can use it — and is removed by the reaper.
+pub async fn forget_person(state: &AppState, skill: &SkillDefinition, user_id: &str) {
+    for manifest in manifests(skill) {
+        if !manifest.store.enabled {
+            continue;
+        }
+        if let Err(error) = state
+            .capabilities
+            .wipe_store(&state.db, user_id, &manifest.id)
+            .await
+        {
+            tracing::error!(capability = %manifest.id, "A private store could not be removed: {error:#}");
+        }
+    }
+}
+
 /// Where one provider of "What I watch" stands for a person.
 pub enum Provided {
     /// Not a skill's: a phone's, or the Selu's own.

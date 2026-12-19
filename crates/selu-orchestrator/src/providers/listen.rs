@@ -16,9 +16,11 @@
 //! server restart the first pass opens what is wanted again, from the
 //! position each stream had reached.
 //!
-//! Holding a container costs memory, so the number held at once is one
-//! setting. A listener that does not fit waits, and the watcher it stands
-//! in for keeps polling.
+//! Holding a container costs memory. Core holds one for every person and
+//! skill that reports by itself — as many as are wanted, so the number
+//! grows with the people on this Selu and the skills they have — up to a
+//! ceiling that is one setting. A listener that does not fit under the
+//! ceiling waits, says so, and the watcher it stands in for keeps polling.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -46,11 +48,14 @@ use crate::providers::watch::{self, errors};
 use crate::services::timestamps::to_rfc3339_utc;
 use crate::state::AppState;
 
-/// How many skill containers this instance holds open for listening when
-/// nothing else is set. A guard on memory (a held container rests at about
-/// 30 MB), not a limit on the Selu.
-pub const DEFAULT_MAX_HELD: i64 = 8;
-/// The `instance_meta` key that overrides [`DEFAULT_MAX_HELD`].
+/// The most skill containers this instance holds open for listening when
+/// nothing else is set. Below it every listener that is wanted is opened:
+/// one container for each person and skill that reports by itself. A guard
+/// on memory (a held container rests at 30 to 60 MB), not a limit on the
+/// Selu.
+pub const DEFAULT_CEILING: i64 = 32;
+/// The `instance_meta` key that sets the ceiling for this instance. It wins
+/// over `SELU__LISTENERS_MAX`, which wins over [`DEFAULT_CEILING`].
 pub const MAX_HELD_SETTING: &str = "listeners_max";
 
 /// The first pause before a broken stream is opened again; every further
@@ -88,6 +93,9 @@ pub struct Listeners {
     started: Arc<AtomicBool>,
     /// Tests only: pauses between attempts are this short.
     quick: Arc<AtomicBool>,
+    /// What was last said about the ceiling: how many containers were
+    /// wanted and how many may be held. Said again only when it changes.
+    said: Arc<std::sync::Mutex<Option<(usize, i64)>>>,
 }
 
 impl Listeners {
@@ -112,19 +120,67 @@ impl Listeners {
     }
 }
 
-/// How many containers may be held for listening.
-pub async fn max_held(db: &SqlitePool) -> i64 {
-    sqlx::query_scalar!(
+/// The most containers that may be held for listening: what this instance
+/// was told, else what its settings file says, else [`DEFAULT_CEILING`].
+pub async fn ceiling(state: &AppState) -> i64 {
+    let stored = sqlx::query_scalar!(
         "SELECT value FROM instance_meta WHERE key = ?",
         MAX_HELD_SETTING
     )
-    .fetch_optional(db)
+    .fetch_optional(&state.db)
     .await
     .ok()
     .flatten()
-    .and_then(|value| value.trim().parse::<i64>().ok())
-    .filter(|max| *max >= 0)
-    .unwrap_or(DEFAULT_MAX_HELD)
+    .and_then(|value| value.trim().parse::<i64>().ok());
+    stored
+        .or(state.config.listeners_max)
+        .filter(|max| *max >= 0)
+        .unwrap_or(DEFAULT_CEILING)
+}
+
+/// How many containers the listeners that are wanted would hold: one for
+/// each person and skill, one for everyone where a skill shares its
+/// container.
+fn containers_needed(wanted: &[Wanted]) -> usize {
+    wanted
+        .iter()
+        .map(|want| want.container.as_str())
+        .collect::<HashSet<_>>()
+        .len()
+}
+
+impl Listeners {
+    /// Say in the log when the ceiling is what keeps listeners from being
+    /// opened, and when it no longer is — once per change, not every tick.
+    fn say_ceiling(&self, needed: usize, ceiling: i64, waiting: usize) {
+        let now = (waiting > 0).then_some((needed, ceiling));
+        let mut said = self.said.lock().unwrap_or_else(|e| e.into_inner());
+        if *said == now {
+            return;
+        }
+        match now {
+            Some((needed, ceiling)) => tracing::warn!(
+                needed,
+                ceiling,
+                waiting,
+                "The ceiling on held skill containers keeps {waiting} listener(s) from being opened: \
+                 {needed} containers are wanted and {ceiling} may be held. What waits is polled on \
+                 its timer instead. Raise SELU__LISTENERS_MAX to hold more."
+            ),
+            None => tracing::info!(
+                needed,
+                ceiling,
+                "Every listener that is wanted fits under the ceiling on held skill containers again"
+            ),
+        }
+        *said = now;
+    }
+
+    /// Whether the ceiling kept a listener from being opened at the last pass.
+    #[cfg(test)]
+    pub fn ceiling_reached(&self) -> Option<(usize, i64)> {
+        *self.said.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 /// A listener core wants open.
@@ -166,7 +222,8 @@ async fn wanted(state: &AppState) -> Result<Vec<Wanted>> {
 }
 
 /// Split what is wanted into what fits and what has to wait: listeners are
-/// admitted in order until they would hold more containers than allowed.
+/// admitted in order until they would hold more containers than the
+/// ceiling allows.
 fn admit(wanted: Vec<Wanted>, max_held: i64) -> (Vec<String>, Vec<String>) {
     let mut containers: HashSet<String> = HashSet::new();
     let (mut open, mut waiting) = (Vec::new(), Vec::new());
@@ -193,7 +250,11 @@ pub async fn supervise(state: &AppState) -> Result<()> {
             .execute(db)
             .await?;
     }
-    let (open, waiting) = admit(wanted(state).await?, max_held(db).await);
+    let wanted = wanted(state).await?;
+    let needed = containers_needed(&wanted);
+    let ceiling = ceiling(state).await;
+    let (open, waiting) = admit(wanted, ceiling);
+    listeners.say_ceiling(needed, ceiling, waiting.len());
 
     // Close what is no longer wanted, and wait until it is closed.
     let to_stop: Vec<(String, Running)> = {

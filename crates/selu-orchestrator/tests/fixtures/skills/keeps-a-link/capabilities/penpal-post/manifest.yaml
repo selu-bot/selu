@@ -1,0 +1,102 @@
+id: penpal-post
+class: tool
+image: fixture/penpal-post:1
+# One container per person: their conversations, their watch and their
+# listener all reach the one that holds the link to their account.
+sharing:
+  mode: person
+  max_concurrent: 4
+  idle_timeout_seconds: 600
+# What the skill keeps for a person by itself, encrypted with a key that
+# comes with every call.
+store:
+  enabled: true
+# Nothing to type into a form: the skill leads the person through linking
+# their account itself.
+connect:
+  tool: link_account
+tools:
+  - name: list_letters
+    description: List the letters that arrived, newest first.
+    risk: read
+    recommended_policy: allow
+    input_schema:
+      type: object
+      properties:
+        after: { type: string }
+  - name: stream_letters
+    description: Stay open and report every letter the moment it arrives.
+    risk: read
+    recommended_policy: allow
+    input_schema:
+      type: object
+      properties:
+        after: { type: string }
+  - name: send_letter
+    description: Send a letter to a pen friend or to a circle of them.
+    risk: external
+    recommended_policy: ask
+    # The text may be changed by the person before they allow it; what it
+    # answers is shown above it.
+    draft:
+      field: text
+      answers: answers
+      max_chars: 500
+    # "Just do it" is earned for each pen friend on their own, and never
+    # for a circle.
+    recipient:
+      key: to
+      name: to_name
+      never: ["circle:*"]
+    input_schema:
+      type: object
+      properties:
+        to: { type: string }
+        to_name: { type: string }
+        text: { type: string }
+        answers: { type: string }
+      required: [to, text]
+  - name: tear_up
+    description: Tear up a letter for good.
+    risk: destructive
+    recommended_policy: ask
+    recipient:
+      key: to
+    input_schema:
+      type: object
+      properties:
+        to: { type: string }
+proactivity:
+  contract: 1
+  label: { en: Penpal, de: Brieffreund }
+  signals:
+    - kind: letter
+      label: { en: Letter, de: Brief }
+      seen_in: { en: a letter, de: einem Brief }
+      description: A pen friend wrote.
+      importance: normal
+      urgency: today
+      sensitivity: private
+      item:
+        id: $.letter_id
+        title: "{{from}} wrote"
+        occurred_at: $.at
+  watchers:
+    - id: letters
+      label: { en: Your letters, de: Deine Briefe }
+      tool: list_letters
+      args: { after: "{{cursor.after}}" }
+      items: $.letters
+      emits: letter
+      cursor: { after: $.newest }
+      min_interval_s: 120
+      max_interval_s: 3600
+  listeners:
+    - id: live_letters
+      label: { en: Your letters as they arrive, de: Deine Briefe sofort }
+      tool: stream_letters
+      args: { after: "{{cursor.after}}" }
+      items: $.letters
+      emits: letter
+      cursor: { after: $.newest }
+      instead_of: letters

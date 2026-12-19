@@ -1,0 +1,4 @@
+id: penpal
+name: Penpal
+capabilities:
+  - id: penpal-post

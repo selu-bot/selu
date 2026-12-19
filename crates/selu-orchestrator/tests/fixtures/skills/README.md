@@ -16,6 +16,10 @@ read from these files, and a test fails if one of them appears under `src/`
 - `speaks-up/` — a skill that reports by itself: one listener that stands
   in for its watcher, two that stand alone, a kind that coalesces and a
   kind that may interrupt.
+- `keeps-a-link/` — a skill that links a person's account itself: one
+  container per person, a private store, a connect step it drives, a tool
+  whose text the person may change before allowing it, and "just do it"
+  per recipient with recipients it is never offered for.
 - `plain/` — a skill from before all this: tools with a recommended policy,
   no risk class and no `proactivity` block.
 

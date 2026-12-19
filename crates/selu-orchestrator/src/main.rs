@@ -267,6 +267,12 @@ async fn main() -> Result<()> {
                 .capabilities
                 .close_idle(&all_manifests)
                 .await;
+            // A private store that could not be removed when it was to go
+            // is tried again.
+            idle_reaper_state
+                .capabilities
+                .finish_store_wipes(&idle_reaper_state.db)
+                .await;
         }
     });
 

@@ -110,6 +110,33 @@ impl CredentialStore {
         encrypt(&self.key, plaintext)
     }
 
+    /// Derive a 32-byte key from this instance's key for one purpose and
+    /// the parts that name what it is for (HKDF-SHA256). The same input
+    /// gives the same key; the instance's own key cannot be had from it.
+    pub fn derive_key(&self, purpose: &[u8], parts: &[&str]) -> Result<[u8; 32]> {
+        use ring::hkdf;
+        struct Len32;
+        impl hkdf::KeyType for Len32 {
+            fn len(&self) -> usize {
+                32
+            }
+        }
+        // Each part with its length, so that no two lists of parts read
+        // the same.
+        let mut info: Vec<Vec<u8>> = Vec::with_capacity(parts.len() * 2);
+        for part in parts {
+            info.push((part.len() as u64).to_be_bytes().to_vec());
+            info.push(part.as_bytes().to_vec());
+        }
+        let info: Vec<&[u8]> = info.iter().map(Vec::as_slice).collect();
+        let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, purpose).extract(&self.key);
+        let mut out = [0u8; 32];
+        prk.expand(&info, Len32)
+            .and_then(|okm| okm.fill(&mut out))
+            .map_err(|_| anyhow!("Key derivation failed"))?;
+        Ok(out)
+    }
+
     // ── User-scoped ───────────────────────────────────────────────────────────
 
     /// Store (or replace) a user credential.

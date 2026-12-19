@@ -22,6 +22,7 @@ fn config() -> AppConfig {
         updater_url: String::new(),
         updater_shared_secret: String::new(),
         updater_request_timeout_secs: 1,
+        listeners_max: None,
         // No test talks to the real relay: one that does not swap in its
         // own finds nobody at this address.
         push: crate::config::PushConfig {

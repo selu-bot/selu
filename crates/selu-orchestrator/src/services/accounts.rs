@@ -420,6 +420,15 @@ pub async fn delete_user(
     .execute(&mut *tx)
     .await
     .map_err(internal)?;
+    // What their skills kept for them alone goes too: the stores are
+    // removed by the reaper's next round.
+    sqlx::query!(
+        "UPDATE skill_stores SET status = 'wiping' WHERE user_id = ?",
+        target_user_id
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(internal)?;
     sqlx::query!("DELETE FROM web_sessions WHERE user_id = ?", target_user_id)
         .execute(&mut *tx)
         .await

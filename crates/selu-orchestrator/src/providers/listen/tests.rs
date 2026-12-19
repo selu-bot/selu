@@ -659,7 +659,8 @@ async fn when_as_many_as_allowed_are_open_the_rest_wait_and_the_timer_covers() {
     let app = test_app().await;
     let gate = gate(&app).await;
     let now = Utc::now();
-    assert_eq!(max_held(&app.state.db).await, DEFAULT_MAX_HELD);
+    assert_eq!(ceiling(&app.state).await, DEFAULT_CEILING);
+    assert_eq!(app.state.proactive.listeners.ceiling_reached(), None);
     sqlx::query("INSERT OR REPLACE INTO instance_meta (key, value) VALUES (?, '0')")
         .bind(MAX_HELD_SETTING)
         .execute(&app.state.db)
@@ -683,6 +684,12 @@ async fn when_as_many_as_allowed_are_open_the_rest_wait_and_the_timer_covers() {
             .await
             .is_empty()
     );
+    // It is the ceiling that stops it, and that is what is said: one
+    // container was wanted, none may be held.
+    assert_eq!(
+        app.state.proactive.listeners.ceiling_reached(),
+        Some((1, 0))
+    );
     let watcher_source = gate.source(&app, &gate.watcher).await;
     let visits = row(&app, &watcher_source).await;
     assert_eq!(visits["live"], "waiting");
@@ -702,6 +709,51 @@ async fn when_as_many_as_allowed_are_open_the_rest_wait_and_the_timer_covers() {
     // All three share the user's one container of this skill.
     opened(&app, &gate, &gate.urgent_tool, &gate.urgent).await;
     assert_eq!(app.state.capabilities.listened_containers().await.len(), 1);
+    assert_eq!(app.state.proactive.listeners.ceiling_reached(), None);
+}
+
+#[tokio::test]
+async fn as_many_containers_are_held_as_people_and_skills_want_up_to_the_ceiling() {
+    let app = test_app().await;
+    // Nothing set anywhere: the ceiling is the default, far above the old
+    // fixed eight.
+    assert_eq!(ceiling(&app.state).await, 32);
+    // What the settings file says is used …
+    let mut configured = app.state.clone();
+    let mut config = (*configured.config).clone();
+    config.listeners_max = Some(12);
+    configured.config = std::sync::Arc::new(config);
+    assert_eq!(ceiling(&configured).await, 12);
+    // … unless this instance was told otherwise.
+    sqlx::query("INSERT OR REPLACE INTO instance_meta (key, value) VALUES (?, '20')")
+        .bind(MAX_HELD_SETTING)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(ceiling(&configured).await, 20);
+
+    // Six people with two skills each want twelve containers, and get them.
+    let want = |source: usize, container: String| Wanted {
+        source_id: format!("source-{source}"),
+        container,
+    };
+    let wanted: Vec<Wanted> = (0..6)
+        .flat_map(|person| {
+            ["mail", "chat"]
+                .into_iter()
+                .enumerate()
+                .map(move |(skill, name)| {
+                    want(person * 2 + skill, format!("skill:{name}|person-{person}"))
+                })
+        })
+        .collect();
+    assert_eq!(containers_needed(&wanted), 12);
+    let (open, waiting) = admit(wanted.clone(), ceiling(&configured).await);
+    assert_eq!(open.len(), 12);
+    assert!(waiting.is_empty());
+    // Under a ceiling of eight, four of them wait.
+    let (open, waiting) = admit(wanted, 8);
+    assert_eq!((open.len(), waiting.len()), (8, 4));
 }
 
 #[test]

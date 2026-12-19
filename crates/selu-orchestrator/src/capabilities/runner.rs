@@ -510,15 +510,25 @@ impl CapabilityRunner {
         egress_policy: &ContainerEgressPolicy,
     ) -> Result<RunningCapability> {
         let is_shared = scope_id.is_none();
+        // A person's one container has a name of its own: Docker itself
+        // refuses a second one, whoever asks for it and whenever.
+        let per_person = user_id.filter(|_| !is_shared && manifest.is_per_person());
         let container_name = if is_shared {
             format!(
                 "selu-cap-shared-{}-{}",
                 manifest.id,
                 Uuid::new_v4().as_simple()
             )
+        } else if let Some(user_id) = per_person {
+            person_container_name(&self.instance_id, user_id, &manifest.id)
         } else {
             format!("selu-cap-{}-{}", manifest.id, Uuid::new_v4().as_simple())
         };
+        if per_person.is_some() {
+            // One a crashed run left behind, or one whose stop never
+            // reached Docker, goes before the new one is made.
+            self.remove_container_named(&container_name).await;
+        }
 
         // ── Choose network ────────────────────────────────────────────────────
         let network_name = match manifest.class {
@@ -578,6 +588,16 @@ impl CapabilityRunner {
         if is_shared {
             env_vars.push("SELU_SHARED=true".to_string());
         }
+        if per_person.is_some() {
+            env_vars.push("SELU_CONTAINER_SCOPE=person".to_string());
+        }
+        // Where the store is, never its key: that comes with each call.
+        if store_bind(manifest, user_id).is_some() {
+            env_vars.push(format!(
+                "SELU_STORE_PATH={}",
+                crate::capabilities::manifest::STORE_PATH
+            ));
+        }
 
         // ── Exposed ports ─────────────────────────────────────────────────────
         let exposed_ports = vec![format!("{}/tcp", CAPABILITY_GRPC_PORT)];
@@ -610,6 +630,11 @@ impl CapabilityRunner {
                 let cache_volume = format!("selu-cache-{}-{}", uid, manifest.id);
                 binds.push(format!("{}:/cache:rw", cache_volume));
             }
+        }
+
+        // A person's private store: theirs alone, by its name.
+        if let Some(bind) = store_bind(manifest, user_id) {
+            binds.push(bind);
         }
 
         let host_config = HostConfig {
@@ -658,16 +683,27 @@ impl CapabilityRunner {
             ..Default::default()
         };
 
-        let container = self
+        let container = match self
             .docker
-            .create_container(Some(create_opts), config)
+            .create_container(Some(create_opts.clone()), config.clone())
             .await
-            .with_context(|| {
-                format!(
-                    "Failed to create container for capability '{}'",
-                    manifest.id
-                )
-            })?;
+        {
+            // The name is taken: another one of this person's is there
+            // after all. It goes, and this one is made in its place.
+            Err(error) if per_person.is_some() && is_name_conflict(&error) => {
+                self.remove_container_named(&container_name).await;
+                self.docker
+                    .create_container(Some(create_opts), config)
+                    .await
+            }
+            made => made,
+        }
+        .with_context(|| {
+            format!(
+                "Failed to create container for capability '{}'",
+                manifest.id
+            )
+        })?;
 
         let container_id = container.id.clone();
         let started = async {
@@ -777,6 +813,40 @@ impl CapabilityRunner {
         }
     }
 
+    /// Force-remove a container by its name; one that is not there is fine.
+    async fn remove_container_named(&self, name: &str) {
+        match self
+            .docker
+            .remove_container(
+                name,
+                Some(RemoveContainerOptions {
+                    force: true,
+                    ..Default::default()
+                }),
+            )
+            .await
+        {
+            Ok(()) => info!(container = %name, "Removed a container that was in the way"),
+            Err(error) if is_missing_error(&error) => {}
+            Err(error) => debug!(container = %name, "Container removal: {error}"),
+        }
+    }
+
+    /// Remove a Docker volume. One that is not there counts as removed; one
+    /// a container still has mounted is an error.
+    #[cfg_attr(test, allow(dead_code))]
+    pub async fn remove_volume(&self, name: &str) -> Result<()> {
+        match self
+            .docker
+            .remove_volume(name, None::<bollard::query_parameters::RemoveVolumeOptions>)
+            .await
+        {
+            Ok(()) => Ok(()),
+            Err(error) if is_missing_error(&error) => Ok(()),
+            Err(error) => Err(error).with_context(|| format!("Failed to remove volume '{name}'")),
+        }
+    }
+
     pub async fn update_policy(&self, token: &str, policy: ContainerEgressPolicy) {
         crate::capabilities::egress_proxy::register(
             &self.egress_registry,
@@ -805,6 +875,80 @@ pub fn workspace_volume_name(scope_id: &str) -> String {
         })
         .collect();
     format!("selu-workspace-{safe}")
+}
+
+/// What Docker accepts in a name, everything else as `_`.
+fn docker_safe(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Name of the Docker volume holding one person's private store of one
+/// capability. The person and the capability are both in it, so no two
+/// people and no two capabilities ever share one.
+pub fn store_volume_name(user_id: &str, capability_id: &str) -> String {
+    format!(
+        "selu-store-{}-{}",
+        docker_safe(user_id),
+        docker_safe(capability_id)
+    )
+}
+
+/// The mount of a person's private store, when the capability has one and
+/// the container runs for a person.
+fn store_bind(manifest: &CapabilityManifest, user_id: Option<&str>) -> Option<String> {
+    let user_id = user_id?;
+    if !manifest.store.enabled || manifest.is_shared() {
+        return None;
+    }
+    Some(format!(
+        "{}:{}:rw",
+        store_volume_name(user_id, &manifest.id),
+        crate::capabilities::manifest::STORE_PATH
+    ))
+}
+
+/// The name of the one container a person has of a capability on this
+/// instance. The same every time, so that Docker never holds two.
+pub fn person_container_name(instance_id: &str, user_id: &str, capability_id: &str) -> String {
+    let digest = ring::digest::digest(
+        &ring::digest::SHA256,
+        format!("{instance_id}\n{user_id}").as_bytes(),
+    );
+    let who: String = digest
+        .as_ref()
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("selu-cap-{}-p{who}", docker_safe(capability_id))
+}
+
+fn is_missing_error(error: &DockerError) -> bool {
+    matches!(
+        error,
+        DockerError::DockerResponseServerError {
+            status_code: 404,
+            ..
+        }
+    )
+}
+
+fn is_name_conflict(error: &DockerError) -> bool {
+    matches!(
+        error,
+        DockerError::DockerResponseServerError {
+            status_code: 409,
+            ..
+        }
+    )
 }
 
 fn is_exact_image_id(value: &str) -> bool {

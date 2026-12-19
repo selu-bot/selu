@@ -1622,6 +1622,9 @@ pub async fn uninstall_agent(
                 "DELETE FROM system_credentials WHERE capability_id = ?",
                 "DELETE FROM user_credentials WHERE capability_id = ?",
                 "DELETE FROM egress_log WHERE capability_id = ?",
+                // Every person's private store of it is removed by the
+                // reaper's next round; nothing can use one from here on.
+                "UPDATE skill_stores SET status = 'wiping' WHERE capability_id = ?",
             ] {
                 sqlx::query(statement)
                     .bind(cap_id)

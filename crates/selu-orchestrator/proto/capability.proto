@@ -46,6 +46,14 @@ message InvokeRequest {
   // to isolate state per thread, so multiple threads sharing one container
   // don't interfere with each other.
   string thread_id = 6;
+
+  // JSON-encoded things the orchestrator tells the container about this
+  // call. Empty unless the manifest opted into something that needs it.
+  //   "store": { "path": "/store", "key": "<base64, 32 bytes>" }
+  //       with `store.enabled: true`: where this person's private store is
+  //       mounted and the key to encrypt it with. The key is derived for
+  //       this person and capability alone and is only ever sent here.
+  bytes context_json = 7;
 }
 
 message InvokeResponse {

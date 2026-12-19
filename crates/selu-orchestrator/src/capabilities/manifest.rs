@@ -38,6 +38,15 @@ pub struct CapabilityManifest {
     /// in it can never stop the skill's tools from loading.
     #[serde(default)]
     pub proactivity: Option<serde_yaml::Value>,
+    /// A private store for each person (opt-in): a volume only that
+    /// person's container of this capability mounts, at [`STORE_PATH`],
+    /// with a key handed over on every call.
+    #[serde(default)]
+    pub store: StorePolicy,
+    /// A connect step the capability drives itself (opt-in): a tool only
+    /// core calls, which says what to ask and show the person.
+    #[serde(default)]
+    pub connect: Option<ConnectDeclaration>,
     /// Contents of the co-located prompt.md, injected into agent context
     #[serde(skip_deserializing)]
     pub prompt: String,
@@ -93,6 +102,83 @@ pub struct ToolDefinition {
     /// `read` tools on its own. Absent or unreadable means undeclared.
     #[serde(default, deserialize_with = "deserialize_risk")]
     pub risk: Option<String>,
+    /// The call carries a text the person may change before allowing it.
+    #[serde(default)]
+    pub draft: Option<DraftDeclaration>,
+    /// The call reaches someone, and "just do it" is earned per recipient.
+    #[serde(default)]
+    pub recipient: Option<RecipientDeclaration>,
+}
+
+/// A tool whose call carries a text the person may change before they
+/// allow it: the argument that holds it, and the one that holds what it
+/// answers.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DraftDeclaration {
+    /// The argument with the text. What the person makes of it is what the
+    /// tool is called with.
+    pub field: String,
+    /// The argument with what the text answers — shown above it, never
+    /// changed.
+    #[serde(default)]
+    pub answers: Option<String>,
+    /// The longest text the tool takes, in characters.
+    #[serde(default = "default_draft_max_chars")]
+    pub max_chars: usize,
+}
+
+/// The longest draft core keeps, whatever a tool declares.
+pub const DRAFT_MAX_CHARS: usize = 8000;
+
+fn default_draft_max_chars() -> usize {
+    4000
+}
+
+/// A tool that reaches someone: which arguments say whom, so that "just do
+/// it" can be earned for each of them on their own.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RecipientDeclaration {
+    /// The argument that says whom the call reaches, as the tool itself
+    /// addresses them (a chat's id, an address).
+    pub key: String,
+    /// The argument with the name a person knows them by.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Recipients "just do it" is never offered for: patterns the key is
+    /// matched against, with `*` for any run of characters.
+    #[serde(default)]
+    pub never: Vec<String>,
+}
+
+impl RecipientDeclaration {
+    /// Whether "just do it" can never be offered or used for this key.
+    pub fn never_for(&self, key: &str) -> bool {
+        self.never.iter().any(|pattern| glob_matches(pattern, key))
+    }
+}
+
+/// `*` stands for any run of characters; everything else is literal.
+pub fn glob_matches(pattern: &str, text: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == text;
+    }
+    let mut rest = text;
+    for (index, part) in parts.iter().enumerate() {
+        if index == 0 {
+            let Some(after) = rest.strip_prefix(part) else {
+                return false;
+            };
+            rest = after;
+        } else if index == parts.len() - 1 {
+            return rest.ends_with(part);
+        } else if let Some(found) = rest.find(part) {
+            rest = &rest[found + part.len()..];
+        } else {
+            return false;
+        }
+    }
+    true
 }
 
 pub const RISK_CLASSES: &[&str] = &["read", "write", "external", "destructive"];
@@ -172,11 +258,38 @@ impl Default for CachePolicy {
     }
 }
 
-/// Controls whether a capability container can be shared across conversations.
+/// Where the private store of a person is mounted in their container.
+pub const STORE_PATH: &str = "/store";
+
+/// A private store per person (opt-in).
+///
+/// When `enabled`, core mounts a Docker volume at [`STORE_PATH`] that only
+/// this person's containers of this capability ever see, and hands the
+/// container a key with every call that is derived for this person and
+/// capability alone. The capability encrypts what it keeps there with it.
+/// The volume is removed when the person disconnects or loses the skill.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StorePolicy {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+/// A connect step the capability drives itself: the tool core calls for
+/// it. The tool is not one of `tools` — the model is never offered it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ConnectDeclaration {
+    pub tool: String,
+}
+
+/// Controls how many conversations one capability container serves.
 ///
 /// Only `Tool`-class capabilities with `filesystem: none` or `filesystem: temp`
-/// may opt into `shared` mode. The capability author declares this to signal
-/// that the container handles concurrent requests safely.
+/// may opt into `shared` or `person` mode. `shared`: one container for
+/// everyone; the capability author declares this to signal that the
+/// container handles concurrent requests safely. `person`: one container
+/// per person, used by their conversations, their watches and their
+/// listeners alike — for a capability that holds one live connection per
+/// account.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SharingPolicy {
     #[serde(default)]
@@ -195,6 +308,9 @@ pub struct SharingPolicy {
 pub enum SharingMode {
     #[default]
     Exclusive,
+    /// One container per person, across their conversations and what core
+    /// does for them on its own.
+    Person,
     Shared,
 }
 
@@ -334,6 +450,71 @@ pub async fn load_from_dir(dir: &Path) -> Result<CapabilityManifest> {
         }
     }
 
+    if manifest.is_per_person() && manifest.class == CapabilityClass::Environment {
+        anyhow::bail!(
+            "Invalid manifest.yaml in {}: `sharing.mode: person` is not allowed for `class: environment`",
+            dir.display()
+        );
+    }
+
+    if manifest.store.enabled {
+        if manifest.class != CapabilityClass::Tool {
+            anyhow::bail!(
+                "Invalid manifest.yaml in {}: `store.enabled: true` is only allowed for `class: tool`",
+                dir.display()
+            );
+        }
+        if manifest.is_shared() {
+            anyhow::bail!(
+                "Invalid manifest.yaml in {}: `store.enabled: true` is not allowed with `sharing.mode: shared` — a shared container serves everyone",
+                dir.display()
+            );
+        }
+    }
+
+    if let Some(connect) = &manifest.connect {
+        let tool = connect.tool.trim();
+        if tool.is_empty() || tool.contains("__") {
+            anyhow::bail!(
+                "Invalid manifest.yaml in {}: `connect.tool` must name a tool",
+                dir.display()
+            );
+        }
+        if manifest.tools.iter().any(|declared| declared.name == tool) {
+            anyhow::bail!(
+                "Invalid manifest.yaml in {}: `connect.tool` must not be listed under `tools` — only core calls it",
+                dir.display()
+            );
+        }
+        if manifest.is_shared() {
+            anyhow::bail!(
+                "Invalid manifest.yaml in {}: `connect` is not allowed with `sharing.mode: shared` — a person connects their own account",
+                dir.display()
+            );
+        }
+    }
+
+    for tool in &mut manifest.tools {
+        // A declaration that names no argument is none.
+        if tool
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.field.trim().is_empty())
+        {
+            tool.draft = None;
+        }
+        if let Some(draft) = &mut tool.draft {
+            draft.max_chars = draft.max_chars.clamp(1, DRAFT_MAX_CHARS);
+        }
+        if tool
+            .recipient
+            .as_ref()
+            .is_some_and(|recipient| recipient.key.trim().is_empty())
+        {
+            tool.recipient = None;
+        }
+    }
+
     if prompt_path.exists() {
         manifest.prompt = fs::read_to_string(&prompt_path)
             .await
@@ -359,6 +540,23 @@ impl CapabilityManifest {
         self.sharing
             .as_ref()
             .filter(|s| s.mode == SharingMode::Shared)
+    }
+
+    /// Whether each person has one container of this capability, used by
+    /// everything that acts for them.
+    pub fn is_per_person(&self) -> bool {
+        self.sharing
+            .as_ref()
+            .is_some_and(|s| s.mode == SharingMode::Person)
+    }
+
+    /// The policy of a container that outlives one conversation — one for
+    /// everyone or one per person: how many calls it takes at once and how
+    /// long it may sit unused.
+    pub fn pooled_policy(&self) -> Option<&SharingPolicy> {
+        self.sharing
+            .as_ref()
+            .filter(|s| matches!(s.mode, SharingMode::Shared | SharingMode::Person))
     }
 
     pub fn localized_prompt(&self, requested: &str) -> &str {
@@ -554,6 +752,124 @@ tools: []
         assert!(loaded.sharing_policy().is_none());
 
         let _ = fs::remove_dir_all(&dir).await;
+    }
+
+    async fn loaded(yaml: &str) -> Result<CapabilityManifest> {
+        let dir = make_manifest_dir(yaml).await;
+        let loaded = load_from_dir(&dir).await;
+        let _ = fs::remove_dir_all(&dir).await;
+        loaded
+    }
+
+    #[tokio::test]
+    async fn one_container_per_person_a_store_and_a_connect_step_are_opt_in() {
+        // A manifest from before any of it: nothing changes for it.
+        let plain = loaded("id: plain-cap\nclass: tool\nimage: plain:1\ntools: []\n")
+            .await
+            .unwrap();
+        assert!(!plain.is_per_person() && !plain.is_shared());
+        assert!(plain.pooled_policy().is_none());
+        assert!(!plain.store.enabled);
+        assert!(plain.connect.is_none());
+
+        let linked = loaded(
+            r#"
+id: linked-cap
+class: tool
+image: linked:1
+sharing:
+  mode: person
+  max_concurrent: 3
+store:
+  enabled: true
+connect:
+  tool: link
+tools:
+  - name: send
+    description: Send it.
+    risk: external
+    input_schema: { type: object }
+    draft: { field: text, answers: quoted, max_chars: 100000 }
+    recipient: { key: to, name: to_name, never: ["group:*"] }
+  - name: nothing_named
+    description: Declares both without naming an argument.
+    input_schema: { type: object }
+    draft: { field: "" }
+    recipient: { key: " " }
+"#,
+        )
+        .await
+        .unwrap();
+        assert!(linked.is_per_person() && !linked.is_shared());
+        // Per person is not shared: per-user rules still apply to it.
+        assert!(linked.sharing_policy().is_none());
+        assert_eq!(linked.pooled_policy().unwrap().max_concurrent, 3);
+        assert!(linked.store.enabled);
+        assert_eq!(linked.connect.as_ref().unwrap().tool, "link");
+        let send = &linked.tools[0];
+        let draft = send.draft.as_ref().unwrap();
+        assert_eq!(
+            (draft.field.as_str(), draft.answers.as_deref()),
+            ("text", Some("quoted"))
+        );
+        assert_eq!(
+            draft.max_chars, DRAFT_MAX_CHARS,
+            "never more than core keeps"
+        );
+        let recipient = send.recipient.as_ref().unwrap();
+        assert!(recipient.never_for("group:family"));
+        assert!(!recipient.never_for("anna"));
+        // A declaration that names no argument is none.
+        assert!(linked.tools[1].draft.is_none() && linked.tools[1].recipient.is_none());
+    }
+
+    #[tokio::test]
+    async fn what_cannot_be_one_persons_is_refused() {
+        for (yaml, says) in [
+            (
+                "id: c\nclass: environment\nimage: i:1\nsharing: { mode: person }\ntools: []\n",
+                "sharing.mode: person",
+            ),
+            (
+                "id: c\nclass: environment\nimage: i:1\nstore: { enabled: true }\ntools: []\n",
+                "store.enabled: true",
+            ),
+            // A store in a container everyone shares would be everyone's.
+            (
+                "id: c\nclass: tool\nimage: i:1\nsharing: { mode: shared }\nstore: { enabled: true }\ntools: []\n",
+                "sharing.mode: shared",
+            ),
+            (
+                "id: c\nclass: tool\nimage: i:1\nsharing: { mode: shared }\nconnect: { tool: link }\ntools: []\n",
+                "sharing.mode: shared",
+            ),
+            (
+                "id: c\nclass: tool\nimage: i:1\nconnect: { tool: '' }\ntools: []\n",
+                "connect.tool",
+            ),
+            // The model is never offered the tool of the connect step.
+            (
+                "id: c\nclass: tool\nimage: i:1\nconnect: { tool: link }\ntools:\n  - name: link\n    description: d\n    input_schema: { type: object }\n",
+                "must not be listed under `tools`",
+            ),
+        ] {
+            let error = loaded(yaml).await.err().expect(yaml).to_string();
+            assert!(error.contains(says), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_star_stands_for_any_run_of_characters() {
+        assert!(glob_matches("*@g.us", "1203630@g.us"));
+        assert!(!glob_matches("*@g.us", "4917@s.net"));
+        assert!(glob_matches("group:*", "group:"));
+        assert!(glob_matches("a*b*c", "a-then-b-then-c"));
+        assert!(!glob_matches("a*b*c", "a-then-c"));
+        assert!(glob_matches("exact", "exact"));
+        assert!(!glob_matches("exact", "exactly"));
+        assert!(glob_matches("*", "anything"));
+        // Nothing but a star matches everything; a pattern is not a regex.
+        assert!(!glob_matches("a.c", "abc"));
     }
 
     async fn make_agent_capability(agent_dir: &Path, directory: &str, yaml: &str) {

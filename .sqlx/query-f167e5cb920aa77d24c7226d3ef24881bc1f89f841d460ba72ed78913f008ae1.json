@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM skill_stores WHERE user_id = ? AND capability_id = ? AND status = 'wiping'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "f167e5cb920aa77d24c7226d3ef24881bc1f89f841d460ba72ed78913f008ae1"
+}

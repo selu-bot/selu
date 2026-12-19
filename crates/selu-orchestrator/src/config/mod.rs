@@ -36,6 +36,12 @@ pub struct AppConfig {
     pub updater_shared_secret: String,
     /// Request timeout for updater sidecar calls.
     pub updater_request_timeout_secs: u64,
+    /// The most skill containers held open for listening at once. Selu
+    /// holds one for every person and skill that reports by itself; this is
+    /// the ceiling on that. Set via `SELU__LISTENERS_MAX`; without it the
+    /// ceiling is 32.
+    #[serde(default)]
+    pub listeners_max: Option<i64>,
     /// Push notification settings.
     #[serde(default)]
     pub push: PushConfig,
@@ -196,6 +202,7 @@ mod tests {
             updater_url: String::new(),
             updater_shared_secret: String::new(),
             updater_request_timeout_secs: 30,
+            listeners_max: None,
             push: PushConfig {
                 apns_key_path: Some(String::new()),
                 apns_topic: Some("com.example.selu".into()),

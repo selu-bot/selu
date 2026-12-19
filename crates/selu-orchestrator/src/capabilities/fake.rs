@@ -23,6 +23,8 @@ pub struct FakeCall {
     pub args: Value,
     /// The credentials the engine injected.
     pub config: Value,
+    /// What the engine told the container about the call.
+    pub context: Value,
 }
 
 type ChunkSender = tokio::sync::mpsc::Sender<Result<InvokeChunk, Status>>;
@@ -192,6 +194,7 @@ impl Capability for FakeCapability {
             tool: request.tool_name.clone(),
             args: serde_json::from_slice(&request.args_json).unwrap_or(Value::Null),
             config: serde_json::from_slice(&request.config_json).unwrap_or(Value::Null),
+            context: serde_json::from_slice(&request.context_json).unwrap_or(Value::Null),
         });
         let scripted = script
             .once
@@ -227,6 +230,7 @@ impl Capability for FakeCapability {
             tool: request.tool_name.clone(),
             args: serde_json::from_slice(&request.args_json).unwrap_or(Value::Null),
             config: serde_json::from_slice(&request.config_json).unwrap_or(Value::Null),
+            context: serde_json::from_slice(&request.context_json).unwrap_or(Value::Null),
         });
         if let Some(left) = script.refuse_streams.get_mut(&request.tool_name) {
             if *left > 0 {

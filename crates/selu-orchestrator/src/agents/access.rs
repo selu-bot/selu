@@ -11,9 +11,12 @@
 //! unless they are among them. The Selu's own abilities are not a skill and
 //! are everyone's, always.
 //!
-//! Taking a skill from a person deletes nothing of theirs. What they
-//! entered for it and what it brought stay where they are, unused, and are
-//! there again when the skill is given back.
+//! Taking a skill from a person deletes nothing they entered. What they
+//! typed for it and what it brought stay where they are, unused, and are
+//! there again when the skill is given back. The one exception is what a
+//! skill kept for them by itself — its private store, and a link to an
+//! account it made in a connect step: that is removed at once, and is made
+//! again when they connect the skill anew.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -466,6 +469,11 @@ pub async fn follow(state: &AppState, skill: &SkillDefinition, change: &Change) 
     }
     if let Err(error) = crate::providers::listen::supervise(state).await {
         tracing::error!("Could not follow a change of who has a skill: {error:#}");
+    }
+    // What the skill kept for someone who lost it is not kept for later:
+    // its private store is removed now, after nothing listens on it any more.
+    for user_id in &change.taken {
+        crate::services::skills::forget_person(state, skill, user_id).await;
     }
     if !change.taken.is_empty() {
         if let Err(error) = crate::services::approvals::expire_due(state, now).await {

@@ -9592,3 +9592,249 @@ entries:
       the same number; the number alone is readable on the way. Reference
       (push relay): the new payload, when it is sent, the row in "What the
       relay can read", and that it is not queued in the outbox.
+
+- id: 2026-12-19-skill-private-store
+  date: 2026-12-19
+  pr:
+  area: capabilities
+  type: added
+  audience: developers
+  summary: "A capability can keep a private, encrypted store per person: a volume only that person's container mounts, with a key handed over on every call"
+  affected_files:
+    - crates/selu-orchestrator/proto/capability.proto
+    - crates/selu-orchestrator/src/capabilities/manifest.rs
+    - crates/selu-orchestrator/src/capabilities/mod.rs
+    - crates/selu-orchestrator/src/capabilities/runner.rs
+    - crates/selu-orchestrator/src/capabilities/grpc.rs
+    - crates/selu-orchestrator/src/permissions/skill_store.rs
+    - crates/selu-orchestrator/src/permissions/store.rs
+    - crates/selu-orchestrator/src/services/skills.rs
+    - crates/selu-orchestrator/src/agents/access.rs
+    - crates/selu-orchestrator/src/agents/marketplace.rs
+    - crates/selu-orchestrator/src/services/accounts.rs
+    - crates/selu-orchestrator/migrations/0127_skill_stores.sql
+  docs_sections:
+    - developer-guide/capabilities/container-guidelines
+    - reference/manifest-yaml-schema
+    - reference/capability-proto
+    - user-guide/security/private-details
+  details: |
+    For skills that obtain and keep something themselves (session keys,
+    tokens from a login they ran, a short window of what they read). It is
+    opt-in; a manifest without it behaves exactly as before.
+
+    MANIFEST (`manifest.yaml` of a capability)
+
+        store:
+          enabled: true        # default false
+
+    Allowed for `class: tool` only, and not together with
+    `sharing.mode: shared` (a shared container serves everyone). Either
+    makes the package fail to load with a message naming the field.
+    It may be combined with `sharing.mode: person` (recommended, see the
+    entry 2026-12-19-one-container-per-person) or with the default
+    per-conversation containers. With per-conversation containers the same
+    volume can be mounted by several containers of the same person at once
+    (two conversations, a poll); with `sharing.mode: person` exactly one
+    container ever has it.
+
+    WHAT THE CONTAINER GETS
+
+    - A Docker volume mounted read-write at `/store`. One volume per person
+      and capability (`selu-store-<user id>-<capability id>`). It is only
+      ever mounted into containers started for that person; containers
+      core starts for nobody (tool discovery, staged validation) get no
+      store.
+    - The environment variable `SELU_STORE_PATH=/store` (the path only).
+    - The rest of the filesystem stays read-only with the 64 MB `/tmp`.
+    - The container runs as uid/gid 1000. A fresh Docker volume takes the
+      ownership of the directory it is mounted over, so THE IMAGE MUST
+      CONTAIN `/store` OWNED BY 1000:1000
+      (`RUN mkdir /store && chown 1000:1000 /store`), otherwise the
+      volume is root-owned and not writable.
+    - With every call (`Invoke` and `StreamInvoke`), a new field of
+      `InvokeRequest`:
+
+          bytes context_json = 7;
+
+      JSON, UTF-8. Empty (zero bytes) unless the manifest opted into
+      something that needs it. With a store:
+
+          { "store": { "path": "/store", "key": "<base64, standard alphabet, 32 bytes>" } }
+
+      `key` is an AES-256-sized key derived with HKDF-SHA256 from
+      `SELU__ENCRYPTION_KEY` for this person, this capability and this
+      store. It is the same on every call for as long as the store exists.
+      It is never an environment variable, never in `config_json`, never
+      logged and never stored by core. Unknown keys in `context_json` must
+      be ignored: later additions go here.
+    - The skill encrypts what it writes to `/store` with that key itself
+      (SQLCipher, age, AES-GCM per file — its choice). Core does not look
+      into the volume. A container must not keep the key on disk.
+    - Calls core makes for nobody carry no `context_json`.
+
+    WHEN THE STORE IS WIPED
+
+    The volume is removed and a later store starts empty with a different
+    key (so a volume that survived by accident cannot be read with the new
+    key):
+
+    - the person disconnects the skill (see 2026-12-19-skill-connect-step),
+    - the skill is taken from the person (System → Skills → who has it),
+    - the skill is uninstalled (every person's store of its capabilities),
+    - the person's account is deleted.
+
+    Before removing, core stops every container of that person and
+    capability. If Docker cannot remove the volume right then, the store
+    stays marked: no container of that person and capability is started
+    and no call is made (the call fails at the start stage) until the
+    volume is gone; the removal is retried every minute. On uninstall and
+    account deletion the removal happens with that next round (within a
+    minute), not synchronously.
+
+    A skill update does NOT wipe the store. The new version must be able
+    to read what the old one wrote, or migrate it.
+
+    WHAT IS NOT PROVIDED
+
+    No size limit is enforced on the volume beyond the disk. No backup:
+    the store is not part of `selu.db`. Someone with the machine and
+    `SELU__ENCRYPTION_KEY` can derive the key; the user guide's security
+    page should say that what a skill keeps for a person is protected at
+    rest exactly as stored credentials are.
+
+    Tested in `capabilities/person_tests.rs` (each person is handed their
+    own key and nobody else's, in calls and in streams; nothing for
+    control-plane calls or skills without a store; wipe stops that
+    person's container only; a failed removal blocks use until it is
+    done; losing the skill and deleting the account wipe) and
+    `permissions/skill_store.rs` (keys per person, per capability, per
+    instance; a new key after a wipe).
+
+- id: 2026-12-19-one-container-per-person
+  date: 2026-12-19
+  pr:
+  area: capabilities
+  type: added
+  audience: developers
+  summary: "`sharing.mode: person`: one container per person that their conversations, watches and listeners all reach — and never two of them"
+  affected_files:
+    - crates/selu-orchestrator/src/capabilities/manifest.rs
+    - crates/selu-orchestrator/src/capabilities/mod.rs
+    - crates/selu-orchestrator/src/capabilities/runner.rs
+  docs_sections:
+    - developer-guide/capabilities/container-guidelines
+    - developer-guide/capabilities/proactivity
+    - reference/manifest-yaml-schema
+  details: |
+    For a capability that holds one live connection per account. Until now
+    a chat call ran in a container per conversation and what core does on
+    its own (watcher polls, listener streams) in another one per person,
+    so one account could end up with two connections.
+
+    MANIFEST
+
+        sharing:
+          mode: person              # exclusive (default) | person | shared
+          max_concurrent: 1         # calls the container takes at once; default 1
+          idle_timeout_seconds: 300 # stopped after this long unused; default 300
+
+    `person` is allowed for `class: tool` only (so no `filesystem:
+    workspace`). `exclusive` and `shared` are unchanged.
+
+    WHAT IT MEANS
+
+    - Every call for one person goes to the same container: tool calls
+      from any of their conversations, watcher and context-feed polls,
+      listener streams, the connect step, a stored call carried out after
+      an approval, file upload/download for a tool call.
+    - Different people never share one. Per-person egress rules and
+      credentials apply as for exclusive containers.
+    - `InvokeRequest.session_id` / `thread_id` still carry the
+      conversation id for a chat call and `watch-<user id>` for what core
+      does on its own; the container must not treat a new `session_id` as
+      a new account.
+    - Environment: `SELU_CONTAINER_SCOPE=person`, and `SELU_SESSION_ID`
+      is `watch-<user id>` whatever started it.
+    - `max_concurrent` limits calls in flight (a waiting call gives up
+      after 30 s with the `busy` cause). An open listener stream does not
+      take a slot. Raise it if chat should not wait behind a slow poll.
+    - Lifetime: started on the first call; kept while a listener stream is
+      open; otherwise stopped after `idle_timeout_seconds` without a call.
+      When a listener's stream ends, the container is NOT stopped at once
+      (as it is for other modes) — it idles until the timeout, so a
+      reconnecting stream finds the same process and connection. A poll
+      that had to start the container stops it again right after, unless
+      the watcher polls at most every 5 minutes, something else is using
+      it or a stream is open.
+    - It is stopped when the skill is updated or uninstalled, when the
+      person loses the skill or disconnects it, at Selu shutdown, and all
+      containers of the instance are removed at Selu start. The skill must
+      be able to resume from its private store after any stop.
+
+    THE GUARANTEE: NEVER TWO
+
+    There is at most one container per person and capability in this mode:
+
+    - Inside the server, starting and stopping the container of one person
+      and capability never overlap, and concurrent callers wait for the one
+      start instead of starting their own (before, a second container
+      could be started and thrown away).
+    - The container has a fixed Docker name,
+      `selu-cap-<capability id>-p<16 hex>` (a hash of the instance id and
+      the person; the person cannot be read from it). Docker refuses a
+      second container of that name. Before starting, a container of that
+      name left behind by a crash or a failed stop is force-removed.
+    - A transport failure of a call removes the container and retries the
+      call once in a fresh one (as for `shared`).
+
+    Control-plane calls core makes for nobody (dynamic tool discovery,
+    staged validation of an update) still use a throwaway container
+    without credentials, store or person. A capability must not open its
+    account connection in such a call — only when a call carries a store
+    key / credentials for a person.
+
+    Tested in `capabilities/person_tests.rs`: chat from two conversations,
+    a poll and a stream reach one container; 18 concurrent callers plus a
+    stream cause exactly one start, and again after a skill update;
+    names and keys never mix people.
+
+- id: 2026-12-19-listener-ceiling
+  date: 2026-12-19
+  pr:
+  area: config
+  type: changed
+  audience: both
+  summary: "Listeners: one held container per person and skill, up to a ceiling of 32 (`SELU__LISTENERS_MAX`) instead of a fixed 8; the log says when the ceiling stops one"
+  affected_files:
+    - crates/selu-orchestrator/src/providers/listen.rs
+    - crates/selu-orchestrator/src/config/mod.rs
+    - .env.example
+  docs_sections:
+    - developer-guide/capabilities/proactivity
+    - user-guide/self-hosting/settings
+    - reference/settings
+  details: |
+    Before: at most 8 skill containers were held open for listening
+    (`listeners_max` in `instance_meta`, default 8), which four people
+    with two listening skills each used up.
+
+    Now: every listener core wants is opened — one held container for
+    each person and skill that reports by itself (one for everyone where
+    the skill uses `sharing.mode: shared`) — up to a ceiling. The ceiling
+    is, in this order: the `listeners_max` row of `instance_meta` if
+    present (unchanged meaning, so an instance that set it keeps its
+    value), else the new setting `SELU__LISTENERS_MAX`, else 32. `0`
+    holds none.
+
+    A listener that does not fit under the ceiling waits (state
+    `waiting`, shown in "What I watch" as "I'm already listening in as
+    many places at once as I can…", unchanged) and the watcher it stands
+    in for keeps polling. New: when the ceiling is what keeps listeners
+    from opening, the server log says so once per change (a `WARN` with
+    `needed`, `ceiling`, `waiting`, naming `SELU__LISTENERS_MAX`), and
+    once when everything fits again.
+
+    Admission order is unchanged (fast pace first, then by age). Memory:
+    a held container rests at roughly 30–60 MB; the default ceiling of 32
+    is about 1–2 GB at worst.

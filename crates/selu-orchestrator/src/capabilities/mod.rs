@@ -7,6 +7,8 @@ pub mod grpc;
 #[cfg(test)]
 mod grpc_tests;
 pub mod manifest;
+#[cfg(test)]
+mod person_tests;
 pub mod runner;
 
 use anyhow::{Result, anyhow};
@@ -24,6 +26,7 @@ use manifest::CapabilityManifest;
 use runner::{CapabilityRunner, RunningCapability};
 
 use crate::permissions::network_policy;
+use crate::permissions::skill_store;
 use crate::permissions::{CredentialStore, PermissionError, resolve_credentials};
 use crate::state::AppState;
 
@@ -32,15 +35,19 @@ use crate::state::AppState;
 struct ActiveCapability {
     running: RunningCapability,
     client: CapabilityGrpcClient,
+    /// The person it runs for. `None`: a shared container, or one core
+    /// started for itself.
+    user_id: Option<String>,
 }
 
 /// Streams core holds open on one container.
 #[derive(Clone, Copy)]
 struct ListenerHold {
     streams: usize,
-    /// For a shared container: how many calls it takes at once, to tell
-    /// whether someone else is using it when the last stream closes.
-    shared_max: Option<usize>,
+    /// For a container that outlives one conversation: how many calls it
+    /// takes at once, to tell whether someone else is using it when the
+    /// last stream closes.
+    pooled_max: Option<usize>,
 }
 
 /// A stream core holds open on a skill's tool. Dropping `chunks` ends the
@@ -61,16 +68,34 @@ struct CachedEgressPolicy {
 /// Prefix used for shared (cross-conversation) container keys in the `active` map.
 const SHARED_KEY_PREFIX: &str = "shared::";
 
+/// Prefix of the key of a container that is one person's, whatever they or
+/// core do with it: `person::{user_id}::{capability_id}`.
+const PERSON_KEY_PREFIX: &str = "person::";
+
 /// How long an exclusive (per-conversation) container may go without a tool
-/// call before the idle reaper stops it. Shared containers use their
-/// manifest's `idle_timeout_seconds` instead.
+/// call before the idle reaper stops it. Shared and per-person containers
+/// use their manifest's `idle_timeout_seconds` instead.
 pub const EXCLUSIVE_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
-/// Idle limit of a shared container whose manifest no longer says.
+/// Idle limit of a shared or per-person container whose manifest no longer says.
 const DEFAULT_SHARED_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Timeout for acquiring a shared-capability semaphore permit.
+/// Timeout for acquiring a slot in a shared or per-person container.
 const SHARED_SEMAPHORE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Tests only: what the engine did where a real one would have used Docker.
+#[cfg(test)]
+#[derive(Default)]
+pub struct Probe {
+    /// The containers that would be running, by key.
+    pub running: std::collections::HashSet<String>,
+    /// Every container that would have been started, in order, by key.
+    pub starts: Vec<String>,
+    /// The store volumes that would have been removed.
+    pub wiped: Vec<String>,
+    /// Removing a store volume fails, as it does while Docker is away.
+    pub wipes_fail: bool,
+}
 
 /// The central orchestrator for all capability lifecycle:
 ///   - start containers on demand (lazy, per tool call)
@@ -79,7 +104,8 @@ const SHARED_SEMAPHORE_TIMEOUT: Duration = Duration::from_secs(30);
 ///   - enforces credential permissions before each invocation
 ///
 /// Keyed by `"{thread_id}::{capability_id}"` for exclusive containers,
-/// or `"shared::{capability_id}"` for shared (cross-conversation) containers.
+/// `"person::{user_id}::{capability_id}"` for one that is a person's, or
+/// `"shared::{capability_id}"` for shared (cross-conversation) containers.
 #[derive(Clone)]
 pub struct CapabilityEngine {
     runner: CapabilityRunner,
@@ -87,20 +113,42 @@ pub struct CapabilityEngine {
     active: Arc<RwLock<HashMap<String, ActiveCapability>>>,
     /// (user, agent, capability, thread) → effective egress policy cache
     network_policy_cache: Arc<RwLock<HashMap<String, CachedEgressPolicy>>>,
-    /// Per-capability concurrency limiter for shared containers.
-    shared_semaphores: Arc<RwLock<HashMap<String, Arc<Semaphore>>>>,
+    /// Concurrency limiter of containers that outlive one conversation
+    /// (shared, per person), by container key.
+    pooled_semaphores: Arc<RwLock<HashMap<String, Arc<Semaphore>>>>,
     /// container key → when it was last used (for idle reaping).
     last_invoked: Arc<RwLock<HashMap<String, Instant>>>,
     /// container key → how many streams core holds open on it. A container
     /// that is listened to is not idle, however long it stays quiet.
     listened: Arc<RwLock<HashMap<String, ListenerHold>>>,
+    /// container key → the one who may start or stop that container right
+    /// now. Starting and stopping the container of a key never overlap, so
+    /// there are never two of them.
+    lifecycle: Arc<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     /// Tests only: capabilities answered by an in-process stand-in instead of
     /// a container, by capability id.
     #[cfg(test)]
     stand_ins: Arc<RwLock<HashMap<String, CapabilityGrpcClient>>>,
+    #[cfg(test)]
+    probe: Arc<std::sync::Mutex<Probe>>,
 }
 
 const NETWORK_POLICY_CACHE_TTL: Duration = Duration::from_secs(30);
+
+/// One call to a capability: where it goes and what it carries.
+struct Call<'a> {
+    manifests: &'a HashMap<String, CapabilityManifest>,
+    capability_id: &'a str,
+    tool: &'a str,
+    args: Value,
+    credentials: Value,
+    /// The conversation, or the scope of what core does on its own.
+    thread_id: &'a str,
+    user_id: &'a str,
+    agent_id: &'a str,
+    cred_store: &'a CredentialStore,
+    db: &'a sqlx::SqlitePool,
+}
 
 impl CapabilityEngine {
     pub fn new(runner: CapabilityRunner) -> Self {
@@ -108,11 +156,14 @@ impl CapabilityEngine {
             runner,
             active: Arc::new(RwLock::new(HashMap::new())),
             network_policy_cache: Arc::new(RwLock::new(HashMap::new())),
-            shared_semaphores: Arc::new(RwLock::new(HashMap::new())),
+            pooled_semaphores: Arc::new(RwLock::new(HashMap::new())),
             last_invoked: Arc::new(RwLock::new(HashMap::new())),
             listened: Arc::new(RwLock::new(HashMap::new())),
+            lifecycle: Arc::new(std::sync::Mutex::new(HashMap::new())),
             #[cfg(test)]
             stand_ins: Arc::new(RwLock::new(HashMap::new())),
+            #[cfg(test)]
+            probe: Arc::new(std::sync::Mutex::new(Probe::default())),
         }
     }
 
@@ -134,6 +185,13 @@ impl CapabilityEngine {
     #[cfg(test)]
     pub async fn detach_stand_in(&self, capability_id: &str) {
         self.stand_ins.write().await.remove(capability_id);
+    }
+
+    /// Tests only: look at, or change, what the engine did in place of
+    /// Docker.
+    #[cfg(test)]
+    pub fn probe<T>(&self, look: impl FnOnce(&mut Probe) -> T) -> T {
+        look(&mut self.probe.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// Return whether a capability image is present in Docker's local image store.
@@ -180,26 +238,96 @@ impl CapabilityEngine {
             .await
             .map_err(|e: PermissionError| anyhow!("{}", e))?;
 
+        self.call(Call {
+            manifests,
+            capability_id: &cap_id,
+            tool: &actual_tool,
+            args,
+            credentials,
+            thread_id,
+            user_id,
+            agent_id,
+            cred_store,
+            db,
+        })
+        .await
+    }
+
+    /// Call the tool a capability drives its connect step with, for the
+    /// person who is connecting it. It runs where everything core does for
+    /// that person runs — in their one container when the capability keeps
+    /// one per person — and that container is left running, so that what the
+    /// step set up (a link that is being made) is still there for the next
+    /// call.
+    ///
+    /// `credentials` is what the person has given so far: the step is how
+    /// the rest comes to be, so nothing is required yet.
+    pub async fn invoke_for_connect(
+        &self,
+        manifests: &HashMap<String, CapabilityManifest>,
+        capability_id: &str,
+        tool_name: &str,
+        args: Value,
+        credentials: Value,
+        user_id: &str,
+        agent_id: &str,
+        cred_store: &CredentialStore,
+        db: &sqlx::SqlitePool,
+    ) -> Result<String> {
+        let scope = unattended_scope(user_id);
+        self.call(Call {
+            manifests,
+            capability_id,
+            tool: tool_name,
+            args,
+            credentials,
+            thread_id: &scope,
+            user_id,
+            agent_id,
+            cred_store,
+            db,
+        })
+        .await
+    }
+
+    async fn call(&self, call: Call<'_>) -> Result<String> {
+        let Call {
+            manifests,
+            capability_id: cap_id,
+            tool,
+            args,
+            credentials,
+            thread_id,
+            user_id,
+            agent_id,
+            cred_store,
+            db,
+        } = call;
+        let manifest = manifests
+            .get(cap_id)
+            .ok_or_else(|| anyhow!("Unknown capability '{}'", cap_id))?;
         let shared = manifest.is_shared();
-        let key = container_key(manifest, thread_id);
+        let pooled = manifest.pooled_policy().is_some();
+        let key = container_key(manifest, thread_id, Some(user_id));
 
         // For shared containers, use the manifest's declared network policy directly
         // (per-user overrides would conflict between conversations sharing the container).
         let egress_policy = if shared {
             crate::capabilities::egress_proxy::ContainerEgressPolicy {
-                capability_id: cap_id.clone(),
+                capability_id: cap_id.to_string(),
                 mode: manifest.network.mode.clone(),
                 allowed_hosts: manifest.network.hosts.clone(),
                 denied_hosts: Vec::new(),
             }
         } else {
-            self.resolve_egress_policy(manifest, &cap_id, thread_id, user_id, agent_id, db)
+            self.resolve_egress_policy(manifest, cap_id, thread_id, user_id, agent_id, db)
                 .await?
         };
 
-        // Acquire concurrency permit for shared containers.
-        let _permit = if shared {
-            let semaphore = self.get_or_create_semaphore(&cap_id, manifest).await;
+        // A container that serves more than one conversation takes as many
+        // calls at once as its manifest says.
+        let _permit = if pooled {
+            let semaphore = self.get_or_create_semaphore(&key, manifest).await;
             let permit = tokio::time::timeout(SHARED_SEMAPHORE_TIMEOUT, semaphore.acquire_owned())
                 .await
                 .map_err(|_| {
@@ -218,11 +346,10 @@ impl CapabilityEngine {
         };
         self.mark_used(&key).await;
 
-        let scope_for_start = if shared { None } else { Some(thread_id) };
-        let user_for_start = if shared { None } else { Some(user_id) };
+        let (scope_for_start, user_for_start) = start_identity(manifest, thread_id, user_id);
 
-        // Clone args + credentials for potential retry on shared container crash.
-        let (args_retry, creds_retry) = if shared {
+        // Clone args + credentials for potential retry when a pooled container crashed.
+        let (args_retry, creds_retry) = if pooled {
             (Some(args.clone()), Some(credentials.clone()))
         } else {
             (None, None)
@@ -232,25 +359,32 @@ impl CapabilityEngine {
             .get_or_start(
                 agent_id,
                 manifests,
-                &cap_id,
+                cap_id,
                 &key,
-                scope_for_start,
+                scope_for_start.as_deref(),
                 user_for_start,
                 &egress_policy,
                 false,
+                Some(db),
             )
+            .await
+            .map_err(|error| failure::at(failure::CallStage::Start, error))?;
+        // After the container is there: the key is the one of the store it
+        // has mounted.
+        let context = self
+            .call_context(manifest, user_id, cred_store, db)
             .await
             .map_err(|error| failure::at(failure::CallStage::Start, error))?;
 
         let result = client
-            .invoke(&actual_tool, args, credentials, thread_id, thread_id)
+            .invoke(tool, args, credentials, &context, thread_id, thread_id)
             .await;
         // A long call must not make the container look idle the moment it ends.
         self.mark_used(&key).await;
 
-        // Crash recovery for shared containers: if the gRPC call fails with a
+        // Crash recovery for pooled containers: if the gRPC call fails with a
         // transport error, remove the stale entry and retry once with a fresh container.
-        if shared {
+        if pooled {
             if let Err(ref e) = result {
                 let msg = e.to_string();
                 if msg.contains("transport error") || msg.contains("connect") {
@@ -260,20 +394,26 @@ impl CapabilityEngine {
                         .get_or_start(
                             agent_id,
                             manifests,
-                            &cap_id,
+                            cap_id,
                             &key,
-                            None,
-                            None,
+                            scope_for_start.as_deref(),
+                            user_for_start,
                             &egress_policy,
                             false,
+                            Some(db),
                         )
+                        .await
+                        .map_err(|error| failure::at(failure::CallStage::Start, error))?;
+                    let context = self
+                        .call_context(manifest, user_id, cred_store, db)
                         .await
                         .map_err(|error| failure::at(failure::CallStage::Start, error))?;
                     return client
                         .invoke(
-                            &actual_tool,
+                            tool,
                             args_retry.unwrap(),
                             creds_retry.unwrap(),
+                            &context,
                             thread_id,
                             thread_id,
                         )
@@ -285,14 +425,129 @@ impl CapabilityEngine {
         result
     }
 
+    /// What core tells a container about a call for one person. For a
+    /// capability with a private store that is where the store is and its
+    /// key — this person's, derived for them and this capability alone.
+    async fn call_context(
+        &self,
+        manifest: &CapabilityManifest,
+        user_id: &str,
+        cred_store: &CredentialStore,
+        db: &sqlx::SqlitePool,
+    ) -> Result<Value> {
+        if !has_store(manifest) {
+            return Ok(Value::Object(Default::default()));
+        }
+        let store = skill_store::ensure(db, user_id, &manifest.id).await?;
+        if store.is_wiping() {
+            return Err(anyhow!(
+                "The store of capability '{}' is being removed",
+                manifest.id
+            ));
+        }
+        Ok(serde_json::json!({
+            "store": {
+                "path": manifest::STORE_PATH,
+                "key": skill_store::key(cred_store, &store)?,
+            }
+        }))
+    }
+
+    /// Remove a person's private store of a capability for good: every
+    /// container of theirs that has it mounted is stopped, then the volume
+    /// is removed. Returns whether it is gone — `false` when the volume
+    /// could not be removed right now; it stays marked, nothing can use it,
+    /// and [`finish_store_wipes`](Self::finish_store_wipes) tries again.
+    pub async fn wipe_store(
+        &self,
+        db: &sqlx::SqlitePool,
+        user_id: &str,
+        capability_id: &str,
+    ) -> Result<bool> {
+        if !skill_store::mark_wiping(db, user_id, capability_id).await? {
+            // Never had one. A container of theirs is stopped all the same:
+            // whoever asks for a wipe wants nothing of it left running.
+            self.stop_containers_of(user_id, capability_id).await;
+            return Ok(true);
+        }
+        self.stop_containers_of(user_id, capability_id).await;
+        let volume = runner::store_volume_name(user_id, capability_id);
+        #[cfg(test)]
+        let removed: Result<()> = self.probe(|probe| {
+            if probe.wipes_fail {
+                Err(anyhow!("the probe was told to fail"))
+            } else {
+                probe.wiped.push(volume.clone());
+                Ok(())
+            }
+        });
+        #[cfg(not(test))]
+        let removed = self.runner.remove_volume(&volume).await;
+        match removed {
+            Ok(()) => {
+                skill_store::forget(db, user_id, capability_id).await?;
+                info!(capability = %capability_id, "Removed a person's private store");
+                Ok(true)
+            }
+            Err(error) => {
+                warn!(capability = %capability_id, "A private store could not be removed yet: {error}");
+                Ok(false)
+            }
+        }
+    }
+
+    /// Try again to remove every store that is marked for it. Called
+    /// periodically by the background reaper.
+    pub async fn finish_store_wipes(&self, db: &sqlx::SqlitePool) {
+        let waiting = match skill_store::wiping(db).await {
+            Ok(waiting) => waiting,
+            Err(error) => {
+                warn!("Could not read the stores that are to be removed: {error}");
+                return;
+            }
+        };
+        for store in waiting {
+            if let Err(error) = self
+                .wipe_store(db, &store.user_id, &store.capability_id)
+                .await
+            {
+                warn!(capability = %store.capability_id, "A private store could not be removed: {error}");
+            }
+        }
+    }
+
+    /// Stop every container of one capability that runs for one person.
+    pub async fn stop_containers_of(&self, user_id: &str, capability_id: &str) {
+        let mut keys: Vec<String> = self
+            .active
+            .read()
+            .await
+            .iter()
+            .filter(|(_, ac)| {
+                ac.user_id.as_deref() == Some(user_id) && ac.running.capability_id == capability_id
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        // Theirs by its key, whether or not it is running: a start that is
+        // under way is waited for and then stopped.
+        let own = person_key(user_id, capability_id);
+        if !keys.contains(&own) {
+            keys.push(own);
+        }
+        for key in keys {
+            self.remove_active(&key).await;
+            self.last_invoked.write().await.remove(&key);
+        }
+    }
+
     /// Call a tool for core itself, with nobody in a conversation: a poll of
     /// something a skill lets the Selu watch. It runs with the user's own
     /// credentials and egress rules, exactly as if they had asked in chat.
     ///
     /// The caller owns the container's life: unless `keep_warm`, a container
     /// this call had to start is stopped right after it, instead of idling
-    /// until the reaper finds it. A shared container that was already
-    /// running, or is in use by someone else, is left alone.
+    /// until the reaper finds it. A shared or per-person container that was
+    /// already running, or is in use by someone else, is left alone.
     pub async fn invoke_unattended(
         &self,
         manifests: &HashMap<String, CapabilityManifest>,
@@ -309,8 +564,8 @@ impl CapabilityEngine {
             .get(capability_id)
             .ok_or_else(|| anyhow!("Unknown capability '{}'", capability_id))?;
         let scope = unattended_scope(user_id);
-        let key = container_key(manifest, &scope);
-        let was_running = self.active.read().await.contains_key(&key);
+        let key = container_key(manifest, &scope, Some(user_id));
+        let was_running = self.is_running(&key).await;
         let result = self
             .invoke(
                 manifests,
@@ -324,15 +579,13 @@ impl CapabilityEngine {
             )
             .await;
         if !keep_warm && !was_running {
-            let in_use = match key.strip_prefix(SHARED_KEY_PREFIX) {
-                Some(shared) => {
-                    let max = manifest
-                        .sharing_policy()
-                        .map_or(1, |policy| policy.max_concurrent.max(1));
-                    self.shared_semaphores
+            let in_use = match manifest.pooled_policy() {
+                Some(policy) => {
+                    let max = policy.max_concurrent.max(1);
+                    self.pooled_semaphores
                         .read()
                         .await
-                        .get(shared)
+                        .get(&key)
                         .is_some_and(|semaphore| semaphore.available_permits() < max as usize)
                 }
                 None => false,
@@ -374,7 +627,7 @@ impl CapabilityEngine {
             .await
             .map_err(|e: PermissionError| anyhow!("{}", e))?;
         let scope = unattended_scope(user_id);
-        let key = container_key(manifest, &scope);
+        let key = container_key(manifest, &scope, Some(user_id));
         let shared = manifest.is_shared();
         let egress_policy = if shared {
             crate::capabilities::egress_proxy::ContainerEgressPolicy {
@@ -394,15 +647,16 @@ impl CapabilityEngine {
             let mut listened = self.listened.write().await;
             let hold = listened.entry(key.clone()).or_insert(ListenerHold {
                 streams: 0,
-                shared_max: None,
+                pooled_max: None,
             });
             hold.streams += 1;
-            hold.shared_max = manifest
-                .sharing_policy()
+            hold.pooled_max = manifest
+                .pooled_policy()
                 .map(|policy| policy.max_concurrent.max(1) as usize);
         }
         self.mark_used(&key).await;
 
+        let (scope_for_start, user_for_start) = start_identity(manifest, &scope, user_id);
         let opened = async {
             let client = self
                 .get_or_start(
@@ -410,15 +664,17 @@ impl CapabilityEngine {
                     manifests,
                     capability_id,
                     &key,
-                    (!shared).then_some(scope.as_str()),
-                    (!shared).then_some(user_id),
+                    scope_for_start.as_deref(),
+                    user_for_start,
                     &egress_policy,
                     false,
+                    Some(db),
                 )
                 .await?;
+            let context = self.call_context(manifest, user_id, cred_store, db).await?;
             let listening = client.for_listening().await?;
             listening
-                .stream_invoke(tool_name, args, credentials, &scope, &scope)
+                .stream_invoke(tool_name, args, credentials, &context, &scope, &scope)
                 .await
         }
         .await;
@@ -440,7 +696,8 @@ impl CapabilityEngine {
 
     /// Core no longer listens on a stream: when it was the last one on its
     /// container, the container is stopped — unless someone else is using a
-    /// shared one right now, which is then left to the idle reaper.
+    /// shared or per-person one right now, which is then left to the idle
+    /// reaper.
     pub async fn close_listener(&self, container: &str) {
         self.release_hold(container, false).await;
     }
@@ -463,16 +720,19 @@ impl CapabilityEngine {
             }
             return;
         };
-        let in_use = match (key.strip_prefix(SHARED_KEY_PREFIX), hold.shared_max) {
-            (Some(capability_id), Some(max)) => self
-                .shared_semaphores
+        let in_use = match hold.pooled_max {
+            Some(max) => self
+                .pooled_semaphores
                 .read()
                 .await
-                .get(capability_id)
+                .get(key)
                 .is_some_and(|semaphore| semaphore.available_permits() < max),
-            _ => false,
+            None => false,
         };
-        if in_use && !discard {
+        // A person's own container goes on for a while: what they ask next
+        // in chat finds the connection it holds still up.
+        let personal = key.starts_with(PERSON_KEY_PREFIX);
+        if (in_use || personal) && !discard {
             // From now on it is idle like any other container.
             self.mark_used(key).await;
         } else {
@@ -570,6 +830,7 @@ impl CapabilityEngine {
         };
         // Control-plane flows run in an ephemeral scope, so they always use
         // exclusive keying even if the manifest normally enables sharing.
+        // They run for nobody: no person's store is mounted and no key sent.
         let key = exclusive_key(scope_id, capability_id);
         self.mark_used(&key).await;
         let client = self
@@ -582,10 +843,18 @@ impl CapabilityEngine {
                 None, // no user_id for internal flows
                 &egress_policy,
                 maintenance_lease_held,
+                None,
             )
             .await?;
         client
-            .invoke(tool_name, args, credentials, scope_id, thread_id)
+            .invoke(
+                tool_name,
+                args,
+                credentials,
+                &Value::Null,
+                scope_id,
+                thread_id,
+            )
             .await
     }
 
@@ -601,36 +870,8 @@ impl CapabilityEngine {
         mime_type: &str,
         data: &[u8],
     ) -> Result<String> {
-        let manifest = manifests
-            .get(capability_id)
-            .ok_or_else(|| anyhow!("Unknown capability '{}'", capability_id))?;
-        let shared = manifest.is_shared();
-        let key = container_key(manifest, thread_id);
-        self.mark_used(&key).await;
-        let egress_policy = if shared {
-            crate::capabilities::egress_proxy::ContainerEgressPolicy {
-                capability_id: capability_id.to_string(),
-                mode: manifest.network.mode.clone(),
-                allowed_hosts: manifest.network.hosts.clone(),
-                denied_hosts: Vec::new(),
-            }
-        } else {
-            self.resolve_egress_policy(manifest, capability_id, thread_id, user_id, agent_id, db)
-                .await?
-        };
-        let scope_for_start = if shared { None } else { Some(thread_id) };
-        let user_for_start = if shared { None } else { Some(user_id) };
         let client = self
-            .get_or_start(
-                agent_id,
-                manifests,
-                capability_id,
-                &key,
-                scope_for_start,
-                user_for_start,
-                &egress_policy,
-                false,
-            )
+            .client_for_files(manifests, capability_id, thread_id, user_id, agent_id, db)
             .await?;
         client
             .upload_input_artifact(filename, mime_type, data)
@@ -647,11 +888,30 @@ impl CapabilityEngine {
         db: &sqlx::SqlitePool,
         capability_artifact_id: &str,
     ) -> Result<Vec<u8>> {
+        let client = self
+            .client_for_files(manifests, capability_id, thread_id, user_id, agent_id, db)
+            .await?;
+        client
+            .download_output_artifact(capability_artifact_id)
+            .await
+    }
+
+    /// The container a conversation's tool calls go to, for handing it a
+    /// file or fetching one from it.
+    async fn client_for_files(
+        &self,
+        manifests: &HashMap<String, CapabilityManifest>,
+        capability_id: &str,
+        thread_id: &str,
+        user_id: &str,
+        agent_id: &str,
+        db: &sqlx::SqlitePool,
+    ) -> Result<CapabilityGrpcClient> {
         let manifest = manifests
             .get(capability_id)
             .ok_or_else(|| anyhow!("Unknown capability '{}'", capability_id))?;
         let shared = manifest.is_shared();
-        let key = container_key(manifest, thread_id);
+        let key = container_key(manifest, thread_id, Some(user_id));
         self.mark_used(&key).await;
         let egress_policy = if shared {
             crate::capabilities::egress_proxy::ContainerEgressPolicy {
@@ -664,46 +924,43 @@ impl CapabilityEngine {
             self.resolve_egress_policy(manifest, capability_id, thread_id, user_id, agent_id, db)
                 .await?
         };
-        let scope_for_start = if shared { None } else { Some(thread_id) };
-        let user_for_start = if shared { None } else { Some(user_id) };
-        let client = self
-            .get_or_start(
-                agent_id,
-                manifests,
-                capability_id,
-                &key,
-                scope_for_start,
-                user_for_start,
-                &egress_policy,
-                false,
-            )
-            .await?;
-        client
-            .download_output_artifact(capability_artifact_id)
-            .await
+        let (scope_for_start, user_for_start) = start_identity(manifest, thread_id, user_id);
+        self.get_or_start(
+            agent_id,
+            manifests,
+            capability_id,
+            &key,
+            scope_for_start.as_deref(),
+            user_for_start,
+            &egress_policy,
+            false,
+            Some(db),
+        )
+        .await
     }
 
     /// Shut down the exclusive containers of one scope — a conversation that
     /// was deleted or whose workspace expired, or a control-plane scope.
-    /// Shared containers are not touched.
+    /// Shared and per-person containers are not touched.
     pub async fn close_scope(&self, scope_id: &str) {
         let prefix = format!("{}::", scope_id);
-        let closed: Vec<(String, ActiveCapability)> = {
-            let mut active = self.active.write().await;
-            let keys: Vec<String> = active
-                .keys()
-                .filter(|k| !k.starts_with(SHARED_KEY_PREFIX) && k.starts_with(&prefix))
-                .cloned()
-                .collect();
-            keys.into_iter()
-                .filter_map(|key| active.remove(&key).map(|ac| (key, ac)))
-                .collect()
-        };
+        let keys: Vec<String> = self
+            .running_keys()
+            .await
+            .iter()
+            .filter(|k| {
+                !k.starts_with(SHARED_KEY_PREFIX)
+                    && !k.starts_with(PERSON_KEY_PREFIX)
+                    && k.starts_with(&prefix)
+            })
+            .cloned()
+            .collect();
 
-        for (key, ac) in closed {
-            self.runner.stop(&ac.running).await;
-            self.last_invoked.write().await.remove(&key);
-            info!(scope = %scope_id, capability = %ac.running.capability_id, "Stopped capability container for closed scope");
+        for key in keys {
+            if let Some(capability_id) = self.stop_key(&key).await {
+                self.last_invoked.write().await.remove(&key);
+                info!(scope = %scope_id, capability = %capability_id, "Stopped capability container for closed scope");
+            }
         }
 
         self.network_policy_cache
@@ -715,17 +972,17 @@ impl CapabilityEngine {
     /// Shut down all containers for a specific capability (across all conversations).
     /// Used during agent updates to stop old containers before replacing files.
     pub async fn close_capability(&self, capability_id: &str) {
-        let mut active = self.active.write().await;
-
-        let keys_to_remove: Vec<String> = active
-            .keys()
-            .filter(|k| k.ends_with(&format!("::{}", capability_id)))
+        let suffix = format!("::{}", capability_id);
+        let keys: Vec<String> = self
+            .running_keys()
+            .await
+            .iter()
+            .filter(|k| k.ends_with(&suffix))
             .cloned()
             .collect();
 
-        for key in keys_to_remove {
-            if let Some(ac) = active.remove(&key) {
-                self.runner.stop(&ac.running).await;
+        for key in keys {
+            if self.stop_key(&key).await.is_some() {
                 self.last_invoked.write().await.remove(&key);
                 info!(capability = %capability_id, "Stopped capability container for update");
             }
@@ -737,8 +994,9 @@ impl CapabilityEngine {
     }
 
     /// Stop containers nobody has used for a while: an exclusive container
-    /// after [`EXCLUSIVE_IDLE_TIMEOUT`], a shared one after its manifest's
-    /// `idle_timeout_seconds`. Called periodically by the background reaper.
+    /// after [`EXCLUSIVE_IDLE_TIMEOUT`], a shared or per-person one after its
+    /// manifest's `idle_timeout_seconds`. Called periodically by the
+    /// background reaper.
     pub async fn close_idle(&self, manifests: &HashMap<String, CapabilityManifest>) {
         let idle = {
             let last_invoked = self.last_invoked.read().await;
@@ -750,13 +1008,13 @@ impl CapabilityEngine {
             if self.listened.read().await.contains_key(&key) {
                 continue;
             }
-            let shared_capability = key.strip_prefix(SHARED_KEY_PREFIX);
-            if let Some(cap_id) = shared_capability {
+            let pooled_capability = pooled_capability_of(&key);
+            if let Some(cap_id) = pooled_capability {
                 // Check the semaphore: skip if there are in-flight invocations.
-                if let Some(sem) = self.shared_semaphores.read().await.get(cap_id) {
+                if let Some(sem) = self.pooled_semaphores.read().await.get(&key) {
                     let max = manifests
                         .get(cap_id)
-                        .and_then(|m| m.sharing_policy())
+                        .and_then(|m| m.pooled_policy())
                         .map_or(1, |p| p.max_concurrent.max(1));
                     if sem.available_permits() < max as usize {
                         debug!(capability = %cap_id, "Skipping idle close — in-flight invocations");
@@ -765,12 +1023,10 @@ impl CapabilityEngine {
                 }
             }
 
-            let stopped = self.active.write().await.remove(&key);
-            if let Some(ac) = stopped {
-                self.runner.stop(&ac.running).await;
+            if let Some(capability_id) = self.stop_key(&key).await {
                 info!(
                     key = %key,
-                    capability = %ac.running.capability_id,
+                    capability = %capability_id,
                     idle_secs = elapsed.as_secs(),
                     "Stopped idle capability container"
                 );
@@ -778,8 +1034,8 @@ impl CapabilityEngine {
 
             // Clean up tracking state for the closed container.
             self.last_invoked.write().await.remove(&key);
-            if let Some(cap_id) = shared_capability {
-                self.shared_semaphores.write().await.remove(cap_id);
+            if pooled_capability.is_some() {
+                self.pooled_semaphores.write().await.remove(&key);
             }
         }
     }
@@ -819,6 +1075,34 @@ impl CapabilityEngine {
 
     // ── Private helpers ───────────────────────────────────────────────────────
 
+    /// The one who may start or stop the container of a key right now.
+    fn lifecycle_of(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(key.to_string())
+            .or_default()
+            .clone()
+    }
+
+    /// The keys of every container that is running.
+    async fn running_keys(&self) -> Vec<String> {
+        #[allow(unused_mut)]
+        let mut keys: Vec<String> = self.active.read().await.keys().cloned().collect();
+        #[cfg(test)]
+        keys.extend(self.probe(|probe| probe.running.iter().cloned().collect::<Vec<_>>()));
+        keys
+    }
+
+    /// Whether the container of a key is running.
+    async fn is_running(&self, key: &str) -> bool {
+        #[cfg(test)]
+        if self.probe(|probe| probe.running.contains(key)) {
+            return true;
+        }
+        self.active.read().await.contains_key(key)
+    }
+
     async fn get_or_start(
         &self,
         agent_id: &str,
@@ -829,13 +1113,29 @@ impl CapabilityEngine {
         user_id: Option<&str>,
         egress_policy: &crate::capabilities::egress_proxy::ContainerEgressPolicy,
         maintenance_lease_held: bool,
+        db: Option<&sqlx::SqlitePool>,
     ) -> Result<CapabilityGrpcClient> {
         let manifest = manifests
             .get(cap_id)
             .ok_or_else(|| anyhow!("Unknown capability '{}'", cap_id))?;
         #[cfg(test)]
-        if let Some(client) = self.stand_ins.read().await.get(cap_id) {
-            return Ok(client.clone());
+        if let Some(client) = self.stand_ins.read().await.get(cap_id).cloned() {
+            if self.probe(|probe| probe.running.contains(key)) {
+                return Ok(client);
+            }
+            let lifecycle = self.lifecycle_of(key);
+            let _starting = lifecycle.lock().await;
+            if self.probe(|probe| probe.running.contains(key)) {
+                return Ok(client);
+            }
+            self.store_is_usable(manifest, user_id, db).await?;
+            // A container takes a moment to come up.
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            self.probe(|probe| {
+                probe.running.insert(key.to_string());
+                probe.starts.push(key.to_string());
+            });
+            return Ok(client);
         }
 
         // Normal invocations acquire exactly one shared lease before observing
@@ -852,18 +1152,18 @@ impl CapabilityEngine {
                 .await?;
         }
 
-        {
-            let active = self.active.read().await;
-            if let Some(ac) = active.get(key) {
-                let client = ac.client.clone();
-                let token = ac.running.egress_token.clone();
-                drop(active);
-                self.runner
-                    .update_policy(&token, egress_policy.clone())
-                    .await;
-                return Ok(client);
-            }
+        if let Some(client) = self.running_client(key, egress_policy).await {
+            return Ok(client);
         }
+
+        // One start at a time per key: whoever comes second finds the
+        // container the first one started.
+        let lifecycle = self.lifecycle_of(key);
+        let _starting = lifecycle.lock().await;
+        if let Some(client) = self.running_client(key, egress_policy).await {
+            return Ok(client);
+        }
+        self.store_is_usable(manifest, user_id, db).await?;
 
         debug!(capability = %cap_id, key = %key, "Starting capability container");
         let running = if maintenance_lease_held {
@@ -886,25 +1186,68 @@ impl CapabilityEngine {
                 )
                 .await?
         };
-        let client = CapabilityGrpcClient::connect(&running.grpc_addr, cap_id).await?;
+        let client = match CapabilityGrpcClient::connect(&running.grpc_addr, cap_id).await {
+            Ok(client) => client,
+            Err(error) => {
+                // Not left running where nobody would ever find it.
+                self.runner.stop(&running).await;
+                return Err(error);
+            }
+        };
 
-        let mut active = self.active.write().await;
-        if let Some(existing) = active.get(key) {
-            // Another task started the same container while we were booting ours.
-            self.runner.stop(&running).await;
-            return Ok(existing.client.clone());
-        }
-
-        active.insert(
+        self.active.write().await.insert(
             key.to_string(),
             ActiveCapability {
                 running,
                 client: client.clone(),
+                user_id: user_id.map(str::to_string),
             },
         );
-        drop(active);
-        drop(_maintenance_lease);
         Ok(client)
+    }
+
+    /// The client of a container that is running, with its egress rules
+    /// brought up to date.
+    async fn running_client(
+        &self,
+        key: &str,
+        egress_policy: &crate::capabilities::egress_proxy::ContainerEgressPolicy,
+    ) -> Option<CapabilityGrpcClient> {
+        let (client, token) = {
+            let active = self.active.read().await;
+            let ac = active.get(key)?;
+            (ac.client.clone(), ac.running.egress_token.clone())
+        };
+        self.runner
+            .update_policy(&token, egress_policy.clone())
+            .await;
+        Some(client)
+    }
+
+    /// A container is not started onto a store that is being removed: what
+    /// it would write there would be gone, or worse, be kept.
+    async fn store_is_usable(
+        &self,
+        manifest: &CapabilityManifest,
+        user_id: Option<&str>,
+        db: Option<&sqlx::SqlitePool>,
+    ) -> Result<()> {
+        let (Some(user_id), Some(db)) = (user_id, db) else {
+            return Ok(());
+        };
+        if !has_store(manifest) {
+            return Ok(());
+        }
+        if skill_store::ensure(db, user_id, &manifest.id)
+            .await?
+            .is_wiping()
+        {
+            return Err(anyhow!(
+                "The store of capability '{}' is being removed",
+                manifest.id
+            ));
+        }
+        Ok(())
     }
 
     /// Note that a container is in use, so the idle reaper leaves it alone.
@@ -915,34 +1258,54 @@ impl CapabilityEngine {
             .insert(key.to_string(), Instant::now());
     }
 
-    /// Remove an active container entry by key (used for crash recovery).
-    async fn remove_active(&self, key: &str) {
-        let mut active = self.active.write().await;
-        if let Some(ac) = active.remove(key) {
-            self.runner.stop(&ac.running).await;
+    /// Stop the container of a key, if it runs. Waits for a start of the
+    /// same key that is under way, so that what was just started is what is
+    /// stopped. Returns the capability it was of.
+    async fn stop_key(&self, key: &str) -> Option<String> {
+        let lifecycle = self.lifecycle_of(key);
+        let _stopping = lifecycle.lock().await;
+        #[cfg(test)]
+        if self.probe(|probe| probe.running.remove(key)) {
+            return key
+                .rsplit_once("::")
+                .map(|(_, capability_id)| capability_id.to_string());
+        }
+        let stopped = self.active.write().await.remove(key);
+        match stopped {
+            Some(ac) => {
+                self.runner.stop(&ac.running).await;
+                Some(ac.running.capability_id)
+            }
+            None => None,
         }
     }
 
-    /// Get or create a concurrency-limiting semaphore for a shared capability.
+    /// Remove an active container entry by key (used for crash recovery).
+    async fn remove_active(&self, key: &str) {
+        self.stop_key(key).await;
+    }
+
+    /// Get or create the concurrency-limiting semaphore of a container that
+    /// outlives one conversation.
     async fn get_or_create_semaphore(
         &self,
-        cap_id: &str,
+        key: &str,
         manifest: &CapabilityManifest,
     ) -> Arc<Semaphore> {
-        let semaphores = self.shared_semaphores.read().await;
-        if let Some(sem) = semaphores.get(cap_id) {
+        let semaphores = self.pooled_semaphores.read().await;
+        if let Some(sem) = semaphores.get(key) {
             return sem.clone();
         }
         drop(semaphores);
 
         let max_concurrent = manifest
-            .sharing_policy()
+            .pooled_policy()
             .map_or(1, |p| p.max_concurrent.max(1));
         let sem = Arc::new(Semaphore::new(max_concurrent as usize));
-        self.shared_semaphores
+        self.pooled_semaphores
             .write()
             .await
-            .entry(cap_id.to_string())
+            .entry(key.to_string())
             .or_insert(sem)
             .clone()
     }
@@ -1004,16 +1367,47 @@ fn network_policy_cache_key(
     )
 }
 
+/// Whether a person's container of this capability has a private store.
+fn has_store(manifest: &CapabilityManifest) -> bool {
+    manifest.store.enabled && !manifest.is_shared()
+}
+
 /// Compute the key of a capability container.
 ///
 /// Shared capabilities use `"shared::{capability_id}"` (one container for
-/// everyone). Exclusive capabilities use `"{thread_id}::{capability_id}"`
-/// (one per conversation).
-fn container_key(manifest: &CapabilityManifest, thread_id: &str) -> String {
+/// everyone). A capability that keeps one container per person uses
+/// `"person::{user_id}::{capability_id}"` — whichever conversation the call
+/// comes from, and for what core does for that person on its own. Exclusive
+/// capabilities use `"{thread_id}::{capability_id}"` (one per conversation).
+fn container_key(manifest: &CapabilityManifest, thread_id: &str, user_id: Option<&str>) -> String {
     if manifest.is_shared() {
-        format!("{}{}", SHARED_KEY_PREFIX, manifest.id)
+        return format!("{}{}", SHARED_KEY_PREFIX, manifest.id);
+    }
+    match user_id {
+        Some(user_id) if manifest.is_per_person() => person_key(user_id, &manifest.id),
+        _ => exclusive_key(thread_id, &manifest.id),
+    }
+}
+
+/// The key of the one container a person has of a capability.
+fn person_key(user_id: &str, capability_id: &str) -> String {
+    format!("{PERSON_KEY_PREFIX}{user_id}::{capability_id}")
+}
+
+/// What a container is started as: the scope it is told and the person it
+/// runs for. A shared one has neither; a person's own is told the scope of
+/// what core does for them, whoever started it.
+fn start_identity<'a>(
+    manifest: &CapabilityManifest,
+    thread_id: &str,
+    user_id: &'a str,
+) -> (Option<String>, Option<&'a str>) {
+    if manifest.is_shared() {
+        (None, None)
+    } else if manifest.is_per_person() {
+        (Some(unattended_scope(user_id)), Some(user_id))
     } else {
-        exclusive_key(thread_id, &manifest.id)
+        (Some(thread_id.to_string()), Some(user_id))
     }
 }
 
@@ -1029,12 +1423,23 @@ fn exclusive_key(scope_id: &str, capability_id: &str) -> String {
     format!("{}::{}", scope_id, capability_id)
 }
 
+/// The capability of a container that outlives one conversation, from its
+/// key: one for everyone, or one per person.
+fn pooled_capability_of(key: &str) -> Option<&str> {
+    if let Some(capability_id) = key.strip_prefix(SHARED_KEY_PREFIX) {
+        return Some(capability_id);
+    }
+    key.strip_prefix(PERSON_KEY_PREFIX)
+        .and_then(|rest| rest.rsplit_once("::"))
+        .map(|(_, capability_id)| capability_id)
+}
+
 /// How long the container behind `key` may go unused.
 fn idle_limit(key: &str, manifests: &HashMap<String, CapabilityManifest>) -> Duration {
-    match key.strip_prefix(SHARED_KEY_PREFIX) {
+    match pooled_capability_of(key) {
         Some(cap_id) => manifests
             .get(cap_id)
-            .and_then(|m| m.sharing_policy())
+            .and_then(|m| m.pooled_policy())
             .map_or(DEFAULT_SHARED_IDLE_TIMEOUT, |p| {
                 Duration::from_secs(p.idle_timeout_seconds)
             }),
@@ -1421,6 +1826,8 @@ mod tests {
             prompt: String::new(),
             localized_prompts: HashMap::new(),
             proactivity: None,
+            store: Default::default(),
+            connect: None,
         }
     }
 
@@ -1457,14 +1864,23 @@ mod tests {
     #[test]
     fn an_exclusive_container_is_keyed_by_conversation_and_a_shared_one_is_not() {
         let exclusive = env_manifest("sketchpad", FilesystemPolicy::Temp);
-        assert_eq!(container_key(&exclusive, "thread-a"), "thread-a::sketchpad");
-        assert_eq!(container_key(&exclusive, "thread-b"), "thread-b::sketchpad");
+        assert_eq!(
+            container_key(&exclusive, "thread-a", Some("anna")),
+            "thread-a::sketchpad"
+        );
+        assert_eq!(
+            container_key(&exclusive, "thread-b", Some("anna")),
+            "thread-b::sketchpad"
+        );
 
         let shared = shared_manifest("lookup", 300);
-        assert_eq!(container_key(&shared, "thread-a"), "shared::lookup");
         assert_eq!(
-            container_key(&shared, "thread-a"),
-            container_key(&shared, "thread-b"),
+            container_key(&shared, "thread-a", Some("anna")),
+            "shared::lookup"
+        );
+        assert_eq!(
+            container_key(&shared, "thread-a", Some("anna")),
+            container_key(&shared, "thread-b", Some("ben")),
             "every conversation uses the one shared container"
         );
     }
