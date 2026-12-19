@@ -1,0 +1,29 @@
+[package]
+name = "selu-voice-check-adapter"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Stands alone on purpose: not a member of Selu's workspace, so building the
+# server never builds this and this never changes the server's lock file.
+[workspace]
+
+[dependencies]
+# What Selu's Nova Sonic adapter itself needs, at the server's versions.
+anyhow = "1"
+aws-smithy-eventstream = "0.61"
+aws-smithy-types = "1.4"
+base64 = "0.23"
+bytes = "1"
+futures = "0.3"
+reqwest = { version = "0.13", features = ["stream"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-stream = "0.1"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4"] }
+# For the signed attempt only.
+aws-credential-types = "1"
+aws-sigv4 = { version = "1", features = ["sign-http", "sign-eventstream"] }
+http = "1"
+aws-smithy-runtime-api = { version = "1", features = ["client"] }
