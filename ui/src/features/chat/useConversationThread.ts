@@ -193,6 +193,25 @@ export function useConversationThread(selected: string | null) {
 export type ConversationThread = ReturnType<typeof useConversationThread>
 
 /**
+ * A new message goes to the end — except in a voice conversation, where it
+ * goes where its time puts it: what the person said is often recognised
+ * only after the answer to it has begun, and still belongs before it.
+ */
+export function placeMessage(messages: Message[], message: Message): Message[] {
+  // Only what was spoken: a written message is the newest there is, and
+  // this browser's clock may differ from the server's.
+  const at = message.spoken ? Date.parse(message.created_at) : Number.NaN
+  if (Number.isNaN(at)) return [...messages, message]
+  let index = messages.length
+  while (index > 0) {
+    const before = Date.parse(messages[index - 1].created_at)
+    if (Number.isNaN(before) || before <= at) break
+    index -= 1
+  }
+  return [...messages.slice(0, index), message, ...messages.slice(index)]
+}
+
+/**
  * What the phone would be notified of when nobody is looking: the answer is
  * there, it did not work, or the Selu stopped to ask for a yes or no.
  */
@@ -238,7 +257,7 @@ function applyEvent(cache: QueryClient, event: ConversationEvent) {
   let runEnded = false
   cache.setQueryData<Snapshot>(['conversation', event.conversation_id], (old) => {
     if (!old) return old
-    if (event.type === 'message.created') { const message = event.payload.message as Message | undefined; if (message && !old.messages.some((existing) => existing.id === message.id)) return { ...old, messages: [...old.messages, message] } }
+    if (event.type === 'message.created') { const message = event.payload.message as Message | undefined; if (message && !old.messages.some((existing) => existing.id === message.id)) return { ...old, messages: placeMessage(old.messages, message) } }
     if (event.type === 'run.created') { const run = event.payload.run as Run | undefined; if (run && !old.runs.some((existing) => existing.id === run.id)) return { ...old, runs: [...old.runs, run] } }
     if (event.type === 'run.updated') { const runId = event.payload.run_id; const status = event.payload.status; if (typeof runId === 'string' && typeof status === 'string') { runEnded = TERMINAL_RUN_STATUSES.includes(status); return { ...old, runs: old.runs.map((run) => run.id === runId ? { ...run, status } : run) } } }
     return old

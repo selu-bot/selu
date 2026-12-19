@@ -501,6 +501,24 @@ async fn a_change_goes_to_whoever_holds_the_item() {
     };
     let by_words = said(&resolved(&app, false, "calendar_find", json!({ "query": "sail" })).await);
     assert_eq!(by_words["items"].as_array().unwrap().len(), 1);
+    // Nothing stored for what was asked is not "there is nothing": the
+    // answer says so, so that an empty store is not reported as an empty
+    // calendar.
+    let none = said(
+        &resolved(
+            &app,
+            false,
+            "calendar_find",
+            json!({ "query": "no such thing" }),
+        )
+        .await,
+    );
+    assert!(none["items"].as_array().unwrap().is_empty());
+    let note = none["note"].as_str().unwrap();
+    assert!(
+        note.contains("not the same as there being nothing") && note.contains("another tool"),
+        "{note}"
+    );
 
     // Rule 2: the skill's entry is changed by the skill, under its own id …
     let change_tool = format!(

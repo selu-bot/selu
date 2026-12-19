@@ -254,6 +254,62 @@ impl Conn {
         }
     }
 
+    /// The person says something whose words are not recognised yet
+    /// (Realtime): the transcript often comes after the answer has begun.
+    pub fn user_speaks(&self) -> String {
+        let item = self.next_item();
+        self.send(json!({ "type": "input_audio_buffer.speech_started", "audio_start_ms": 0, "item_id": item }));
+        self.send(json!({ "type": "input_audio_buffer.speech_stopped", "audio_end_ms": 900, "item_id": item }));
+        item
+    }
+
+    /// The words of something said earlier arrive.
+    pub fn recognises(&self, item: &str, text: &str) {
+        self.send(json!({
+            "type": "conversation.item.input_audio_transcription.completed",
+            "item_id": item, "content_index": 0, "transcript": text,
+        }));
+    }
+
+    /// Whether the model would answer by itself when the person stops
+    /// speaking, as the Selu last set it (Realtime).
+    pub async fn answers_by_itself(&self) -> bool {
+        self.received
+            .lock()
+            .await
+            .iter()
+            .rev()
+            .find_map(|event| {
+                (event["type"] == "session.update")
+                    .then(|| {
+                        event["session"]["audio"]["input"]["turn_detection"]["create_response"]
+                            .as_bool()
+                    })
+                    .flatten()
+            })
+            .unwrap_or(true)
+    }
+
+    /// A whole answer of `tenths` tenths of a second of sound (Realtime):
+    /// it arrives at once, as sound does, and takes that long to play.
+    pub fn selu_says_at_length(&self, text: &str, tenths: usize) -> String {
+        let item = self.next_item();
+        let audio = STANDARD.encode(tenth_of_a_second());
+        self.send(json!({ "type": "response.created", "response": { "id": "resp" } }));
+        for _ in 0..tenths {
+            self.send(json!({
+                "type": "response.output_audio.delta", "item_id": item,
+                "output_index": 0, "content_index": 0, "delta": audio,
+            }));
+        }
+        self.send(json!({
+            "type": "response.output_audio_transcript.done", "item_id": item,
+            "output_index": 0, "content_index": 0, "transcript": text,
+        }));
+        self.send(realtime_done());
+        item
+    }
+
     /// The person says something and it is recognised.
     pub async fn user_says(&self, text: &str) {
         match self.speaks {

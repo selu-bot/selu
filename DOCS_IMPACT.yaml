@@ -12043,3 +12043,101 @@ entries:
     NOT CHECKED ON A DEVICE: nothing of this was seen on an iPhone or in
     a car, and nothing was heard. It was run in the simulator with the
     app's offline fixtures.
+- id: 2026-12-19-voice-answers-where-they-were-said
+  date: 2026-12-19
+  pr:
+  area: voice
+  type: changed
+  audience: both
+  summary: "Voice: an answer ends when the person speaks again and is stored where it was said, a talked-over answer is stored as far as it was heard, and nothing is answered while the Selu is still looking"
+  affected_files:
+    - crates/selu-orchestrator/src/voice/session.rs
+    - crates/selu-orchestrator/src/voice/prompt.rs
+    - crates/selu-orchestrator/src/providers/tools.rs
+    - ui/src/features/chat/useConversationThread.ts
+  docs_sections:
+    - user-guide/selu/talking
+    - reference/voice-sessions
+  details: |
+    Found in real conversations on 2026-12-19 (OpenAI, speech to speech).
+    No message was added, removed or renamed. What changes is WHEN the
+    assistant's line becomes final and WHERE stored messages stand. This
+    corrects the client contract (`2026-12-18` voice entries and
+    `2026-12-19-voice-one-question-one-answer`) in four places.
+
+    WHAT PEOPLE NOTICE
+    - What the Selu said and what they said stand in the conversation in
+      the order it was said. Before, an answer, an objection and the
+      answer to the objection could end up as the person's two lines
+      followed by one block holding both answers.
+    - An answer they talked over is in the conversation as far as they
+      heard it, ending in "…". Before it was kept in full or, if it had
+      not finished, not at all.
+    - The Selu no longer answers "there is nothing" and then corrects
+      itself once more of what it looked up has come back.
+
+    THE CONTRACT, CORRECTED (`transcript`, `message.created`)
+    1. One assistant line per answer still holds, but an answer ENDS when
+       the person speaks again. What the Selu has said up to then becomes
+       final at that moment, as its own stored message. If tools of the
+       question are still at work, what they lead to is a further final
+       line later. So one question can have more than one final assistant
+       line: for example a short "I'll have a look" before the person
+       spoke, and the answer after it.
+    2. A final assistant line can be SHORTER than the last non-final line
+       of the same answer: when the person talked over it, the stored
+       text is cut to what was heard (from `played_ms` of the client's
+       `output.cleared`, at a word boundary) and ends in " …". Without
+       `output.cleared` the text is kept as it was said. This replaces
+       "lines that never become final (the Selu was talked over …) are
+       not stored".
+    3. The final assistant line no longer arrives when the model has
+       finished producing the answer, but when the person has heard it
+       out (the server knows how long the sound it sent takes to play) or
+       talks over it. It is later than before by the answer's remaining
+       playing time. Nothing has to be done for it.
+    4. ORDER. `created_at` of a spoken message is when it was said, not
+       when it was written down: the person's line carries the moment
+       they stopped speaking, although their words are often recognised
+       after the answer has begun; an answer closed because the person
+       spoke carries the moment it was begun. So `message.created` (and a
+       final `transcript`) can announce a message that belongs BEFORE one
+       already shown. A client that shows the conversation must place
+       spoken messages (`spoken: true`) by `created_at`, not append them.
+       The web app does from this change on. `GET
+       /api/v1/conversations/{id}` always returned them in order. No two
+       messages of one voice conversation carry the same time.
+
+    HOW THE SELU IS HELD BACK (nothing a client sees)
+    - OpenAI, speech to speech: from the first tool call of a question
+      until its answer begins, the model does not answer by itself when
+      the person makes a sound. What the person says meanwhile is heard,
+      written down, and part of what the one answer is given from. An
+      answer is asked for once per batch of tools, when all of the batch
+      have answered.
+    - Amazon's voice goes on by itself after a tool result and cannot be
+      held: it is handed the results of a question together, when the
+      last one is in.
+    - Both are told: look first, then answer; at most one short sentence
+      before the tools; look in every place that could hold the answer;
+      never say there is nothing until every place has answered.
+      What cannot be prevented: a model that gives a full answer and, in
+      the same breath or afterwards, decides to look somewhere else. Its
+      second answer is then said too.
+    - `calendar_find` and `reminder_find` read what the phone and skills
+      reported to the Selu, not the calendars themselves. Their empty
+      answer now says so in words ("not the same as there being nothing",
+      look with the other tools before answering). This holds for written
+      turns too. They do not depend on the device the conversation is
+      held on: the same answer in the web app, on the iPhone and in
+      writing.
+
+    VOICE IN FRONT: two bits of small talk in a row ("Hello" – "Hello
+    Jan" – "Can you hear me?" – "Yes") are stored as four messages in
+    that order, each with the time it was said, instead of one line per
+    side.
+
+    NOT TESTED against a real voice service: all of this was run against
+    stand-ins. Not known from real use: how often a real client's
+    `output.cleared` arrives before the service reports that the person
+    stopped speaking (if it is later, the answer is stored in full).

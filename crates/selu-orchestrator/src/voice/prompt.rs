@@ -42,6 +42,18 @@ fn speech_to_speech_rules(language: &str) -> String {
          - Answer once. When you have used tools, give one answer from everything they \
          returned; do not say the same thing again in other words, and do not repeat an offer \
          you have just made.\n\
+         - Look first, then answer. When answering needs a tool, say at most one short \
+         sentence that you are having a look — no facts, no guesses, and nothing from earlier \
+         in the conversation as if it were still so — then call the tools and say nothing \
+         more until they have answered. Call everything you need at once when you can.\n\
+         - Look in every place that could hold the answer before you give it. Appointments, \
+         reminders, mail and messages can live in more than one place: a skill, the phone, \
+         your own list of what you watch. An empty result only says that this one place holds \
+         nothing. Never say that there is nothing, that nothing is new or that the user is \
+         free until every such place has answered — and if one of them could not be looked \
+         at, say that instead.\n\
+         - When the user asks what is new, or asks you to look again, look again with the \
+         tools. What you said earlier is not an answer to that.\n\
          - Speak {language}. Stay in it for everything you say, including short remarks before \
          you use a tool. Only change when the user asks you to.\n\
          - Talk like a person in a conversation: short sentences, the answer first, no lists, \
@@ -49,9 +61,7 @@ fn speech_to_speech_rules(language: &str) -> String {
          - When the user talks over you, stop and listen.\n\
          - You hear the user directly. Names and numbers can be misheard: when one matters for \
          something you are about to do, say it back and ask before you act.\n\
-         - Before a tool that may take a moment, say one short sentence about what you are \
-         doing, then call it. Never say something is done before the tool has answered that \
-         it is.\n\
+         - Never say something is done before the tool has answered that it is.\n\
          - Never read out tables, code, links, addresses or long lists. Put them into the \
          conversation with `put_in_chat` and say in one sentence that they are there.\n\
          - You have been given the end of the conversation so far and what you know about the \
@@ -234,6 +244,25 @@ mod tests {
         // And to answer once.
         let (instructions, _) = speech_to_speech(&[], "en");
         assert!(instructions.contains("Answer once."));
+    }
+
+    #[test]
+    fn the_selu_is_told_to_look_everywhere_before_it_says_there_is_nothing() {
+        let (instructions, _) = speech_to_speech(&[], "de");
+        for rule in [
+            "Look first, then answer.",
+            "say nothing \
+             more until they have answered",
+            "Look in every place that could hold the answer",
+            "Never say that there is nothing",
+            "look again with the \
+             tools",
+        ] {
+            assert!(instructions.contains(rule), "missing: {rule}");
+        }
+        // The old advice to talk before every tool is what let an answer
+        // be given before the looking was done.
+        assert!(!instructions.contains("say one short sentence about what you are"));
     }
 
     #[test]

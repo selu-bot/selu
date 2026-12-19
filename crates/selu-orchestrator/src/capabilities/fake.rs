@@ -42,11 +42,14 @@ struct Script {
     on_open: HashMap<String, VecDeque<Vec<Value>>>,
     /// How many of the next attempts to open a stream are refused.
     refuse_streams: HashMap<String, usize>,
+    /// The next call of a tool waits until it is let go.
+    hold_next: std::collections::HashSet<String>,
 }
 
 #[derive(Clone, Default)]
 pub struct FakeCapability {
     script: Arc<Mutex<Script>>,
+    let_go: Arc<tokio::sync::Notify>,
 }
 
 impl FakeCapability {
@@ -75,6 +78,16 @@ impl FakeCapability {
             .await
             .standing
             .insert(tool.to_string(), result);
+    }
+
+    /// Make the next call of a tool take until `let_go` is called.
+    pub async fn hold_next(&self, tool: &str) {
+        self.script.lock().await.hold_next.insert(tool.to_string());
+    }
+
+    /// Let the call that was held answer.
+    pub fn let_go(&self) {
+        self.let_go.notify_waiters();
     }
 
     /// What a tool answers the next time only.
@@ -206,6 +219,13 @@ impl Capability for FakeCapability {
             config: serde_json::from_slice(&request.config_json).unwrap_or(Value::Null),
             context: serde_json::from_slice(&request.context_json).unwrap_or(Value::Null),
         });
+        if script.hold_next.remove(&request.tool_name) {
+            let let_go = self.let_go.clone();
+            let waiting = let_go.notified();
+            drop(script);
+            waiting.await;
+            script = self.script.lock().await;
+        }
         let scripted = script
             .once
             .get_mut(&request.tool_name)

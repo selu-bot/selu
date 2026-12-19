@@ -193,6 +193,16 @@ struct Exchange {
     /// The model is going on from what the tools answered; what it says
     /// next belongs to this exchange.
     awaiting_answer: bool,
+    /// Since when it has been asked to. A model that never goes on is not
+    /// waited for for ever.
+    awaiting_since: Option<Instant>,
+    /// When the piece of the reply that was said last began.
+    said_at: Option<String>,
+    /// Where that piece begins in `reply`, and the service's name for it.
+    last_piece: Option<(String, usize)>,
+    /// What tools answered, kept until all of them have (a service whose
+    /// model goes on by itself would answer from the first ones).
+    held_results: Vec<(u64, Call, String)>,
 }
 
 struct FrontRun {
@@ -252,8 +262,24 @@ struct Session {
     speech_started: Option<Instant>,
     /// The service says when the person starts to speak.
     sees_speech: bool,
-    /// When the person stopped speaking: where their words belong.
-    heard_at: Option<String>,
+    /// When the person stopped speaking, once per utterance whose words
+    /// have not been recognised yet: where those words belong. They often
+    /// arrive after the answer to them has begun.
+    heard_at: VecDeque<String>,
+    /// The piece of speech the line being said belongs to.
+    selu_item: Option<String>,
+    /// Pieces of speech that were closed when the person spoke: what the
+    /// service still says about them is not part of any reply.
+    closed_items: HashSet<String>,
+    /// How much sound of the current piece the client has been sent.
+    item_ms: u64,
+    /// How much of a piece the person really heard, as the client said
+    /// when it threw the rest away.
+    heard_ms: Option<(String, u64)>,
+    /// The model is being kept from answering by itself.
+    held: bool,
+    /// The last time a message of this conversation was given.
+    last_stamp: chrono::DateTime<chrono::Utc>,
     exchange: Exchange,
     /// A reply whose question had not been recognised yet when it ended.
     unlearned: Option<(String, Vec<ChatMessage>)>,
@@ -265,6 +291,11 @@ struct Session {
     // Voice front.
     heard: String,
     said: String,
+    /// When the small talk now collected began, on each side, and when
+    /// the voice last added to its part.
+    heard_since: Option<String>,
+    said_since: Option<String>,
+    said_last: Option<Instant>,
     last_words: Option<Instant>,
     delegated: Option<(String, Instant)>,
     run: Option<FrontRun>,
@@ -289,10 +320,38 @@ async fn answered(asking: &mut Option<Asking>) -> Option<bool> {
     }
 }
 
-fn now_stamp() -> String {
-    chrono::Utc::now()
-        .format("%Y-%m-%dT%H:%M:%S%.3f")
-        .to_string()
+/// How long a model is waited for after it was asked to go on.
+const NO_ANSWER_AFTER: Duration = Duration::from_secs(12);
+
+/// The part of a line the person heard, when `part` of its sound was
+/// played: cut at the last whole word before that point.
+fn heard_part(line: &str, part: f64) -> String {
+    let line = line.trim();
+    let keep = (line.chars().count() as f64 * part.clamp(0.0, 1.0)).floor() as usize;
+    let cut: String = line.chars().take(keep).collect();
+    if cut.chars().count() == line.chars().count() {
+        return cut;
+    }
+    // A word that was begun was not heard.
+    let ends_on_word = line
+        .chars()
+        .nth(keep)
+        .is_some_and(|next| next.is_whitespace());
+    let cut = if ends_on_word {
+        cut.as_str()
+    } else {
+        cut.rfind(char::is_whitespace).map_or("", |at| &cut[..at])
+    };
+    let cut = cut.trim_end();
+    if cut.is_empty() {
+        String::new()
+    } else {
+        format!("{cut} …")
+    }
+}
+
+fn stamp_of(time: chrono::DateTime<chrono::Utc>) -> String {
+    time.format("%Y-%m-%dT%H:%M:%S%.3f").to_string()
 }
 
 fn safety_identifier(user_id: &str) -> String {
@@ -450,7 +509,13 @@ pub async fn run(
         responding: false,
         front_final_sent: false,
         speech_started: None,
-        heard_at: None,
+        heard_at: VecDeque::new(),
+        selu_item: None,
+        closed_items: HashSet::new(),
+        item_ms: 0,
+        heard_ms: None,
+        held: false,
+        last_stamp: chrono::Utc::now(),
         exchange: Exchange::default(),
         unlearned: None,
         asking: None,
@@ -459,6 +524,9 @@ pub async fn run(
         inner_tx,
         heard: String::new(),
         said: String::new(),
+        heard_since: None,
+        said_since: None,
+        said_last: None,
         last_words: None,
         delegated: None,
         run: None,
@@ -515,6 +583,7 @@ pub async fn run(
             Got::Answer(answer) => session.on_answer(answer).await,
             Got::Tick => session.on_tick().await,
         }
+        session.sync_hold().await;
     }
     let (reason, _) = session.ending.unwrap_or(("ended", false));
     session.finish(reason).await;
@@ -647,6 +716,19 @@ impl Session {
         .await;
     }
 
+    /// The time now, as messages carry it — and never the same twice:
+    /// messages are put in order by it, and two with one time would stand
+    /// in an order nobody chose.
+    fn stamp(&mut self) -> String {
+        let mut now = chrono::Utc::now();
+        let least = self.last_stamp + chrono::Duration::milliseconds(1);
+        if now < least {
+            now = least;
+        }
+        self.last_stamp = now;
+        stamp_of(now)
+    }
+
     fn active(&mut self) {
         self.last_activity = Instant::now();
     }
@@ -677,7 +759,10 @@ impl Session {
             return None;
         }
         let id = uuid::Uuid::new_v4().to_string();
-        let created_at = at.unwrap_or_else(now_stamp);
+        let created_at = match at {
+            Some(at) => at,
+            None => self.stamp(),
+        };
         let stored = sqlx::query!(
             "INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at, spoken) VALUES (?, ?, ?, ?, ?, ?, ?)",
             id,
@@ -741,13 +826,32 @@ impl Session {
     }
 
     async fn store_tool_message(&mut self, message: ChatMessage) {
-        engine::persist_tool_message_incremental(
-            &self.state.db,
-            &self.who.pipe_id,
-            &self.who.thread_id,
-            &message,
+        // Written here, with this conversation's own clock: a call made
+        // in the same instant as something said must still stand in the
+        // order it happened.
+        let id = uuid::Uuid::new_v4().to_string();
+        let (role, content) = (message.role.as_str(), message.content.as_text());
+        let tool_call_id = message.tool_call_id.as_deref();
+        let tool_calls = (!message.tool_calls.is_empty())
+            .then(|| serde_json::to_string(&message.tool_calls).ok())
+            .flatten();
+        let created_at = self.stamp();
+        let stored = sqlx::query!(
+            "INSERT INTO messages (id, pipe_id, thread_id, role, content, tool_call_id, tool_calls_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            id,
+            self.who.pipe_id,
+            self.who.thread_id,
+            role,
+            content,
+            tool_call_id,
+            tool_calls,
+            created_at
         )
+        .execute(&self.state.db)
         .await;
+        if let Err(error) = stored {
+            tracing::error!("Could not store a tool call of a voice conversation: {error}");
+        }
         self.exchange.tool_messages.push(message);
         let run_id = self.exchange.run.as_ref().map(|(run_id, _)| run_id.clone());
         let _ = self
@@ -791,6 +895,7 @@ impl Session {
             FromClient::Audio(pcm) => self.up(Up::Audio(pcm)).await,
             FromClient::Cleared { item_id, played_ms } => {
                 self.playing_until = None;
+                self.heard_ms = Some((item_id.clone(), played_ms));
                 self.up(Up::Heard { item_id, played_ms }).await;
             }
             FromClient::Interrupt => {
@@ -830,9 +935,12 @@ impl Session {
                 self.exchange.awaiting_answer = false;
                 if self.item.as_deref() != Some(item_id.as_str()) {
                     self.item = Some(item_id.clone());
+                    self.item_ms = 0;
+                    self.heard_ms = None;
                     self.tell(event("output.started", json!({ "item_id": item_id })))
                         .await;
                 }
+                self.item_ms += pcm.len() as u64 * 1000 / (u64::from(SAMPLE_RATE) * 2);
                 if let Some(Asking {
                     phase:
                         Phase::Saying {
@@ -865,13 +973,23 @@ impl Session {
             }
             Down::SpeechStopped => {
                 self.user_speaking = false;
-                self.heard_at = Some(now_stamp());
+                // What the Selu said up to here was said before these
+                // words, and is written down before them.
+                self.person_spoke().await;
+                let stopped = self.stamp();
+                self.heard_at.push_back(stopped);
+                if self.heard_at.len() > 8 {
+                    self.heard_at.pop_front();
+                }
                 self.tell(event("input.speech_stopped", json!({}))).await;
                 self.set_state("thinking").await;
             }
             Down::Interrupted => {
                 self.active();
                 self.talked_over().await;
+                if !self.sees_speech {
+                    self.person_spoke().await;
+                }
             }
             Down::UserSaid {
                 item_id,
@@ -884,7 +1002,15 @@ impl Session {
                     self.front_heard(&text).await;
                 } else if done {
                     self.user_line.clear();
-                    self.heard_whole(text).await;
+                    // Each utterance has its own time, whether or not it
+                    // could be understood.
+                    let at = self.heard_at.pop_front();
+                    if !self.sees_speech && !text.trim().is_empty() {
+                        // This service does not say when the person begins:
+                        // their words are the sign that they spoke.
+                        self.person_spoke().await;
+                    }
+                    self.heard_whole(text, at).await;
                 } else {
                     self.user_line.push_str(&text);
                     let line = self.user_line.clone();
@@ -897,7 +1023,6 @@ impl Session {
                 done,
             } => {
                 self.active();
-                let _ = item_id;
                 self.exchange.awaiting_answer = false;
                 if self.kind == Kind::VoiceFront {
                     self.selu_line.push_str(&text);
@@ -910,14 +1035,27 @@ impl Session {
                     // Only what answers small talk is kept from here: what
                     // the Selu's own turn answered is stored by that turn.
                     if !self.heard.trim().is_empty() && self.run.is_none() {
+                        if self.said.is_empty() {
+                            self.said_since = Some(self.stamp());
+                        }
                         self.said.push_str(&text);
+                        self.said_last = Some(Instant::now());
                         self.last_words = Some(Instant::now());
                     }
+                } else if self.closed_items.contains(&item_id) {
+                    // The rest of a piece the person talked over.
                 } else if !done {
+                    if self.selu_item.as_deref() != Some(item_id.as_str()) {
+                        self.selu_item = Some(item_id);
+                        self.selu_line.clear();
+                        self.exchange.said_at = Some(self.stamp());
+                    }
                     self.selu_line.push_str(&text);
                     let line = format!("{} {}", self.exchange.reply, self.selu_line);
                     self.transcript("assistant", line.trim(), None).await;
                 } else if done && !text.trim().is_empty() {
+                    let began_now = self.selu_item.as_deref() != Some(item_id.as_str());
+                    self.selu_item = None;
                     self.selu_line.clear();
                     // A question said aloud is the system asking, in the
                     // approval's words. It is not part of the reply and is
@@ -928,9 +1066,13 @@ impl Session {
                             return;
                         }
                     }
+                    if began_now {
+                        self.exchange.said_at = Some(self.stamp());
+                    }
                     if !self.exchange.reply.is_empty() {
                         self.exchange.reply.push(' ');
                     }
+                    self.exchange.last_piece = Some((item_id, self.exchange.reply.len()));
                     self.exchange.reply.push_str(text.trim());
                 }
             }
@@ -999,13 +1141,77 @@ impl Session {
         }
     }
 
+    /// The person spoke again (speech to speech). What the Selu has said
+    /// so far is over: it is written down now as its own message, with the
+    /// time it was said and as far as it was heard, so that it stands
+    /// before the person's new words and not in one block with whatever is
+    /// answered to them.
+    async fn person_spoke(&mut self) {
+        if self.kind != Kind::SpeechToSpeech {
+            return;
+        }
+        let asked_aloud = self
+            .asking
+            .as_ref()
+            .is_some_and(|asking| asking.sayings > 0);
+        let mut text = std::mem::take(&mut self.exchange.reply);
+        let last_piece = self.exchange.last_piece.take();
+        let heard = self.heard_ms.take();
+        // How much of a piece of `length` characters was heard.
+        let part = |item_id: &str, item: Option<&str>, item_ms: u64| -> Option<f64> {
+            let (heard_item, played_ms) = heard.as_ref()?;
+            (heard_item == item_id && item == Some(item_id) && played_ms + 250 < item_ms)
+                .then(|| *played_ms as f64 / item_ms as f64)
+        };
+        if let (Some(item_id), false) = (self.selu_item.take(), asked_aloud) {
+            // The line it was in the middle of.
+            let line = std::mem::take(&mut self.selu_line);
+            let line = match part(&item_id, self.item.as_deref(), self.item_ms) {
+                Some(part) => heard_part(&line, part),
+                None => line.trim().to_string(),
+            };
+            self.closed_items.insert(item_id);
+            if !line.is_empty() {
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push_str(&line);
+            }
+        } else if let Some((item_id, begins)) = last_piece {
+            // A line that was finished, but perhaps not heard to its end:
+            // sound arrives faster than it plays.
+            if let Some(part) = part(&item_id, self.item.as_deref(), self.item_ms) {
+                let kept = heard_part(&text[begins..], part);
+                text.truncate(begins);
+                text.push_str(&kept);
+            }
+        }
+        let at = self.exchange.said_at.take();
+        if text.trim().is_empty() {
+            return;
+        }
+        let nothing_open = self.exchange.open_calls == 0
+            && self.asking.is_none()
+            && self.waiting.is_empty()
+            && !self.exchange.owes_answer
+            && !self.exchange.awaiting_answer;
+        if nothing_open {
+            // That was the answer: the exchange is over with it.
+            self.exchange.reply = text;
+            self.finish_exchange(at).await;
+        } else {
+            // Tools of the question are still at work; what they lead to
+            // is said later and is a message of its own.
+            self.store_message("assistant", &text, true, at).await;
+        }
+    }
+
     /// Speech to speech: one utterance of the person, recognised.
-    async fn heard_whole(&mut self, text: String) {
+    async fn heard_whole(&mut self, text: String, at: Option<String>) {
         let text = text.trim().to_string();
         if text.is_empty() {
             return;
         }
-        let at = self.heard_at.take();
         self.store_message("user", &text, true, at).await;
         if let Some((reply, tool_messages)) = self.unlearned.take() {
             self.learn(&text, &reply, &tool_messages).await;
@@ -1223,6 +1429,14 @@ impl Session {
             .await;
             // Told this way, the model goes on from everything it has.
             self.told_to_go_on();
+        } else if self.goes_on_by_itself {
+            // This model answers as soon as it has a result. It is given
+            // them together, when the last one is in, so that it cannot
+            // answer from the first and again from the rest.
+            self.exchange.held_results.push((link_no, call, for_model));
+            if self.exchange.open_calls == 0 {
+                self.hand_over_results().await;
+            }
         } else {
             self.up(Up::ToolResult {
                 call_id: call.call_id,
@@ -1233,6 +1447,28 @@ impl Session {
         }
     }
 
+    async fn hand_over_results(&mut self) {
+        for (link_no, call, output) in std::mem::take(&mut self.exchange.held_results) {
+            if link_no == self.link_no {
+                self.up(Up::ToolResult {
+                    call_id: call.call_id,
+                    output,
+                })
+                .await;
+            } else {
+                // The connection that asked is gone.
+                self.up(Up::ToolOutcome {
+                    name: call.name,
+                    arguments: crate::permissions::approvals::public_args(&call.arguments)
+                        .to_string(),
+                    output,
+                })
+                .await;
+            }
+        }
+        self.answered_a_call().await;
+    }
+
     /// A call the model made has its answer. One answer of the model may
     /// have asked for several tools: it is asked to go on once, when that
     /// answer is over and all of them have answered — not once per tool,
@@ -1241,6 +1477,7 @@ impl Session {
         if self.goes_on_by_itself {
             if self.exchange.open_calls == 0 {
                 self.exchange.awaiting_answer = true;
+                self.exchange.awaiting_since = Some(Instant::now());
             }
             return;
         }
@@ -1264,30 +1501,59 @@ impl Session {
     fn told_to_go_on(&mut self) {
         self.exchange.owes_answer = false;
         self.exchange.awaiting_answer = true;
+        self.exchange.awaiting_since = Some(Instant::now());
+    }
+
+    /// While tools of a question are at work, or their answer is still to
+    /// come, or a question waits for the person's yes, the model does not
+    /// answer by itself when the person makes a sound: it would answer
+    /// from what it has so far, and then again when the tools are through.
+    /// What the person says meanwhile is heard and is part of what the one
+    /// answer is given from.
+    async fn sync_hold(&mut self) {
+        let hold = self.asking.is_some()
+            || (self.kind == Kind::SpeechToSpeech
+                && (self.exchange.open_calls > 0
+                    || self.exchange.owes_answer
+                    || self.exchange.awaiting_answer));
+        if hold != self.held {
+            self.held = hold;
+            self.up(Up::Hold(hold)).await;
+        }
     }
 
     /// One question, one answer, one stored message: the exchange is over
     /// when nothing is being carried out, nothing is being asked, and the
     /// model owes no answer to what its tools returned.
     async fn maybe_finish_exchange(&mut self) {
+        // An answer the person is still listening to is not written down
+        // yet: sound arrives faster than it plays, and if they talk over
+        // it, what is kept is what they heard.
+        let still_playing = !self.exchange.reply.is_empty()
+            && (self.user_speaking
+                || self
+                    .playing_until
+                    .is_some_and(|until| Instant::now() < until));
         if self.exchange.open_calls == 0
+            && !self.responding
+            && !still_playing
             && self.asking.is_none()
             && self.waiting.is_empty()
             && !self.exchange.owes_answer
             && !self.exchange.awaiting_answer
         {
-            self.finish_exchange().await;
+            self.finish_exchange(None).await;
         }
     }
 
     /// The Selu has answered: store the reply, close the run, and let
     /// what follows a reply follow.
-    async fn finish_exchange(&mut self) {
+    async fn finish_exchange(&mut self, at: Option<String>) {
         let exchange = std::mem::take(&mut self.exchange);
         // Kept for what is stored under it below.
         self.exchange.run = exchange.run.clone();
         let reply_id = self
-            .store_message("assistant", &exchange.reply, true, None)
+            .store_message("assistant", &exchange.reply, true, at)
             .await;
         self.exchange.run = None;
         if let Some((run_id, _)) = &exchange.run {
@@ -1394,7 +1660,7 @@ impl Session {
         ))
         .await;
         self.asking = Some(asking);
-        self.up(Up::Hold(true)).await;
+        self.sync_hold().await;
         self.say_question(false).await;
     }
 
@@ -1500,7 +1766,6 @@ impl Session {
             json!({ "approval_id": asking.approval_id, "outcome": if approved { "approved" } else { "denied" } }),
         ))
         .await;
-        self.up(Up::Hold(false)).await;
         if let Some(call) = asking.call {
             if approved {
                 let mut call = call;
@@ -1553,7 +1818,6 @@ impl Session {
             json!({ "approval_id": asking.approval_id, "outcome": outcome }),
         ))
         .await;
-        self.up(Up::Hold(false)).await;
         let text = "The user has not answered yet, so this was not done. The question stays \
                     open for them in the app: if they say yes later, it is carried out then \
                     and they are told. Do NOT retry it, and say that it waits for their yes.";
@@ -1702,6 +1966,20 @@ impl Session {
             // a new line.
             self.selu_line.clear();
         }
+        // The voice has answered what was said before and has been quiet
+        // since: these words begin something new. What was said so far is
+        // written down first, each side as its own message, so that two
+        // exchanges do not end up as one block.
+        if !self.said.trim().is_empty()
+            && self
+                .said_last
+                .is_some_and(|at| at.elapsed() >= self.timing.words_pause)
+        {
+            self.store_small_talk().await;
+        }
+        if self.heard.is_empty() {
+            self.heard_since = Some(self.stamp());
+        }
         self.heard.push_str(text);
         let line = self.heard.clone();
         self.transcript("user", &line, None).await;
@@ -1824,7 +2102,6 @@ impl Session {
             .is_some_and(|asking| asking.call.is_none())
         {
             self.asking = None;
-            self.up(Up::Hold(false)).await;
         }
         self.waiting.retain(|asking| asking.call.is_some());
         let delegation_id = run.delegation_id.clone();
@@ -1909,12 +2186,15 @@ impl Session {
     async fn store_small_talk(&mut self) {
         let heard = std::mem::take(&mut self.heard);
         let said = std::mem::take(&mut self.said);
+        // Each side with the time it spoke, not the time it is written down.
+        let (heard_at, said_at) = (self.heard_since.take(), self.said_since.take());
+        self.said_last = None;
         if heard.trim().is_empty() {
             return;
         }
-        self.store_message("user", &heard, true, None).await;
+        self.store_message("user", &heard, true, heard_at).await;
         if self
-            .store_message("assistant", &said, true, None)
+            .store_message("assistant", &said, true, said_at)
             .await
             .is_some()
         {
@@ -2085,6 +2365,27 @@ impl Session {
             }
         }
 
+        if self.exchange.awaiting_answer
+            && self
+                .exchange
+                .awaiting_since
+                .is_some_and(|since| now.duration_since(since) >= NO_ANSWER_AFTER)
+        {
+            // It was asked to go on and did not. Waiting on would keep it
+            // from ever answering the person again.
+            tracing::warn!("The voice model did not go on after its tools had answered");
+            self.exchange.awaiting_answer = false;
+            self.maybe_finish_exchange().await;
+            self.set_state("listening").await;
+        }
+
+        if self.kind == Kind::SpeechToSpeech
+            && (!self.exchange.reply.is_empty() || self.exchange.run.is_some())
+        {
+            // An answer that has been heard out by now.
+            self.maybe_finish_exchange().await;
+        }
+
         let busy = self.exchange.open_calls > 0
             || self.run.is_some()
             || self.asking.is_some()
@@ -2162,7 +2463,7 @@ impl Session {
                 && self.exchange.open_calls == 0
                 && self.asking.is_none()
             {
-                self.finish_exchange().await;
+                self.finish_exchange(None).await;
             }
         } else if self.run.is_none() {
             self.store_small_talk().await;
@@ -2221,8 +2522,10 @@ impl Session {
         self.delegated = None;
         self.tell(event("session.renewed", json!({ "reason": why })))
             .await;
+        // The new connection has not been told to hold back.
+        self.held = false;
+        self.sync_hold().await;
         if self.asking.is_some() {
-            self.up(Up::Hold(true)).await;
             self.say_question(false).await;
         }
     }
@@ -2255,7 +2558,7 @@ impl Session {
         }
         if self.kind == Kind::SpeechToSpeech {
             if self.exchange.run.is_some() || !self.exchange.reply.is_empty() {
-                self.finish_exchange().await;
+                self.finish_exchange(None).await;
             }
         } else {
             self.store_small_talk().await;
@@ -2335,4 +2638,25 @@ async fn search_conversation(state: &AppState, who: &Who, arguments: &Value) -> 
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::heard_part;
+
+    #[test]
+    fn what_was_heard_of_a_line_ends_on_a_whole_word() {
+        let line = "On Monday you fetch the fryer at four";
+        // All of it was played: all of it was heard.
+        assert_eq!(heard_part(line, 1.0), line);
+        // Half of it: up to the last word that was finished.
+        assert_eq!(heard_part(line, 0.5), "On Monday you …");
+        // A cut right behind a word keeps that word.
+        assert_eq!(heard_part("one two three", 0.25), "one …");
+        // Nothing of it, or not even one word.
+        assert_eq!(heard_part(line, 0.0), "");
+        assert_eq!(heard_part(line, 0.03), "");
+        // Letters that take more than one byte are not cut in two.
+        assert_eq!(heard_part("Übermorgen früh", 0.8), "Übermorgen …");
+    }
 }

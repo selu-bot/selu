@@ -1901,3 +1901,346 @@ async fn a_service_that_turns_a_running_conversation_down_is_not_asked_again() {
         Some(Refusal::NotPermitted)
     );
 }
+
+// ── What was said, in the order it was said ───────────────────────────────
+
+/// What both sides said, as stored and in the stored order.
+async fn said_in_order(talk: &Talk, voice: &Voice) -> Vec<(String, String)> {
+    talk.messages(voice)
+        .await
+        .into_iter()
+        .filter(|(role, content, spoken)| {
+            *spoken && !content.is_empty() && (role == "assistant" || role == "user")
+        })
+        .map(|(role, content, _)| (role, content))
+        .collect()
+}
+
+fn lines(said: &[(&str, &str)]) -> Vec<(String, String)> {
+    said.iter()
+        .map(|(role, text)| (role.to_string(), text.to_string()))
+        .collect()
+}
+
+#[tokio::test]
+async fn an_answer_and_the_answer_to_an_objection_are_two_messages_where_they_were_said() {
+    let voice = voice_app(Kind::SpeechToSpeech, Speaks::Realtime).await;
+    let _ledger = ledger(&voice).await;
+    let mut talk = talk(&voice).await;
+    let conn = voice.fake.conn(0).await;
+
+    conn.user_says("Anything new in my ledger?").await;
+    // The model answers from what it knew and asks for the tool in the
+    // same breath: the answer is said while the call is still open.
+    conn.begins_answer().await;
+    conn.says_in_answer("No, nothing since noon.").await;
+    conn.calls_in_answer("call_a", LIST, json!({})).await;
+    conn.ends_answer().await;
+    conn.wait_for("the tool's answer", output_of("call_a"))
+        .await;
+    eventually("the go", async || asked_to_go_on(&conn).await == 1).await;
+
+    // The person objects. Their words are recognised late, as they are.
+    let objection = conn.user_speaks();
+    talk.until("input.speech_stopped").await;
+    conn.calls_tool("call_b", LIST, json!({})).await;
+    conn.wait_for("the second tool's answer", output_of("call_b"))
+        .await;
+    eventually("the second go", async || asked_to_go_on(&conn).await == 2).await;
+    conn.selu_says("Sorry, I was wrong. Your rent was booked this evening.")
+        .await;
+    conn.recognises(&objection, "That's not right, look again.");
+    eventually("everything is stored", async || {
+        said_in_order(&talk, &voice).await.len() == 4
+    })
+    .await;
+    talk.during(Duration::from_millis(300)).await;
+    assert_eq!(
+        said_in_order(&talk, &voice).await,
+        lines(&[
+            ("user", "Anything new in my ledger?"),
+            ("assistant", "No, nothing since noon."),
+            ("user", "That's not right, look again."),
+            (
+                "assistant",
+                "Sorry, I was wrong. Your rent was booked this evening."
+            ),
+        ]),
+        "each answer is its own message, before and after the person's objection"
+    );
+    talk.end().await;
+}
+
+#[tokio::test]
+async fn an_answer_the_person_talks_over_is_stored_as_far_as_it_was_heard() {
+    let voice = voice_app(Kind::SpeechToSpeech, Speaks::Realtime).await;
+    let mut talk = talk(&voice).await;
+    let conn = voice.fake.conn(0).await;
+
+    conn.user_says("What is on next week?").await;
+    // Three seconds of answer arrive at once; they take three seconds to
+    // play.
+    let whole =
+        "On Monday you fetch the fryer at four and then there is the meeting at half past four";
+    let item = conn.selu_says_at_length(whole, 30);
+    talk.until_state("speaking").await;
+    talk.during(Duration::from_millis(200)).await;
+    assert!(
+        spoken_replies(&talk, &voice).await.is_empty(),
+        "an answer still being listened to is not written down in full"
+    );
+
+    // The person talks over it after one second.
+    conn.speech_started();
+    talk.until("input.speech_started").await;
+    talk.from
+        .send(FromClient::Cleared {
+            item_id: item,
+            played_ms: 1000,
+        })
+        .await
+        .unwrap();
+    conn.wait_for("the cut", |event| {
+        event["type"] == "conversation.item.truncate"
+    })
+    .await;
+    let objection = conn.user_speaks();
+    conn.recognises(&objection, "Stop, that's enough.");
+    eventually("both are stored", async || {
+        said_in_order(&talk, &voice).await.len() == 3
+    })
+    .await;
+    let said = said_in_order(&talk, &voice).await;
+    assert_eq!(said[0].1, "What is on next week?");
+    assert_eq!(
+        said[2],
+        ("user".to_string(), "Stop, that's enough.".to_string())
+    );
+    let (role, heard) = &said[1];
+    assert_eq!(role, "assistant");
+    assert!(
+        heard.starts_with("On Monday you fetch") && heard.ends_with('…'),
+        "what was heard: {heard}"
+    );
+    assert!(
+        !heard.contains("half past four") && heard.len() < whole.len() / 2,
+        "a third of the sound was played: {heard}"
+    );
+    talk.end().await;
+}
+
+#[tokio::test]
+async fn words_recognised_late_stand_where_the_person_spoke() {
+    let voice = voice_app(Kind::SpeechToSpeech, Speaks::Realtime).await;
+    let mut talk = talk(&voice).await;
+    let conn = voice.fake.conn(0).await;
+
+    // Two questions, each answered before its words were recognised.
+    let first = conn.user_speaks();
+    talk.until("input.speech_stopped").await;
+    conn.selu_says("It is eight.").await;
+    talk.during(Duration::from_millis(200)).await;
+    let second = conn.user_speaks();
+    conn.selu_says("Tomorrow it will rain.").await;
+    talk.during(Duration::from_millis(200)).await;
+    conn.recognises(&first, "What time is it?");
+    conn.recognises(&second, "And the weather?");
+    eventually("everything is stored", async || {
+        said_in_order(&talk, &voice).await.len() == 4
+    })
+    .await;
+    assert_eq!(
+        said_in_order(&talk, &voice).await,
+        lines(&[
+            ("user", "What time is it?"),
+            ("assistant", "It is eight."),
+            ("user", "And the weather?"),
+            ("assistant", "Tomorrow it will rain."),
+        ])
+    );
+    talk.end().await;
+}
+
+#[tokio::test]
+async fn nothing_is_answered_while_a_question_is_still_being_looked_into() {
+    let voice = voice_app(Kind::SpeechToSpeech, Speaks::Realtime).await;
+    let ledger = ledger(&voice).await;
+    let mut talk = talk(&voice).await;
+    let conn = voice.fake.conn(0).await;
+
+    // One question. The first two places hold nothing.
+    ledger
+        .fake
+        .respond("list_bookings", json!({ "bookings": [] }))
+        .await;
+    conn.user_says("What is on next week?").await;
+    conn.begins_answer().await;
+    conn.says_in_answer("I'll have a look.").await;
+    conn.calls_in_answer("call_a", LIST, json!({})).await;
+    conn.calls_in_answer("call_b", LIST, json!({})).await;
+    conn.ends_answer().await;
+    conn.wait_for("the first empty answer", output_of("call_a"))
+        .await;
+    conn.wait_for("the second empty answer", output_of("call_b"))
+        .await;
+    eventually("the go", async || asked_to_go_on(&conn).await == 1).await;
+
+    // A sound from the person while the Selu is still looking. A model
+    // left to answer by itself would now say what it has: nothing.
+    let sound = conn.user_speaks();
+    conn.recognises(&sound, "");
+    talk.until("input.speech_stopped").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    if conn.answers_by_itself().await {
+        conn.selu_says("There is nothing on next week. You are free.")
+            .await;
+    }
+
+    // It looks in the next place, which holds entries.
+    ledger
+        .fake
+        .respond(
+            "list_bookings",
+            json!({ "bookings": [{ "booking_id": "b7", "text": "Fetch the fryer, Monday at four" }] }),
+        )
+        .await;
+    conn.calls_tool("call_c", LIST, json!({})).await;
+    let found = conn
+        .wait_for("the answer with entries", output_of("call_c"))
+        .await;
+    assert!(found["item"]["output"].as_str().unwrap().contains("fryer"));
+    eventually("the second go", async || asked_to_go_on(&conn).await == 2).await;
+    // Still nothing to hold the model back from but the tools themselves.
+    assert!(!conn.answers_by_itself().await);
+    conn.selu_says("On Monday at four you fetch the fryer.")
+        .await;
+    eventually("the answer is stored", async || {
+        !spoken_replies(&talk, &voice).await.is_empty()
+    })
+    .await;
+    talk.during(Duration::from_millis(300)).await;
+
+    assert_eq!(asked_to_go_on(&conn).await, 2, "once per batch of tools");
+    // The holding line stands before the sound the person made; the
+    // answer is one message, with what was found.
+    let replies = spoken_replies(&talk, &voice).await;
+    assert_eq!(
+        replies,
+        vec![
+            "I'll have a look.".to_string(),
+            "On Monday at four you fetch the fryer.".to_string()
+        ],
+        "one answer, with what was found, and no word of there being nothing"
+    );
+    // The answer has begun: from here the person is answered as usual.
+    assert!(conn.answers_by_itself().await);
+    talk.end().await;
+}
+
+#[tokio::test]
+async fn amazons_voice_keeps_each_answer_with_the_words_it_answered() {
+    let voice = voice_app(Kind::SpeechToSpeech, Speaks::NovaSonic).await;
+    let talk = talk(&voice).await;
+    let conn = voice.fake.conn(0).await;
+
+    conn.user_says("Anything new?").await;
+    conn.begins_answer().await;
+    conn.says_in_answer("No, nothing since noon.").await;
+    // The person objects inside the same answer of the model.
+    conn.user_says("That's not right.").await;
+    conn.says_in_answer("Sorry, there was one this evening.")
+        .await;
+    conn.ends_answer().await;
+    eventually("everything is stored", async || {
+        said_in_order(&talk, &voice).await.len() == 4
+    })
+    .await;
+    assert_eq!(
+        said_in_order(&talk, &voice).await,
+        lines(&[
+            ("user", "Anything new?"),
+            ("assistant", "No, nothing since noon."),
+            ("user", "That's not right."),
+            ("assistant", "Sorry, there was one this evening."),
+        ])
+    );
+    talk.end().await;
+}
+
+#[tokio::test]
+async fn amazons_voice_is_given_what_its_tools_answered_together() {
+    let voice = voice_app(Kind::SpeechToSpeech, Speaks::NovaSonic).await;
+    let ledger = ledger(&voice).await;
+    let talk = talk(&voice).await;
+    let conn = voice.fake.conn(0).await;
+    let result_of = |call_id: &'static str| {
+        move |event: &Value| {
+            event["event"]["contentStart"]["toolResultInputConfiguration"]["toolUseId"] == call_id
+        }
+    };
+
+    conn.user_says("What is new in my ledger?").await;
+    conn.begins_answer().await;
+    // The second tool takes its time. This model answers as soon as it
+    // has a result, so it gets none until both are in.
+    ledger.fake.hold_next("list_bookings").await;
+    conn.calls_in_answer("use_slow", LIST, json!({})).await;
+    eventually("the slow tool is at work", async || {
+        ledger.fake.calls_of("list_bookings").await.len() == 1
+    })
+    .await;
+    conn.calls_in_answer("use_quick", LIST, json!({})).await;
+    eventually("the quick tool has answered", async || {
+        ledger.fake.calls_of("list_bookings").await.len() == 2
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        conn.received()
+            .await
+            .iter()
+            .all(|event| !result_of("use_quick")(event)),
+        "a result handed over alone would be answered alone"
+    );
+    ledger.fake.let_go();
+    conn.wait_for("the quick result", result_of("use_quick"))
+        .await;
+    conn.wait_for("the slow result", result_of("use_slow"))
+        .await;
+    conn.says_in_answer("Your rent was booked.").await;
+    conn.ends_answer().await;
+    eventually("the answer is stored", async || {
+        spoken_replies(&talk, &voice).await.len() == 1
+    })
+    .await;
+    talk.end().await;
+}
+
+#[tokio::test]
+async fn in_front_two_bits_of_small_talk_are_stored_as_they_were_said() {
+    let voice = voice_app(Kind::VoiceFront, Speaks::Live).await;
+    let talk = talk(&voice).await;
+    let conn = voice.fake.conn(0).await;
+
+    conn.user_says("Hello!").await;
+    conn.selu_says("Hello Jan.").await;
+    // Longer than a pause between words, shorter than the quiet after
+    // which small talk is written down by itself.
+    tokio::time::sleep(Duration::from_millis(180)).await;
+    conn.user_says("Can you hear me?").await;
+    conn.selu_says("Yes, I can.").await;
+    eventually("everything is stored", async || {
+        said_in_order(&talk, &voice).await.len() == 4
+    })
+    .await;
+    assert_eq!(
+        said_in_order(&talk, &voice).await,
+        lines(&[
+            ("user", "Hello!"),
+            ("assistant", "Hello Jan."),
+            ("user", "Can you hear me?"),
+            ("assistant", "Yes, I can."),
+        ])
+    );
+    talk.end().await;
+}
