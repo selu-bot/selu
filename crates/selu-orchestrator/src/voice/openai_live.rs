@@ -27,7 +27,9 @@ use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
-use super::link::{Down, Endpoints, Link, ProviderAccess, Setup, Up, Used};
+use super::link::{
+    Down, Endpoints, Link, NotOpened, ProviderAccess, Refusal, Setup, Up, Used, websocket_refused,
+};
 
 /// History a session may be started with: at most this many messages …
 const MAX_INPUT_MESSAGES: usize = 100;
@@ -105,8 +107,8 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
         tokio_tungstenite::connect_async(request),
     )
     .await
-    .map_err(|_| anyhow!("the voice service did not answer in time"))?
-    .map_err(|error| anyhow!("could not reach the voice service: {error}"))?;
+    .map_err(|_| anyhow::Error::new(NotOpened(Refusal::Unreachable)))?
+    .map_err(|error| websocket_refused("OpenAI Live", error))?;
     let (mut sink, mut stream) = socket.split();
     sink.send(Message::text(session_start(&setup).to_string()))
         .await?;
@@ -166,7 +168,7 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
                         // This voice has no tools and takes no orders about
                         // turns: it hands over and speaks.
                         Up::ToolResult { .. } | Up::ToolOutcome { .. } | Up::Heard { .. }
-                        | Up::Hold(_) | Up::Cancel => continue,
+                        | Up::Hold(_) | Up::Cancel | Up::Respond => continue,
                     };
                     if !started {
                         early.push(event);
@@ -225,9 +227,19 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
                             let _ = down.send(Down::Closed { reason: text_of("reason") }).await;
                             return;
                         }
-                        "error" => Some(Down::Trouble {
-                            code: event["error"]["code"].as_str().unwrap_or("error").to_string(),
-                        }),
+                        "error" => {
+                            let code = event["error"]["code"]
+                                .as_str()
+                                .or_else(|| event["error"]["type"].as_str())
+                                .unwrap_or("error")
+                                .to_string();
+                            tracing::warn!(
+                                code,
+                                message = event["error"]["message"].as_str().unwrap_or_default(),
+                                "OpenAI Live reported an error"
+                            );
+                            Some(Down::Trouble { code })
+                        }
                         _ => None,
                     };
                     if let Some(told) = told {

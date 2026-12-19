@@ -46,13 +46,29 @@ export type VoiceKind = 'off' | 'speech_to_speech' | 'voice_front'
 export type VoiceSettings = {
   kind: VoiceKind; provider_id: string; model_id: string; voice: string
   thinking_provider_id: string; thinking_model_id: string; silence_seconds: number
+  /** Amazon's voice: the region it is reached in, and whether its own access key is stored. The key is never sent back. */
+  aws_region?: string; aws_access_key_set?: boolean
 }
+/** Why the voice service did not let Selu in. */
+export type VoiceRefusal = 'credentials' | 'not_permitted' | 'model_unavailable' | 'unreachable' | 'other' | 'not_set_up'
+export type VoiceCheck = { ok: boolean; reason?: VoiceRefusal }
 export type VoiceOffering = {
   kind: VoiceKind; provider_id: string; models: string[]
   voices: Array<{ id: string; languages: string[] }>; default_voice: string; provider_ready: boolean
+  /** This service's voice is reached with an AWS access key entered with the voice. */
+  needs_aws_access_key?: boolean
 }
-export type VoiceSettingsView = { settings: VoiceSettings; offerings: VoiceOffering[]; silence_seconds: { min: number; max: number } }
-export type VoiceSettingsInput = Omit<VoiceSettings, 'silence_seconds'> & { silence_seconds?: number }
+export type VoiceSettingsView = {
+  settings: VoiceSettings; offerings: VoiceOffering[]; silence_seconds: { min: number; max: number }
+  /** The chosen service has what it needs to be tried. */
+  ready?: boolean
+  /** Why the service last refused, until a connection opens again. */
+  problem?: { reason: VoiceRefusal; at: string } | null
+  aws_regions?: string[]
+}
+export type VoiceSettingsInput = Omit<VoiceSettings, 'silence_seconds' | 'aws_access_key_set'> & {
+  silence_seconds?: number; aws_access_key_id?: string; aws_secret_access_key?: string
+}
 export type UsageSummary = { generated_at: string; today: UsagePeriod; last_7_days: UsagePeriod; last_30_days: UsagePeriod }
 
 export const connectionsApi = {
@@ -66,4 +82,5 @@ export const connectionsApi = {
   usage: () => apiRequest<UsageSummary>('/api/v1/usage'),
   voice: () => apiRequest<VoiceSettingsView>('/api/v1/voice/settings'),
   setVoice: (input: VoiceSettingsInput) => apiRequest<VoiceSettingsView>('/api/v1/voice/settings', json('PUT', input)),
+  checkVoice: () => apiRequest<VoiceCheck>('/api/v1/voice/settings/check', json('POST', {})),
 }

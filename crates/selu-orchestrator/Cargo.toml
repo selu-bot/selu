@@ -84,6 +84,9 @@ tar = { workspace = true }
 # AWS Event Stream parsing (for Bedrock converse-stream)
 aws-smithy-eventstream = { workspace = true }
 aws-smithy-types = { workspace = true }
+aws-sigv4 = { workspace = true }
+aws-credential-types = { workspace = true }
+aws-smithy-runtime-api = { workspace = true }
 bytes = { workspace = true }
 image = { workspace = true }
 

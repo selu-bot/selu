@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE voice_settings SET aws_access_key_id = ?, aws_secret_encrypted = ?\n             WHERE id = 'global'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "5dbd07465c0197beb6919c6c294648af13ba2a5b3d56e904527041a38a103a80"
+}

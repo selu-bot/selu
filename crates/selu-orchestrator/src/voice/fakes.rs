@@ -12,12 +12,22 @@
 //! Each fake does the few things the real service does by itself (says a
 //! session is there; speaks what it is told to speak) and leaves the rest
 //! to the test, which plays the person and the model.
+//!
+//! The Nova Sonic stand-in is as strict about who calls as AWS says it is
+//! (read 2026-12-20): a Bedrock key as bearer token is answered with 403,
+//! and every frame has to arrive signed — wrapped in a frame with `:date`
+//! and `:chunk-signature`, each signature made over the one before it,
+//! beginning with the request's. The stand-in works the signatures out
+//! itself, from the algorithm as AWS documents it and not with the code
+//! the Selu signs with, and counts every frame that does not match.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use aws_smithy_eventstream::frame::{DecodedFrame, MessageFrameDecoder, write_message_to};
+use aws_smithy_eventstream::frame::{
+    DecodedFrame, MessageFrameDecoder, write_headers_to, write_message_to,
+};
 use aws_smithy_types::event_stream::{Header, HeaderValue, Message as Frame};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -30,6 +40,113 @@ use tokio_tungstenite::tungstenite::Message;
 /// A tenth of a second of silence, as audio.
 pub fn tenth_of_a_second() -> Vec<u8> {
     vec![0u8; 4800]
+}
+
+/// The AWS access key the Nova Sonic stand-in knows.
+pub const AWS_KEY_ID: &str = "AKIDEXAMPLEVOICE";
+pub const AWS_SECRET: &str = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref())
+}
+
+fn hmac(key: &[u8], message: &[u8]) -> Vec<u8> {
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key);
+    ring::hmac::sign(&key, message).as_ref().to_vec()
+}
+
+/// What an `Authorization` header of Signature Version 4 says.
+struct Signed {
+    /// `<date>/<region>/<service>/aws4_request`.
+    scope: String,
+    signature: String,
+}
+
+fn read_authorization(header: &str) -> Option<Signed> {
+    let rest = header.strip_prefix("AWS4-HMAC-SHA256 ")?;
+    let mut scope = None;
+    let mut signature = None;
+    for part in rest.split(',') {
+        let part = part.trim();
+        if let Some(credential) = part.strip_prefix("Credential=") {
+            let (key_id, rest) = credential.split_once('/')?;
+            if key_id != AWS_KEY_ID {
+                return None;
+            }
+            scope = Some(rest.to_string());
+        } else if let Some(value) = part.strip_prefix("Signature=") {
+            signature = Some(value.to_string());
+        }
+    }
+    Some(Signed {
+        scope: scope?,
+        signature: signature?,
+    })
+}
+
+/// Checks the signature of each frame against the one before it, as AWS
+/// documents the chain for event streams.
+struct Chain {
+    scope: String,
+    key: Vec<u8>,
+    last: String,
+}
+
+impl Chain {
+    fn new(signed: Signed) -> Option<Self> {
+        let mut parts = signed.scope.split('/');
+        let (date, region, service) = (parts.next()?, parts.next()?, parts.next()?);
+        let mut key = hmac(format!("AWS4{AWS_SECRET}").as_bytes(), date.as_bytes());
+        for part in [region, service, "aws4_request"] {
+            key = hmac(&key, part.as_bytes());
+        }
+        Some(Self {
+            scope: signed.scope,
+            key,
+            last: signed.signature,
+        })
+    }
+
+    /// Whether this wrapping frame is signed over the one before it.
+    fn accepts(&mut self, outer: &Frame) -> bool {
+        let mut date = None;
+        let mut signature = None;
+        for header in outer.headers() {
+            match (header.name().as_str(), header.value()) {
+                (":date", HeaderValue::Timestamp(at)) => date = Some(*at),
+                (":chunk-signature", HeaderValue::ByteArray(bytes)) => {
+                    signature = Some(hex(bytes.as_ref()));
+                }
+                _ => {}
+            }
+        }
+        let (Some(date), Some(signature)) = (date, signature) else {
+            return false;
+        };
+        let at = chrono::DateTime::from_timestamp(date.secs(), 0).unwrap_or_default();
+        let mut headers = Vec::new();
+        write_headers_to(
+            &[Header::new(":date", HeaderValue::Timestamp(date))],
+            &mut headers,
+        )
+        .expect("write a header");
+        let to_sign = format!(
+            "AWS4-HMAC-SHA256-PAYLOAD\n{}\n{}\n{}\n{}\n{}",
+            at.format("%Y%m%dT%H%M%SZ"),
+            self.scope,
+            self.last,
+            sha256_hex(&headers),
+            sha256_hex(outer.payload().as_ref()),
+        );
+        let expected = hex(&hmac(&self.key, to_sign.as_bytes()));
+        let matches = expected == signature;
+        self.last = signature;
+        matches
+    }
 }
 
 /// Which service a fake stands in for.
@@ -47,6 +164,13 @@ pub struct Conn {
     speaks: Speaks,
     received: Mutex<Vec<Value>>,
     pub audio_bytes: AtomicUsize,
+    /// Nova Sonic: frames whose signature was right, and frames that were
+    /// not signed or whose signature was wrong.
+    pub signed_frames: AtomicUsize,
+    pub bad_frames: AtomicUsize,
+    /// Nova Sonic: the stream was ended with the signed frame around
+    /// nothing.
+    pub ended_signed: std::sync::atomic::AtomicBool,
     /// The microphone's sound as the Selu passed it on, when it is kept.
     heard: std::sync::Mutex<Option<Vec<u8>>>,
     out: mpsc::UnboundedSender<Option<Value>>,
@@ -200,6 +324,81 @@ impl Conn {
         item
     }
 
+    // One answer of the model, piece by piece: it may say something and
+    // ask for several tools before it is over.
+
+    /// The model begins an answer.
+    pub async fn begins_answer(&self) {
+        match self.speaks {
+            Speaks::Realtime => {
+                self.send(json!({ "type": "response.created", "response": { "id": "resp" } }));
+            }
+            Speaks::NovaSonic => {
+                let prompt = self.prompt.lock().await.clone();
+                self.send(json!({ "event": { "completionStart": { "promptName": prompt } } }));
+            }
+            Speaks::Live => panic!("the Live voice answers in no such pieces"),
+        }
+    }
+
+    /// Inside an answer: the model says something.
+    pub async fn says_in_answer(&self, text: &str) {
+        let item = self.next_item();
+        let audio = STANDARD.encode(tenth_of_a_second());
+        match self.speaks {
+            Speaks::Realtime => {
+                self.send(json!({
+                    "type": "response.output_audio.delta", "item_id": item,
+                    "output_index": 0, "content_index": 0, "delta": audio,
+                }));
+                self.send(json!({
+                    "type": "response.output_audio_transcript.done", "item_id": item,
+                    "output_index": 0, "content_index": 0, "transcript": text,
+                }));
+            }
+            Speaks::NovaSonic => {
+                let prompt = self.prompt.lock().await.clone();
+                let spoken = self.next_item();
+                self.send(json!({ "event": { "contentStart": {
+                    "promptName": prompt, "contentId": spoken, "type": "AUDIO", "role": "ASSISTANT",
+                }}}));
+                self.send(json!({ "event": { "audioOutput": {
+                    "promptName": prompt, "contentId": spoken, "content": audio,
+                }}}));
+                self.send(json!({ "event": { "contentEnd": {
+                    "promptName": prompt, "contentId": spoken, "type": "AUDIO", "stopReason": "END_TURN",
+                }}}));
+                self.nova_text(&item, "ASSISTANT", "FINAL", text).await;
+            }
+            Speaks::Live => panic!("the Live voice answers in no such pieces"),
+        }
+    }
+
+    /// Inside an answer: the model asks for a tool.
+    pub async fn calls_in_answer(&self, call_id: &str, name: &str, arguments: Value) {
+        match self.speaks {
+            Speaks::Realtime => self.send(json!({
+                "type": "response.function_call_arguments.done", "item_id": self.next_item(),
+                "output_index": 0, "call_id": call_id, "name": name,
+                "arguments": arguments.to_string(),
+            })),
+            // Nova Sonic's tool block stands by itself.
+            _ => self.calls_tool(call_id, name, arguments).await,
+        }
+    }
+
+    /// The answer is over.
+    pub async fn ends_answer(&self) {
+        match self.speaks {
+            Speaks::Realtime => self.send(realtime_done()),
+            Speaks::NovaSonic => {
+                let prompt = self.prompt.lock().await.clone();
+                self.send(json!({ "event": { "completionEnd": { "promptName": prompt, "stopReason": "END_TURN" } } }));
+            }
+            Speaks::Live => panic!("the Live voice answers in no such pieces"),
+        }
+    }
+
     /// The model starts to speak and is not finished: audio without an end.
     pub fn selu_starts_speaking(&self) -> String {
         let item = self.next_item();
@@ -272,6 +471,11 @@ impl Conn {
         }}}));
     }
 
+    /// Nova Sonic ends the stream with an error of this name.
+    pub fn nova_exception(&self, kind: &str, message: &str) {
+        self.send(json!({ "__exception": { "type": kind, "message": message } }));
+    }
+
     /// The person talked over the model (Nova Sonic's own mark).
     pub async fn nova_interrupted(&self) {
         let id = self.next_item();
@@ -312,6 +516,9 @@ pub struct FakeVoice {
     refuse: Arc<AtomicUsize>,
     /// How long the service says it keeps a session, in seconds.
     lifetime: Arc<AtomicUsize>,
+    /// What the next connection is answered with instead of being opened:
+    /// status, the error's name, the body.
+    answer: Arc<std::sync::Mutex<Option<(u16, String, String)>>>,
 }
 
 impl FakeVoice {
@@ -328,11 +535,13 @@ impl FakeVoice {
             conns: Arc::default(),
             refuse: Arc::default(),
             lifetime: Arc::new(AtomicUsize::new(3600)),
+            answer: Arc::default(),
         };
-        let (conns, refuse, lifetime) = (
+        let (conns, refuse, lifetime, answer) = (
             fake.conns.clone(),
             fake.refuse.clone(),
             fake.lifetime.clone(),
+            fake.answer.clone(),
         );
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
@@ -346,10 +555,11 @@ impl FakeVoice {
                     continue;
                 }
                 let (conns, lifetime) = (conns.clone(), lifetime.load(Ordering::SeqCst));
+                let answer = answer.lock().unwrap().take();
                 tokio::spawn(async move {
                     match speaks {
-                        Speaks::NovaSonic => serve_h2(stream, conns).await,
-                        _ => serve_ws(stream, speaks, conns, lifetime).await,
+                        Speaks::NovaSonic => serve_h2(stream, conns, answer).await,
+                        _ => serve_ws(stream, speaks, conns, lifetime, answer).await,
                     }
                 });
             }
@@ -359,6 +569,12 @@ impl FakeVoice {
 
     pub fn refuse_next(&self, connections: usize) {
         self.refuse.store(connections, Ordering::SeqCst);
+    }
+
+    /// The next connection is not opened but answered like this, the way
+    /// the real service turns one down.
+    pub fn answer_next(&self, status: u16, kind: &str, body: &str) {
+        *self.answer.lock().unwrap() = Some((status, kind.to_string(), body.to_string()));
     }
 
     /// From now on a session is kept this long.
@@ -425,12 +641,20 @@ async fn serve_ws(
     speaks: Speaks,
     conns: Arc<Mutex<Vec<Arc<Conn>>>>,
     lifetime: usize,
+    answer: Option<(u16, String, String)>,
 ) {
     let mut path = String::new();
     let mut authorization = None;
     let accepted = tokio_tungstenite::accept_hdr_async(
         stream,
         |request: &tokio_tungstenite::tungstenite::handshake::server::Request, response| {
+            if let Some((status, _, body)) = &answer {
+                return Err(hyper::Response::builder()
+                    .status(*status)
+                    .header("content-type", "application/json")
+                    .body(Some(body.clone()))
+                    .expect("a refusal"));
+            }
             path = request
                 .uri()
                 .path_and_query()
@@ -454,6 +678,9 @@ async fn serve_ws(
         speaks,
         received: Mutex::default(),
         audio_bytes: AtomicUsize::new(0),
+        signed_frames: AtomicUsize::new(0),
+        bad_frames: AtomicUsize::new(0),
+        ended_signed: Default::default(),
         heard: Default::default(),
         out,
         closed: Default::default(),
@@ -507,6 +734,27 @@ async fn serve_ws(
 }
 
 fn framed(event: &Value) -> Bytes {
+    if let Some(exception) = event.get("__exception") {
+        let payload = json!({ "message": exception["message"] }).to_string();
+        let message = Frame::new(Bytes::from(payload))
+            .add_header(Header::new(
+                ":message-type",
+                HeaderValue::String("exception".into()),
+            ))
+            .add_header(Header::new(
+                ":exception-type",
+                HeaderValue::String(
+                    exception["type"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string()
+                        .into(),
+                ),
+            ));
+        let mut buffer = BytesMut::new();
+        write_message_to(&message, &mut buffer).expect("frame an exception");
+        return buffer.freeze();
+    }
     let payload = json!({ "bytes": STANDARD.encode(event.to_string()) }).to_string();
     let message = Frame::new(Bytes::from(payload))
         .add_header(Header::new(
@@ -524,14 +772,54 @@ fn framed(event: &Value) -> Bytes {
 
 /// Nova Sonic: one HTTP/2 request whose body is the Selu's events and
 /// whose response is the service's, both as event-stream frames.
-async fn serve_h2(stream: tokio::net::TcpStream, conns: Arc<Mutex<Vec<Arc<Conn>>>>) {
+async fn serve_h2(
+    stream: tokio::net::TcpStream,
+    conns: Arc<Mutex<Vec<Arc<Conn>>>>,
+    answer: Option<(u16, String, String)>,
+) {
     use http_body_util::{BodyExt, StreamBody};
     use hyper::body::{Frame as BodyFrame, Incoming};
     use hyper_util::rt::{TokioExecutor, TokioIo};
 
+    type Body = http_body_util::Either<
+        http_body_util::Full<Bytes>,
+        StreamBody<
+            futures::stream::BoxStream<'static, Result<BodyFrame<Bytes>, std::convert::Infallible>>,
+        >,
+    >;
+    let refusal = |status: u16, kind: &str, body: String| {
+        Ok::<_, std::convert::Infallible>(
+            hyper::Response::builder()
+                .status(status)
+                .header("content-type", "application/json")
+                .header("x-amzn-errortype", kind)
+                .body(Body::Left(http_body_util::Full::new(Bytes::from(body))))
+                .expect("a refusal"),
+        )
+    };
+
     let service = hyper::service::service_fn(move |request: hyper::Request<Incoming>| {
         let conns = conns.clone();
+        let answer = answer.clone();
         async move {
+            if let Some((status, kind, body)) = answer {
+                return refusal(status, &kind, body);
+            }
+            // AWS does not take a Bedrock key on this operation, and takes
+            // nothing that is not signed.
+            let signed = request
+                .headers()
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                .and_then(read_authorization);
+            let Some(mut chain) = signed.and_then(Chain::new) else {
+                return refusal(
+                    403,
+                    "AccessDeniedException",
+                    json!({ "message": "Authentication failed: this operation needs a signed request." })
+                        .to_string(),
+                );
+            };
             let (out, outgoing) = mpsc::unbounded_channel::<Option<Value>>();
             let conn = Arc::new(Conn {
                 path: request.uri().path().to_string(),
@@ -543,6 +831,9 @@ async fn serve_h2(stream: tokio::net::TcpStream, conns: Arc<Mutex<Vec<Arc<Conn>>
                 speaks: Speaks::NovaSonic,
                 received: Mutex::default(),
                 audio_bytes: AtomicUsize::new(0),
+                signed_frames: AtomicUsize::new(0),
+                bad_frames: AtomicUsize::new(0),
+                ended_signed: Default::default(),
                 heard: Default::default(),
                 out,
                 closed: Default::default(),
@@ -557,14 +848,30 @@ async fn serve_h2(stream: tokio::net::TcpStream, conns: Arc<Mutex<Vec<Arc<Conn>>
             tokio::spawn(async move {
                 let mut decoder = MessageFrameDecoder::new();
                 let mut buffer = BytesMut::new();
-                'body: while let Some(Ok(frame)) = body.frame().await {
+                while let Some(Ok(frame)) = body.frame().await {
                     let Ok(data) = frame.into_data() else {
                         continue;
                     };
                     buffer.extend_from_slice(&data);
-                    while let Ok(DecodedFrame::Complete(message)) =
-                        decoder.decode_frame(&mut buffer)
+                    while let Ok(DecodedFrame::Complete(outer)) = decoder.decode_frame(&mut buffer)
                     {
+                        // Every frame comes wrapped in its signature.
+                        if !chain.accepts(&outer) {
+                            reading.bad_frames.fetch_add(1, Ordering::SeqCst);
+                            continue;
+                        }
+                        reading.signed_frames.fetch_add(1, Ordering::SeqCst);
+                        if outer.payload().is_empty() {
+                            reading.ended_signed.store(true, Ordering::SeqCst);
+                            continue;
+                        }
+                        let mut inner = BytesMut::from(outer.payload().as_ref());
+                        let Ok(DecodedFrame::Complete(message)) =
+                            MessageFrameDecoder::new().decode_frame(&mut inner)
+                        else {
+                            reading.bad_frames.fetch_add(1, Ordering::SeqCst);
+                            continue;
+                        };
                         let event = serde_json::from_slice::<Value>(message.payload().as_ref())
                             .ok()
                             .and_then(|payload| STANDARD.decode(payload["bytes"].as_str()?).ok())
@@ -588,11 +895,12 @@ async fn serve_h2(stream: tokio::net::TcpStream, conns: Arc<Mutex<Vec<Arc<Conn>>
                             reading.selu_says(&said).await;
                         }
                         if ended {
-                            reading.drop_connection();
-                            break 'body;
+                            // The signed end of the stream follows.
+                            continue;
                         }
                     }
                 }
+                reading.drop_connection();
                 reading.closed.store(true, Ordering::SeqCst);
             });
 
@@ -602,12 +910,13 @@ async fn serve_h2(stream: tokio::net::TcpStream, conns: Arc<Mutex<Vec<Arc<Conn>>
                     Ok::<_, std::convert::Infallible>(BodyFrame::data(framed(
                         &event.unwrap_or_default(),
                     )))
-                });
+                })
+                .boxed();
             Ok::<_, std::convert::Infallible>(
                 hyper::Response::builder()
                     .status(200)
                     .header("content-type", "application/vnd.amazon.eventstream")
-                    .body(StreamBody::new(frames))
+                    .body(Body::Right(StreamBody::new(frames)))
                     .expect("a response"),
             )
         }

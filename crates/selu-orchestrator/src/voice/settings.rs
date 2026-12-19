@@ -56,7 +56,15 @@ pub struct VoiceSettings {
     pub thinking_model_id: String,
     /// A conversation ends after this many seconds in which nobody spoke.
     pub silence_seconds: i64,
+    /// The AWS region Amazon's voice is reached in.
+    pub aws_region: String,
+    /// An AWS access key is stored for Amazon's voice. The key itself is
+    /// never given out again.
+    pub aws_access_key_set: bool,
 }
+
+/// Where Nova Sonic exists (model cards, read 2026-12-20).
+pub const NOVA_SONIC_REGIONS: &[&str] = &["us-east-1", "us-west-2", "eu-north-1", "ap-northeast-1"];
 
 pub const MIN_SILENCE: i64 = 10;
 pub const MAX_SILENCE: i64 = 600;
@@ -200,7 +208,7 @@ pub fn offering(kind: Kind, provider_id: &str) -> Option<Offering> {
 pub async fn load(db: &SqlitePool) -> Result<VoiceSettings> {
     let row = sqlx::query!(
         "SELECT kind, provider_id, model_id, voice, thinking_provider_id, thinking_model_id,
-                silence_seconds
+                silence_seconds, aws_region, aws_access_key_id, aws_secret_encrypted
          FROM voice_settings WHERE id = 'global'"
     )
     .fetch_optional(db)
@@ -215,6 +223,9 @@ pub async fn load(db: &SqlitePool) -> Result<VoiceSettings> {
             thinking_provider_id: row.thinking_provider_id,
             thinking_model_id: row.thinking_model_id,
             silence_seconds: row.silence_seconds.clamp(MIN_SILENCE, MAX_SILENCE),
+            aws_region: row.aws_region,
+            aws_access_key_set: !row.aws_access_key_id.is_empty()
+                && !row.aws_secret_encrypted.is_empty(),
         },
         None => VoiceSettings {
             kind: Kind::Off,
@@ -224,8 +235,37 @@ pub async fn load(db: &SqlitePool) -> Result<VoiceSettings> {
             thinking_provider_id: String::new(),
             thinking_model_id: String::new(),
             silence_seconds: 60,
+            aws_region: String::new(),
+            aws_access_key_set: false,
         },
     })
+}
+
+/// The AWS access key Amazon's voice is reached with, when one is stored.
+pub async fn aws_access(state: &crate::state::AppState) -> Result<Option<super::link::AwsAccess>> {
+    let row = sqlx::query!(
+        "SELECT aws_access_key_id, aws_secret_encrypted, aws_region
+         FROM voice_settings WHERE id = 'global'"
+    )
+    .fetch_optional(&state.db)
+    .await
+    .context("read the voice access key")?;
+    let Some(row) = row else { return Ok(None) };
+    if row.aws_access_key_id.is_empty() || row.aws_secret_encrypted.is_empty() {
+        return Ok(None);
+    }
+    let secret_access_key =
+        String::from_utf8(state.credentials.decrypt_raw(&row.aws_secret_encrypted)?)
+            .map_err(|_| anyhow::anyhow!("the stored secret is not text"))?;
+    Ok(Some(super::link::AwsAccess {
+        access_key_id: row.aws_access_key_id,
+        secret_access_key,
+        region: if NOVA_SONIC_REGIONS.contains(&row.aws_region.as_str()) {
+            row.aws_region
+        } else {
+            NOVA_SONIC_REGIONS[0].to_string()
+        },
+    }))
 }
 
 /// What an administrator sends to change the setting.
@@ -243,6 +283,13 @@ pub struct VoiceSettingsInput {
     #[serde(default)]
     pub thinking_model_id: String,
     pub silence_seconds: Option<i64>,
+    /// For Amazon's voice. Both empty: keep the key that is stored.
+    #[serde(default)]
+    pub aws_access_key_id: String,
+    #[serde(default)]
+    pub aws_secret_access_key: String,
+    #[serde(default)]
+    pub aws_region: String,
 }
 
 /// Why a setting was not taken.
@@ -254,11 +301,26 @@ pub enum Refused {
     ProviderNotSetUp,
     /// The thinking model needs both a provider and a model, or neither.
     ThinkingModelHalfSet,
+    /// Amazon's voice needs an AWS access key: the Bedrock key the written
+    /// calls use is not accepted for it.
+    NeedsAwsAccessKey,
+    /// An access key is its id and its secret, both.
+    AwsAccessKeyHalfSet,
+    /// Amazon's voice does not exist in this region.
+    AwsRegionNotOffered,
     Invalid,
 }
 
 fn plain(value: &str) -> bool {
     value.len() <= 120 && !value.chars().any(char::is_control)
+}
+
+/// Whether the voice service chosen can be used: its key is there.
+pub async fn ready_for_voice(db: &SqlitePool, settings: &VoiceSettings) -> Result<bool> {
+    if settings.provider_id == BEDROCK {
+        return Ok(settings.aws_access_key_set);
+    }
+    provider_ready(db, &settings.provider_id).await
 }
 
 /// Whether the provider is set up under the model providers with a key.
@@ -275,9 +337,10 @@ pub async fn provider_ready(db: &SqlitePool, provider_id: &str) -> Result<bool> 
 }
 
 pub async fn save(
-    db: &SqlitePool,
+    state: &crate::state::AppState,
     input: VoiceSettingsInput,
 ) -> Result<Result<VoiceSettings, Refused>> {
+    let db = &state.db;
     let provider_id = input.provider_id.trim().to_string();
     let mut model_id = input.model_id.trim().to_string();
     let mut voice = input.voice.trim().to_string();
@@ -298,11 +361,35 @@ pub async fn save(
     if thinking_provider_id.is_empty() != thinking_model_id.is_empty() {
         return Ok(Err(Refused::ThinkingModelHalfSet));
     }
+    let before = load(db).await?;
+    // An AWS access key: its id and its secret together, or neither.
+    let key_id = input.aws_access_key_id.trim().to_string();
+    let secret = input.aws_secret_access_key.trim().to_string();
+    if key_id.is_empty() != secret.is_empty() {
+        return Ok(Err(Refused::AwsAccessKeyHalfSet));
+    }
+    if !plain(&key_id) || secret.len() > 200 || secret.chars().any(char::is_control) {
+        return Ok(Err(Refused::Invalid));
+    }
+    let mut aws_region = input.aws_region.trim().to_string();
+    if aws_region.is_empty() {
+        aws_region = before.aws_region.clone();
+    }
     if input.kind != Kind::Off {
         let Some(offering) = offering(input.kind, &provider_id) else {
             return Ok(Err(Refused::NotOffered));
         };
-        if !provider_ready(db, &provider_id).await? {
+        if provider_id == BEDROCK {
+            if key_id.is_empty() && !before.aws_access_key_set {
+                return Ok(Err(Refused::NeedsAwsAccessKey));
+            }
+            if aws_region.is_empty() {
+                aws_region = NOVA_SONIC_REGIONS[0].to_string();
+            }
+            if !NOVA_SONIC_REGIONS.contains(&aws_region.as_str()) {
+                return Ok(Err(Refused::AwsRegionNotOffered));
+            }
+        } else if !provider_ready(db, &provider_id).await? {
             return Ok(Err(Refused::ProviderNotSetUp));
         }
         if model_id.is_empty() {
@@ -338,6 +425,29 @@ pub async fn save(
     .execute(db)
     .await
     .context("save the voice settings")?;
+    if !aws_region.is_empty() && !plain(&aws_region) {
+        return Ok(Err(Refused::Invalid));
+    }
+    sqlx::query!(
+        "UPDATE voice_settings SET aws_region = ? WHERE id = 'global'",
+        aws_region
+    )
+    .execute(db)
+    .await
+    .context("save the voice region")?;
+    if !key_id.is_empty() {
+        // The secret is stored encrypted, like every other one.
+        let encrypted = state.credentials.encrypt_raw(secret.as_bytes())?;
+        sqlx::query!(
+            "UPDATE voice_settings SET aws_access_key_id = ?, aws_secret_encrypted = ?
+             WHERE id = 'global'",
+            key_id,
+            encrypted
+        )
+        .execute(db)
+        .await
+        .context("save the voice access key")?;
+    }
     Ok(Ok(load(db).await?))
 }
 
@@ -385,7 +495,7 @@ pub async fn mode_for(db: &SqlitePool, user_id: &str) -> Result<Mode> {
     if settings.kind == Kind::Off {
         return Ok(on_device("not_set_up"));
     }
-    if !provider_ready(db, &settings.provider_id).await? {
+    if !ready_for_voice(db, &settings).await? {
         return Ok(on_device("provider_not_ready"));
     }
     Ok(Mode {

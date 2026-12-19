@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE voice_settings SET aws_region = ? WHERE id = 'global'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "8871b533cffbe6dea12032fa7501af93cea9d50cead561e1c307bf91b45ad9f8"
+}

@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT aws_access_key_id, aws_secret_encrypted, aws_region\n         FROM voice_settings WHERE id = 'global'",
+  "describe": {
+    "columns": [
+      {
+        "name": "aws_access_key_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "voice_settings",
+            "name": "aws_access_key_id"
+          }
+        }
+      },
+      {
+        "name": "aws_secret_encrypted",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "voice_settings",
+            "name": "aws_secret_encrypted"
+          }
+        }
+      },
+      {
+        "name": "aws_region",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "voice_settings",
+            "name": "aws_region"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "1dc1880c0a51ba5b8195c9d064b658db2ff209d912ed03faa86c3af2e587cd73"
+}

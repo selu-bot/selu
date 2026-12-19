@@ -166,6 +166,9 @@ struct Asking {
     receiver: Option<oneshot::Receiver<bool>>,
     phase: Phase,
     asked_again: u8,
+    /// How often the question was given to the voice to say and its words
+    /// have not come back yet. Those words are the question, not a reply.
+    sayings: u8,
 }
 
 impl Asking {
@@ -183,6 +186,13 @@ struct Exchange {
     tool_messages: Vec<ChatMessage>,
     /// Calls being carried out right now.
     open_calls: usize,
+    /// Tools have answered and the model has not been asked to go on yet.
+    /// It is asked once, when the answer that called them is over and
+    /// every one of them has answered.
+    owes_answer: bool,
+    /// The model is going on from what the tools answered; what it says
+    /// next belongs to this exchange.
+    awaiting_answer: bool,
 }
 
 struct FrontRun {
@@ -232,6 +242,13 @@ struct Session {
     item: Option<String>,
     last_audio: Option<Instant>,
     user_speaking: bool,
+    /// The model is in the middle of an answer.
+    responding: bool,
+    /// After a tool result this service's model goes on by itself.
+    goes_on_by_itself: bool,
+    /// Voice front: the answer's final line has been sent; what the voice
+    /// still reads of it is not sent as lines any more.
+    front_final_sent: bool,
     speech_started: Option<Instant>,
     /// The service says when the person starts to speak.
     sees_speech: bool,
@@ -290,7 +307,7 @@ fn safety_identifier(user_id: &str) -> String {
 }
 
 /// Hold one voice conversation until it ends. Everything the client has to
-/// know arrives as events, the last of which is `session.ended`.
+/// know arrives as events, the last of which is `state` with `ended`.
 pub async fn run(
     state: AppState,
     who: Who,
@@ -400,6 +417,7 @@ pub async fn run(
         kind: settings.kind,
         sees_speech: settings.kind == Kind::SpeechToSpeech
             && settings.provider_id == settings::OPENAI,
+        goes_on_by_itself: settings.provider_id == settings::BEDROCK,
         state: state.clone(),
         who,
         id,
@@ -429,6 +447,8 @@ pub async fn run(
         item: None,
         last_audio: None,
         user_speaking: false,
+        responding: false,
+        front_final_sent: false,
         speech_started: None,
         heard_at: None,
         exchange: Exchange::default(),
@@ -807,6 +827,7 @@ impl Session {
             Down::Audio { item_id, pcm } => {
                 let now = Instant::now();
                 self.active();
+                self.exchange.awaiting_answer = false;
                 if self.item.as_deref() != Some(item_id.as_str()) {
                     self.item = Some(item_id.clone());
                     self.tell(event("output.started", json!({ "item_id": item_id })))
@@ -877,10 +898,15 @@ impl Session {
             } => {
                 self.active();
                 let _ = item_id;
+                self.exchange.awaiting_answer = false;
                 if self.kind == Kind::VoiceFront {
                     self.selu_line.push_str(&text);
-                    let line = self.selu_line.clone();
-                    self.transcript("assistant", &line, None).await;
+                    // Once the answer's final line is out, the voice reading
+                    // the rest of it aloud adds nothing to show.
+                    if !self.front_final_sent {
+                        let line = self.selu_line.clone();
+                        self.transcript("assistant", &line, None).await;
+                    }
                     // Only what answers small talk is kept from here: what
                     // the Selu's own turn answered is stored by that turn.
                     if !self.heard.trim().is_empty() && self.run.is_none() {
@@ -893,6 +919,15 @@ impl Session {
                     self.transcript("assistant", line.trim(), None).await;
                 } else if done && !text.trim().is_empty() {
                     self.selu_line.clear();
+                    // A question said aloud is the system asking, in the
+                    // approval's words. It is not part of the reply and is
+                    // not stored.
+                    if let Some(asking) = &mut self.asking {
+                        if asking.sayings > 0 {
+                            asking.sayings -= 1;
+                            return;
+                        }
+                    }
                     if !self.exchange.reply.is_empty() {
                         self.exchange.reply.push(' ');
                     }
@@ -903,9 +938,16 @@ impl Session {
                 call_id,
                 name,
                 arguments,
-            } => self.start_call(call_id, name, arguments).await,
-            Down::ResponseStarted => {}
+            } => {
+                self.exchange.awaiting_answer = false;
+                self.start_call(call_id, name, arguments).await;
+            }
+            Down::ResponseStarted => {
+                self.responding = true;
+                self.exchange.awaiting_answer = false;
+            }
             Down::ResponseDone { used } => {
+                self.responding = false;
                 self.used_done.add(&used);
                 if let Some(Asking {
                     phase: Phase::Saying { done, .. },
@@ -915,9 +957,15 @@ impl Session {
                     *done = true;
                 }
                 if self.kind == Kind::SpeechToSpeech {
+                    // The answer that asked for tools is over: now, and
+                    // only now, the model is asked to go on from them.
+                    self.maybe_respond().await;
                     self.maybe_finish_exchange().await;
                 }
-                if self.exchange.open_calls == 0 {
+                if self.exchange.open_calls == 0
+                    && !self.exchange.owes_answer
+                    && !self.exchange.awaiting_answer
+                {
                     self.set_state("listening").await;
                 }
             }
@@ -1026,9 +1074,9 @@ impl Session {
             self.up(Up::ToolResult {
                 call_id,
                 output: "Tool error: this could not be done right now.".to_string(),
-                respond: true,
             })
             .await;
+            self.answered_a_call().await;
             return;
         };
         self.store_tool_message(ChatMessage::assistant_with_tool_calls(
@@ -1126,7 +1174,6 @@ impl Session {
                                  call this tool again. You will be told what they decided."
                     })
                     .to_string(),
-                    respond: false,
                 })
                 .await;
                 return;
@@ -1174,19 +1221,61 @@ impl Session {
                 output: for_model,
             })
             .await;
+            // Told this way, the model goes on from everything it has.
+            self.told_to_go_on();
         } else {
-            let respond = self.exchange.open_calls == 0 && self.asking.is_none();
             self.up(Up::ToolResult {
                 call_id: call.call_id,
                 output: for_model,
-                respond,
             })
             .await;
+            self.answered_a_call().await;
         }
     }
 
+    /// A call the model made has its answer. One answer of the model may
+    /// have asked for several tools: it is asked to go on once, when that
+    /// answer is over and all of them have answered — not once per tool,
+    /// which gives the person the same answer several times.
+    async fn answered_a_call(&mut self) {
+        if self.goes_on_by_itself {
+            if self.exchange.open_calls == 0 {
+                self.exchange.awaiting_answer = true;
+            }
+            return;
+        }
+        self.exchange.owes_answer = true;
+        self.maybe_respond().await;
+    }
+
+    async fn maybe_respond(&mut self) {
+        if self.exchange.owes_answer
+            && !self.responding
+            && self.exchange.open_calls == 0
+            && self.asking.is_none()
+            && self.waiting.is_empty()
+        {
+            self.up(Up::Respond).await;
+            self.told_to_go_on();
+        }
+    }
+
+    /// The model has been asked to go on from what the tools answered.
+    fn told_to_go_on(&mut self) {
+        self.exchange.owes_answer = false;
+        self.exchange.awaiting_answer = true;
+    }
+
+    /// One question, one answer, one stored message: the exchange is over
+    /// when nothing is being carried out, nothing is being asked, and the
+    /// model owes no answer to what its tools returned.
     async fn maybe_finish_exchange(&mut self) {
-        if self.exchange.open_calls == 0 && self.asking.is_none() && self.waiting.is_empty() {
+        if self.exchange.open_calls == 0
+            && self.asking.is_none()
+            && self.waiting.is_empty()
+            && !self.exchange.owes_answer
+            && !self.exchange.awaiting_answer
+        {
             self.finish_exchange().await;
         }
     }
@@ -1281,6 +1370,7 @@ impl Session {
             receiver,
             phase: Phase::Deciding,
             asked_again: 0,
+            sayings: 0,
         });
         self.ask_next().await;
     }
@@ -1321,6 +1411,7 @@ impl Session {
             ));
         }
         text.push_str(&asking.question);
+        asking.sayings = asking.sayings.saturating_add(1);
         asking.phase = Phase::Saying {
             since: Instant::now(),
             first_audio: None,
@@ -1428,14 +1519,19 @@ impl Session {
                             denial and ask how they'd like to proceed.";
                 self.store_tool_message(ChatMessage::tool_error(&call.call_id, text))
                     .await;
+                let respond = self.waiting.is_empty();
                 self.up(Up::Context {
                     text: format!("About `{}`: {text}", call.name),
-                    respond: self.waiting.is_empty(),
+                    respond,
                 })
                 .await;
+                if respond {
+                    self.told_to_go_on();
+                }
             }
         }
         self.ask_next().await;
+        self.maybe_respond().await;
     }
 
     /// Nobody gave a clear answer: the question stays open in the apps,
@@ -1464,11 +1560,15 @@ impl Session {
         if let Some(call) = asking.call {
             self.store_tool_message(ChatMessage::tool_result(&call.call_id, text))
                 .await;
+            let respond = self.waiting.is_empty();
             self.up(Up::Context {
                 text: format!("About `{}`: {text}", call.name),
-                respond: self.waiting.is_empty(),
+                respond,
             })
             .await;
+            if respond {
+                self.told_to_go_on();
+            }
         } else {
             let line = self.s(
                 "That is waiting for your yes in the app.",
@@ -1480,6 +1580,7 @@ impl Session {
             .await;
         }
         self.ask_next().await;
+        self.maybe_respond().await;
     }
 
     // ── The conversation's events ─────────────────────────────────────────
@@ -1595,6 +1696,11 @@ impl Session {
             .is_some_and(|at| at.elapsed() < Duration::from_millis(600))
         {
             self.clear_output().await;
+        }
+        if std::mem::take(&mut self.front_final_sent) {
+            // New words of the person: what the voice says from here on is
+            // a new line.
+            self.selu_line.clear();
         }
         self.heard.push_str(text);
         let line = self.heard.clone();
@@ -1768,6 +1874,8 @@ impl Session {
                     self.transcript("assistant", &message.content, Some(&message.id))
                         .await;
                     self.selu_line.clear();
+                    // The voice goes on reading; its line is complete.
+                    self.front_final_sent = true;
                 }
                 let rest = run.chunker.finish();
                 if !rest.text.trim().is_empty() {
@@ -2030,6 +2138,15 @@ impl Session {
         if self.ending.is_some() {
             return;
         }
+        // A service that says it will not have this key, this model or
+        // this call is not asked again: the answer would be the same.
+        if let Some(why) = link::Refusal::from_reason(reason) {
+            if !matches!(why, link::Refusal::Other | link::Refusal::Unreachable) {
+                self.state.voice.note_problem(Some(why));
+                self.ending = Some(("provider_unreachable", true));
+                return;
+            }
+        }
         tracing::info!(
             reason,
             "The connection to the voice service ended; opening the next"
@@ -2094,6 +2211,8 @@ impl Session {
         self.connected = Instant::now();
         self.lifetime = None;
         self.user_speaking = false;
+        // The new connection's model is not in the middle of anything.
+        self.responding = false;
         self.active();
         // The new connection does not know the old one's request ids.
         if let Some(run) = &mut self.run {

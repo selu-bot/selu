@@ -22,6 +22,7 @@
 //! the Selu, the renewal of a connection that runs out, and the end after a
 //! stretch of silence.
 
+pub mod check;
 pub mod consent;
 pub mod link;
 pub mod nova_sonic;
@@ -80,6 +81,9 @@ pub struct Timing {
     pub renew_ahead: Duration,
     /// Instead of the stored setting, for tests.
     pub silence: Option<Duration>,
+    /// How long a service that is being tried is given to object once the
+    /// connection is open.
+    pub check_wait: Duration,
 }
 
 impl Default for Timing {
@@ -94,6 +98,7 @@ impl Default for Timing {
             reconnect_pause: Duration::from_secs(1),
             renew_ahead: Duration::from_secs(90),
             silence: None,
+            check_wait: Duration::from_millis(2500),
         }
     }
 }
@@ -109,6 +114,9 @@ struct RuntimeInner {
     timing: RwLock<Timing>,
     /// Conversation → the voice session held in it, and how to end it.
     sessions: Mutex<HashMap<String, (String, Arc<tokio::sync::Notify>)>>,
+    /// Why the voice service last did not let the Selu in, and when. Gone
+    /// again with the next connection that opens.
+    problem: Mutex<Option<(link::Refusal, chrono::DateTime<chrono::Utc>)>>,
 }
 
 impl VoiceRuntime {
@@ -126,6 +134,24 @@ impl VoiceRuntime {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    pub fn note_problem(&self, problem: Option<link::Refusal>) {
+        *self
+            .0
+            .problem
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            problem.map(|problem| (problem, chrono::Utc::now()));
+    }
+
+    /// Why the voice service last refused, if the last try was refused.
+    pub fn problem(&self) -> Option<(link::Refusal, chrono::DateTime<chrono::Utc>)> {
+        *self
+            .0
+            .problem
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     #[cfg(test)]

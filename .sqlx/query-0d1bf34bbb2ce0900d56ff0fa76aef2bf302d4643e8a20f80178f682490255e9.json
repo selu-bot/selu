@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT kind, provider_id, model_id, voice, thinking_provider_id, thinking_model_id,\n                silence_seconds\n         FROM voice_settings WHERE id = 'global'",
+  "query": "SELECT kind, provider_id, model_id, voice, thinking_provider_id, thinking_model_id,\n                silence_seconds, aws_region, aws_access_key_id, aws_secret_encrypted\n         FROM voice_settings WHERE id = 'global'",
   "describe": {
     "columns": [
       {
@@ -79,6 +79,39 @@
             "name": "silence_seconds"
           }
         }
+      },
+      {
+        "name": "aws_region",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "voice_settings",
+            "name": "aws_region"
+          }
+        }
+      },
+      {
+        "name": "aws_access_key_id",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "voice_settings",
+            "name": "aws_access_key_id"
+          }
+        }
+      },
+      {
+        "name": "aws_secret_encrypted",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "voice_settings",
+            "name": "aws_secret_encrypted"
+          }
+        }
       }
     ],
     "parameters": {
@@ -91,8 +124,11 @@
       false,
       false,
       false,
+      false,
+      false,
+      false,
       false
     ]
   },
-  "hash": "f0f3a13f9bfd288e228355ce566060030db1fc4bab3132d57cb4eb5de62204fa"
+  "hash": "0d1bf34bbb2ce0900d56ff0fa76aef2bf302d4643e8a20f80178f682490255e9"
 }

@@ -57,10 +57,20 @@ export function voiceOfferingsFor<T extends { kind: string }>(offerings: readonl
   return offerings.filter((offering) => offering.kind === kind)
 }
 
-/** A voice service needs a service and a model; the thinking model needs both or neither. */
-export function canSaveVoice(input: { kind: string; provider_id: string; model_id: string; thinking_provider_id: string; thinking_model_id: string }) {
+/**
+ * A voice service needs a service and a model; the thinking model needs both or neither.
+ * Amazon's voice also needs its own access key: one that is stored, or both parts typed in.
+ */
+export function canSaveVoice(
+  input: { kind: string; provider_id: string; model_id: string; thinking_provider_id: string; thinking_model_id: string },
+  awsKey?: { needed: boolean; stored: boolean; id: string; secret: string },
+) {
   if (input.kind === 'off') return true
   if (!input.provider_id || !input.model_id.trim()) return false
+  if (awsKey?.needed) {
+    const id = Boolean(awsKey.id.trim()), secret = Boolean(awsKey.secret.trim())
+    if (id !== secret || (!id && !awsKey.stored)) return false
+  }
   return Boolean(input.thinking_provider_id) === Boolean(input.thinking_model_id)
 }
 

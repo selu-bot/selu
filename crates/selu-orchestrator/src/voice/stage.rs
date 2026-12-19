@@ -238,6 +238,21 @@ async fn stage() {
         .await
         .unwrap();
     }
+    // Amazon's voice is reached with an access key of its own.
+    let secret = app
+        .state
+        .credentials
+        .encrypt_raw(super::fakes::AWS_SECRET.as_bytes())
+        .unwrap();
+    sqlx::query(
+        "UPDATE voice_settings SET aws_access_key_id = ?, aws_secret_encrypted = ?,
+                aws_region = 'eu-north-1' WHERE id = 'global'",
+    )
+    .bind(super::fakes::AWS_KEY_ID)
+    .bind(secret)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
     // A tool a spoken yes is enough for, and one that needs more.
     for (fixture, tool, answer) in [
         ("ledger", "add_booking", json!({ "booking_id": "b2" })),

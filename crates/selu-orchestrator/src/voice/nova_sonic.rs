@@ -2,19 +2,33 @@
 //! thinks.
 //!
 //! The server holds one HTTP/2 request to
-//! `/model/{id}/invoke-with-bidirectional-stream`, authorised with the
-//! stored Bedrock key like the written Bedrock calls. Both directions are
-//! AWS event-stream frames whose payload is `{"bytes": "<base64>"}` around
-//! one JSON event. Written from the documentation as read on 2026-12-19
-//! (Nova 2 user guide: `sonic-input-events`, `sonic-output-events`,
+//! `/model/{id}/invoke-with-bidirectional-stream`. Both directions are AWS
+//! event-stream frames whose payload is `{"bytes": "<base64>"}` around one
+//! JSON event. Written from the documentation as read on 2026-12-19 (Nova 2
+//! user guide: `sonic-input-events`, `sonic-output-events`,
 //! `sonic-event-flow`, `sonic-barge-in`, `sonic-chat-history`,
 //! `sonic-cross-modal`, `sonic-tool-configuration`, `sonic-async-tools`;
 //! Bedrock API reference `InvokeModelWithBidirectionalStream`).
 //!
-//! The documentation shows this operation through AWS's SDKs with signed
-//! requests. Whether it takes a Bedrock key as bearer token over a plain
-//! HTTP/2 request, as the written Bedrock calls here do, is not written
-//! down anywhere that was read: the first real conversation will tell.
+//! # How it is authorised
+//!
+//! Not with the Bedrock key the written Bedrock calls use. AWS says so in
+//! as many words ("Amazon Bedrock API keys … You can't use them with the
+//! following API operations: InvokeModelWithBidirectionalStream", Bedrock
+//! user guide, `api-keys-supported`, read 2026-12-20), and the first real
+//! try was answered with 403. It takes an AWS access key and Signature
+//! Version 4, the way AWS's own SDK does it for this operation (read in
+//! `aws-sdk-bedrockruntime` and `aws-sigv4`, 2026-12-20):
+//!
+//! - the request is signed for the service name `bedrock`, with the hash
+//!   of an empty body and the path's model id percent-encoded;
+//! - every frame is wrapped in a second frame that carries `:date` and
+//!   `:chunk-signature`. Each signature is made over the one before it,
+//!   beginning with the request's;
+//! - the stream ends with a signed frame around nothing.
+//!
+//! The signing itself is AWS's own code (`aws-sigv4`). What has not been
+//! tried is the whole of it against AWS: nobody here holds a key.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -30,17 +44,22 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
-use super::link::{Down, Endpoints, Link, ProviderAccess, Setup, Up, Used};
+use super::link::{
+    AwsAccess, Down, Endpoints, Link, NotOpened, ProviderAccess, Refusal, Setup, Up, Used, refused,
+};
 
 /// A connection is kept for eight minutes by the service.
 const LIFETIME: Duration = Duration::from_secs(8 * 60);
 /// One text input may hold 50 KB; kept well below.
 const MAX_TEXT_BYTES: usize = 40_000;
 
-/// One event, framed as the service wants it.
-fn frame(event: &Value) -> Result<Bytes> {
+/// The name AWS signs Bedrock's requests under.
+const SIGNING_NAME: &str = "bedrock";
+
+/// One event, framed as the service wants it, before it is signed.
+fn frame(event: &Value) -> Message {
     let payload = json!({ "bytes": STANDARD.encode(event.to_string()) }).to_string();
-    let message = Message::new(Bytes::from(payload))
+    Message::new(Bytes::from(payload))
         .add_header(Header::new(
             ":message-type",
             HeaderValue::String("event".into()),
@@ -52,10 +71,117 @@ fn frame(event: &Value) -> Result<Bytes> {
         .add_header(Header::new(
             ":content-type",
             HeaderValue::String("application/json".into()),
-        ));
-    let mut buffer = BytesMut::new();
-    write_message_to(&message, &mut buffer).map_err(|error| anyhow!("could not frame: {error}"))?;
-    Ok(buffer.freeze())
+        ))
+}
+
+/// Signs what is sent, each piece over the one before it.
+struct Signer {
+    identity: aws_smithy_runtime_api::client::identity::Identity,
+    region: String,
+    /// The signature of the piece before: the request's at first.
+    last: String,
+}
+
+impl Signer {
+    fn new(access: &AwsAccess) -> Self {
+        Self {
+            identity: aws_credential_types::Credentials::new(
+                access.access_key_id.trim(),
+                access.secret_access_key.trim(),
+                None,
+                None,
+                "selu-voice",
+            )
+            .into(),
+            region: access.region.clone(),
+            last: String::new(),
+        }
+    }
+
+    /// Sign the request that opens the stream. Returns the headers to send
+    /// with it; its signature is what the first frame is signed over.
+    fn request(&mut self, url: &str, headers: &[(&str, &str)]) -> Result<Vec<(String, String)>> {
+        use aws_sigv4::http_request::{SignableBody, SignableRequest, SigningSettings, sign};
+        // As AWS's SDK signs this operation: the path encoded twice in what
+        // is signed, the path normalised, the hash of an empty body, and
+        // no header carrying that hash.
+        let params = aws_sigv4::sign::v4::SigningParams::builder()
+            .identity(&self.identity)
+            .region(&self.region)
+            .name(SIGNING_NAME)
+            .time(std::time::SystemTime::now())
+            .settings(SigningSettings::default())
+            .build()
+            .map_err(|error| anyhow!("could not prepare the signature: {error}"))?
+            .into();
+        let request = SignableRequest::new(
+            "POST",
+            url,
+            headers.iter().copied(),
+            SignableBody::Bytes(&[]),
+        )
+        .map_err(|error| anyhow!("could not sign the request: {error}"))?;
+        let (instructions, signature) = sign(request, &params)
+            .map_err(|error| anyhow!("could not sign the request: {error}"))?
+            .into_parts();
+        self.last = signature;
+        let (signed, _) = instructions.into_parts();
+        Ok(signed
+            .into_iter()
+            .map(|header| (header.name().to_string(), header.value().to_string()))
+            .collect())
+    }
+
+    fn params(&self) -> Result<aws_sigv4::event_stream::SigningParams<'_>> {
+        aws_sigv4::sign::v4::SigningParams::builder()
+            .identity(&self.identity)
+            .region(&self.region)
+            .name(SIGNING_NAME)
+            .time(std::time::SystemTime::now())
+            .settings(())
+            .build()
+            .map_err(|error| anyhow!("could not prepare the signature: {error}"))
+    }
+
+    fn written(&mut self, signed: Message, signature: String) -> Result<Bytes> {
+        self.last = signature;
+        let mut buffer = BytesMut::new();
+        write_message_to(&signed, &mut buffer)
+            .map_err(|error| anyhow!("could not frame: {error}"))?;
+        Ok(buffer.freeze())
+    }
+
+    /// One event, signed and ready to send.
+    fn event(&mut self, event: &Value) -> Result<Bytes> {
+        let (signed, signature) =
+            aws_sigv4::event_stream::sign_message(&frame(event), &self.last, &self.params()?)
+                .map_err(|error| anyhow!("could not sign: {error}"))?
+                .into_parts();
+        self.written(signed, signature)
+    }
+
+    /// The signed frame around nothing that ends the stream.
+    fn end(&mut self) -> Result<Bytes> {
+        let (signed, signature) =
+            aws_sigv4::event_stream::sign_empty_message(&self.last, &self.params()?)
+                .map_err(|error| anyhow!("could not sign: {error}"))?
+                .into_parts();
+        self.written(signed, signature)
+    }
+}
+
+/// The model's id as it stands in the path. Some ids hold a colon, which
+/// has to be encoded or the signature does not match.
+fn in_path(model_id: &str) -> String {
+    model_id
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (byte as char).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
+        .collect()
 }
 
 fn cut(text: &str) -> &str {
@@ -154,19 +280,31 @@ struct Block {
 }
 
 pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setup) -> Result<Link> {
-    let region = access
-        .base_url
-        .clone()
-        .filter(|region| !region.trim().is_empty())
-        .unwrap_or_else(|| "us-east-1".to_string());
+    let Some(aws) = &access.aws else {
+        return Err(anyhow::Error::new(NotOpened(Refusal::Credentials)));
+    };
     let url = format!(
         "{}/model/{}/invoke-with-bidirectional-stream",
         endpoints
             .bedrock
-            .replace("{region}", region.trim())
+            .replace("{region}", aws.region.trim())
             .trim_end_matches('/'),
-        setup.model_id
+        in_path(&setup.model_id)
     );
+    let host = reqwest::Url::parse(&url)
+        .ok()
+        .and_then(|url| {
+            let host = url.host_str()?.to_string();
+            Some(match url.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host,
+            })
+        })
+        .ok_or_else(|| anyhow!("the voice service's address is not valid"))?;
+    const CONTENT_TYPE: &str = "application/vnd.amazon.eventstream";
+    let mut signer = Signer::new(aws);
+    let signed_headers =
+        signer.request(&url, &[("host", &host), ("content-type", CONTENT_TYPE)])?;
     let mut builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(10));
     if endpoints.bedrock_h2_prior_knowledge {
         builder = builder.http2_prior_knowledge();
@@ -178,28 +316,44 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
     let (frames, body) = mpsc::channel::<Result<Bytes, std::io::Error>>(256);
     for event in opening(&setup, &prompt, &audio) {
         frames
-            .send(Ok(frame(&event)?))
+            .send(Ok(signer.event(&event)?))
             .await
             .map_err(|_| anyhow!("the voice connection closed while opening"))?;
     }
+    let mut request = client.post(url).header("content-type", CONTENT_TYPE);
+    for (name, value) in &signed_headers {
+        request = request.header(name, value);
+    }
     let response = tokio::time::timeout(
         Duration::from_secs(15),
-        client
-            .post(url)
-            .bearer_auth(&access.api_key)
-            .header("content-type", "application/vnd.amazon.eventstream")
-            .header("accept", "application/vnd.amazon.eventstream")
+        request
             .body(reqwest::Body::wrap_stream(ReceiverStream::new(body)))
             .send(),
     )
     .await
-    .map_err(|_| anyhow!("the voice service did not answer in time"))?
-    .map_err(|error| anyhow!("could not reach the voice service: {}", error.without_url()))?;
+    .map_err(|_| anyhow::Error::new(NotOpened(Refusal::Unreachable)))?
+    .map_err(|error| {
+        tracing::warn!(
+            "Amazon's voice service could not be reached: {}",
+            error.without_url()
+        );
+        anyhow::Error::new(NotOpened(Refusal::Unreachable))
+    })?;
     if !response.status().is_success() {
-        return Err(anyhow!(
-            "the voice service refused the connection ({})",
-            response.status()
-        ));
+        let status = response.status().as_u16();
+        // AWS names the error in a header; the body says more.
+        let kind = response
+            .headers()
+            .get("x-amzn-errortype")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        let body = tokio::time::timeout(Duration::from_secs(5), response.text())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        return Err(refused("Amazon Bedrock", status, &kind, &body));
     }
 
     let (link, mut up, down) = Link::pair();
@@ -271,11 +425,18 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
                     // The service stops by itself when the person talks
                     // over it, and has nothing to hold or to be told about
                     // what was heard.
-                    Up::Heard { .. } | Up::Hold(_) | Up::Cancel | Up::Commentary { .. } => continue,
+                    // After a tool result its model goes on by itself.
+                    Up::Heard { .. }
+                    | Up::Hold(_)
+                    | Up::Cancel
+                    | Up::Commentary { .. }
+                    | Up::Respond => continue,
                     Up::Close => break,
                 };
                 for event in events {
-                    let Ok(bytes) = frame(&event) else { continue };
+                    let Ok(bytes) = signer.event(&event) else {
+                        continue;
+                    };
                     if frames.send(Ok(bytes)).await.is_err() {
                         return;
                     }
@@ -287,9 +448,12 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
                 json!({ "event": { "promptEnd": { "promptName": prompt }}}),
                 json!({ "event": { "sessionEnd": {} }}),
             ] {
-                if let Ok(bytes) = frame(&event) {
+                if let Ok(bytes) = signer.event(&event) {
                     let _ = frames.send(Ok(bytes)).await;
                 }
+            }
+            if let Ok(bytes) = signer.end() {
+                let _ = frames.send(Ok(bytes)).await;
             }
         }
     };
@@ -304,15 +468,15 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
         let reason = 'stream: loop {
             let chunk = match body.next().await {
                 Some(Ok(chunk)) => chunk,
-                Some(Err(_)) => break "connection_lost",
-                None => break "closed",
+                Some(Err(_)) => break "connection_lost".to_string(),
+                None => break "closed".to_string(),
             };
             buffer.extend_from_slice(&chunk);
             loop {
                 let message = match decoder.decode_frame(&mut buffer) {
                     Ok(DecodedFrame::Complete(message)) => message,
                     Ok(DecodedFrame::Incomplete) => break,
-                    Err(_) => break 'stream "connection_lost",
+                    Err(_) => break 'stream "connection_lost".to_string(),
                 };
                 let header = |name: &str| {
                     message
@@ -326,8 +490,11 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
                 };
                 if header(":message-type").as_deref() == Some("exception") {
                     let kind = header(":exception-type").unwrap_or_else(|| "exception".into());
-                    tracing::warn!(kind, "The voice service ended the connection with an error");
-                    break 'stream "provider_error";
+                    let body = String::from_utf8_lossy(message.payload().as_ref()).into_owned();
+                    // Logged with what the service wrote, and told on as
+                    // the reason the connection ended.
+                    let why = super::link::refusal_of(&refused("Amazon Bedrock", 0, &kind, &body));
+                    break 'stream why.as_reason();
                 }
                 let Some(event) = serde_json::from_slice::<Value>(message.payload().as_ref())
                     .ok()
@@ -435,11 +602,7 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
                 }
             }
         };
-        let _ = down
-            .send(Down::Closed {
-                reason: reason.to_string(),
-            })
-            .await;
+        let _ = down.send(Down::Closed { reason }).await;
     });
     Ok(link)
 }

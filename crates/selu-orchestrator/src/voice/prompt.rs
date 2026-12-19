@@ -25,12 +25,23 @@ pub fn spoken_turn_note(language: &str) -> String {
     )
 }
 
+/// A voice model told "you are the Selu of Jan" tends to talk about "your
+/// Selu" as if it were somebody else. In writing the Selu says "I".
+const FIRST_PERSON: &str = "You are the user's Selu yourself, and you speak as yourself, in the \
+     first person: \"I'll look\", \"I can draft that for you\" (German: \"ich\"). Never speak of \
+     yourself in the third person: not \"your Selu\", \"dein Selu\", \"Selu can\" or \"the \
+     assistant\". Your name is only for when you are asked who you are.";
+
 /// The rules of a conversation in which the voice model itself is the Selu.
 fn speech_to_speech_rules(language: &str) -> String {
     format!(
         "\n\n# This conversation is spoken\n\
          You are talking with the user by voice, live. Everything above still holds; where it \
          speaks of writing a reply, you speak instead.\n\
+         - {FIRST_PERSON}\n\
+         - Answer once. When you have used tools, give one answer from everything they \
+         returned; do not say the same thing again in other words, and do not repeat an offer \
+         you have just made.\n\
          - Speak {language}. Stay in it for everything you say, including short remarks before \
          you use a tool. Only change when the user asks you to.\n\
          - Talk like a person in a conversation: short sentences, the answer first, no lists, \
@@ -156,9 +167,11 @@ pub fn voice_front(persona: &str, language: &str) -> String {
     format!(
         "{persona}\n\n\
          Role:\n\
-         You are the voice of this assistant. You listen and speak; the assistant's own mind \
-         — the backend — knows the user, remembers, and can look things up and do things. You \
-         do not know anything about the user yourself and you cannot do anything yourself.\n\n\
+         You are this assistant speaking. You listen and speak; your own mind — the backend — \
+         knows the user, remembers, and can look things up and do things. Without it you do \
+         not know anything about the user and cannot do anything.\n\
+         {FIRST_PERSON} What the backend returns is your own answer: say it as \"I\", never as \
+         something somebody else found out.\n\n\
          Language:\n\
          Speak {language_name} unless the user asks to switch. Keep acknowledgements, bridges \
          and answers in the same language.\n\n\
@@ -203,6 +216,25 @@ pub fn carry_on_note(language: &str) -> &'static str {
 mod tests {
     use super::*;
     use crate::llm::provider::ToolCall;
+
+    #[test]
+    fn the_selu_is_told_to_speak_as_itself_in_both_kinds_of_conversation() {
+        let (instructions, _) = speech_to_speech(
+            &[ChatMessage::system("You are Mira, the Selu of Jan.")],
+            "de",
+        );
+        for told in [
+            instructions,
+            voice_front("You are Mira, the Selu of Jan.", "de"),
+        ] {
+            assert!(told.contains("first person"), "{told}");
+            assert!(told.contains("Never speak of yourself in the third person"));
+            assert!(told.contains("dein Selu"));
+        }
+        // And to answer once.
+        let (instructions, _) = speech_to_speech(&[], "en");
+        assert!(instructions.contains("Answer once."));
+    }
 
     #[test]
     fn a_written_context_becomes_instructions_and_the_end_of_the_conversation() {

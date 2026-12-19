@@ -137,6 +137,18 @@ describe('voice conversations under usage', () => {
     expect(canSaveVoice({ ...base, thinking_provider_id: 'anthropic', thinking_model_id: 'quick' })).toBe(true)
     expect(voiceOfferingsFor([{ kind: 'voice_front' }, { kind: 'speech_to_speech' }], 'voice_front')).toEqual([{ kind: 'voice_front' }])
   })
+
+  it('needs both parts of an access key for Amazon’s voice, or one that is already stored', () => {
+    const amazon = { kind: 'speech_to_speech', provider_id: 'bedrock', model_id: 'amazon.nova-2-5-sonic', thinking_provider_id: '', thinking_model_id: '' }
+    const key = (stored: boolean, id: string, secret: string) => ({ needed: true, stored, id, secret })
+    expect(canSaveVoice(amazon, key(false, '', ''))).toBe(false)
+    expect(canSaveVoice(amazon, key(false, 'AKID', ''))).toBe(false)
+    expect(canSaveVoice(amazon, key(true, '', 'secret'))).toBe(false)
+    expect(canSaveVoice(amazon, key(false, 'AKID', 'secret'))).toBe(true)
+    expect(canSaveVoice(amazon, key(true, '', ''))).toBe(true)
+    // Other services have no such key to ask for.
+    expect(canSaveVoice({ ...amazon, provider_id: 'openai' }, { needed: false, stored: false, id: '', secret: '' })).toBe(true)
+  })
 })
 
 describe('choosing models', () => {

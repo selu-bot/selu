@@ -6,6 +6,7 @@
 //! 2026-12-19 (guides `realtime-conversations`, `voice-websockets`,
 //! `realtime-vad`; reference `realtime/client-events`, `server-events`).
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
@@ -16,7 +17,9 @@ use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
-use super::link::{Down, Endpoints, Link, ProviderAccess, Setup, Up, Used};
+use super::link::{
+    Down, Endpoints, Link, NotOpened, ProviderAccess, Refusal, Setup, Up, Used, websocket_refused,
+};
 
 /// The model that writes down what the person said. It runs beside the
 /// speech model and is what approvals and the transcript rest on.
@@ -101,6 +104,40 @@ fn used(usage: &Value) -> Used {
     }
 }
 
+/// What is asked of the model next, when it is not answering.
+enum Next {
+    Ask(Value),
+    /// It was to go on, but an answer it began by itself has seen
+    /// everything there is: asking again would repeat that answer.
+    AlreadyAnswered,
+    Nothing,
+}
+
+fn next_answer(waiting: &mut VecDeque<Value>, want: &mut bool, fresh: &mut bool) -> Next {
+    if let Some(say) = waiting.pop_front() {
+        return Next::Ask(say);
+    }
+    if !std::mem::take(want) {
+        return Next::Nothing;
+    }
+    if std::mem::take(fresh) {
+        Next::Ask(json!({ "type": "response.create" }))
+    } else {
+        Next::AlreadyAnswered
+    }
+}
+
+/// Tell the session that the answer it waits for has been given already.
+async fn already_answered(down: &tokio::sync::mpsc::Sender<Down>) -> bool {
+    down.send(Down::ResponseStarted).await.is_ok()
+        && down
+            .send(Down::ResponseDone {
+                used: Used::default(),
+            })
+            .await
+            .is_ok()
+}
+
 pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setup) -> Result<Link> {
     let url = format!(
         "{}/v1/realtime?model={}",
@@ -125,9 +162,8 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
         tokio_tungstenite::connect_async(request),
     )
     .await
-    .map_err(|_| anyhow!("the voice service did not answer in time"))?
-    // The error can name the address; never the key.
-    .map_err(|error| anyhow!("could not reach the voice service: {error}"))?;
+    .map_err(|_| anyhow::Error::new(NotOpened(Refusal::Unreachable)))?
+    .map_err(|error| websocket_refused("OpenAI Realtime", error))?;
     let (mut sink, mut stream) = socket.split();
 
     sink.send(Message::text(session_update(&setup, true).to_string()))
@@ -139,8 +175,18 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
 
     let (link, mut up, down) = Link::pair();
     tokio::spawn(async move {
-        // What must wait until the model has finished its current answer.
-        let mut waiting: Vec<Value> = Vec::new();
+        // What is to be said word for word, waiting until the model has
+        // finished its current answer.
+        let mut waiting: VecDeque<Value> = VecDeque::new();
+        // The model is to go on. However often that is asked while it has
+        // not yet, it goes on once: asking per tool result is what makes
+        // one question get several answers.
+        let mut want = false;
+        // Something was put into the conversation that no answer has seen
+        // yet. An answer only sees what was there when it began.
+        let mut fresh = false;
+        // The answer now beginning was asked for from here.
+        let mut requested = false;
         let mut answering = false;
         let mut ready = false;
         loop {
@@ -153,15 +199,14 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
                             "type": "input_audio_buffer.append",
                             "audio": STANDARD.encode(&pcm),
                         })),
-                        Up::ToolResult { call_id, output, respond } => {
+                        Up::ToolResult { call_id, output } => {
                             out.push(json!({
                                 "type": "conversation.item.create",
                                 "item": { "type": "function_call_output", "call_id": call_id, "output": output }
                             }));
-                            if respond {
-                                waiting.push(json!({ "type": "response.create" }));
-                            }
+                            fresh = true;
                         }
+                        Up::Respond => want = true,
                         Up::ToolOutcome { name, arguments, output } => {
                             let call_id = format!("call_{}", uuid::Uuid::new_v4().simple());
                             out.push(json!({
@@ -172,9 +217,10 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
                                 "type": "conversation.item.create",
                                 "item": { "type": "function_call_output", "call_id": call_id, "output": output }
                             }));
-                            waiting.push(json!({ "type": "response.create" }));
+                            fresh = true;
+                            want = true;
                         }
-                        Up::Speak { text } => waiting.push(json!({
+                        Up::Speak { text } => waiting.push_back(json!({
                             "type": "response.create",
                             "response": {
                                 "instructions": format!(
@@ -187,8 +233,9 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
                         })),
                         Up::Context { text, respond } => {
                             out.push(item("system", &text));
+                            fresh = true;
                             if respond {
-                                waiting.push(json!({ "type": "response.create" }));
+                                want = true;
                             }
                         }
                         Up::Heard { item_id, played_ms } => out.push(json!({
@@ -213,9 +260,17 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
                         Up::Close => break,
                     }
                     // One answer at a time writes to the conversation.
-                    if !answering && !waiting.is_empty() {
-                        out.push(waiting.remove(0));
-                        answering = true;
+                    let mut skipped = false;
+                    if !answering {
+                        match next_answer(&mut waiting, &mut want, &mut fresh) {
+                            Next::Ask(event) => {
+                                out.push(event);
+                                answering = true;
+                                requested = true;
+                            }
+                            Next::AlreadyAnswered => skipped = true,
+                            Next::Nothing => {}
+                        }
                     }
                     let mut failed = false;
                     for event in out {
@@ -226,6 +281,9 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
                     }
                     if failed {
                         let _ = down.send(Down::Closed { reason: "connection_lost".into() }).await;
+                        return;
+                    }
+                    if skipped && !already_answered(&down).await {
                         return;
                     }
                 }
@@ -268,6 +326,11 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
                         }),
                         "response.created" => {
                             answering = true;
+                            // An answer the model began by itself (the
+                            // person spoke) has seen all that was there.
+                            if !std::mem::take(&mut requested) {
+                                fresh = false;
+                            }
                             Some(Down::ResponseStarted)
                         }
                         "response.output_audio.delta" => STANDARD
@@ -291,18 +354,35 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
                                 return;
                             }
                             // The next answer that was waiting can start.
-                            if !waiting.is_empty() {
-                                let next = waiting.remove(0);
-                                answering = true;
-                                if sink.send(Message::text(next.to_string())).await.is_err() {
-                                    let _ = down.send(Down::Closed { reason: "connection_lost".into() }).await;
-                                    return;
+                            match next_answer(&mut waiting, &mut want, &mut fresh) {
+                                Next::Ask(next) => {
+                                    answering = true;
+                                    requested = true;
+                                    if sink.send(Message::text(next.to_string())).await.is_err() {
+                                        let _ = down.send(Down::Closed { reason: "connection_lost".into() }).await;
+                                        return;
+                                    }
                                 }
+                                Next::AlreadyAnswered => {
+                                    if !already_answered(&down).await {
+                                        return;
+                                    }
+                                }
+                                Next::Nothing => {}
                             }
                             None
                         }
                         "error" => {
-                            let code = event["error"]["code"].as_str().unwrap_or("error").to_string();
+                            let code = event["error"]["code"]
+                                .as_str()
+                                .or_else(|| event["error"]["type"].as_str())
+                                .unwrap_or("error")
+                                .to_string();
+                            tracing::warn!(
+                                code,
+                                message = event["error"]["message"].as_str().unwrap_or_default(),
+                                "OpenAI Realtime reported an error"
+                            );
                             // Cancelling when nothing is being said is not trouble.
                             (code != "response_cancel_not_active").then_some(Down::Trouble { code })
                         }
@@ -324,4 +404,47 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
             .await;
     });
     Ok(link)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_model_is_asked_to_go_on_once_however_often_that_was_wanted() {
+        let (mut waiting, mut want, mut fresh) = (VecDeque::new(), true, true);
+        assert!(matches!(
+            next_answer(&mut waiting, &mut want, &mut fresh),
+            Next::Ask(event) if event == json!({ "type": "response.create" })
+        ));
+        // Nothing more is wanted, and what was there has been seen.
+        assert!(matches!(
+            next_answer(&mut waiting, &mut want, &mut fresh),
+            Next::Nothing
+        ));
+    }
+
+    #[test]
+    fn an_answer_the_model_began_by_itself_is_not_asked_for_again() {
+        // The tools answered, then the person spoke and the model answered
+        // by itself, seeing everything: `fresh` was cleared by that.
+        let (mut waiting, mut want, mut fresh) = (VecDeque::new(), true, false);
+        assert!(matches!(
+            next_answer(&mut waiting, &mut want, &mut fresh),
+            Next::AlreadyAnswered
+        ));
+        assert!(!want);
+    }
+
+    #[test]
+    fn what_is_to_be_said_word_for_word_comes_before_going_on() {
+        let say = json!({ "type": "response.create", "response": { "instructions": "x" } });
+        let (mut waiting, mut want, mut fresh) = (VecDeque::from([say.clone()]), true, true);
+        assert!(matches!(
+            next_answer(&mut waiting, &mut want, &mut fresh),
+            Next::Ask(event) if event == say
+        ));
+        // Going on is still owed afterwards.
+        assert!(want && fresh);
+    }
 }

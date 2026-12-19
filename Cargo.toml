@@ -94,6 +94,9 @@ arc-swap = "1"
 # AWS Event Stream parsing (for Bedrock converse-stream)
 aws-smithy-eventstream = "0.61"
 aws-smithy-types = "1.4"
+aws-sigv4 = { version = "1.3", default-features = false, features = ["sign-http", "sign-eventstream", "http1"] }
+aws-credential-types = "1.2"
+aws-smithy-runtime-api = "1"
 bytes = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 

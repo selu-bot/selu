@@ -11651,3 +11651,338 @@ entries:
       events) carries `created_at` in the same UTC form as everywhere
       else; it had no zone, so a browser showed the time off by its
       offset until the next reload.
+
+- id: 2026-12-20-voice-one-question-one-answer
+  date: 2026-12-20
+  pr:
+  area: voice
+  type: changed
+  audience: both
+  summary: "Speech to speech: a question that needs several tools gets one answer and one stored message (it was answered once per tool); the Selu speaks as itself; a question said aloud is no longer stored in the reply"
+  affected_files:
+    - crates/selu-orchestrator/src/voice/session.rs
+    - crates/selu-orchestrator/src/voice/openai_realtime.rs
+    - crates/selu-orchestrator/src/voice/link.rs
+    - crates/selu-orchestrator/src/voice/prompt.rs
+  docs_sections:
+    - user-guide/selu/talking
+    - reference/voice-sessions
+  details: |
+    Found in the first real conversations (OpenAI, speech to speech).
+    Nothing here changes a message a client relies on.
+
+    WHAT HAPPENED. Asked for the newest messages, the Selu called six
+    tools and then gave the same summary about five times in different
+    words, each stored as its own message, after a first message that
+    only said "one moment, I'll look".
+
+    WHY. One answer of the voice model can ask for several tools. The
+    Selu told the model to go on once per tool result whenever a tool had
+    answered before the model had finished writing the next call — which
+    is the normal case for quick tools. Six results, six requests to go
+    on, up to six answers. And the exchange was closed and stored every
+    time an answer of the model ended, so the short sentence before the
+    tools became a message of its own.
+
+    NOW.
+    - The tools of one answer are answered together: results are handed
+      to the model as they come, and it is asked to go on once — when the
+      answer that asked for them is over and every one of them has
+      answered. A model that then asks for another tool is asked again
+      once after that one: once per answer that used tools, never per
+      tool.
+    - If the person speaks meanwhile and the model answers by itself,
+      seeing everything the tools returned, it is not asked again.
+    - One spoken answer is one stored message: what the Selu said before
+      its tools ("One moment, I'll look.") and what it said after them
+      are one reply, stored when the model owes nothing more. Clients
+      see what they saw: one assistant line that grows, one final.
+    - While tools are done and the answer is not there yet, the state
+      stays `working` instead of flickering to `listening`.
+    - The voice models are told to answer once from everything their
+      tools returned and not to repeat an offer they just made.
+    Amazon's voice (Nova Sonic) goes on by itself after a tool result and
+    was never asked per tool; it gets the same "one stored message".
+    The voice in front cannot do this: its answer is one written turn.
+
+    FIRST PERSON. In voice the Selu spoke of itself as "your Selu" ("Dein
+    Selu ist da", "kann dein Selu dir …"). Both kinds of voice model are
+    now told that they are the Selu and speak as "I" ("ich"), never as
+    "your Selu", "Selu can" or "the assistant"; the voice in front is no
+    longer described to itself as "the voice of this assistant". A
+    second greeting after "Pardon." is the model's and was left alone.
+
+    THE QUESTION SAID ALOUD is not part of the reply any more ("Action:
+    Add booking Shall I do that?" used to end up in the stored message).
+    The contract always said spoken questions are not stored; now that
+    is so.
+
+    VOICE IN FRONT: after the final assistant line (the written answer,
+    with its `message_id`) no further lines of that answer are sent while
+    the voice reads on. The next assistant line a client gets belongs to
+    whatever comes after the person's next words.
+
+    TESTED against the stand-ins: six tools in one answer, each answering
+    before the next call; tools one after the other; tools still at work
+    when the answer ends; Nova Sonic with two tools; the question not
+    stored; no line after the final one. NOT tested against OpenAI — the
+    next real conversation with a question that needs several tools is
+    the proof.
+
+- id: 2026-12-20-voice-amazon-access-key-and-check
+  date: 2026-12-20
+  pr:
+  area: voice
+  type: changed
+  audience: both
+  summary: "Amazon's voice needs an AWS access key of its own (the Bedrock key is not accepted by AWS for it); an administrator can try the chosen voice service and is told in plain words why it refuses"
+  affected_files:
+    - crates/selu-orchestrator/src/voice/nova_sonic.rs
+    - crates/selu-orchestrator/src/voice/link.rs
+    - crates/selu-orchestrator/src/voice/check.rs
+    - crates/selu-orchestrator/src/voice/settings.rs
+    - crates/selu-orchestrator/src/api/voice.rs
+    - crates/selu-orchestrator/migrations/0133_voice_aws_access.sql
+    - ui/src/features/connections/VoiceSection.tsx
+  docs_sections:
+    - user-guide/llm-providers/bedrock
+    - user-guide/selu/talking
+    - reference/api
+  details: |
+    STATE, TO BE SAID PLAINLY: Amazon's voice has still not held a real
+    conversation. What is described here was built from AWS's
+    documentation and its SDK's source and is tested against a stand-in
+    that checks signatures the way AWS documents them. Nobody has tried
+    it with an AWS account yet.
+
+    WHY IT FAILED WITH 403. Selu reached Amazon's voice with the Bedrock
+    key ("API key", a bearer token) that the written Bedrock calls use.
+    AWS does not accept that kind of key for the call Nova Sonic speaks
+    through: "Amazon Bedrock API keys … You can't use them with the
+    following API operations: InvokeModelWithBidirectionalStream"
+    (Bedrock user guide, "Supported … API keys", read 2026-12-20). It
+    takes an AWS access key and signed requests. (The model card of Nova
+    2.5 Sonic shows a sample with an API key; that contradicts the page
+    above, and the 403 agrees with the page.)
+
+    WHAT AN ADMINISTRATOR DOES NOW (web app → System → AI services →
+    "How Selu talks with you" → Voice → Change, with Amazon Bedrock as
+    the service). Three new fields:
+    - "Access key ID" and "Secret access key": an AWS access key of an
+      IAM user (long-lived; a key with a session token is not supported).
+      It needs the permission `bedrock:InvokeModel` for the model — AWS
+      has no separate permission for the two-way stream. The secret is
+      encrypted when saved and never shown or sent back; leaving both
+      fields empty keeps the stored key.
+    - "AWS region": one of us-east-1, us-west-2, eu-north-1,
+      ap-northeast-1 — the only regions Nova Sonic exists in. It is the
+      voice's own region and need not be the one written Bedrock calls
+      use. Model ids are used as they are; cross-region ids ("us.…",
+      "eu.…") are not supported by AWS for these models.
+    The Bedrock connection under "Connected services" is not needed for
+    voice, and its key is never sent to the voice service.
+    Models: `amazon.nova-2-5-sonic` (suggested), `amazon.nova-2-sonic-v1:0`
+    (AWS: end of life no sooner than 2 December 2026 — may be gone).
+    Access to Amazon's own models is on by default in an AWS account.
+
+    A SELU THAT HAD AMAZON'S VOICE CHOSEN BEFORE THIS has no access key
+    for it. Until one is entered, `GET /api/v1/instance` and
+    `GET /api/v1/voice` say `on_device` with `provider_not_ready`, so
+    phones and browsers use their own voice instead of running into the
+    refusal, and the Voice card says what is missing.
+
+    "TRY IT" (new button on the Voice card; `POST
+    /api/v1/voice/settings/check`, administrators only). Selu opens a
+    connection to the chosen voice service the way a conversation would,
+    waits about two and a half seconds for the service to object, and
+    closes it. Nothing is said, no sound is sent, and nothing of anybody
+    goes along: no instructions of a Selu, no tools, no history. For
+    OpenAI Live this is a few seconds of an open session (billed by the
+    second); for the other two nothing is produced.
+    Answer: `{"ok": true}` or `{"ok": false, "reason": …, "message": …}`
+    with `message` in the administrator's language. Reasons:
+      `credentials`        the service did not accept the key (wrong,
+                           expired, incomplete, or of a kind it does not take)
+      `not_permitted`      the key is fine but may not do this
+      `model_unavailable`  the model is not offered to the account, not
+                           in this region, or gone
+      `unreachable`        the service could not be reached at all
+      `other`              anything else; the log has what was said
+      `not_set_up`         no voice service is chosen
+    Works for all three voice services.
+
+    THE SAME REASON WITHOUT ASKING. Whenever the voice service refuses a
+    connection — when a conversation starts, when one is renewed, or
+    inside the stream — the reason is kept until a connection opens
+    again and shown on the Voice card ("The voice doesn't work right
+    now", the sentence for the reason, and that phones and browsers use
+    their own voice until then). `GET /api/v1/voice/settings` has:
+      `ready`         the chosen service has the key it needs
+      `problem`       `{"reason": …, "at": <time>}` or null
+      `aws_regions`   the regions that can be chosen
+      `settings.aws_region`, `settings.aws_access_key_set`
+      `offerings[].needs_aws_access_key`
+    `PUT` takes `aws_access_key_id`, `aws_secret_access_key`,
+    `aws_region`. New refusals (400): `voice.aws_access_key_needed`,
+    `voice.aws_access_key_incomplete`, `voice.aws_region_not_offered`.
+    The note is kept in memory: it is gone after a restart.
+    Clients of a conversation get what they got: `error`
+    `voice.provider_unavailable` (fatal), then `ended` with
+    `fallback: "on_device"`. A service that says no to the key, the
+    permission or the model is not asked three more times first.
+
+    IN THE LOG (for whoever runs the Selu): one warning per refusal with
+    the service, the HTTP status, the name the service gives the error
+    (`x-amzn-errortype` for AWS, the error code for OpenAI), the
+    service's answer (up to 2000 characters) and the reason Selu drew
+    from it. Never a key, never a signature. OpenAI's `error` events are
+    logged with their code and message.
+
+    HOW IT IS SIGNED (developers). Signature Version 4, service name
+    `bedrock`, the hash of an empty body, the model id percent-encoded
+    in the path; every event-stream frame wrapped in a frame with `:date`
+    and `:chunk-signature`, each signed over the one before, starting
+    from the request's signature; a signed empty frame ends the stream.
+    The signing is AWS's own crate (`aws-sigv4`).
+
+- id: 2026-12-20-voice-contract-additions
+  date: 2026-12-20
+  pr:
+  area: voice
+  type: changed
+  audience: developers
+  summary: "Client contract of voice conversations: a refused opening carries its error code in the X-Selu-Error header; three decisions written down; what the entries of 19 December say about the iPhone app corrected"
+  affected_files:
+    - crates/selu-orchestrator/src/api/voice.rs
+    - crates/selu-orchestrator/src/voice/session.rs
+  docs_sections:
+    - reference/voice-sessions
+    - user-guide/channels/ios
+    - user-guide/selu/talking
+  details: |
+    Adds to `2026-12-19-voice-client-contract`. Nothing a released client
+    relies on has changed; everything here is an addition or a
+    correction of what was written.
+
+    1. THE CODE OF A REFUSED OPENING, IN A HEADER. Every refusal of
+    `GET /api/v1/voice/sessions` (401, 403, 404, 409, 500) now carries
+    its error code in the response header `X-Selu-Error`, for example
+    `X-Selu-Error: conversation.not_found` or
+    `X-Selu-Error: voice.not_available`. The body is exactly as before
+    (`{"error": {"code", "message"}}`, plus `mode` and `reason` for
+    `voice.not_available`). Reason: a client that opens a WebSocket
+    cannot always read the body of a refused upgrade — an iPhone cannot —
+    but it can read headers. A Selu from before live voice sends no such
+    header with its 404; a client that finds none goes on as it does
+    today (the iPhone app asks `GET /api/v1/voice` once). With the
+    header, that second request is not needed.
+
+    2. DECIDED, SO NOBODY REOPENS IT.
+    - A click in the signed-in web app counts like a tap. A question a
+      spoken yes cannot answer (`spoken_ok: false`, anything
+      `destructive`) is answered by the tap on the unlocked phone or by
+      the click in the web app where the person is signed in
+      (`POST /api/v1/approvals/{id}/decision`). The contract's "needs a
+      tap" means: not by voice.
+    - Switching the voice service off (or changing it) lets running
+      conversations carry on until they end. A session keeps the
+      settings it started with; only the next one is opened with the new
+      setting, or refused.
+    - There is no longest length of a conversation, on the Selu or in
+      the apps. The Selu renews its connection to the voice service as
+      often as needed. The iPhone app's one-hour cap is gone.
+
+    3. CORRECTIONS OF WHAT THE ENTRIES OF 19 DECEMBER SAY ABOUT THE
+    iPHONE APP (source: selu-ios `docs/LIVE_VOICE.md`).
+    - `2026-12-19-ios-live-voice` says the app is "not yet wired" and
+      "do not document as available". That is over: the app is wired to
+      this contract (A1–A12 gone through), and real conversations have
+      been held with OpenAI from the iPhone app against a Selu behind
+      nginx. The iPhone page can describe live conversations — with
+      OpenAI. Amazon's voice has not held a real conversation yet
+      (`2026-12-20-voice-amazon-access-key-and-check`).
+    - The contract entry (section 8, and "Timing" in section 9) says the
+      app ends a session itself after 30 seconds of silence. It does
+      not: the Selu ends a quiet session after `silence_seconds`; the
+      app only keeps a guard for a Selu that fails to — the Selu's value
+      plus 60 seconds, more while a question waits or the Selu works or
+      speaks.
+    - Section 9 (A8) says a `session.ready` "can arrive later than the 3
+      seconds the app waits; the defaults the app then uses are the real
+      values". The app no longer assumes defaults after 3 seconds: it
+      sends nothing until `session.ready` has arrived.
+    - Section 9 (A2): the app tells "no live voice here" from
+      "conversation gone" with a second request after a 404. With the
+      header of point 1 it can read the code directly.
+
+    4. TWO THINGS THE CONTRACT SAID AND THE SELU NOW DOES
+    (`2026-12-20-voice-one-question-one-answer`): a question said aloud
+    is never stored; in a voice-front session no assistant lines of an
+    answer follow its final line.
+
+    Not changed, and why: switching off does not end running sessions
+    (decided, point 2); the stand-ins can be run as a whole Selu for a
+    real client with the ignored test `voice::stage` (added by the web
+    session), which now also gives Amazon's stand-in its access key.
+
+- id: 2026-12-20-voice-reverse-proxy-nginx
+  date: 2026-12-20
+  pr:
+  area: self-hosting
+  type: changed
+  audience: users
+  summary: "nginx in front of Selu needs a location of its own for voice conversations: the usual location for streamed answers switches the WebSocket upgrade off; with long read and send timeouts"
+  affected_files:
+    - crates/selu-orchestrator/src/api/voice.rs
+  docs_sections:
+    - user-guide/self-hosting/remote-access
+    - user-guide/self-hosting/docker
+  details: |
+    Adds to `2026-12-19-voice-reverse-proxy`, from the first real setup
+    (a Selu behind nginx): everything worked except voice.
+
+    WHY. A location that proxies Selu the way streamed answers need it
+    usually has `proxy_set_header Connection '';` (so that answers
+    stream) and passes no `Upgrade` header. With that, the request to
+    open a voice conversation reaches Selu as an ordinary request, not
+    as a WebSocket, and voice never starts — while chat, cards and
+    everything else work. The entry of 19 December names the headers
+    but not this case: adding them to the existing location would break
+    what `Connection ''` is there for. Voice needs a location of its
+    own.
+
+    WHAT TO WRITE (nginx; the path is under the Selu's base path if it
+    has one):
+
+      location /api/v1/voice/sessions {
+          proxy_pass http://127.0.0.1:3000;      # where Selu listens
+          proxy_http_version 1.1;
+          proxy_set_header Upgrade $http_upgrade;
+          proxy_set_header Connection "upgrade";
+          proxy_set_header Host $host;
+          proxy_set_header X-Forwarded-Proto $scheme;
+          proxy_read_timeout 3600s;
+          proxy_send_timeout 3600s;
+          proxy_buffering off;
+      }
+
+    and leave the existing location for everything else as it is.
+
+    THE TIMEOUTS. nginx closes a proxied connection when the server
+    behind it has sent nothing for `proxy_read_timeout` (60 seconds
+    unless set). A voice conversation can be that quiet — while the
+    person is muted, or while nobody speaks. Selu sends a WebSocket ping
+    every 20 seconds so that such a connection is not taken for a dead
+    one, which by nginx's own documentation is enough to keep it open
+    with the default. Set long read and send timeouts all the same (an
+    hour in the example, or longer): a conversation has no longest
+    length of its own, and it should not hang on the ping alone. This
+    has not been measured on a real nginx with a muted conversation.
+
+    HOW TO TELL. In the web app the talking screen says it could not
+    connect and falls back to the device's voice; in the iPhone app a
+    conversation starts with the phone's own voice although the Selu has
+    a voice service. In nginx's access log the request to
+    `/api/v1/voice/sessions` shows a status other than 101.
+    Caddy, Traefik, Cloudflare Tunnel and Tailscale need nothing of
+    this.

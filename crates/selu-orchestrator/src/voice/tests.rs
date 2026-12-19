@@ -13,8 +13,10 @@ use crate::llm::provider::LlmResponse;
 use crate::permissions::tool_policy::ToolPolicy;
 use crate::proactive::test_support::{Fixture, TestApp, install_fixture, test_app};
 
+use super::check::Checked;
 use super::fakes::{Conn, FakeVoice, Speaks, tenth_of_a_second};
 use super::link::Endpoints;
+use super::link::Refusal;
 use super::session::{self, FromClient, ToClient, Who};
 use super::settings::{self, Kind};
 use super::{Timing, VoiceRuntime};
@@ -37,6 +39,7 @@ fn quick() -> Timing {
         reconnect_pause: Duration::from_millis(20),
         renew_ahead: Duration::from_secs(90),
         silence: Some(Duration::from_secs(30)),
+        check_wait: Duration::from_millis(250),
     }
 }
 
@@ -70,6 +73,23 @@ async fn voice_app(kind: Kind, speaks: Speaks) -> Voice {
     .execute(&app.state.db)
     .await
     .unwrap();
+    if speaks == Speaks::NovaSonic {
+        // Amazon's voice is reached with an access key of its own.
+        let secret = app
+            .state
+            .credentials
+            .encrypt_raw(super::fakes::AWS_SECRET.as_bytes())
+            .unwrap();
+        sqlx::query(
+            "UPDATE voice_settings SET aws_access_key_id = ?, aws_secret_encrypted = ?,
+                    aws_region = 'eu-north-1' WHERE id = 'global'",
+        )
+        .bind(super::fakes::AWS_KEY_ID)
+        .bind(secret)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    }
     point_at(&app.state.voice, &fake);
     app.state.voice.set_timing(quick());
     Voice { app, fake }
@@ -560,6 +580,29 @@ async fn the_persons_own_spoken_yes_carries_the_call_out() {
             .unwrap();
     assert_eq!(approval.status, "approved");
     assert_eq!(approval.decided_via.as_deref(), Some("voice"));
+
+    // The model goes on once, and what it says is the reply. The question
+    // was the system asking: it is not part of the reply and is not stored.
+    eventually("the go", async || asked_to_go_on(&conn).await == 1).await;
+    conn.selu_says("Done, the bread is booked.").await;
+    let said = talk
+        .until_where("the stored reply", |event| {
+            event["type"] == "transcript" && event["role"] == "assistant" && event["final"] == true
+        })
+        .await;
+    assert_eq!(said["text"], "Done, the bread is booked.");
+    assert_eq!(
+        spoken_replies(&talk, &voice).await,
+        vec!["Done, the bread is booked.".to_string()]
+    );
+    let question = asked[0].summary.trim();
+    assert!(
+        talk.messages(&voice)
+            .await
+            .iter()
+            .all(|(role, content, _)| role != "assistant" || !content.contains(question)),
+        "the spoken question is not stored"
+    );
 }
 
 #[tokio::test]
@@ -1094,10 +1137,20 @@ async fn nova_sonic_is_held_over_one_two_way_stream() {
         conn.path,
         "/model/amazon.nova-2-5-sonic/invoke-with-bidirectional-stream"
     );
-    assert_eq!(
-        conn.authorization.as_deref(),
-        Some(&*format!("Bearer {KEY}"))
+    // Not the Bedrock key of the written calls, which AWS does not take
+    // here: the request is signed with the voice's own access key, for
+    // the region that was chosen. The secret itself goes nowhere.
+    let authorization = conn.authorization.clone().unwrap_or_default();
+    assert!(
+        authorization.starts_with(&format!(
+            "AWS4-HMAC-SHA256 Credential={}/",
+            super::fakes::AWS_KEY_ID
+        )),
+        "{authorization}"
     );
+    assert!(authorization.contains("/eu-north-1/bedrock/aws4_request"));
+    assert!(!authorization.contains(super::fakes::AWS_SECRET));
+    assert!(!authorization.contains(KEY));
 
     let start = conn
         .wait_for("the prompt", |event| {
@@ -1261,6 +1314,16 @@ async fn the_voice_in_front_hands_the_thinking_to_the_selus_own_turn() {
         })
         .await;
     assert!(said["text"].as_str().unwrap().contains("| 9 | 80% |"));
+    // The voice reads on after the final line is out. Nothing more of
+    // this answer is sent as a line.
+    conn.selu_says(" …and that is all for tomorrow.").await;
+    let after = talk.during(Duration::from_millis(250)).await;
+    assert!(
+        after
+            .iter()
+            .all(|event| !(event["type"] == "transcript" && event["role"] == "assistant")),
+        "no line of the answer after its final one: {after:?}"
+    );
     let messages = talk.messages(&voice).await;
     assert_eq!(
         messages
@@ -1453,4 +1516,388 @@ async fn in_front_silence_leaves_the_question_open_and_small_talk_is_written_dow
                 .is_some_and(|text| text.contains("waits for your yes"))
     })
     .await;
+}
+
+// ── One question, one answer ──────────────────────────────────────────────
+
+/// The requests to go on the Selu sent: `response.create` without words to
+/// say (a question said aloud carries instructions).
+async fn asked_to_go_on(conn: &super::fakes::Conn) -> usize {
+    conn.received_of("response.create")
+        .await
+        .iter()
+        .filter(|event| event["response"]["instructions"].is_null())
+        .count()
+}
+
+/// What the Selu said, as stored: the spoken assistant messages with words.
+async fn spoken_replies(talk: &Talk, voice: &Voice) -> Vec<String> {
+    talk.messages(voice)
+        .await
+        .into_iter()
+        .filter(|(role, content, spoken)| role == "assistant" && *spoken && !content.is_empty())
+        .map(|(_, content, _)| content)
+        .collect()
+}
+
+#[tokio::test]
+async fn several_tools_asked_for_in_one_answer_get_one_answer_and_one_stored_message() {
+    let voice = voice_app(Kind::SpeechToSpeech, Speaks::Realtime).await;
+    let _ledger = ledger(&voice).await;
+    let mut talk = talk(&voice).await;
+    let conn = voice.fake.conn(0).await;
+
+    conn.user_says("What is new in my ledger?").await;
+    // One answer: a short sentence, then six calls. Each tool has answered
+    // before the model has finished writing the next call — which is what
+    // made the Selu ask for an answer per tool.
+    conn.begins_answer().await;
+    conn.says_in_answer("One moment, I'll look.").await;
+    for call_id in ["call_0", "call_1", "call_2", "call_3", "call_4", "call_5"] {
+        conn.calls_in_answer(call_id, LIST, json!({})).await;
+        conn.wait_for("the tool's answer", output_of(call_id)).await;
+    }
+    // While that answer is still under way, nothing is asked of the model.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(asked_to_go_on(&conn).await, 0);
+    conn.ends_answer().await;
+
+    conn.wait_for("the go to answer", |event| {
+        event["type"] == "response.create"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        asked_to_go_on(&conn).await,
+        1,
+        "six tool results, one request to go on"
+    );
+    // The short sentence was not stored as a reply of its own meanwhile.
+    assert!(spoken_replies(&talk, &voice).await.is_empty());
+
+    conn.selu_says("Your rent was booked.").await;
+    let said = talk
+        .until_where("the stored reply", |event| {
+            event["type"] == "transcript" && event["role"] == "assistant" && event["final"] == true
+        })
+        .await;
+    assert_eq!(said["text"], "One moment, I'll look. Your rent was booked.");
+    talk.during(Duration::from_millis(300)).await;
+    assert_eq!(asked_to_go_on(&conn).await, 1);
+    assert_eq!(
+        spoken_replies(&talk, &voice).await,
+        vec!["One moment, I'll look. Your rent was booked.".to_string()],
+        "one question, one answer, one stored message"
+    );
+    talk.end().await;
+}
+
+#[tokio::test]
+async fn tools_asked_for_one_after_the_other_get_one_answer_too() {
+    let voice = voice_app(Kind::SpeechToSpeech, Speaks::Realtime).await;
+    let _ledger = ledger(&voice).await;
+    let mut talk = talk(&voice).await;
+    let conn = voice.fake.conn(0).await;
+
+    conn.user_says("What is new in my ledger?").await;
+    // The model asks for one tool, is told to go on, asks for the next.
+    conn.calls_tool("call_a", LIST, json!({})).await;
+    conn.wait_for("the first tool's answer", output_of("call_a"))
+        .await;
+    eventually("the first go", async || asked_to_go_on(&conn).await == 1).await;
+    conn.calls_tool("call_b", LIST, json!({})).await;
+    conn.wait_for("the second tool's answer", output_of("call_b"))
+        .await;
+    eventually("the second go", async || asked_to_go_on(&conn).await == 2).await;
+    assert!(spoken_replies(&talk, &voice).await.is_empty());
+
+    conn.selu_says("Your rent was booked.").await;
+    talk.until_where("the stored reply", |event| {
+        event["type"] == "transcript" && event["role"] == "assistant" && event["final"] == true
+    })
+    .await;
+    talk.during(Duration::from_millis(300)).await;
+    // Once per answer of the model that asked for tools, never per tool.
+    assert_eq!(asked_to_go_on(&conn).await, 2);
+    assert_eq!(
+        spoken_replies(&talk, &voice).await,
+        vec!["Your rent was booked.".to_string()]
+    );
+    talk.end().await;
+}
+
+#[tokio::test]
+async fn tools_still_at_work_when_the_answer_ends_are_waited_for_together() {
+    let voice = voice_app(Kind::SpeechToSpeech, Speaks::Realtime).await;
+    let _ledger = ledger(&voice).await;
+    let mut talk = talk(&voice).await;
+    let conn = voice.fake.conn(0).await;
+
+    conn.user_says("What is new in my ledger?").await;
+    // All three calls and the end of the answer arrive at once: the tools
+    // answer afterwards, one by one.
+    conn.begins_answer().await;
+    for call_id in ["call_a", "call_b", "call_c"] {
+        conn.calls_in_answer(call_id, LIST, json!({})).await;
+    }
+    conn.ends_answer().await;
+    for call_id in ["call_a", "call_b", "call_c"] {
+        conn.wait_for("a tool's answer", output_of(call_id)).await;
+    }
+    eventually("the go", async || asked_to_go_on(&conn).await == 1).await;
+    conn.selu_says("Your rent was booked.").await;
+    talk.until_where("the stored reply", |event| {
+        event["type"] == "transcript" && event["role"] == "assistant" && event["final"] == true
+    })
+    .await;
+    talk.during(Duration::from_millis(300)).await;
+    assert_eq!(asked_to_go_on(&conn).await, 1);
+    assert_eq!(spoken_replies(&talk, &voice).await.len(), 1);
+    talk.end().await;
+}
+
+#[tokio::test]
+async fn nova_sonic_answers_several_tools_once_and_it_is_one_stored_message() {
+    let voice = voice_app(Kind::SpeechToSpeech, Speaks::NovaSonic).await;
+    let _ledger = ledger(&voice).await;
+    let mut talk = talk(&voice).await;
+    let conn = voice.fake.conn(0).await;
+
+    conn.user_says("What is new in my ledger?").await;
+    // Its model goes on by itself once its tools have answered, inside the
+    // answer it began.
+    conn.begins_answer().await;
+    conn.says_in_answer("One moment, I'll look.").await;
+    for call_id in ["use_a", "use_b"] {
+        conn.calls_in_answer(call_id, LIST, json!({})).await;
+        conn.wait_for("the tool's answer", |event| {
+            event["event"]["contentStart"]["toolResultInputConfiguration"]["toolUseId"] == call_id
+        })
+        .await;
+    }
+    assert!(spoken_replies(&talk, &voice).await.is_empty());
+    conn.says_in_answer("Your rent was booked.").await;
+    conn.ends_answer().await;
+    let said = talk
+        .until_where("the stored reply", |event| {
+            event["type"] == "transcript" && event["role"] == "assistant" && event["final"] == true
+        })
+        .await;
+    assert_eq!(said["text"], "One moment, I'll look. Your rent was booked.");
+    assert_eq!(spoken_replies(&talk, &voice).await.len(), 1);
+    talk.end().await;
+}
+
+// ── Amazon's voice: signed, and plain about why it refuses ────────────────
+
+#[tokio::test]
+async fn amazons_voice_is_signed_frame_by_frame_and_a_bedrock_key_is_not_sent() {
+    let voice = voice_app(Kind::SpeechToSpeech, Speaks::NovaSonic).await;
+    // A model id with a colon, which has to be encoded in the path.
+    sqlx::query("UPDATE voice_settings SET model_id = 'amazon.nova-2-sonic-v1:0'")
+        .execute(&voice.app.state.db)
+        .await
+        .unwrap();
+    let mut talk = talk(&voice).await;
+    let conn = voice.fake.conn(0).await;
+    assert_eq!(
+        conn.path,
+        "/model/amazon.nova-2-sonic-v1%3A0/invoke-with-bidirectional-stream"
+    );
+    conn.wait_for("the instructions", |event| {
+        event["event"]["contentStart"]["role"] == "SYSTEM"
+    })
+    .await;
+    talk.from
+        .send(FromClient::Audio(tenth_of_a_second().into()))
+        .await
+        .unwrap();
+    eventually("the microphone arrives", async || {
+        conn.audio_bytes.load(std::sync::atomic::Ordering::SeqCst) == 4800
+    })
+    .await;
+    conn.user_says("Hello?").await;
+    conn.selu_says("Hello!").await;
+    talk.until_where("the stored reply", |event| {
+        event["type"] == "transcript" && event["role"] == "assistant" && event["final"] == true
+    })
+    .await;
+    talk.end().await;
+    // Every frame was signed over the one before it, beginning with the
+    // request, and the stream was ended with the signed frame around
+    // nothing. The stand-in worked the signatures out by itself.
+    eventually("the signed end of the stream", async || {
+        conn.ended_signed.load(std::sync::atomic::Ordering::SeqCst)
+    })
+    .await;
+    assert!(conn.signed_frames.load(std::sync::atomic::Ordering::SeqCst) > 5);
+    assert_eq!(conn.bad_frames.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn amazons_voice_without_its_own_access_key_is_not_tried() {
+    let voice = voice_app(Kind::SpeechToSpeech, Speaks::NovaSonic).await;
+    // As a Selu that chose Amazon's voice before this: a Bedrock key for
+    // writing is there, an access key for voice is not.
+    sqlx::query("UPDATE voice_settings SET aws_access_key_id = '', aws_secret_encrypted = ''")
+        .execute(&voice.app.state.db)
+        .await
+        .unwrap();
+    let mode = settings::mode_for(&voice.app.state.db, &voice.app.user_id)
+        .await
+        .unwrap();
+    // Clients are told to use the device's own voice, not sent into a 403.
+    assert_eq!(
+        (mode.mode, mode.reason),
+        ("on_device", Some("provider_not_ready"))
+    );
+    assert_eq!(
+        super::check::check(&voice.app.state).await.unwrap(),
+        Checked::Refused(Refusal::Credentials)
+    );
+    assert_eq!(voice.fake.opened().await, 0);
+}
+
+#[tokio::test]
+async fn a_voice_service_that_refuses_says_why() {
+    let voice = voice_app(Kind::SpeechToSpeech, Speaks::NovaSonic).await;
+    let state = &voice.app.state;
+    let message = |text: &str| json!({ "message": text }).to_string();
+    for (status, kind, body, why) in [
+        (
+            403,
+            "UnrecognizedClientException",
+            message("The security token included in the request is invalid."),
+            Refusal::Credentials,
+        ),
+        (
+            403,
+            "InvalidSignatureException",
+            message(
+                "The request signature we calculated does not match the signature you provided.",
+            ),
+            Refusal::Credentials,
+        ),
+        (
+            403,
+            "AccessDeniedException",
+            message(
+                "User: arn:aws:iam::123456789012:user/selu is not authorized to perform: bedrock:InvokeModel on resource: arn:aws:bedrock:eu-north-1::foundation-model/amazon.nova-2-5-sonic",
+            ),
+            Refusal::NotPermitted,
+        ),
+        (
+            403,
+            "AccessDeniedException",
+            message("You don't have access to the model with the specified model ID."),
+            Refusal::ModelUnavailable,
+        ),
+        (
+            404,
+            "ResourceNotFoundException",
+            message("Could not resolve the foundation model from the provided model identifier."),
+            Refusal::ModelUnavailable,
+        ),
+        (
+            400,
+            "ValidationException",
+            message("The provided model identifier is invalid."),
+            Refusal::ModelUnavailable,
+        ),
+        (
+            500,
+            "InternalServerException",
+            message("Something went wrong."),
+            Refusal::Other,
+        ),
+    ] {
+        voice.fake.answer_next(status, kind, &body);
+        assert_eq!(
+            super::check::check(state).await.unwrap(),
+            Checked::Refused(why),
+            "{status} {kind}"
+        );
+        assert_eq!(state.voice.problem().map(|(why, _)| why), Some(why));
+    }
+    // Nobody there at all.
+    voice.fake.refuse_next(1);
+    assert_eq!(
+        super::check::check(state).await.unwrap(),
+        Checked::Refused(Refusal::Unreachable)
+    );
+
+    // Let in, and then turned down inside the stream.
+    let before = voice.fake.opened().await;
+    let checking = {
+        let state = state.clone();
+        tokio::spawn(async move { super::check::check(&state).await.unwrap() })
+    };
+    voice.fake.conn(before).await.nova_exception(
+        "validationException",
+        "The provided model identifier is invalid.",
+    );
+    assert_eq!(
+        checking.await.unwrap(),
+        Checked::Refused(Refusal::ModelUnavailable)
+    );
+
+    // And when it works, it says so, sends nothing of anybody's, and the
+    // note beside the setting is gone.
+    let before = voice.fake.opened().await;
+    assert_eq!(super::check::check(state).await.unwrap(), Checked::Works);
+    assert!(state.voice.problem().is_none());
+    let conn = voice.fake.conn(before).await;
+    let sent = serde_json::to_string(&conn.received().await).unwrap();
+    assert!(sent.contains("connection check"));
+    assert!(!sent.contains("toolConfiguration"));
+    assert_eq!(
+        conn.audio_bytes.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_conversation_the_service_refuses_falls_back_and_leaves_a_note_for_the_administrator() {
+    let voice = voice_app(Kind::SpeechToSpeech, Speaks::NovaSonic).await;
+    voice.fake.answer_next(
+        403,
+        "AccessDeniedException",
+        &json!({ "message": "User is not authorized to perform: bedrock:InvokeModel" }).to_string(),
+    );
+    let mut talk = talk_as(&voice, &voice.app.user_id).await;
+    // What clients get is what they got before: the fatal error, then the
+    // end with the device's own voice to fall back on.
+    let error = talk.until("error").await;
+    assert_eq!(
+        error,
+        json!({ "type": "error", "code": "voice.provider_unavailable", "fatal": true })
+    );
+    let ended = talk.until_state("ended").await;
+    assert_eq!(ended["fallback"], "on_device");
+    assert_eq!(
+        voice.app.state.voice.problem().map(|(why, _)| why),
+        Some(Refusal::NotPermitted)
+    );
+}
+
+#[tokio::test]
+async fn a_service_that_turns_a_running_conversation_down_is_not_asked_again() {
+    let voice = voice_app(Kind::SpeechToSpeech, Speaks::NovaSonic).await;
+    let mut talk = talk(&voice).await;
+    let conn = voice.fake.conn(0).await;
+    conn.nova_exception(
+        "accessDeniedException",
+        "User is not authorized to perform: bedrock:InvokeModel",
+    );
+    let ended = talk.until_state("ended").await;
+    assert_eq!(
+        (ended["reason"].as_str(), ended["fallback"].as_str()),
+        (Some("error"), Some("on_device"))
+    );
+    // It would only say the same again.
+    assert_eq!(voice.fake.opened().await, 1);
+    assert_eq!(
+        voice.app.state.voice.problem().map(|(why, _)| why),
+        Some(Refusal::NotPermitted)
+    );
 }

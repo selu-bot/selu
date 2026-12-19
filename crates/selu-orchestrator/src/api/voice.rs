@@ -20,7 +20,7 @@ use axum::{
     },
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -33,6 +33,8 @@ use crate::{
     state::AppState,
     voice::{
         SAMPLE_RATE,
+        check::Checked,
+        link::Refusal,
         session::{self, FromClient, ToClient, Who},
         settings::{self, Refused, VoiceSettingsInput},
     },
@@ -53,6 +55,7 @@ pub fn router() -> Router<AppState> {
             "/api/v1/voice/settings",
             get(read_settings).put(put_settings),
         )
+        .route("/api/v1/voice/settings/check", post(check_settings))
 }
 
 fn unavailable(language: &str) -> Response {
@@ -88,14 +91,27 @@ async fn settings_view(state: &AppState) -> anyhow::Result<Value> {
     let stored = settings::load(&state.db).await?;
     let mut offerings = Vec::new();
     for offering in settings::offerings() {
-        let ready = settings::provider_ready(&state.db, offering.provider_id).await?;
+        // Amazon's voice is reached with an access key of its own, entered
+        // with the voice; the others with the key of the connected service.
+        let own_key = offering.provider_id == settings::BEDROCK;
+        let ready = own_key || settings::provider_ready(&state.db, offering.provider_id).await?;
         let mut view = serde_json::to_value(&offering)?;
         view["provider_ready"] = json!(ready);
+        view["needs_aws_access_key"] = json!(own_key);
         offerings.push(view);
     }
+    let ready =
+        stored.kind == settings::Kind::Off || settings::ready_for_voice(&state.db, &stored).await?;
+    // Why the voice service last did not let the Selu in, if it did not.
+    let problem = state.voice.problem().map(|(why, at)| {
+        json!({ "reason": why.code(), "at": at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true) })
+    });
     Ok(json!({
         "settings": stored,
+        "ready": ready,
+        "problem": problem,
         "offerings": offerings,
+        "aws_regions": settings::NOVA_SONIC_REGIONS,
         "silence_seconds": { "min": settings::MIN_SILENCE, "max": settings::MAX_SILENCE },
     }))
 }
@@ -124,7 +140,7 @@ async fn put_settings(
             german,
         )
     };
-    match settings::save(&state.db, input).await {
+    match settings::save(&state, input).await {
         Ok(Ok(_)) => match settings_view(&state).await {
             Ok(view) => Json(view).into_response(),
             Err(error) => {
@@ -147,6 +163,21 @@ async fn put_settings(
             "Choose both a service and a model for thinking, or neither.",
             "Wähle für das Denken einen Dienst und ein Modell, oder keins von beiden.",
         ),
+        Ok(Err(Refused::NeedsAwsAccessKey)) => refused(
+            "voice.aws_access_key_needed",
+            "Amazon's voice needs an AWS access key of its own: the Bedrock key used for writing is not accepted for it. Enter the access key ID and the secret access key.",
+            "Amazons Stimme braucht einen eigenen AWS-Zugangsschlüssel: Der Bedrock-Schlüssel fürs Schreiben wird dafür nicht angenommen. Trage die Zugangsschlüssel-ID und den geheimen Zugangsschlüssel ein.",
+        ),
+        Ok(Err(Refused::AwsAccessKeyHalfSet)) => refused(
+            "voice.aws_access_key_incomplete",
+            "An AWS access key has two parts. Enter both the ID and the secret.",
+            "Ein AWS-Zugangsschlüssel hat zwei Teile. Trage die ID und den geheimen Teil ein.",
+        ),
+        Ok(Err(Refused::AwsRegionNotOffered)) => refused(
+            "voice.aws_region_not_offered",
+            "Amazon's voice isn't available in that region. Pick one from the list.",
+            "Amazons Stimme gibt es in dieser Region nicht. Wähle eine aus der Liste.",
+        ),
         Ok(Err(Refused::Invalid)) => refused(
             "voice.invalid_settings",
             "Something in these settings isn't right. Check them and try again.",
@@ -154,6 +185,66 @@ async fn put_settings(
         ),
         Err(error) => {
             tracing::error!("Could not save the voice settings: {error:#}");
+            unavailable(&admin.language)
+        }
+    }
+}
+
+/// What an administrator is told when the voice service did not let the
+/// Selu in: what happened, and what to do about it.
+fn refusal_message(language: &str, why: Refusal) -> &'static str {
+    use crate::voice::say;
+    match why {
+        Refusal::Credentials => say(
+            language,
+            "The voice service didn't accept the access key. Check that it is the right one, still valid, and entered completely.",
+            "Der Sprachdienst hat den Zugangsschlüssel nicht angenommen. Prüfe, ob es der richtige ist, ob er noch gilt und ob er vollständig eingetragen ist.",
+        ),
+        Refusal::NotPermitted => say(
+            language,
+            "The access key works, but it isn't allowed to hold voice conversations. Give it that permission at the service, then try again.",
+            "Der Zugangsschlüssel funktioniert, darf aber keine Sprachgespräche führen. Gib ihm beim Dienst diese Berechtigung und versuche es noch einmal.",
+        ),
+        Refusal::ModelUnavailable => say(
+            language,
+            "The service doesn't offer this voice model to your account, or not in this region. Pick another model or region, or switch the model on at the service.",
+            "Der Dienst bietet dieses Sprachmodell für dein Konto nicht an, oder nicht in dieser Region. Wähle ein anderes Modell oder eine andere Region, oder schalte das Modell beim Dienst frei.",
+        ),
+        Refusal::Unreachable => say(
+            language,
+            "Selu couldn't reach the voice service. Check that this Selu can get out to the internet, then try again.",
+            "Selu hat den Sprachdienst nicht erreicht. Prüfe, ob dieses Selu ins Internet kommt, und versuche es noch einmal.",
+        ),
+        Refusal::Other => say(
+            language,
+            "The voice service turned the connection down. Selu's log has what it said. Try again in a moment?",
+            "Der Sprachdienst hat die Verbindung abgelehnt. Was er gesagt hat, steht in Selus Protokoll. Versuchst du es gleich noch einmal?",
+        ),
+    }
+}
+
+/// Try the voice service that is chosen, and say what came of it.
+async fn check_settings(admin: ApiAdmin, State(state): State<AppState>) -> Response {
+    match crate::voice::check::check(&state).await {
+        Ok(Checked::Works) => Json(json!({ "ok": true })).into_response(),
+        Ok(Checked::NothingChosen) => Json(json!({
+            "ok": false,
+            "reason": "not_set_up",
+            "message": crate::voice::say(
+                &admin.language,
+                "No voice service is chosen yet.",
+                "Es ist noch kein Sprachdienst ausgewählt.",
+            ),
+        }))
+        .into_response(),
+        Ok(Checked::Refused(why)) => Json(json!({
+            "ok": false,
+            "reason": why.code(),
+            "message": refusal_message(&admin.language, why),
+        }))
+        .into_response(),
+        Err(error) => {
+            tracing::error!("Could not try the voice service: {error:#}");
             unavailable(&admin.language)
         }
     }
@@ -196,9 +287,39 @@ fn same_origin(headers: &HeaderMap, external: &str) -> bool {
     }
 }
 
+/// The header a refused opening carries its error code in. A client that
+/// cannot read the body of a refused WebSocket (an iPhone cannot) reads
+/// why from here; the body stays as it is.
+pub const ERROR_HEADER: &str = "x-selu-error";
+
 /// Open a voice conversation. Everything that can be refused is refused
 /// here, as an ordinary response, before the connection is upgraded.
 async fn open_session(
+    state: State<AppState>,
+    external: Extension<ExternalOrigin>,
+    query: Query<SessionQuery>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let response = answer_opening(state, external, query, headers, upgrade).await;
+    if !response.status().is_client_error() && !response.status().is_server_error() {
+        return response;
+    }
+    // The code is in the body, as for every refusal; say it in a header too.
+    let (mut parts, body) = response.into_parts();
+    let bytes = axum::body::to_bytes(body, 64 * 1024)
+        .await
+        .unwrap_or_default();
+    let code = serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .and_then(|body| body["error"]["code"].as_str().map(str::to_string));
+    if let Some(code) = code.and_then(|code| code.parse().ok()) {
+        parts.headers.insert(ERROR_HEADER, code);
+    }
+    Response::from_parts(parts, axum::body::Body::from(bytes))
+}
+
+async fn answer_opening(
     State(state): State<AppState>,
     Extension(ExternalOrigin(external)): Extension<ExternalOrigin>,
     Query(query): Query<SessionQuery>,
@@ -500,13 +621,22 @@ mod tests {
                     .as_deref()
                     .and_then(|body| serde_json::from_slice(body).ok())
                     .unwrap_or_default();
-                (
-                    response.status().as_u16(),
-                    body["error"]["code"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_string(),
-                )
+                let code = body["error"]["code"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                // A client that cannot read the body of a refused opening
+                // reads the same code from a header. The body is as it was.
+                assert_eq!(
+                    response
+                        .headers()
+                        .get(ERROR_HEADER)
+                        .and_then(|value| value.to_str().ok()),
+                    Some(code.as_str()),
+                    "the header says what the body says"
+                );
+                assert!(body["error"]["message"].is_string());
+                (response.status().as_u16(), code)
             }
             Ok(_) => panic!("the voice conversation was opened"),
             Err(error) => panic!("unexpected: {error}"),
@@ -657,7 +787,10 @@ mod tests {
 
         let _fake = with_voice(&app).await;
         // Nobody signed in.
-        assert_eq!(refused(opening(&base, "", None, None)).await.0, 401);
+        assert_eq!(
+            refused(opening(&base, "", None, None)).await,
+            (401, "unauthorized".to_string())
+        );
         // A page from somewhere else, with the person's cookie.
         assert_eq!(
             refused(opening(
@@ -761,6 +894,160 @@ mod tests {
         assert!(!view.to_string().contains("sk-test"));
         let (_, mode) = get_json(&app, "/api/v1/voice", &person).await;
         assert_eq!(mode["mode"], "voice_front");
+
+        // Amazon's voice does not take the Bedrock key of the written
+        // calls: it needs an access key of its own, and says so plainly.
+        let (status, body) = send_json(
+            &app,
+            "PUT",
+            "/api/v1/voice/settings",
+            &admin,
+            Some(choose("speech_to_speech", "bedrock")),
+        )
+        .await;
+        assert_eq!(
+            (status, body["error"]["code"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("voice.aws_access_key_needed"))
+        );
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("access key")
+        );
+        let with_key = |id: &str, secret: &str, region: &str| {
+            json!({ "kind": "speech_to_speech", "provider_id": "bedrock",
+                    "aws_access_key_id": id, "aws_secret_access_key": secret, "aws_region": region })
+        };
+        for (input, code) in [
+            (
+                with_key("AKIDEXAMPLE", "", "eu-north-1"),
+                "voice.aws_access_key_incomplete",
+            ),
+            (
+                with_key("AKIDEXAMPLE", "very-secret", "eu-central-1"),
+                "voice.aws_region_not_offered",
+            ),
+        ] {
+            let (status, body) =
+                send_json(&app, "PUT", "/api/v1/voice/settings", &admin, Some(input)).await;
+            assert_eq!(
+                (status, body["error"]["code"].as_str()),
+                (StatusCode::BAD_REQUEST, Some(code))
+            );
+        }
+        // What was refused changed nothing.
+        let (_, mode) = get_json(&app, "/api/v1/voice", &person).await;
+        assert_eq!(mode["mode"], "voice_front");
+
+        let (status, view) = send_json(
+            &app,
+            "PUT",
+            "/api/v1/voice/settings",
+            &admin,
+            Some(with_key("AKIDEXAMPLE", "very-secret", "eu-north-1")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{view}");
+        assert_eq!(view["settings"]["aws_access_key_set"], true);
+        assert_eq!(view["settings"]["aws_region"], "eu-north-1");
+        assert_eq!(view["ready"], true);
+        // The secret is never given out again, and is not stored as it is.
+        assert!(!view.to_string().contains("very-secret"));
+        let stored: String = sqlx::query_scalar("SELECT aws_secret_encrypted FROM voice_settings")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+        assert!(!stored.is_empty() && !stored.contains("very-secret"));
+        // Changing something else keeps the key that is stored.
+        let (status, view) = send_json(
+            &app,
+            "PUT",
+            "/api/v1/voice/settings",
+            &admin,
+            Some(json!({ "kind": "speech_to_speech", "provider_id": "bedrock", "voice": "tina" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{view}");
+        assert_eq!(view["settings"]["aws_access_key_set"], true);
+        let (_, mode) = get_json(&app, "/api/v1/voice", &person).await;
+        assert_eq!(mode["mode"], "speech_to_speech");
+    }
+
+    #[tokio::test]
+    async fn an_administrator_can_try_the_voice_service_and_is_told_why_it_refuses() {
+        let app = test_app().await;
+        let person = cookie(&app, &app.user_id).await;
+        let (status, _) =
+            send_json(&app, "POST", "/api/v1/voice/settings/check", &person, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        sqlx::query("UPDATE users SET is_admin = 1 WHERE id = ?")
+            .bind(&app.user_id)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        let admin = cookie(&app, &app.user_id).await;
+        let check = async || {
+            send_json(&app, "POST", "/api/v1/voice/settings/check", &admin, None)
+                .await
+                .1
+        };
+
+        // Nothing chosen yet.
+        let answer = check().await;
+        assert_eq!(
+            (answer["ok"].as_bool(), answer["reason"].as_str()),
+            (Some(false), Some("not_set_up"))
+        );
+
+        let fake = with_voice(&app).await;
+        let mut timing = app.state.voice.timing();
+        timing.check_wait = Duration::from_millis(150);
+        app.state.voice.set_timing(timing);
+        assert_eq!(check().await, json!({ "ok": true }));
+        let (_, view) = get_json(&app, "/api/v1/voice/settings", &admin).await;
+        assert!(view["problem"].is_null());
+
+        // The service does not take the key.
+        fake.answer_next(
+            401,
+            "",
+            r#"{"error":{"message":"Incorrect API key provided: sk-te**st.","type":"invalid_request_error","code":"invalid_api_key"}}"#,
+        );
+        let answer = check().await;
+        assert_eq!(answer["ok"], false);
+        assert_eq!(answer["reason"], "credentials");
+        // What happened and what to do, in plain words; nothing of the key
+        // and nothing of what the service wrote.
+        let message = answer["message"].as_str().unwrap();
+        assert!(message.contains("access key"), "{message}");
+        assert!(!answer.to_string().contains("sk-te"));
+        // The administrator also sees it beside the setting.
+        let (_, view) = get_json(&app, "/api/v1/voice/settings", &admin).await;
+        assert_eq!(view["problem"]["reason"], "credentials");
+        assert!(view["problem"]["at"].is_string());
+
+        // In German for someone whose Selu speaks German.
+        sqlx::query("UPDATE users SET language = 'de' WHERE id = ?")
+            .bind(&app.user_id)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        let german = cookie(&app, &app.user_id).await;
+        fake.answer_next(
+            404,
+            "",
+            r#"{"error":{"message":"The model does not exist.","code":"model_not_found"}}"#,
+        );
+        let (_, answer) =
+            send_json(&app, "POST", "/api/v1/voice/settings/check", &german, None).await;
+        assert_eq!(answer["reason"], "model_unavailable");
+        assert!(answer["message"].as_str().unwrap().contains("Sprachmodell"));
+
+        // It works again: the note is gone.
+        assert_eq!(check().await, json!({ "ok": true }));
+        let (_, view) = get_json(&app, "/api/v1/voice/settings", &admin).await;
+        assert!(view["problem"].is_null());
     }
 
     #[tokio::test]
