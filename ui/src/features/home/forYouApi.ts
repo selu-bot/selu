@@ -94,8 +94,9 @@ export const forYouApi = {
     apiRequest<Card>(`/api/v1/cards/${encodeURIComponent(id)}/state`, json('POST', { state: 'snoozed', until: until.toISOString() })),
   giveFeedback: (id: string, feedback: CardFeedback) =>
     apiRequest<Card>(`/api/v1/cards/${encodeURIComponent(id)}/feedback`, json('POST', { feedback })),
-  performAction: (id: string, actionId: string) =>
-    apiRequest<ActionDone>(`/api/v1/cards/${encodeURIComponent(id)}/actions/${encodeURIComponent(actionId)}`, json('POST', { via: 'web' })),
+  /** `drafts`: with a yes, the person's own wording for questions on the card that have a draft, by the question's id. */
+  performAction: (id: string, actionId: string, drafts?: Record<string, string>) =>
+    apiRequest<ActionDone>(`/api/v1/cards/${encodeURIComponent(id)}/actions/${encodeURIComponent(actionId)}`, json('POST', { via: 'web', ...(drafts && Object.keys(drafts).length ? { drafts } : {}) })),
   doors: () => apiRequest<{ sources: InboundDoor[] }>('/api/v1/sources'),
   createDoor: (name: string) => apiRequest<CreatedDoor>('/api/v1/sources', json('POST', { name, mode: 'inbound' })),
   removeDoor: (id: string) => apiRequest<void>(`/api/v1/sources/${encodeURIComponent(id)}`, { method: 'DELETE' }),

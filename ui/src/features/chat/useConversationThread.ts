@@ -120,7 +120,7 @@ export function useConversationThread(selected: string | null) {
     onSettled: () => void cache.invalidateQueries({ queryKey: ['conversations'] }),
   })
   const decideApproval = useMutation({
-    mutationFn: ({ id, approved }: { id: string; approved: boolean }) => api.decideApproval(id, approved),
+    mutationFn: ({ id, approved, draft }: { id: string; approved: boolean; draft?: string }) => api.decideApproval(id, approved, draft),
     onSuccess: (_result, { approved }) => {
       void cache.invalidateQueries({ queryKey: ['conversation', selected] })
       void cache.invalidateQueries({ queryKey: ['approvals'] })

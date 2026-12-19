@@ -65,7 +65,8 @@ export type Lesson = {
 }
 
 /** Something the person told their Selu to just do from now on. */
-export type StandingChoice = { id: string; what: string; skill: string | null; since: string }
+/** `recipient`: set when it only holds for one person the skill reaches, by the name they are known by. */
+export type StandingChoice = { id: string; what: string; skill: string | null; since: string; recipient?: string | null }
 
 export const RULES_KEY = ['rules'] as const
 export const MATCHABLE_KEY = ['rules', 'matchable'] as const

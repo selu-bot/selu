@@ -3,6 +3,7 @@ import { useState, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Approval, Message, MessageAttachment, TurnRating } from '../api'
+import { ApprovalDraftView, changedDraft, draftProblem } from './ApprovalDraft'
 import { defineTranslations, t, useTranslations } from '../i18n'
 import { formatInTimeZone } from '../shared/dateTime'
 import { appPath } from '../shared/paths'
@@ -172,21 +173,30 @@ export function StreamingMessage({ parts, text }: { parts: string[], text: strin
   </article>
 }
 
-export function ApprovalCard({ approval, busy, onDecision, extra }: { approval: Approval; busy: boolean; onDecision: (approved: boolean) => void; /** A line of its own under the question, e.g. where it was asked. */ extra?: ReactNode }) {
+export function ApprovalCard({ approval, busy, onDecision, extra }: { approval: Approval; busy: boolean; /** `draft`: the person's own wording, when they changed the text before saying yes. */ onDecision: (approved: boolean, draft?: string) => void; /** A line of its own under the question, e.g. where it was asked. */ extra?: ReactNode }) {
+  const draft = approval.draft ?? null
+  // The person's own wording while they change the draft.
+  const [editing, setEditing] = useState<string | null>(null)
+  const blocked = draft !== null && editing !== null && draftProblem(editing, draft.max_chars) !== null
   return <section className="approval-card" aria-labelledby={`approval-${approval.approval_id}`}>
     <div className="approval-icon"><ShieldCheck aria-hidden="true" /></div>
     <div className="approval-copy">
       <span className="eyebrow">{t('approvalNeeded')}</span>
       <h2 id={`approval-${approval.approval_id}`}>{approval.message || approval.tool_name}</h2>
       {approval.message && <p>{approval.tool_name}</p>}
-      {approval.arguments !== undefined && <details>
-        <summary>{t('approvalDetails')}<ChevronDown aria-hidden="true" /></summary>
-        <pre>{JSON.stringify(approval.arguments, null, 2)}</pre>
-      </details>}
+      {draft
+        ? <ApprovalDraftView id={approval.approval_id} draft={draft} recipient={approval.recipient} editing={editing} onChange={setEditing} disabled={busy} />
+        : approval.arguments !== undefined && <details>
+          <summary>{t('approvalDetails')}<ChevronDown aria-hidden="true" /></summary>
+          <pre>{JSON.stringify(approval.arguments, null, 2)}</pre>
+        </details>}
       {extra}
       <div className="approval-actions">
         <button disabled={busy} onClick={() => onDecision(false)}>{t('deny')}</button>
-        <button className="is-primary" disabled={busy} onClick={() => onDecision(true)}>{t('allow')}</button>
+        {draft && (editing === null
+          ? <button disabled={busy} onClick={() => setEditing(draft.text)}>{t('draftEdit')}</button>
+          : <button disabled={busy} onClick={() => setEditing(null)}>{t('draftKeep')}</button>)}
+        <button className="is-primary" disabled={busy || blocked} onClick={() => onDecision(true, changedDraft(draft, editing))}>{draft ? t('draftSend') : t('allow')}</button>
       </div>
     </div>
   </section>

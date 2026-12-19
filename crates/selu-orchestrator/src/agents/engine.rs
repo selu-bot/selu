@@ -802,13 +802,42 @@ async fn dispatch_tool(
     } = turn;
     let engine = state.capabilities.clone();
     let store = state.credentials.clone();
-    let asking = Asking {
+    // A call the user said yes to in a run that waited for them comes back
+    // with the id of that yes. It is run as it is stored: with the text
+    // the user changed, when they changed one.
+    let mut args = args;
+    let allowed_as = args
+        .as_object_mut()
+        .and_then(|arguments| arguments.remove(crate::llm::tool_loop::APPROVAL_ID_ARGUMENT))
+        .and_then(|id| id.as_str().map(str::to_string))
+        .filter(|_| approved);
+    let mut edited_draft: Option<(String, String)> = None;
+    if let Some(id) = &allowed_as {
+        if let Ok(Some(allowed)) = approvals::get(&state.db, &user, id).await {
+            if let (true, Some(draft), Some(arguments)) = (
+                allowed.draft_edited && allowed.status == approvals::APPROVED,
+                allowed.draft(),
+                args.as_object_mut(),
+            ) {
+                let field = allowed
+                    .notes
+                    .draft
+                    .as_ref()
+                    .map(|draft| draft.field.clone())
+                    .unwrap_or_default();
+                arguments.insert(field.clone(), serde_json::Value::String(draft.text.clone()));
+                edited_draft = Some((field, draft.text));
+            }
+        }
+    }
+    let mut asking = Asking {
         thread_id: thread.clone(),
         pipe_id,
         trail: trail.clone(),
         asked,
-        approval_id,
+        approval_id: approval_id.or(allowed_as),
         takes_back,
+        notes: Default::default(),
     };
     let offered = offered.contains(&name);
 
@@ -1250,6 +1279,9 @@ async fn dispatch_tool(
     // The class the skill declared for the tool — in its manifest, or in
     // what it answered when asked for its tools.
     let declared_risk = declared_tool.and_then(|t| t.risk.clone());
+    if let Some(tool) = declared_tool {
+        asking.notes = approvals::CallNotes::of(tool, &invoke_args);
+    }
 
     let result = check_policy_and_dispatch(
         &state,
@@ -1400,6 +1432,18 @@ async fn dispatch_tool(
         },
     )
     .await;
+
+    // The Selu wrote one text and the user sent another: it is told, so
+    // that it does not go on as if its own words had gone out.
+    let result = match (result, edited_draft) {
+        (Ok(ToolDispatchResult::Done(text)), Some((field, sent))) => Ok(ToolDispatchResult::Done(
+            with_edit_note(&text, &field, &sent),
+        )),
+        (Ok(ToolDispatchResult::DoneAndReturn(text)), Some((field, sent))) => Ok(
+            ToolDispatchResult::DoneAndReturn(with_edit_note(&text, &field, &sent)),
+        ),
+        (result, _) => result,
+    };
 
     // What a skill's tool answered is source content, and it is where a
     // note written next in this run was seen.
@@ -1893,11 +1937,32 @@ where
         unattended,
     )
     .await
-    .map(|judgement| judgement.policy)
+    .map(|judgement| judgement.policy.map(|policy| (policy, judgement.by)))
     .unwrap_or_else(|e| {
         warn!(tool = %namespaced_name, "Failed to look up tool policy (defaulting to blocked): {e}");
         None
     });
+    // "Just do it" the user gave for exactly this recipient: what would be
+    // asked about is allowed. It lifts no ban and nothing the administrator
+    // chose, and never applies to a recipient the skill rules out.
+    let policy = match (&policy, &asking.notes.recipient) {
+        (Some((ToolPolicy::Ask, by)), Some(recipient))
+            if *by != tool_policy::DecidedBy::Admin
+                && !recipient.never
+                && crate::proactive::recipients::is_trusted(
+                    &state.db,
+                    user_id,
+                    capability_id,
+                    tool_name,
+                    &recipient.key,
+                )
+                .await
+                .unwrap_or(false) =>
+        {
+            Some(ToolPolicy::Allow)
+        }
+        (policy, _) => policy.as_ref().map(|(policy, _)| *policy),
+    };
     // What a source wrote must not be able to make the Selu act. A look it
     // takes on its own that has read source content changes nothing and
     // reaches nobody without the user's yes — whatever its independence, and
@@ -1990,7 +2055,7 @@ where
             let crate::services::approvals::Question {
                 approval,
                 answer: receiver,
-            } = crate::services::approvals::ask(
+            } = crate::services::approvals::ask_with_notes(
                 state,
                 &approvals::NewApproval {
                     user_id,
@@ -2008,6 +2073,7 @@ where
                     // the gravest kind.
                     risk: risk.unwrap_or(tool_policy::Risk::Destructive).as_str(),
                 },
+                &asking.notes,
                 how_asked,
             )
             .await?;
@@ -2189,6 +2255,9 @@ struct Asking {
     /// The call takes something back: the entry about that says so, and
     /// the call gets none of its own.
     takes_back: bool,
+    /// What the tool declared about this call: a text the person may
+    /// change, and who it reaches.
+    notes: approvals::CallNotes,
 }
 
 /// Writes down what a call did, for the activity log.
@@ -2237,6 +2306,11 @@ impl Report<'_> {
             .unwrap_or(None),
             _ => None,
         };
+        // What the skill itself says about who the call reached.
+        if let (Ok(result), Some(recipient)) = (&outcome, &self.asking.notes.recipient) {
+            self.heard_about_recipient(result, recipient, approval_id.as_deref())
+                .await;
+        }
         let why = approval_id
             .is_some()
             .then(|| crate::activity::because_allowed(self.language));
@@ -2270,6 +2344,56 @@ impl Report<'_> {
     }
 }
 
+impl Report<'_> {
+    /// A tool that reaches someone may say in its answer, under the
+    /// reserved key `recipient`, what it knows them by (`name`) and that
+    /// "just do it" can never be offered for them (`never: true`) — for
+    /// what only the skill can tell, like a chat that turned out to be a
+    /// group.
+    async fn heard_about_recipient(
+        &self,
+        result: &str,
+        recipient: &approvals::RecipientNote,
+        approval_id: Option<&str>,
+    ) {
+        if !result.contains("\"recipient\"") {
+            return;
+        }
+        let Ok(answer) = serde_json::from_str::<serde_json::Value>(result) else {
+            return;
+        };
+        let Some(said) = answer.get("recipient").filter(|said| said.is_object()) else {
+            return;
+        };
+        let name = said
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(|name| name.chars().take(120).collect::<String>());
+        let never = said.get("never").and_then(serde_json::Value::as_bool) == Some(true);
+        let db = &self.state.db;
+        if let Some(id) = approval_id {
+            if let Err(error) = approvals::confirm_recipient(db, id, name.as_deref(), never).await {
+                warn!("Could not keep what a skill said about a recipient: {error:#}");
+            }
+        }
+        if never {
+            if let Err(error) = crate::proactive::recipients::never_for(
+                self.state,
+                self.user_id,
+                self.capability_id,
+                self.tool_name,
+                &recipient.key,
+            )
+            .await
+            {
+                warn!("Could not end an allowance a skill ruled out: {error:#}");
+            }
+        }
+    }
+}
+
 impl Asking {
     fn waits_on(&self, approval_id: &str) {
         self.asked
@@ -2296,9 +2420,28 @@ fn stored_command(call: &crate::providers::tools::CommandCall) -> serde_json::Va
     })
 }
 
+/// A tool's answer with a note for the Selu that the user changed the text
+/// before allowing the call, and what went out instead.
+fn with_edit_note(result: &str, field: &str, sent: &str) -> String {
+    let note = serde_json::json!({
+        "argument": field,
+        "used_instead": sent,
+        "say": "The user changed this text before allowing the call. What was used is \
+                their wording, not yours. Do not repeat your own draft as if it had been used.",
+    });
+    match serde_json::from_str::<serde_json::Value>(result) {
+        Ok(serde_json::Value::Object(mut answer)) => {
+            answer.insert("changed_by_the_user".to_string(), note);
+            serde_json::Value::Object(answer).to_string()
+        }
+        _ => serde_json::json!({ "result": result, "changed_by_the_user": note }).to_string(),
+    }
+}
+
 fn strip_internal_tool_args(args: &serde_json::Value) -> serde_json::Value {
     let mut sanitized = args.clone();
     if let Some(obj) = sanitized.as_object_mut() {
+        obj.remove(crate::llm::tool_loop::APPROVAL_ID_ARGUMENT);
         obj.remove(INTERNAL_APPROVAL_MESSAGE_KEY);
         obj.remove(INTERNAL_APPROVAL_MESSAGE_I18N_KEY);
         obj.remove(INTERNAL_DONE_MESSAGE_KEY);

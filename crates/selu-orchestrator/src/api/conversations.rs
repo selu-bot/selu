@@ -426,11 +426,16 @@ async fn snapshot(
                                 && approval.thread_id.as_deref() == Some(conversation_id.as_str())
                         })
                         .map(|approval| {
+                            let view = approval.view();
                             serde_json::json!({
                                 "approval_id": approval.id,
                                 "tool_name": approval.tool_label,
                                 "message": approval.summary,
                                 "arguments": approvals::public_args(&approval.args),
+                                // A text the person may change before
+                                // saying yes, and whom the call reaches.
+                                "draft": view.draft,
+                                "recipient": view.recipient,
                             })
                         }),
                     Err(error) => {
@@ -908,6 +913,9 @@ struct ApprovalDecision {
     /// Where the answer was given: `app` (the default), `notification` or
     /// `web`.
     via: Option<String>,
+    /// With a yes to a question that has a draft: the text as the person
+    /// wants it. It replaces the draft, and is what the tool gets.
+    draft: Option<String>,
 }
 
 async fn decide_approval(
@@ -919,6 +927,36 @@ async fn decide_approval(
     // The question is a row: it can be answered after a restart, and by
     // whichever of the user's clients gets there first.
     let via = decision.via.as_deref().unwrap_or("app");
+    if let (true, Some(text)) = (decision.approved, decision.draft.as_deref()) {
+        use crate::permissions::approvals::DraftRefused;
+        match crate::services::approvals::edit_draft(&state, &user.user_id, &approval_id, text)
+            .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(DraftRefused::NotEditable)) => {
+                return refused(
+                    &user,
+                    StatusCode::CONFLICT,
+                    "conversation.approval_draft_not_editable",
+                );
+            }
+            Ok(Err(DraftRefused::Empty)) => {
+                return refused(
+                    &user,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "conversation.approval_draft_empty",
+                );
+            }
+            Ok(Err(DraftRefused::TooLong)) => {
+                return refused(
+                    &user,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "conversation.approval_draft_too_long",
+                );
+            }
+            Err(error) => return internal_error(&user, error),
+        }
+    }
     match crate::services::approvals::decide(
         &state,
         &user.user_id,
@@ -1003,6 +1041,18 @@ fn error_message(language: &str, code: &str) -> &'static str {
         "conversation.feedback_unavailable" => (
             "There is no reply to rate yet.",
             "Es gibt noch keine Antwort zum Bewerten.",
+        ),
+        "conversation.approval_draft_not_editable" => (
+            "This text can no longer be changed. Look at the question again.",
+            "Dieser Text lässt sich nicht mehr ändern. Schau dir die Frage noch einmal an.",
+        ),
+        "conversation.approval_draft_empty" => (
+            "There is nothing to send. Write something, or choose Not now.",
+            "Da steht nichts zum Senden. Schreib etwas oder wähle Jetzt nicht.",
+        ),
+        "conversation.approval_draft_too_long" => (
+            "That is too long to send. Make it shorter.",
+            "Das ist zu lang zum Senden. Kürze es etwas.",
         ),
         "conversation.approval_expired" => (
             "This question is no longer open. Ask your Selu again if you still need it.",
@@ -1682,6 +1732,9 @@ mod main_conversation_tests {
             "conversation.invalid_feedback",
             "conversation.feedback_unavailable",
             "conversation.approval_expired",
+            "conversation.approval_draft_not_editable",
+            "conversation.approval_draft_empty",
+            "conversation.approval_draft_too_long",
             "conversation.channel_not_found",
             "conversation.unavailable",
         ];

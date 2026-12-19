@@ -76,17 +76,31 @@ pub struct Question {
 /// carried out without it, and the run would wait for good), and answers
 /// are held back until `approval.requested` is on the events stream (so
 /// nobody hears the answer before the question).
+#[cfg(test)]
 pub async fn ask(state: &AppState, new: &NewApproval<'_>, asked: Asked<'_>) -> Result<Question> {
+    ask_with_notes(state, new, &approvals::CallNotes::default(), asked).await
+}
+
+/// As `ask`, with what the tool declared about the call: a text the
+/// person may change before they allow it, and who the call reaches.
+pub async fn ask_with_notes(
+    state: &AppState,
+    new: &NewApproval<'_>,
+    notes: &approvals::CallNotes,
+    asked: Asked<'_>,
+) -> Result<Question> {
     let id = Uuid::new_v4().to_string();
     let _asking = state.approvals.asking(&id);
     let answer = (!matches!(asked, Asked::OnCard)).then(|| state.approvals.wait_for(&id));
-    let approval = match approvals::create_as(&state.db, &id, new, state.proactive.now()).await {
-        Ok(approval) => approval,
-        Err(error) => {
-            state.approvals.forget(&id);
-            return Err(error);
-        }
-    };
+    let approval =
+        match approvals::create_with_notes(&state.db, &id, new, notes, state.proactive.now()).await
+        {
+            Ok(approval) => approval,
+            Err(error) => {
+                state.approvals.forget(&id);
+                return Err(error);
+            }
+        };
     match asked {
         Asked::InConversation { message } => {
             // Who has the conversation on screen from here on sees the
@@ -141,6 +155,22 @@ pub async fn decide(
 ) -> Result<Decided> {
     let ids = [approval_id.to_string()];
     decide_all(state, user_id, &ids, approved, via).await
+}
+
+/// Put the person's own wording into a question that still waits, before
+/// they allow it: the stored call is changed, so the edited text is what
+/// the tool gets — from the run that waits, or from whoever carries the
+/// stored call out later.
+pub async fn edit_draft(
+    state: &AppState,
+    user_id: &str,
+    approval_id: &str,
+    text: &str,
+) -> Result<Result<bool, approvals::DraftRefused>> {
+    // A question that is being asked this moment is changed once it has
+    // been announced.
+    state.approvals.announced(approval_id).await;
+    approvals::edit_draft(&state.db, user_id, approval_id, text).await
 }
 
 /// Record the user's yes or no to everything a card asks.
@@ -214,11 +244,15 @@ async fn decide_all(
         }
         // The third yes to the same reversible thing: ask once whether to
         // just do it from now on.
-        if approved
-            && let Err(error) =
-                crate::proactive::learning::offer_trust(state, user_id, &approval).await
-        {
-            tracing::warn!("Could not ask whether to do this unasked from now on: {error:#}");
+        if approved {
+            // For a call that reaches someone the trust is that someone's.
+            let offered = match approval.notes.recipient {
+                Some(_) => crate::proactive::recipients::offer(state, user_id, &approval).await,
+                None => crate::proactive::learning::offer_trust(state, user_id, &approval).await,
+            };
+            if let Err(error) = offered {
+                tracing::warn!("Could not ask whether to do this unasked from now on: {error:#}");
+            }
         }
         settled.push(approval);
     }
@@ -461,8 +495,30 @@ pub async fn card_for_run(
     }
     let language = crate::i18n::user_language(db, user_id).await;
     let t = |key: &str| crate::i18n::t(&language, key).to_string();
+    let draft = match waiting.as_slice() {
+        [only] => only.draft(),
+        _ => None,
+    };
     let body_md = match waiting.as_slice() {
-        [only] => only.summary.clone(),
+        // The text is on the card itself, with what it answers above it:
+        // whoever allows it from a notification has read what goes out.
+        [only] => match &draft {
+            Some(draft) => {
+                let quoted = |text: &str| {
+                    text.lines()
+                        .map(|line| format!("> {line}"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                let mut body = only.summary.clone();
+                if let Some(answers) = &draft.answers {
+                    body.push_str(&format!("\n\n{}", quoted(answers)));
+                }
+                body.push_str(&format!("\n\n{}", draft.text));
+                body
+            }
+            None => only.summary.clone(),
+        },
         several => several
             .iter()
             .map(|approval| format!("- {}", approval.summary))
@@ -484,7 +540,11 @@ pub async fn card_for_run(
         actions: vec![
             ProposedAction {
                 kind: ACTION_APPROVE.to_string(),
-                label: t("approval.card_allow"),
+                label: t(if draft.is_some() {
+                    "approval.card_send"
+                } else {
+                    "approval.card_allow"
+                }),
             },
             ProposedAction {
                 kind: ACTION_DENY.to_string(),
@@ -528,5 +588,7 @@ pub async fn expire_due(state: &AppState, now: DateTime<Utc>) -> Result<usize> {
     Ok(expired.len())
 }
 
+#[cfg(test)]
+mod draft_tests;
 #[cfg(test)]
 mod tests;

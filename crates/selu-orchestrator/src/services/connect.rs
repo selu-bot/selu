@@ -690,6 +690,16 @@ async fn drive(
 async fn connected(state: &AppState, target: &Target, account: Option<&str>) -> Result<()> {
     let db = &state.db;
     let (user_id, capability_id) = (&target.user_id, &target.manifest.id);
+    // Linked again, but to another account: whom "just do it" was given
+    // for may be somebody else there.
+    let before = connection::get(db, user_id, capability_id)
+        .await?
+        .and_then(|connection| connection.account);
+    if let (Some(before), Some(now)) = (before.as_deref(), account)
+        && before != now
+    {
+        crate::proactive::recipients::forget(state, user_id, capability_id).await?;
+    }
     connection::mark_connected(db, user_id, capability_id, account).await?;
     crate::providers::connection::look_again(db, user_id, capability_id).await?;
     crate::providers::connection::settle_card(state, user_id, capability_id).await;
@@ -882,6 +892,10 @@ pub async fn end(
         if let Err(code) = ask(state, &target, "disconnect", None, CLEANUP_TIMEOUT).await {
             tracing::warn!(capability = %manifest.id, code, "A skill could not undo a link on its side");
         }
+    }
+    // What was allowed for single recipients was allowed for this link.
+    if let Err(error) = crate::proactive::recipients::forget(state, user_id, &manifest.id).await {
+        tracing::error!(capability = %manifest.id, "Could not end what was allowed for recipients: {error:#}");
     }
     if let Err(error) = connection::forget(db, user_id, &manifest.id).await {
         tracing::error!(capability = %manifest.id, "A connection could not be forgotten: {error:#}");

@@ -53,7 +53,7 @@ export function ConversationThreadView({ thread, language, timezone, supportsPho
     if (focusComposerKey) viewport.current?.parentElement?.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus({ preventScroll: true })
   }, [focusComposerKey])
 
-  const approvalCard = approval && <ApprovalCard approval={approval} busy={thread.decideApproval.isPending} onDecision={(approved) => thread.decideApproval.mutate({ id: approval.approval_id, approved })} />
+  const approvalCard = approval && <ApprovalCard key={approval.approval_id} approval={approval} busy={thread.decideApproval.isPending} onDecision={(approved, draft) => thread.decideApproval.mutate({ id: approval.approval_id, approved, draft })} />
 
   return <>
     <div className="message-viewport" ref={viewport} onScroll={(event) => {

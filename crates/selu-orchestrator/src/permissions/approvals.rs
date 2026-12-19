@@ -191,6 +191,99 @@ pub struct Approval {
     pub expires_at: String,
     pub created_at: String,
     pub decided_at: Option<String>,
+    /// What the tool declared about the call: a text the person may change,
+    /// and who it reaches.
+    pub notes: CallNotes,
+    /// The person changed the text before they allowed it.
+    pub draft_edited: bool,
+}
+
+/// What a skill's tool declares about a call that has to be asked for.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CallNotes {
+    pub draft: Option<DraftNote>,
+    pub recipient: Option<RecipientNote>,
+}
+
+/// A text in the call that the person may change before they allow it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DraftNote {
+    /// The argument that holds the text.
+    pub field: String,
+    /// What the text answers, shown above it.
+    pub answers: Option<String>,
+    pub max_chars: i64,
+}
+
+/// Who the call reaches.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecipientNote {
+    /// What the skill tells recipients apart by. Never shown.
+    pub key: String,
+    /// The name a person knows them by.
+    pub name: Option<String>,
+    /// "Just do it" can never be offered for this one.
+    pub never: bool,
+}
+
+/// The longest text shown as what a draft answers.
+pub const MAX_ANSWERS_CHARS: usize = 2000;
+
+impl CallNotes {
+    /// What a tool's declaration says about one call of it.
+    pub fn of(tool: &crate::capabilities::manifest::ToolDefinition, args: &Value) -> Self {
+        let text = |name: &str| {
+            args.get(name)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+        };
+        let draft = tool.draft.as_ref().and_then(|draft| {
+            // Only a text that is there can be changed.
+            args.get(&draft.field).and_then(Value::as_str)?;
+            Some(DraftNote {
+                field: draft.field.clone(),
+                answers: draft
+                    .answers
+                    .as_deref()
+                    .and_then(text)
+                    .map(|answers| answers.chars().take(MAX_ANSWERS_CHARS).collect()),
+                max_chars: draft.max_chars as i64,
+            })
+        });
+        let recipient = tool.recipient.as_ref().and_then(|recipient| {
+            let key = text(&recipient.key)?;
+            Some(RecipientNote {
+                key: key.chars().take(300).collect(),
+                name: recipient
+                    .name
+                    .as_deref()
+                    .and_then(text)
+                    .map(|name| name.chars().take(120).collect()),
+                never: recipient.never_for(key),
+            })
+        });
+        Self { draft, recipient }
+    }
+}
+
+/// The text of a call that the person may change, as clients are shown it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct DraftView {
+    /// The text as it will be used.
+    pub text: String,
+    /// What it answers, when the skill said.
+    pub answers: Option<String>,
+    /// The longest it may be.
+    pub max_chars: i64,
+    /// The person changed it.
+    pub edited: bool,
+}
+
+/// Who a call reaches, as clients are shown it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct RecipientView {
+    pub name: String,
 }
 
 /// An approval as clients are shown it. The arguments are the ones the user
@@ -224,6 +317,11 @@ pub struct ApprovalView {
     pub decided_via: Option<String>,
     /// How running it went, once it ran: `done` or `failed`.
     pub outcome: Option<String>,
+    /// A text the person may change before they allow it. With it, clients
+    /// offer Send, Edit and Not now.
+    pub draft: Option<DraftView>,
+    /// Who it reaches, when the skill said.
+    pub recipient: Option<RecipientView>,
 }
 
 /// Arguments whose names start with an underscore are notes the model wrote
@@ -266,7 +364,25 @@ impl Approval {
                     "done".to_string()
                 }
             }),
+            draft: self.draft(),
+            recipient: self
+                .notes
+                .recipient
+                .as_ref()
+                .and_then(|recipient| recipient.name.clone())
+                .map(|name| RecipientView { name }),
         }
+    }
+
+    /// The text of this call the person may change, when there is one.
+    pub fn draft(&self) -> Option<DraftView> {
+        let draft = self.notes.draft.as_ref()?;
+        Some(DraftView {
+            text: self.args.get(&draft.field)?.as_str()?.to_string(),
+            answers: draft.answers.clone(),
+            max_chars: draft.max_chars,
+            edited: self.draft_edited,
+        })
     }
 
     pub fn is_pending(&self) -> bool {
@@ -298,6 +414,13 @@ struct Row {
     expires_at: String,
     created_at: String,
     decided_at: Option<String>,
+    draft_field: Option<String>,
+    draft_answers: Option<String>,
+    draft_max_chars: Option<i64>,
+    draft_edited: bool,
+    recipient_key: Option<String>,
+    recipient_name: Option<String>,
+    recipient_never: bool,
 }
 
 impl From<Row> for Approval {
@@ -331,6 +454,21 @@ impl From<Row> for Approval {
             expires_at: row.expires_at,
             created_at: row.created_at,
             decided_at: row.decided_at,
+            notes: CallNotes {
+                draft: row.draft_field.map(|field| DraftNote {
+                    field,
+                    answers: row.draft_answers,
+                    max_chars: row
+                        .draft_max_chars
+                        .unwrap_or(crate::capabilities::manifest::DRAFT_MAX_CHARS as i64),
+                }),
+                recipient: row.recipient_key.map(|key| RecipientNote {
+                    key,
+                    name: row.recipient_name,
+                    never: row.recipient_never,
+                }),
+            },
+            draft_edited: row.draft_edited,
         }
     }
 }
@@ -349,12 +487,40 @@ pub async fn create(
 
 /// Store a call that waits for an answer under an id chosen beforehand, so
 /// that whoever asks can listen for the answer before the question exists.
+#[cfg(test)]
 pub async fn create_as(
     db: &SqlitePool,
     id: &str,
     new: &NewApproval<'_>,
     now: DateTime<Utc>,
 ) -> Result<Approval> {
+    create_with_notes(db, id, new, &CallNotes::default(), now).await
+}
+
+/// As [`create_as`], with what the tool declared about the call.
+pub async fn create_with_notes(
+    db: &SqlitePool,
+    id: &str,
+    new: &NewApproval<'_>,
+    notes: &CallNotes,
+    now: DateTime<Utc>,
+) -> Result<Approval> {
+    let (draft_field, draft_answers, draft_max_chars) = match &notes.draft {
+        Some(draft) => (
+            Some(draft.field.as_str()),
+            draft.answers.as_deref(),
+            Some(draft.max_chars),
+        ),
+        None => (None, None, None),
+    };
+    let (recipient_key, recipient_name, recipient_never) = match &notes.recipient {
+        Some(recipient) => (
+            Some(recipient.key.as_str()),
+            recipient.name.as_deref(),
+            recipient.never,
+        ),
+        None => (None, None, false),
+    };
     let args_json = serde_json::to_string(new.args).context("serialize the stored call")?;
     let mode = new.mode.as_str();
     let created_at = to_rfc3339_utc(now);
@@ -362,8 +528,10 @@ pub async fn create_as(
     sqlx::query!(
         "INSERT INTO approvals
             (id, user_id, run_id, thread_id, pipe_id, mode, capability_id, tool_name, call_name,
-             args_json, tool_label, summary, risk, status, expires_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+             args_json, tool_label, summary, risk, status, expires_at, created_at,
+             draft_field, draft_answers, draft_max_chars,
+             recipient_key, recipient_name, recipient_never)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)",
         id,
         new.user_id,
         new.run_id,
@@ -378,7 +546,13 @@ pub async fn create_as(
         new.summary,
         new.risk,
         expires_at,
-        created_at
+        created_at,
+        draft_field,
+        draft_answers,
+        draft_max_chars,
+        recipient_key,
+        recipient_name,
+        recipient_never
     )
     .execute(db)
     .await
@@ -395,7 +569,9 @@ pub async fn get(db: &SqlitePool, user_id: &str, id: &str) -> Result<Option<Appr
                   (SELECT title FROM threads WHERE threads.id = approvals.thread_id) as "thread_title?: String",
                   pipe_id, mode, capability_id, tool_name,
                   call_name, args_json, tool_label, summary, risk, status, decided_via, card_id,
-                  result_json, error_code, executed_at, expires_at, created_at, decided_at
+                  result_json, error_code, executed_at, expires_at, created_at, decided_at,
+                  draft_field, draft_answers, draft_max_chars, draft_edited as "draft_edited: bool",
+                  recipient_key, recipient_name, recipient_never as "recipient_never: bool"
            FROM approvals WHERE id = ? AND user_id = ?"#,
         id,
         user_id
@@ -415,7 +591,9 @@ pub async fn list(db: &SqlitePool, user_id: &str, statuses: &[&str]) -> Result<V
                   (SELECT title FROM threads WHERE threads.id = approvals.thread_id) as "thread_title?: String",
                   pipe_id, mode, capability_id, tool_name,
                   call_name, args_json, tool_label, summary, risk, status, decided_via, card_id,
-                  result_json, error_code, executed_at, expires_at, created_at, decided_at
+                  result_json, error_code, executed_at, expires_at, created_at, decided_at,
+                  draft_field, draft_answers, draft_max_chars, draft_edited as "draft_edited: bool",
+                  recipient_key, recipient_name, recipient_never as "recipient_never: bool"
            FROM approvals
            WHERE user_id = ? AND status IN (SELECT value FROM json_each(?))
            ORDER BY created_at, id LIMIT 200"#,
@@ -435,7 +613,9 @@ pub async fn on_card(db: &SqlitePool, user_id: &str, card_id: &str) -> Result<Ve
                   (SELECT title FROM threads WHERE threads.id = approvals.thread_id) as "thread_title?: String",
                   pipe_id, mode, capability_id, tool_name,
                   call_name, args_json, tool_label, summary, risk, status, decided_via, card_id,
-                  result_json, error_code, executed_at, expires_at, created_at, decided_at
+                  result_json, error_code, executed_at, expires_at, created_at, decided_at,
+                  draft_field, draft_answers, draft_max_chars, draft_edited as "draft_edited: bool",
+                  recipient_key, recipient_name, recipient_never as "recipient_never: bool"
            FROM approvals WHERE user_id = ? AND card_id = ?
            ORDER BY created_at, id"#,
         user_id,
@@ -458,7 +638,9 @@ pub async fn of_run_without_card(
                   (SELECT title FROM threads WHERE threads.id = approvals.thread_id) as "thread_title?: String",
                   pipe_id, mode, capability_id, tool_name,
                   call_name, args_json, tool_label, summary, risk, status, decided_via, card_id,
-                  result_json, error_code, executed_at, expires_at, created_at, decided_at
+                  result_json, error_code, executed_at, expires_at, created_at, decided_at,
+                  draft_field, draft_answers, draft_max_chars, draft_edited as "draft_edited: bool",
+                  recipient_key, recipient_name, recipient_never as "recipient_never: bool"
            FROM approvals
            WHERE user_id = ? AND run_id = ? AND card_id IS NULL AND status = 'pending'
            ORDER BY created_at, id"#,
@@ -512,6 +694,115 @@ pub async fn settle(
         return Ok(None);
     }
     get(db, user_id, id).await
+}
+
+/// Why a changed text was not taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftRefused {
+    /// The question has no text to change, or is not open any more.
+    NotEditable,
+    Empty,
+    TooLong,
+}
+
+/// Put the person's own wording into a stored call that still waits. The
+/// stored call is what runs, so from here on this text is what the tool
+/// gets — whoever carries it out, and whenever. Returns whether the text
+/// is different from what was there.
+pub async fn edit_draft(
+    db: &SqlitePool,
+    user_id: &str,
+    id: &str,
+    text: &str,
+) -> Result<Result<bool, DraftRefused>> {
+    let Some(approval) = get(db, user_id, id).await? else {
+        return Ok(Err(DraftRefused::NotEditable));
+    };
+    let (true, Some(draft), Some(current)) = (
+        approval.is_pending(),
+        &approval.notes.draft,
+        approval.draft(),
+    ) else {
+        return Ok(Err(DraftRefused::NotEditable));
+    };
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(Err(DraftRefused::Empty));
+    }
+    if text.chars().count() as i64 > draft.max_chars {
+        return Ok(Err(DraftRefused::TooLong));
+    }
+    if text == current.text {
+        return Ok(Ok(false));
+    }
+    let mut args = approval.args.clone();
+    let Some(object) = args.as_object_mut() else {
+        return Ok(Err(DraftRefused::NotEditable));
+    };
+    object.insert(draft.field.clone(), Value::String(text.to_string()));
+    let args_json = serde_json::to_string(&args).context("serialize the stored call")?;
+    let changed = sqlx::query!(
+        "UPDATE approvals SET args_json = ?, draft_edited = 1
+         WHERE id = ? AND user_id = ? AND status = 'pending'",
+        args_json,
+        id,
+        user_id
+    )
+    .execute(db)
+    .await?
+    .rows_affected()
+        == 1;
+    Ok(if changed {
+        Ok(true)
+    } else {
+        Err(DraftRefused::NotEditable)
+    })
+}
+
+/// What the skill itself said about who a call reached, once it ran: the
+/// name it knows them by, and whether "just do it" can never be offered
+/// for them.
+pub async fn confirm_recipient(
+    db: &SqlitePool,
+    id: &str,
+    name: Option<&str>,
+    never: bool,
+) -> Result<()> {
+    sqlx::query!(
+        "UPDATE approvals SET recipient_name = COALESCE(?, recipient_name),
+                recipient_never = MAX(recipient_never, ?)
+         WHERE id = ? AND recipient_key IS NOT NULL",
+        name,
+        never,
+        id
+    )
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// How often the user has said yes to this tool for this recipient.
+pub async fn times_approved_for(
+    db: &SqlitePool,
+    user_id: &str,
+    capability_id: &str,
+    tool_name: &str,
+    recipient_key: &str,
+    since: Option<&str>,
+) -> Result<i64> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT COUNT(*) as "n!: i64" FROM approvals
+           WHERE user_id = ? AND capability_id = ? AND tool_name = ? AND recipient_key = ?
+             AND status = 'approved' AND recipient_never = 0
+             AND (?5 IS NULL OR decided_at >= ?5)"#,
+        user_id,
+        capability_id,
+        tool_name,
+        recipient_key,
+        since
+    )
+    .fetch_one(db)
+    .await?)
 }
 
 /// Claim the right to run an approved call. `true` exactly once per

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id as \"id!\", user_id, run_id, thread_id,\n                  (SELECT title FROM threads WHERE threads.id = approvals.thread_id) as \"thread_title?: String\",\n                  pipe_id, mode, capability_id, tool_name,\n                  call_name, args_json, tool_label, summary, risk, status, decided_via, card_id,\n                  result_json, error_code, executed_at, expires_at, created_at, decided_at\n           FROM approvals WHERE user_id = ? AND card_id = ?\n           ORDER BY created_at, id",
+  "query": "SELECT id as \"id!\", user_id, run_id, thread_id,\n                  (SELECT title FROM threads WHERE threads.id = approvals.thread_id) as \"thread_title?: String\",\n                  pipe_id, mode, capability_id, tool_name,\n                  call_name, args_json, tool_label, summary, risk, status, decided_via, card_id,\n                  result_json, error_code, executed_at, expires_at, created_at, decided_at,\n                  draft_field, draft_answers, draft_max_chars, draft_edited as \"draft_edited: bool\",\n                  recipient_key, recipient_name, recipient_never as \"recipient_never: bool\"\n           FROM approvals\n           WHERE user_id = ? AND status IN (SELECT value FROM json_each(?))\n           ORDER BY created_at, id LIMIT 200",
   "describe": {
     "columns": [
       {
@@ -255,6 +255,83 @@
             "name": "decided_at"
           }
         }
+      },
+      {
+        "name": "draft_field",
+        "ordinal": 23,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approvals",
+            "name": "draft_field"
+          }
+        }
+      },
+      {
+        "name": "draft_answers",
+        "ordinal": 24,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approvals",
+            "name": "draft_answers"
+          }
+        }
+      },
+      {
+        "name": "draft_max_chars",
+        "ordinal": 25,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "approvals",
+            "name": "draft_max_chars"
+          }
+        }
+      },
+      {
+        "name": "draft_edited: bool",
+        "ordinal": 26,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "approvals",
+            "name": "draft_edited"
+          }
+        }
+      },
+      {
+        "name": "recipient_key",
+        "ordinal": 27,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approvals",
+            "name": "recipient_key"
+          }
+        }
+      },
+      {
+        "name": "recipient_name",
+        "ordinal": 28,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approvals",
+            "name": "recipient_name"
+          }
+        }
+      },
+      {
+        "name": "recipient_never: bool",
+        "ordinal": 29,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "approvals",
+            "name": "recipient_never"
+          }
+        }
       }
     ],
     "parameters": {
@@ -283,8 +360,15 @@
       true,
       false,
       false,
-      true
+      true,
+      true,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false
     ]
   },
-  "hash": "80318534f97b6a00d1e98eecddda9e9323f730ee1d6e837609881174b875aa7f"
+  "hash": "bf0fac73d9b6e56524d0e65fd2439a19a4fd376b16dc17213f982f252eb7faa7"
 }

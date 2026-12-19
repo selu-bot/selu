@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE recipient_trust SET answer = ?, answered_at = ?\n         WHERE id = ? AND user_id = ? AND answer IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "55cda5e82e97322e5911fb9850fe70a81ef7aaabc6048164f04404d7fdd7560b"
+}

@@ -36,9 +36,9 @@ const messages = defineTranslations({
   lessons: 'What I learned about working with you', lessonsDescription: 'Small lessons I draw from our conversations so I get things right next time.', lessonsFrom: 'Drawn from {count} of your requests.',
   noLessons: 'No lessons yet', noLessonsBody: 'They appear after we have worked together for a while.',
   following: 'I follow this', notSure: 'Not sure yet', paused: 'Paused', pause: 'Pause', follow: 'Follow this', wrong: 'That’s wrong',
-  choices: 'What I do without asking', choicesDescription: 'You told me to just do these. Take one back and I ask again next time.',
+  choices: 'What I do without asking', choicesDescription: 'You told me to just do these — some of them only for one person. Take one back and I ask again next time.',
   noChoices: 'Nothing yet', noChoicesBody: 'When you have said yes to the same thing a few times, I ask whether I should just do it.',
-  choiceSince: '{skill} · since {date}', choiceSinceOnly: 'Since {date}', askAgain: 'Ask me again', askingAgain: 'I’ll ask again next time.',
+  choiceSince: '{skill} · since {date}', choiceSinceOnly: 'Since {date}', choiceFor: '{what} — for {name}', askAgain: 'Ask me again', askingAgain: 'I’ll ask again next time.',
   forgetAll: 'Forget all lessons', forgetTitle: 'Forget all lessons?', forgetBody: 'I start learning from scratch. What I know about you stays.', forgotten: 'All lessons forgotten.',
 }, {
   title: 'Wie ich entscheide', description: 'Wovon ich dir erzähle und was ich für mich behalte. Du kannst alles hier ändern – oder es mir einfach im Gespräch sagen.',
@@ -65,15 +65,21 @@ const messages = defineTranslations({
   lessons: 'Was ich über die Arbeit mit dir gelernt habe', lessonsDescription: 'Kleine Lektionen aus unseren Gesprächen, damit ich es beim nächsten Mal richtig mache.', lessonsFrom: 'Aus {count} deiner Anfragen gezogen.',
   noLessons: 'Noch keine Lektionen', noLessonsBody: 'Sie erscheinen, wenn wir eine Weile zusammengearbeitet haben.',
   following: 'Daran halte ich mich', notSure: 'Noch nicht sicher', paused: 'Pausiert', pause: 'Pausieren', follow: 'Daran halten', wrong: 'Das stimmt nicht',
-  choices: 'Was ich ohne Nachfrage mache', choicesDescription: 'Das hast du mir erlaubt, einfach zu machen. Nimm etwas zurück, und ich frage beim nächsten Mal wieder.',
+  choices: 'Was ich ohne Nachfrage mache', choicesDescription: 'Das hast du mir erlaubt, einfach zu machen – manches nur für eine Person. Nimm etwas zurück, und ich frage beim nächsten Mal wieder.',
   noChoices: 'Noch nichts', noChoicesBody: 'Wenn du ein paar Mal Ja zu derselben Sache gesagt hast, frage ich, ob ich sie einfach machen soll.',
-  choiceSince: '{skill} · seit {date}', choiceSinceOnly: 'Seit {date}', askAgain: 'Wieder nachfragen', askingAgain: 'Ich frage beim nächsten Mal wieder.',
+  choiceSince: '{skill} · seit {date}', choiceSinceOnly: 'Seit {date}', choiceFor: '{what} – für {name}', askAgain: 'Wieder nachfragen', askingAgain: 'Ich frage beim nächsten Mal wieder.',
   forgetAll: 'Alle Lektionen vergessen', forgetTitle: 'Alle Lektionen vergessen?', forgetBody: 'Ich fange von vorn an zu lernen. Was ich über dich weiß, bleibt.', forgotten: 'Alle Lektionen vergessen.',
 })
 
 type Copy = { [K in keyof typeof messages.en]: string }
 export const EFFECTS: RuleEffect[] = ['always_tell', 'never_tell', 'digest_only', 'boost', 'damp']
 const isEffect = (value: string): value is RuleEffect => (EFFECTS as string[]).includes(value)
+
+/** What a standing choice allows: the action, and for whom when it only holds for one person. */
+export function choiceWhat(copy: Pick<Copy, 'choiceFor'>, choice: Pick<StandingChoice, 'what' | 'recipient'>): string {
+  const name = choice.recipient?.trim()
+  return name ? copy.choiceFor.replace('{what}', choice.what).replace('{name}', name) : choice.what
+}
 
 /** The line under a standing choice: the skill it belongs to, when it is still there, and since when. */
 export function choiceLine(copy: Pick<Copy, 'choiceSince' | 'choiceSinceOnly'>, choice: Pick<StandingChoice, 'skill'>, date: string): string {
@@ -245,7 +251,7 @@ export function HowIDecide() {
           {choices.isSuccess && choices.data.choices.length === 0 && <div className="activity-empty"><strong>{copy.noChoices}</strong><p>{copy.noChoicesBody}</p></div>}
           {choices.data && choices.data.choices.length > 0 && <div className="about-facts">{choices.data.choices.map((choice) => <article className="about-fact" key={choice.id}>
             <div>
-              <p>{choice.what}</p>
+              <p>{choiceWhat(copy, choice)}</p>
               <small>{choiceLine(copy, choice, formatDate(choice.since, language))}</small>
             </div>
             <div className="about-fact-actions">

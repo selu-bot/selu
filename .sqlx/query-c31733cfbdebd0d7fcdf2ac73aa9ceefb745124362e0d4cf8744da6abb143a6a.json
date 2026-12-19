@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id as \"id!\", answer, answered_at FROM recipient_trust\n           WHERE user_id = ? AND capability_id = ? AND tool_name = ? AND recipient_key = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "recipient_trust",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "answer",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "recipient_trust",
+            "name": "answer"
+          }
+        }
+      },
+      {
+        "name": "answered_at",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "recipient_trust",
+            "name": "answered_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "c31733cfbdebd0d7fcdf2ac73aa9ceefb745124362e0d4cf8744da6abb143a6a"
+}

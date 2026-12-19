@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT o.id as \"id!\", o.capability_id, o.tool_name, o.recipient_key, o.recipient_name,\n                  o.answered_at,\n                  (SELECT a.tool_label FROM approvals a\n                   WHERE a.user_id = o.user_id AND a.capability_id = o.capability_id\n                     AND a.tool_name = o.tool_name\n                   ORDER BY a.created_at DESC, a.id DESC LIMIT 1) as \"label?: String\"\n           FROM recipient_trust o\n           WHERE o.user_id = ? AND o.answer = 'yes'\n           ORDER BY o.answered_at DESC, o.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "recipient_trust",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "capability_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "recipient_trust",
+            "name": "capability_id"
+          }
+        }
+      },
+      {
+        "name": "tool_name",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "recipient_trust",
+            "name": "tool_name"
+          }
+        }
+      },
+      {
+        "name": "recipient_key",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "recipient_trust",
+            "name": "recipient_key"
+          }
+        }
+      },
+      {
+        "name": "recipient_name",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "recipient_trust",
+            "name": "recipient_name"
+          }
+        }
+      },
+      {
+        "name": "answered_at",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "recipient_trust",
+            "name": "answered_at"
+          }
+        }
+      },
+      {
+        "name": "label?: String",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approvals",
+            "name": "tool_label"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "051e74835b75e7a5daf9166a64f4fbe8c96d021475a660be7eb37e3cde9a0ffd"
+}

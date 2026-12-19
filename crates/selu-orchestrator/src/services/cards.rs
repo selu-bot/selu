@@ -28,6 +28,9 @@ pub enum CardError {
     Busy,
     /// The moment to come back at is missing, past or too far away.
     BadSnooze,
+    /// A changed text that cannot be used: empty, too long, or for a
+    /// question that has none (any more).
+    BadDraft(crate::permissions::approvals::DraftRefused),
     Internal(anyhow::Error),
 }
 
@@ -257,18 +260,23 @@ pub async fn perform_action(
     card_id: &str,
     action_id: &str,
 ) -> Result<ActionDone, CardError> {
-    perform_action_via(state, user_id, card_id, action_id, "app").await
+    perform_action_with(state, user_id, card_id, action_id, "app", &[]).await
 }
 
 /// As `perform_action`, saying where the button was pressed: `app`,
-/// `notification` for one on a notification, or `web` for the browser. An answer to a question is
-/// written down with it.
-pub async fn perform_action_via(
+/// `notification` for one on a notification, or `web` for the browser. An
+/// answer to a question is written down with it.
+///
+/// A yes may come with changed texts: `drafts` is the person's own wording
+/// for questions on this card, by approval id. Each replaces the draft of
+/// its question before the yes is recorded, and is what the tool gets.
+pub async fn perform_action_with(
     state: &AppState,
     user_id: &str,
     card_id: &str,
     action_id: &str,
     via: &str,
+    drafts: &[(String, String)],
 ) -> Result<ActionDone, CardError> {
     let db = &state.db;
     let card = cards::get(db, user_id, card_id)
@@ -308,6 +316,23 @@ pub async fn perform_action_via(
         || kind == crate::services::approvals::ACTION_DENY
     {
         let approved = kind == crate::services::approvals::ACTION_APPROVE;
+        if approved && !drafts.is_empty() {
+            use crate::permissions::approvals::DraftRefused;
+            let on_card = crate::permissions::approvals::on_card(db, user_id, card_id).await?;
+            // Everything is checked before anything is changed: only
+            // questions on this very card.
+            if drafts
+                .iter()
+                .any(|(id, _)| !on_card.iter().any(|approval| &approval.id == id))
+            {
+                return Err(CardError::BadDraft(DraftRefused::NotEditable));
+            }
+            for (approval_id, text) in drafts {
+                crate::services::approvals::edit_draft(state, user_id, approval_id, text)
+                    .await?
+                    .map_err(CardError::BadDraft)?;
+            }
+        }
         let decided =
             crate::services::approvals::decide_card(state, user_id, card_id, approved, via).await?;
         if !decided.is_settled() {
@@ -335,7 +360,8 @@ pub async fn perform_action_via(
         }
         let known = crate::proactive::learning::rule_answered(state, user_id, &topic, answer)
             .await?
-            || crate::proactive::learning::trust_answered(state, user_id, &topic, answer).await?;
+            || crate::proactive::learning::trust_answered(state, user_id, &topic, answer).await?
+            || crate::proactive::recipients::answered(state, user_id, &topic, answer).await?;
         if !known {
             return Err(CardError::UnknownAction);
         }

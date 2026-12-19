@@ -714,6 +714,11 @@ pub async fn offer_trust(
     if approval.risk != "write" {
         return Ok(false);
     }
+    // A call that reaches someone earns trust for that someone, not for
+    // the action as a whole (`proactive::recipients`).
+    if approval.notes.recipient.is_some() {
+        return Ok(false);
+    }
     let (capability_id, tool_name) = (&approval.capability_id, &approval.tool_name);
     // Whoever set this tool themselves has already decided.
     if tool_policy::get_user_override(db, user_id, capability_id, tool_name)
@@ -877,6 +882,8 @@ pub struct StandingChoice {
     pub skill: Option<String>,
     /// When the user said so.
     pub since: String,
+    /// Set when it only holds for one recipient: the name they are known by.
+    pub recipient: Option<String>,
 }
 
 /// The user's own "just do it from now on" choices that are in effect:
@@ -902,28 +909,64 @@ pub async fn standing_choices(state: &AppState, user_id: &str) -> Result<Vec<Sta
     // A choice about a skill this person no longer has is kept for when
     // they get it back, and not listed until then.
     let theirs = crate::agents::access::Access::load(&state.db).await?;
-    Ok(rows
+    let skill_of = |capability_id: &str| {
+        skills
+            .values()
+            .find(|skill| skill.capability_manifests.contains_key(capability_id))
+    };
+    let wording = |label: Option<String>, tool_name: &str| {
+        label
+            .map(|label| label.trim().to_string())
+            .filter(|label| !label.is_empty())
+            .unwrap_or_else(|| tool_name.replace('_', " "))
+    };
+    let mut choices: Vec<StandingChoice> = rows
         .into_iter()
         .filter(|row| {
-            skills
-                .values()
-                .find(|skill| skill.capability_manifests.contains_key(&row.capability_id))
-                .is_none_or(|skill| theirs.allows(&skill.id, user_id))
+            skill_of(&row.capability_id).is_none_or(|skill| theirs.allows(&skill.id, user_id))
         })
         .map(|row| StandingChoice {
             id: row.id,
-            what: row
-                .label
-                .map(|label| label.trim().to_string())
-                .filter(|label| !label.is_empty())
-                .unwrap_or_else(|| row.tool_name.replace('_', " ")),
-            skill: skills
-                .values()
-                .find(|skill| skill.capability_manifests.contains_key(&row.capability_id))
-                .map(|skill| skill.name.clone()),
+            what: wording(row.label, &row.tool_name),
+            skill: skill_of(&row.capability_id).map(|skill| skill.name.clone()),
             since: row.answered_at.unwrap_or_default(),
+            recipient: None,
         })
-        .collect())
+        .collect();
+    // What was allowed for one recipient only is listed with the rest.
+    for one in crate::proactive::recipients::standing(&state.db, user_id).await? {
+        let skill = skill_of(&one.capability_id);
+        if skill.is_some_and(|skill| !theirs.allows(&skill.id, user_id)) {
+            continue;
+        }
+        // A recipient the skill has since marked as never eligible is not
+        // allowed any more, and not listed as if it were.
+        let ruled_out = skill
+            .and_then(|skill| skill.capability_manifests.get(&one.capability_id))
+            .and_then(|manifest| {
+                manifest
+                    .tools
+                    .iter()
+                    .find(|tool| tool.name == one.tool_name)
+            })
+            .is_some_and(|tool| {
+                tool.recipient
+                    .as_ref()
+                    .is_none_or(|recipient| recipient.never_for(&one.recipient_key))
+            });
+        if ruled_out {
+            continue;
+        }
+        choices.push(StandingChoice {
+            id: one.id,
+            what: wording(one.label, &one.tool_name),
+            skill: skill.map(|skill| skill.name.clone()),
+            since: one.since,
+            recipient: Some(one.recipient_name.unwrap_or_default()),
+        });
+    }
+    choices.sort_by(|a, b| b.since.cmp(&a.since));
+    Ok(choices)
 }
 
 /// Take a "just do it from now on" back: from the next time on the Selu
@@ -947,7 +990,9 @@ pub async fn withdraw_standing_choice(
     .fetch_optional(&mut *tx)
     .await?
     else {
-        return Ok(false);
+        drop(tx);
+        // Not one for a whole action: perhaps one for a single recipient.
+        return crate::proactive::recipients::withdraw(state, user_id, choice_id).await;
     };
     // Only the "just do it" itself is taken back: a stricter setting made
     // elsewhere since stays as it is.

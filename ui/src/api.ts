@@ -46,7 +46,11 @@ export type AuthUser = { user_id?: string; display_name?: string; username?: str
 export type AuthState = { status: 'setup_required' | 'anonymous' | 'authenticated'; user?: AuthUser }
 export type LoginInput = { username: string; password: string }
 export type SetupInput = { display_name: string; username: string; password: string; language: 'en' | 'de' }
-export type Approval = { approval_id: string; tool_name: string; message?: string; arguments?: unknown }
+/** A text in what is asked that the person may change before saying yes. `answers` is what it replies to. */
+export type ApprovalDraft = { text: string; answers: string | null; max_chars: number; edited: boolean }
+/** Whom what is asked reaches, by the name the person knows them by. */
+export type ApprovalRecipient = { name: string }
+export type Approval = { approval_id: string; tool_name: string; message?: string; arguments?: unknown; draft?: ApprovalDraft | null; recipient?: ApprovalRecipient | null }
 /** Something that waits for a yes or no, as `GET /api/v1/approvals` lists it. */
 export type WaitingApproval = {
   id: string
@@ -57,6 +61,8 @@ export type WaitingApproval = {
   summary: string
   risk: string
   arguments?: unknown
+  draft?: ApprovalDraft | null
+  recipient?: ApprovalRecipient | null
   /** The conversation it was asked in. Null only when no conversation asked. */
   conversation_id: string | null
   /** That conversation's title, when it has one. */
@@ -156,8 +162,9 @@ export const api = {
     `/api/v1/conversations/${id}/messages`,
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, client_message_id: clientMessageId, ...(attachments.length ? { attachments } : {}) }) },
   ),
-  decideApproval: (id: string, approved: boolean) => apiRequest<void>(`/api/v1/approvals/${id}/decision`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ approved, via: 'web' }),
+  /** `draft`: with a yes, the text as the person wants it sent instead of the one that was drafted. */
+  decideApproval: (id: string, approved: boolean, draft?: string) => apiRequest<void>(`/api/v1/approvals/${id}/decision`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ approved, via: 'web', ...(approved && draft !== undefined ? { draft } : {}) }),
   }),
   /** What still waits for a yes or no, oldest first. */
   waitingApprovals: () => apiRequest<{ approvals: WaitingApproval[] }>('/api/v1/approvals?status=pending'),

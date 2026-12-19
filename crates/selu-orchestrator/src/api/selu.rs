@@ -185,7 +185,9 @@ mod tests {
             body,
             json!({ "choices": [{
                 "id": "offer-1", "what": "add item", "skill": null,
-                "since": "2026-12-17T09:00:00.000Z"
+                "since": "2026-12-17T09:00:00.000Z",
+                // For the action as a whole, not for one recipient.
+                "recipient": null
             }] })
         );
 

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE recipient_trust SET answer = 'withdrawn', answered_at = ?\n         WHERE id = ? AND user_id = ? AND answer = 'yes'\n         RETURNING recipient_name",
+  "describe": {
+    "columns": [
+      {
+        "name": "recipient_name",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "recipient_trust",
+            "name": "recipient_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "8b5b84b6facbac67d3dff2d1d14faa5bce761a59f918ff3425e13b9d2256cbd6"
+}

@@ -436,6 +436,13 @@ pub async fn delete_user(
     .execute(&mut *tx)
     .await
     .map_err(internal)?;
+    sqlx::query!(
+        "DELETE FROM recipient_trust WHERE user_id = ?",
+        target_user_id
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(internal)?;
     sqlx::query!("DELETE FROM web_sessions WHERE user_id = ?", target_user_id)
         .execute(&mut *tx)
         .await

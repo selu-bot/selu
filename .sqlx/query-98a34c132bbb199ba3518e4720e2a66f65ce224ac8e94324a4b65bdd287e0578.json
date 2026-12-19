@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE recipient_trust SET card_id = ? WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "98a34c132bbb199ba3518e4720e2a66f65ce224ac8e94324a4b65bdd287e0578"
+}

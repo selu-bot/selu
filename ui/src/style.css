@@ -908,3 +908,19 @@
     .dayline-search-link, .text-link, .topic-action { min-width: 44px; min-height: 44px; }
   }
 }
+
+@layer components {
+  /* A text the Selu wants to send, shown in the question that asks for it. */
+  .approval-draft { display: grid; gap: 10px; margin-top: 12px; }
+  .approval-draft-to { margin: 0; color: var(--ink-soft); font-size: 12px; font-weight: 700; }
+  .approval-draft figure { margin: 0; }
+  .approval-draft figcaption, .approval-draft-field label { display: block; margin-bottom: 4px; color: var(--muted); font-size: 11px; font-weight: 600; }
+  .approval-draft-answers blockquote { margin: 0; padding: 2px 0 2px 11px; border-left: 3px solid var(--line-strong); color: var(--ink-soft); font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .approval-draft-text p { margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; color: var(--ink); background: var(--canvas-elevated); font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .approval-draft-field textarea { display: block; width: 100%; min-height: 76px; max-height: 260px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 12px; resize: vertical; field-sizing: content; color: var(--ink); background: var(--canvas-elevated); font: 13px/1.5 Inter, ui-sans-serif, system-ui, sans-serif; }
+  .approval-draft-field textarea:focus-visible { outline: none; border-color: color-mix(in srgb, var(--coral) 44%, transparent); box-shadow: var(--focus); }
+  .approval-draft-field small { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; }
+  .approval-draft-field small.is-problem { color: var(--coral-deep); }
+  .card-drafts { display: grid; gap: 4px; margin-bottom: 4px; }
+  .approval-actions { flex-wrap: wrap; }
+}

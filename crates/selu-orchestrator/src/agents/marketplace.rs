@@ -1626,6 +1626,7 @@ pub async fn uninstall_agent(
                 // reaper's next round; nothing can use one from here on.
                 "UPDATE skill_stores SET status = 'wiping' WHERE capability_id = ?",
                 "DELETE FROM skill_connections WHERE capability_id = ?",
+                "DELETE FROM recipient_trust WHERE capability_id = ?",
             ] {
                 sqlx::query(statement)
                     .bind(cap_id)

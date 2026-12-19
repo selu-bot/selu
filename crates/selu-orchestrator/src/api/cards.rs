@@ -52,6 +52,10 @@ struct StateInput {
 struct ActionInput {
     /// Where the button was pressed.
     via: Option<String>,
+    /// With a yes: the person's own wording for questions on this card
+    /// that have a draft, by approval id.
+    #[serde(default)]
+    drafts: std::collections::HashMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -91,6 +95,32 @@ fn refused(language: &str, error: CardError) -> Response {
             "Pick a time in the next 30 days for the card to come back.",
             "Wähle einen Zeitpunkt in den nächsten 30 Tagen, zu dem die Karte wiederkommen soll.",
         ),
+        CardError::BadDraft(refusal) => {
+            use crate::permissions::approvals::DraftRefused;
+            match refusal {
+                DraftRefused::NotEditable => json_error_in(
+                    language,
+                    StatusCode::CONFLICT,
+                    "card.draft_not_editable",
+                    "This text can no longer be changed. Look at the card again.",
+                    "Dieser Text lässt sich nicht mehr ändern. Schau dir die Karte noch einmal an.",
+                ),
+                DraftRefused::Empty => json_error_in(
+                    language,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "card.draft_empty",
+                    "There is nothing to send. Write something, or choose Not now.",
+                    "Da steht nichts zum Senden. Schreib etwas oder wähle Jetzt nicht.",
+                ),
+                DraftRefused::TooLong => json_error_in(
+                    language,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "card.draft_too_long",
+                    "That is too long to send. Make it shorter.",
+                    "Das ist zu lang zum Senden. Kürze es etwas.",
+                ),
+            }
+        }
         CardError::Internal(error) => failed("Could not update the card", error),
     }
 }
@@ -245,13 +275,24 @@ async fn perform_action(
     Path((card_id, action_id)): Path<(String, String)>,
     input: Option<Json<ActionInput>>,
 ) -> Response {
-    let via = match input.and_then(|Json(input)| input.via).as_deref() {
+    let (via, drafts) = match input {
+        Some(Json(input)) => (input.via, input.drafts.into_iter().collect::<Vec<_>>()),
+        None => (None, Vec::new()),
+    };
+    let via = match via.as_deref() {
         Some("notification") => "notification",
         Some("web") => "web",
         _ => "app",
     };
-    match card_service::perform_action_via(&state, &principal.user_id, &card_id, &action_id, via)
-        .await
+    match card_service::perform_action_with(
+        &state,
+        &principal.user_id,
+        &card_id,
+        &action_id,
+        via,
+        &drafts,
+    )
+    .await
     {
         Ok(done) => Json(done).into_response(),
         Err(error) => refused(&principal.language, error),
@@ -431,6 +472,7 @@ mod tests {
             Path((asks.id.clone(), "a2".to_string())),
             Some(Json(ActionInput {
                 via: Some("web".into()),
+                drafts: Default::default(),
             })),
         )
         .await;

@@ -1,13 +1,15 @@
-import { useState } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Check, Clock3, Reply, ShieldCheck, Sparkles, ThumbsDown, ThumbsUp, X } from 'lucide-react'
+import { Fragment, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Check, Clock3, Pencil, Reply, ShieldCheck, Sparkles, ThumbsDown, ThumbsUp, X } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { defineTranslations, useLanguage, useTranslations } from '../../i18n'
+import { api, type ApprovalDraft, type ApprovalRecipient, type WaitingApproval } from '../../api'
+import { ApprovalDraftView, changedDraft, draftProblem } from '../../components/ApprovalDraft'
+import { defineTranslations, t, useLanguage, useTranslations } from '../../i18n'
 import { useNotices } from '../../notices'
 import { formatInTimeZone } from '../../shared/dateTime'
 import { Button, Menu } from '../../shared/ui'
-import { cardActions, forYouApi, isApprovalCard, isOpenCard, readApprovalsAgain, showCardEverywhere, type ActionDone, type Card, type CardAction, type CardFeedback } from './forYouApi'
+import { WAITING_APPROVALS_KEY, cardActions, forYouApi, isApprovalCard, isOpenCard, readApprovalsAgain, showCardEverywhere, type ActionDone, type Card, type CardAction, type CardFeedback } from './forYouApi'
 import { LinkSkillSheet } from '../selu/LinkSkill'
 import { snoozeChoices, type SnoozeChoice } from './snooze'
 import './ForYou.css'
@@ -115,6 +117,47 @@ export function closedLine(card: Card, copy: Pick<Copy, 'comesBack' | 'statusAct
 
 export type CardControls = ReturnType<typeof useCardControls>
 
+/** A question on a card with a text the person may change. */
+export type CardDraft = { id: string; draft: ApprovalDraft; recipient?: ApprovalRecipient | null }
+
+/** The questions that wait on this card and carry a text that may be changed, oldest first. */
+export function draftsOnCard(approvals: WaitingApproval[] | undefined, card: Pick<Card, 'id'>): CardDraft[] {
+  return (approvals ?? []).flatMap((approval) => approval.card_id === card.id && approval.status === 'pending' && approval.draft ? [{ id: approval.id, draft: approval.draft, recipient: approval.recipient }] : [])
+}
+
+/** What goes with a yes: the texts the person really changed, by question. Nothing when they left every draft alone. */
+export function changedDrafts(drafts: CardDraft[], edits: Record<string, string> | null): Record<string, string> | undefined {
+  if (!edits) return undefined
+  const changed = Object.fromEntries(drafts.flatMap(({ id, draft }) => {
+    const mine = changedDraft(draft, edits[id] ?? null)
+    return mine === undefined ? [] : [[id, mine]]
+  }))
+  return Object.keys(changed).length ? changed : undefined
+}
+
+/** A changed text that cannot be sent as it is keeps the yes from being given. */
+export const draftsBlocked = (drafts: CardDraft[], edits: Record<string, string> | null) =>
+  edits !== null && drafts.some(({ id, draft }) => draftProblem(edits[id] ?? draft.text, draft.max_chars) !== null)
+
+/**
+ * The texts on a card that asks, while the person changes them: the yes
+ * sends their wording, and "keep my draft" goes back to what was drafted.
+ */
+function useCardDrafts(card: Card, controls: CardControls) {
+  // Drawn without the list of what waits (a test, an older caller): no drafts.
+  const drafts = isApprovalCard(card) && isOpenCard(card) ? controls.draftsOn?.(card) ?? [] : []
+  const [edits, setEdits] = useState<Record<string, string> | null>(null)
+  return {
+    drafts, edits,
+    blocked: draftsBlocked(drafts, edits),
+    start: () => setEdits(Object.fromEntries(drafts.map(({ id, draft }) => [id, draft.text]))),
+    keep: () => setEdits(null),
+    changed: () => changedDrafts(drafts, edits),
+    fields: (busy: boolean) => edits && <div className="card-drafts">{drafts.map(({ id, draft, recipient }) =>
+      <ApprovalDraftView key={id} id={id} bare draft={draft} recipient={recipient} editing={edits[id] ?? draft.text} disabled={busy} onChange={(text) => setEdits((current) => ({ ...current, [id]: text }))} />)}</div>,
+  }
+}
+
 /**
  * Everything a person can do with a card, wherever it is shown: mark it seen,
  * dismiss it, put it away for later, say whether it was useful, use one of its
@@ -162,7 +205,7 @@ export function useCardControls({ timezone, inChat, onReply, onStarted }: {
     },
   })
   const act = useMutation({
-    mutationFn: ({ card, action }: { card: Card; action: CardAction }) => forYouApi.performAction(card.id, action.id),
+    mutationFn: ({ card, action, drafts }: { card: Card; action: CardAction; drafts?: Record<string, string> }) => forYouApi.performAction(card.id, action.id, drafts),
     onSuccess: (done, { action }) => {
       showCardEverywhere(cache, done.card)
       if (action.kind === 'approve' || action.kind === 'deny') {
@@ -175,6 +218,8 @@ export function useCardControls({ timezone, inChat, onReply, onStarted }: {
     },
     onError: (error, { action }) => { notices.error(error, action.kind === 'approve' || action.kind === 'deny' ? copy.answerError : copy.actionError); readAgain() },
   })
+  // What waits on cards that ask: a text in it may be changed before the yes.
+  const waiting = useQuery({ queryKey: WAITING_APPROVALS_KEY, queryFn: api.waitingApprovals })
   const busyId = [setState, snooze, act].find((mutation) => mutation.isPending)?.variables?.card.id ?? null
 
   return {
@@ -184,7 +229,9 @@ export function useCardControls({ timezone, inChat, onReply, onStarted }: {
     dismiss: (card: Card) => setState.mutate({ card, state: 'dismissed' }),
     snooze: (card: Card, until: Date) => snooze.mutate({ card, until }),
     feedback: (card: Card, value: CardFeedback) => feedback.mutate({ card, value }),
-    act: (card: Card, action: CardAction) => act.mutate({ card, action }),
+    act: (card: Card, action: CardAction, drafts?: Record<string, string>) => act.mutate({ card, action, drafts }),
+    /** The questions on a card whose text the person may change before saying yes. */
+    draftsOn: (card: Card) => draftsOnCard(waiting.data?.approvals, card),
     reply: onReply,
   }
 }
@@ -215,9 +262,10 @@ export function CardView({ card, controls, time, highlighted = false, answeredBe
   const [linking, setLinking] = useState<string | null>(null)
   // The sheet is only there once it was asked for, and stays to close gently.
   const [linked, setLinked] = useState(false)
+  const texts = useCardDrafts(card, controls)
   const press = (action: CardAction) => {
     if (action.kind === 'connect' && action.skill_id) { setLinked(true); setLinking(action.skill_id) }
-    controls.act(card, action)
+    controls.act(card, action, action.kind === 'approve' ? texts.changed() : undefined)
   }
 
   return <article className={`for-you-card${isNew ? ' is-new' : ''}${open ? '' : ' is-closed'}${highlighted ? ' is-highlighted' : ''}${asks ? ' is-asking' : ''}`} aria-labelledby={`card-${card.id}`}>
@@ -235,9 +283,15 @@ export function CardView({ card, controls, time, highlighted = false, answeredBe
       </div>
       {card.why && <details className="for-you-card-why"><summary>{copy.why}</summary><p>{card.why}</p></details>}
       {pinnedBelow && <footer><span className="for-you-card-closed">{copy.answerBelow}</span></footer>}
+      {!pinnedBelow && texts.fields(busy)}
       {open && !pinnedBelow && <div className="for-you-card-actions">
-        {actions.map((action) => <Button key={action.id} size="sm" variant={action.id === leading ? 'primary' : 'secondary'}
-          leadingIcon={action.kind === 'reply' ? <Reply /> : undefined} disabled={busy} onClick={() => press(action)}>{action.label}</Button>)}
+        {actions.map((action, index) => <Fragment key={action.id}>
+          <Button size="sm" variant={action.id === leading ? 'primary' : 'secondary'}
+            leadingIcon={action.kind === 'reply' ? <Reply /> : undefined} disabled={busy || (action.kind === 'approve' && texts.blocked)} onClick={() => press(action)}>{action.label}</Button>
+          {index === 0 && texts.drafts.length > 0 && (texts.edits
+            ? <Button size="sm" variant="secondary" disabled={busy} onClick={texts.keep}>{t('draftKeep')}</Button>
+            : <Button size="sm" variant="secondary" leadingIcon={<Pencil />} disabled={busy} onClick={texts.start}>{t('draftEdit')}</Button>)}
+        </Fragment>)}
         {!offersReply && <Button size="sm" variant={leading === 'reply' ? 'primary' : 'secondary'} leadingIcon={<Reply />} disabled={busy} onClick={() => controls.reply(card.id)}>{copy.reply}</Button>}
       </div>}
       {asks ? closed && <footer><span className="for-you-card-closed">{closed}</span></footer> : <footer>
@@ -274,6 +328,7 @@ export function PinnedApprovalCard({ card, controls, onShow }: { card: Card; con
   const { copy } = controls
   const busy = controls.busyId === card.id
   const actions = cardActions(card)
+  const texts = useCardDrafts(card, controls)
   return <section className="approval-card" aria-labelledby={`pinned-card-${card.id}`}>
     <div className="approval-icon"><ShieldCheck aria-hidden="true" /></div>
     <div className="approval-copy">
@@ -284,8 +339,15 @@ export function PinnedApprovalCard({ card, controls, onShow }: { card: Card; con
           a: ({ href, children }) => <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>,
         }}>{card.body_md}</ReactMarkdown>
       </div>
+      {texts.fields(busy)}
       <div className="approval-actions">
-        {[...actions].reverse().map((action) => <button key={action.id} type="button" className={action.kind === 'approve' ? 'is-primary' : undefined} disabled={busy} onClick={() => controls.act(card, action)}>{action.label}</button>)}
+        {[...actions].reverse().map((action) => <Fragment key={action.id}>
+          {action.kind === 'approve' && texts.drafts.length > 0 && (texts.edits
+            ? <button type="button" disabled={busy} onClick={texts.keep}>{t('draftKeep')}</button>
+            : <button type="button" disabled={busy} onClick={texts.start}>{t('draftEdit')}</button>)}
+          <button type="button" className={action.kind === 'approve' ? 'is-primary' : undefined} disabled={busy || (action.kind === 'approve' && texts.blocked)}
+            onClick={() => controls.act(card, action, action.kind === 'approve' ? texts.changed() : undefined)}>{action.label}</button>
+        </Fragment>)}
       </div>
     </div>
   </section>

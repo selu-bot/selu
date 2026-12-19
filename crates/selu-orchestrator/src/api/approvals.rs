@@ -145,6 +145,8 @@ mod tests {
                 "id": approval.id, "status": "pending", "mode": "chat",
                 "tool_name": "Send it", "summary": "May I send it?", "risk": "external",
                 "arguments": { "to": "anna@example.test" },
+                // Nothing in it to change, and its tool names nobody.
+                "draft": null, "recipient": null,
                 "conversation_id": thread_id, "conversation_title": "Trip to Lisbon",
                 "run_id": "run-1", "card_id": null,
                 "created_at": approval.created_at, "expires_at": approval.expires_at,

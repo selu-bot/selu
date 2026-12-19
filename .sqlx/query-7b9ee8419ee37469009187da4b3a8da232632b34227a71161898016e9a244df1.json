@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE approvals SET args_json = ?, draft_edited = 1\n         WHERE id = ? AND user_id = ? AND status = 'pending'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "7b9ee8419ee37469009187da4b3a8da232632b34227a71161898016e9a244df1"
+}

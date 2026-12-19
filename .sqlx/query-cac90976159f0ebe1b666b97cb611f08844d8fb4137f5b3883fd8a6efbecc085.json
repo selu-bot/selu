@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) as \"n!: i64\" FROM approvals\n           WHERE user_id = ? AND capability_id = ? AND tool_name = ? AND recipient_key = ?\n             AND status = 'approved' AND recipient_never = 0\n             AND (?5 IS NULL OR decided_at >= ?5)",
+  "describe": {
+    "columns": [
+      {
+        "name": "n!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "cac90976159f0ebe1b666b97cb611f08844d8fb4137f5b3883fd8a6efbecc085"
+}

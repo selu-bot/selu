@@ -10179,3 +10179,354 @@ entries:
     from a tool call in chat; one card, not two; nobody else affected; no
     further calls; linking again; a pause that is over by itself; and in
     `providers/connection.rs` (reading the key strictly).
+
+- id: 2026-12-19-approval-editable-draft
+  date: 2026-12-19
+  pr:
+  area: capabilities
+  type: added
+  audience: both
+  summary: "A tool can mark one of its arguments as a draft: the question shows what it answers and the text, and the person can change the text before they say yes — what they wrote is what the tool gets"
+  affected_files:
+    - crates/selu-orchestrator/src/capabilities/manifest.rs
+    - crates/selu-orchestrator/src/permissions/approvals.rs
+    - crates/selu-orchestrator/src/services/approvals.rs
+    - crates/selu-orchestrator/src/services/cards.rs
+    - crates/selu-orchestrator/src/agents/engine.rs
+    - crates/selu-orchestrator/src/llm/tool_loop.rs
+    - crates/selu-orchestrator/src/api/conversations.rs
+    - crates/selu-orchestrator/src/api/cards.rs
+    - crates/selu-orchestrator/migrations/0129_drafts_and_recipients.sql
+    - ui/src/components/ApprovalDraft.tsx
+    - ui/src/components/ConversationMessage.tsx
+    - ui/src/features/home/CardView.tsx
+  docs_sections:
+    - developer-guide/capabilities/tool-definitions
+    - reference/manifest-yaml-schema
+    - reference/api
+    - user-guide/selu/approvals
+  details: |
+    Before: a question ("May I do this?") could be answered with yes or
+    no. The arguments were shown as raw JSON under "What Selu will use".
+    A text the Selu drafted could only be accepted whole or refused.
+
+    MANIFEST (opt-in, per tool; tools without it behave as before)
+
+        tools:
+          - name: send_message
+            risk: external
+            recommended_policy: ask
+            draft:
+              field: text          # required: the string argument with the text
+              answers: quoted      # optional: the string argument with what it answers
+              max_chars: 4000      # optional, default 4000, clamped to 1..8000
+            input_schema:
+              type: object
+              properties:
+                text:   { type: string }
+                quoted: { type: string }
+
+    - `field` empty → the whole `draft` block is ignored (the skill still
+      loads).
+    - `answers` is an ordinary argument of the tool: the model fills it
+      with the message it replies to, the tool receives it like any other
+      argument and may ignore it. Core shows at most 2000 characters of it
+      and never changes it.
+    - A call is only treated as having a draft when the `field` argument
+      is present and a string.
+
+    WHAT HAPPENS
+
+    Nothing changes about WHEN a call is asked about (tool policies, risk
+    classes, the rule for looks the Selu takes on its own). When such a
+    call IS asked about:
+
+    - The question carries the draft: `draft { text, answers, max_chars,
+      edited }` (API below).
+    - The person can say yes as it stands, no, or change the text and say
+      yes. A changed text is trimmed; it must not be empty and must not be
+      longer than `max_chars` characters (Unicode scalar values).
+    - The changed text replaces the `field` argument of the stored call.
+      What is stored is what runs: the tool is called with the person's
+      wording in `field`, every other argument untouched. This holds for a
+      run that is still waiting in a conversation and for a stored call
+      carried out after the run ended (a card).
+    - The tool's answer goes back to the model with one more top-level key
+      so that it does not report its own wording as sent:
+
+          "changed_by_the_user": { "argument": "<field>",
+                                   "used_instead": "<the person's text>",
+                                   "say": "<an instruction to the model>" }
+
+      (If the tool's answer is not a JSON object it is wrapped as
+      `{ "result": "<answer>", "changed_by_the_user": {…} }`.) A skill
+      must not use the top-level key `changed_by_the_user` in its answers.
+    - A question once answered, expired or belonging to somebody else
+      cannot be changed.
+
+    A card for ONE waiting call with a draft has the body: the summary,
+    then what it answers as a Markdown quote, then the draft text; its yes
+    button is labelled "Send" / "Senden" instead of "Allow". The button on
+    a notification (which sends no text) sends the draft as it stands —
+    that is why the text is on the card. A card that asks about several
+    calls lists their summaries as before; their drafts can still be
+    changed in the app, one field per call.
+
+    NOT COVERED (say so in the docs): the sentence the model itself wrote
+    for the question or for "done" (`_approval_message`, `_done_message`)
+    is not rewritten when the person changes the draft.
+
+    API
+
+    - `GET /api/v1/approvals` and the `approval` object in the events
+      `approval.requested` / `approval.decided`: two new keys,
+      `draft: { text, answers|null, max_chars, edited } | null` and
+      `recipient: { name } | null` (see
+      2026-12-19-just-do-it-per-recipient). `arguments` still contains
+      the same text.
+    - `GET /api/v1/conversations/{id}` → `pending_approval` has the same
+      two keys.
+    - `POST /api/v1/approvals/{id}/decision`, body `{ approved, via,
+      draft? }`. `draft` (string) is only read with `approved: true`: the
+      text is stored first, then the yes. Same text as before → nothing is
+      marked as edited. Errors, nothing decided:
+      `409 conversation.approval_draft_not_editable` (no draft, already
+      answered, not the caller's), `422 conversation.approval_draft_empty`,
+      `422 conversation.approval_draft_too_long`.
+    - `POST /api/v1/cards/{id}/actions/{action_id}`, body `{ via,
+      drafts? }`. `drafts` is an object approval id → text, only read for
+      the card's `approve` action. Every entry must be a question on this
+      very card; all are checked before anything is changed. Errors:
+      `409 card.draft_not_editable`, `422 card.draft_empty`,
+      `422 card.draft_too_long`. Without `drafts` everything is as before.
+
+    WEB UI
+
+    A question with a draft shows "To <name>" (when the tool names a
+    recipient), "In reply to" with the quoted message, the draft, and
+    Not now / Edit / Send. Edit turns the draft into a text field with the
+    characters left; Send is held back while it is empty or too long;
+    "Keep my draft" goes back. The raw arguments are not shown for such a
+    question. Cards that ask (Today and the Selu chat, also the one
+    pinned above the composer) get Edit next to their yes.
+
+    Tested in `services/approvals/draft_tests.rs` (view, changed text
+    reaches the tool in a waiting run and from a card, the plain yes sends
+    the stored draft, empty / too long / somebody else's / answered are
+    refused, a text for a question on another card is refused),
+    `capabilities/manifest.rs` (parsing, clamping, empty field) and
+    `ui/src/components/ApprovalDraft.test.tsx`.
+
+- id: 2026-12-19-just-do-it-per-recipient
+  date: 2026-12-19
+  pr:
+  area: permissions
+  type: added
+  audience: both
+  summary: "For a tool that reaches someone, \"just do it\" is earned and given per recipient — never for the tool as a whole, never for recipients the skill rules out — and listed where the other standing choices are"
+  affected_files:
+    - crates/selu-orchestrator/src/capabilities/manifest.rs
+    - crates/selu-orchestrator/src/proactive/recipients.rs
+    - crates/selu-orchestrator/src/proactive/learning.rs
+    - crates/selu-orchestrator/src/permissions/approvals.rs
+    - crates/selu-orchestrator/src/services/approvals.rs
+    - crates/selu-orchestrator/src/services/connect.rs
+    - crates/selu-orchestrator/src/agents/engine.rs
+    - crates/selu-orchestrator/migrations/0129_drafts_and_recipients.sql
+    - ui/src/features/selu/HowIDecide.tsx
+  docs_sections:
+    - developer-guide/capabilities/tool-definitions
+    - reference/manifest-yaml-schema
+    - reference/api
+    - user-guide/security/tool-policies
+    - user-guide/selu/how-it-decides
+  details: |
+    Before: after the third yes to the same tool core asks once "shall I
+    just do this from now on?"; a yes sets the person's own policy for the
+    whole tool to Allow. For "send a message" that would mean: to anybody.
+
+    MANIFEST (opt-in, per tool)
+
+        tools:
+          - name: send_message
+            risk: external
+            recipient:
+              key: chat_id          # required: string argument that says whom the call reaches
+              name: chat_name       # optional: string argument with the name a person knows them by
+              never: ["*@group", "list:*"]   # optional: keys this is never offered for
+
+    - `key` empty → the block is ignored. The key is whatever the tool
+      itself addresses the recipient by; it must be stable. Core keeps at
+      most 300 characters of it and never shows it.
+    - `name`: at most 120 characters are kept. Without a name there is
+      nothing to ask the person about, so nothing is ever offered for
+      that call.
+    - `never`: patterns matched against the whole key, `*` = any run of
+      characters, everything else literal.
+
+    RESULT (optional): a tool that knows better after the call can add the
+    reserved top-level key `recipient` to a successful JSON answer:
+
+        "recipient": { "name": "Mara Lind", "never": true }
+
+    `name` replaces the name noted with the question (the model may have
+    guessed it). `never: true` marks this recipient as never eligible:
+    a waiting "shall I just do it" question for them is put away and an
+    allowance already given ends at once. Only read from tools that
+    declare `recipient`, only from calls that succeeded.
+
+    RULES
+
+    - A tool that declares `recipient` is never offered "just do it" as a
+      whole (no `trust:` question for it). Calls of it that carry no
+      recipient key are simply asked about.
+    - After the third yes (same person, tool and recipient key) core asks
+      once, on a card (topic `trust-for:<id>`, kind `question`, buttons
+      yes / no like the existing one): "Shall I just do this for {name}
+      from now on?" — only for tools of risk `write` or `external`, never
+      `destructive`, never for a `never` recipient, never without a name.
+    - A yes is an allowance for exactly (person, capability, tool, key).
+      A no is remembered; it is not asked again.
+    - Where the allowance applies: a call that WOULD BE ASKED ABOUT
+      becomes allowed. It does not apply when
+        * the tool is blocked (by anyone),
+        * the administrator chose the tool's policy for everyone
+          (`chosen` global policy) — that stands,
+        * the recipient matches `never` (even if a row says yes),
+        * the run is a look the Selu takes on its own that has read
+          outside content and the tool is not read-only: that still asks,
+          exactly as before (unchanged rule; the allowance is applied
+          before it and the rule turns the call back into a question).
+      It does override the person's own "Ask" for that tool and the ask
+      that comes from the risk class.
+    - It ends: when the person takes it back ("Ask me again"); when the
+      skill reports `never`; when the person disconnects the skill or
+      loses it; when they link the skill to a different account (the
+      connect step's `done.account` differs from the one before); on
+      uninstall; with the account. After it ended it is earned again by
+      three further yeses.
+    - Nothing here is shared between people.
+
+    API
+
+    - Approvals carry `recipient: { name } | null` (the key is never
+      sent).
+    - `GET /api/v1/selu/choices` → each choice has a new key
+      `recipient: string | null`: the name, when the choice only holds
+      for one recipient. `what` is the action as before.
+      `DELETE /api/v1/selu/choices/{id}` takes back either kind.
+    - The question card is an ordinary card; answering it is
+      `POST /api/v1/cards/{id}/actions/{a1|a2}` as for the existing one.
+
+    WEB UI: Your Selu → How I decide → "What I do without asking" lists
+    them as "<action> — for <name>" with "Ask me again".
+
+    Tested in `services/approvals/draft_tests.rs`: earned for one
+    recipient only, others still asked, asked once, never for a `never`
+    recipient / a destructive tool / without a name, a forged row for a
+    `never` recipient is not used, a look on its own that read outside
+    content still asks at every independence level, the administrator's
+    choice and a block stand, the skill's `never` ends it, listed for
+    its owner only and taken back only by them, ends on disconnect and
+    when another account is linked.
+
+- id: 2026-12-19-ios-connect-draft-recipient
+  date: 2026-12-19
+  pr:
+  area: api
+  type: added
+  audience: developers
+  summary: "What the iPhone app (or any client) builds against for the connect step, the editable draft and per-recipient \"just do it\""
+  affected_files:
+    - crates/selu-orchestrator/src/api/skills.rs
+    - crates/selu-orchestrator/src/api/conversations.rs
+    - crates/selu-orchestrator/src/api/cards.rs
+    - crates/selu-orchestrator/src/api/selu.rs
+    - crates/selu-orchestrator/src/services/connect.rs
+    - crates/selu-orchestrator/src/services/skills.rs
+    - crates/selu-orchestrator/src/providers/connection.rs
+  docs_sections:
+    - reference/api
+    - user-guide/channels/ios
+  details: |
+    Everything is additive: a client that knows none of it keeps working
+    (it shows a draft question as a plain yes/no whose card body contains
+    the text, and a "link again" card as a card whose button only marks
+    it opened). All routes are under the session cookie as usual; errors
+    are `{ "error": { "code", "message" } }` with a sentence in the
+    person's language that can be shown as it is.
+
+    1. CONNECTING A SKILL
+
+    Where a client learns that there is something to connect:
+    - `GET /api/v1/skills` / `GET /api/v1/skills/{id}` → `connections:
+      [{ capability_id, state, account, message, until, can_connect,
+      can_disconnect }]`; `state` ∈ `not_connected | connected |
+      needs_connecting | paused`. Skill `status` has the new value
+      `paused` (treat an unknown status as "nothing to do").
+    - A card with an action of kind `connect` and `skill_id`: "<Skill>
+      needs to be linked again", body = the skill's reason. Pressing it
+      should open the connect step for that skill; also call
+      `POST /api/v1/cards/{id}/actions/{action_id}` (marks the card
+      opened, returns no run). The card is put away by the server when
+      the link is made.
+
+    The flow (full payloads in 2026-12-19-skill-connect-step):
+      1. `POST /api/v1/skills/{id}/connect` (`{capability_id}` optional)
+         → `{ step }`.
+      2. Draw `step` by `state`:
+         - `input`: `fields[]` (`type` ∈ text | secret | phone | email |
+           number | code → keyboard / secure entry), `title`, `text`.
+           Send with `POST …/connect/{session}` `{ values }`.
+         - `show`: any of `code` (show large, offer Copy), `image`
+           (`data` is base64 of `media_type`, PNG/JPEG/GIF/WebP, at most
+           256 KiB decoded), `link { url, label }` (https only — open in
+           the browser; for OAuth), `expires_at` (count down),
+           `can_refresh` (offer "Get a new one" → `POST …/refresh`).
+           While shown, loop on
+           `GET …/connect/{session}?after=<step.rev>&wait_s=25`.
+         - `done`: finished, `account` may name what was linked. Reload
+           the skill.
+         - `failed`: `text` says why in plain words; `can_retry` → offer
+           to start again (a new `POST …/connect`).
+      3. Leaving half-way: `DELETE …/connect/{session}`.
+    `404 connect.not_found` at any point (server restarted, attempt
+    older than 20 minutes) → start again.
+    Disconnect: `POST /api/v1/skills/{id}/disconnect` → `{ skill }`;
+    ask the person first — it wipes what the skill kept for them.
+    Nothing typed into a step may be logged or kept by the client.
+
+    2. A QUESTION WITH A DRAFT
+
+    - `GET /api/v1/approvals?status=pending`, the events
+      `approval.requested` / `approval.decided` (`payload.approval`), and
+      `pending_approval` of `GET /api/v1/conversations/{id}`: `draft:
+      { text, answers|null, max_chars, edited } | null`, `recipient:
+      { name } | null`.
+    - Show: whom (`recipient.name`), what it answers (`draft.answers`),
+      the text (`draft.text`), and Send / Edit / Not now.
+    - Yes without change: as today. Yes with a changed text:
+      `POST /api/v1/approvals/{id}/decision` `{ approved: true, via,
+      draft: "<text>" }`, or for a question on a card
+      `POST /api/v1/cards/{card_id}/actions/{approve action id}`
+      `{ via, drafts: { "<approval id>": "<text>" } }`. Which questions
+      sit on a card: the pending approvals whose `card_id` is the card.
+    - Check before sending: not empty after trimming, at most
+      `max_chars` characters. Server codes: `…draft_not_editable` (409:
+      somebody answered first — reload), `…draft_empty`,
+      `…draft_too_long` (422), prefixed `conversation.approval_` on the
+      decision route and `card.` on the card route.
+    - The notification's Allow / Not now keep working unchanged: Allow
+      sends the draft as it stands (the card body and so the
+      notification text contain it).
+
+    3. "JUST DO IT" FOR ONE RECIPIENT
+
+    - The question arrives as an ordinary card (kind `question`, two
+      buttons) — nothing new to build.
+    - `GET /api/v1/selu/choices` → `choices[].recipient: string | null`;
+      show "<what> — for <recipient>" when set.
+      `DELETE /api/v1/selu/choices/{id}` takes it back.
+
+    No new event types. `card.created` / `card.updated` and
+    `approval.requested` / `approval.decided` carry everything above.

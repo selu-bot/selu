@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) as \"n!: i64\" FROM recipient_trust\n           WHERE user_id = ? AND capability_id = ? AND tool_name = ? AND recipient_key = ?\n             AND answer = 'yes'",
+  "describe": {
+    "columns": [
+      {
+        "name": "n!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4279900924494fc7eda008085dfd467fb64728babf501ed9bd75b1cb2b0062a0"
+}

@@ -118,6 +118,12 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
             "connection.reason.other",
             "Something changed on the other side.",
         );
+        en.insert(
+            "trust.recipient_title",
+            "Shall I just do this for {name} from now on?",
+        );
+        en.insert("trust.recipient_body", "You have said yes to \"{what}\" for {name} {times} times. If you like, I do it for {name} without asking from now on and tell you afterwards — you can always take it back. For everyone else I keep asking.");
+        en.insert("approval.card_send", "Send");
         en.insert("trust.offer_title", "Shall I just do this from now on?");
         en.insert("trust.offer_body", "You have said yes to \"{what}\" {times} times. If you like, I do it without asking from now on and tell you afterwards — you can always take it back.");
         en.insert(
@@ -308,6 +314,12 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
             "connection.reason.other",
             "Auf der anderen Seite hat sich etwas geändert.",
         );
+        de.insert(
+            "trust.recipient_title",
+            "Soll ich das für {name} ab jetzt einfach machen?",
+        );
+        de.insert("trust.recipient_body", "Du hast {times}-mal Ja zu „{what}“ für {name} gesagt. Wenn du magst, mache ich das für {name} ab jetzt ohne Nachfrage und sage dir danach Bescheid – du kannst es immer zurücknehmen. Bei allen anderen frage ich weiter.");
+        de.insert("approval.card_send", "Senden");
         de.insert("trust.offer_title", "Soll ich das ab jetzt einfach machen?");
         de.insert("trust.offer_body", "Du hast {times}-mal Ja zu „{what}“ gesagt. Wenn du magst, mache ich das ab jetzt ohne Nachfrage und sage dir danach Bescheid – du kannst es immer zurücknehmen.");
         de.insert(

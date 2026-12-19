@@ -144,7 +144,7 @@ export function ForYou({ timezone, onReply }: { timezone: string; onReply: (card
   const main = useQuery({ queryKey: MAIN_CONVERSATION_KEY, queryFn: seluApi.mainConversation, staleTime: Infinity, retry: 1 })
   const asked = askedInConversations(waiting.data?.approvals)
   const decide = useMutation({
-    mutationFn: ({ approval, approved }: { approval: WaitingApproval; approved: boolean }) => api.decideApproval(approval.id, approved),
+    mutationFn: ({ approval, approved, draft }: { approval: WaitingApproval; approved: boolean; draft?: string }) => api.decideApproval(approval.id, approved, draft),
     onSuccess: (_result, { approval, approved }) => {
       readApprovalsAgain(cache)
       if (approval.conversation_id) void cache.invalidateQueries({ queryKey: ['conversation', approval.conversation_id] })
@@ -177,9 +177,9 @@ export function ForYou({ timezone, onReply }: { timezone: string; onReply: (card
         const inSeluChat = approval.conversation_id !== null && approval.conversation_id === main.data?.id
         return <ApprovalCard
           key={approval.id}
-          approval={{ approval_id: approval.id, tool_name: approval.tool_name, message: approval.summary, arguments: approval.arguments }}
+          approval={{ approval_id: approval.id, tool_name: approval.tool_name, message: approval.summary, arguments: approval.arguments, draft: approval.draft, recipient: approval.recipient }}
           busy={decide.isPending && decide.variables?.approval.id === approval.id}
-          onDecision={(approved) => decide.mutate({ approval, approved })}
+          onDecision={(approved, draft) => decide.mutate({ approval, approved, draft })}
           extra={approval.conversation_id && <p className="approval-where">
             {whereAsked(approval, inSeluChat, copy)}{' · '}
             {inSeluChat

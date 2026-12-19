@@ -16,6 +16,10 @@ use super::provider::{ChatMessage, LlmProvider, LlmResponse, StreamChunk, ToolCa
 ///
 /// This replaces the previous `Result<String>` return type and the separate
 /// `confirmation_tools` set, unifying policy enforcement into the dispatch path.
+/// The argument a call is dispatched with once the user has said yes to
+/// it: the id of the approval that was the yes. Never sent to a tool.
+pub const APPROVAL_ID_ARGUMENT: &str = "_approval_id";
+
 pub enum ToolDispatchResult {
     /// Tool executed successfully (or failed with a tool-level error).
     /// The string is the tool result to feed back to the LLM.
@@ -796,8 +800,17 @@ pub async fn run_loop(
 
             info!(tool = %call.name, "Tool call approved (async)");
 
-            // Re-dispatch after approval
-            let result = tool_dispatcher(call.name.clone(), call.arguments.clone(), true).await;
+            // Re-dispatch after approval. The dispatcher is told which yes
+            // this is, so that it runs the call as the user allowed it —
+            // with the text they changed, when they changed one.
+            let mut allowed_arguments = call.arguments.clone();
+            if let Some(arguments) = allowed_arguments.as_object_mut() {
+                arguments.insert(
+                    APPROVAL_ID_ARGUMENT.to_string(),
+                    serde_json::Value::String(deferred.approval_id.clone()),
+                );
+            }
+            let result = tool_dispatcher(call.name.clone(), allowed_arguments, true).await;
 
             match result {
                 Err(e) => {

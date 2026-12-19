@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE recipient_trust SET answer = 'no', answered_at = ?\n           WHERE user_id = ? AND capability_id = ? AND tool_name = ? AND recipient_key = ?\n             AND (answer IS NULL OR answer = 'yes')\n           RETURNING card_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "card_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "recipient_trust",
+            "name": "card_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "a8215d1895dd7eb9654f206aa593a9bf873e070f74ea7d3762fc615d5b5501eb"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO recipient_trust (id, user_id, capability_id, tool_name, recipient_key, recipient_name)\n         VALUES (?, ?, ?, ?, ?, ?)\n         ON CONFLICT (user_id, capability_id, tool_name, recipient_key) DO UPDATE SET\n            answer = NULL, answered_at = NULL, card_id = NULL, recipient_name = excluded.recipient_name\n         WHERE recipient_trust.answer = 'withdrawn'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "7731cf534f4903d713aa5230422a74c535559813a5f081ca332dda3b6b8ba6a7"
+}

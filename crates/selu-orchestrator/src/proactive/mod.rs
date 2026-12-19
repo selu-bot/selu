@@ -23,6 +23,7 @@ pub mod matching;
 pub mod open_loops;
 pub mod planner;
 pub mod recall;
+pub mod recipients;
 pub mod record;
 pub mod replay;
 pub mod rule_tools;
