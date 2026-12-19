@@ -11992,3 +11992,54 @@ entries:
     `/api/v1/voice/sessions` shows a status other than 101.
     Caddy, Traefik, Cloudflare Tunnel and Tailscale need nothing of
     this.
+
+- id: 2026-12-19-ios-voice-one-tap
+  date: 2026-12-19
+  pr:
+  area: ios
+  type: changed
+  audience: users
+  summary: "On the iPhone one tap on the voice button starts a conversation; the button becomes a moving picture of what is happening and a tap on it ends; the panel is optional; the car shows the same states (selu-ios, branch voice-one-tap)"
+  affected_files:
+    - crates/selu-orchestrator/src/api/voice.rs
+  docs_sections:
+    - user-guide/channels/ios
+    - user-guide/selu/talking
+  details: |
+    A change in the iPhone app only; nothing in this repository changed
+    and the contract is the one of `2026-12-19-voice-contract-additions`.
+    Source: `selu-ios/docs/LIVE_VOICE.md`, "The button, the animation and
+    the panel". The pages in selu-site were rewritten in the same session
+    (both languages).
+
+    WHAT THE PAGES SAY NOW.
+    - One tap on the voice button (the Selu chat, a conversation, Today,
+      Your Selu) starts the conversation. No sheet, no "Start talking"
+      after it. The first time iOS asks for the microphone; without
+      access a notice says so and has "Open Settings".
+    - While it runs, the icon is a moving picture in the same place:
+      getting ready, listening (it follows the voice), microphone off,
+      working, speaking, a question that waits for a tap, paused; a
+      failure shows for a moment and then the icon is back. With Reduce
+      Motion it stands still and tells the state by colour and shape.
+    - A tap on the picture ends the conversation; a double tap on start
+      does not end it.
+    - A small button beside the picture opens the panel. It is optional,
+      has one size, does not move by itself (not for a question either),
+      and closing it ends nothing. It holds the state in words, the
+      question with its buttons, mute, stop the answer, end, the line
+      about the iPhone's voice, and what went wrong.
+    - What only the sheet used to say (the iPhone's voice is used; the
+      conversation went to another device; what went wrong) is also a
+      notice that passes, with the whole of it in the panel.
+    - "Talk to Selu" in Control Centre, on the Action button, with Siri
+      or in Shortcuts starts the conversation at once, in the Selu chat.
+    - The car: the same picture for each state, a state "Getting ready…"
+      before listening, two short notes when the microphone opens,
+      "Conversation ended." said on End. A conversation started on one
+      of the two shows on the other and can be ended from either. In the
+      car the picture moves in a fixed loop and does not follow the voice.
+
+    NOT CHECKED ON A DEVICE: nothing of this was seen on an iPhone or in
+    a car, and nothing was heard. It was run in the simulator with the
+    app's offline fixtures.
