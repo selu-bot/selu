@@ -562,10 +562,10 @@ mod tests {
         .expect("the conversation opens");
         let mut events: Vec<Value> = Vec::new();
         let mut audio = 0;
-        let mut until = async |socket: &mut tokio_tungstenite::WebSocketStream<_>,
-                               events: &mut Vec<Value>,
-                               audio: &mut usize,
-                               test: &dyn Fn(&Value) -> bool| {
+        let until = async |socket: &mut tokio_tungstenite::WebSocketStream<_>,
+                           events: &mut Vec<Value>,
+                           audio: &mut usize,
+                           test: &dyn Fn(&Value) -> bool| {
             loop {
                 let frame = tokio::time::timeout(Duration::from_secs(8), socket.next())
                     .await

@@ -28,8 +28,40 @@ export function reusedShare(counts: Pick<UsageCounts, 'input_tokens' | 'cache_re
   return percent > 0 ? percent : null
 }
 
-export function isUnused(period: Pick<UsagePeriod, 'totals'>) {
-  return period.totals.calls === 0
+export function isUnused(period: Pick<UsagePeriod, 'totals' | 'voice'>) {
+  return period.totals.calls === 0 && !(period.voice?.conversations)
+}
+
+/** Seconds of talking as minutes: at least one once anything was said, whole from ten on. */
+export function voiceMinutes(seconds: number, language: string) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '0'
+  const minutes = seconds / 60
+  if (minutes < 1) return '1'
+  return new Intl.NumberFormat(language, { maximumFractionDigits: minutes < 10 ? 1 : 0 }).format(minutes)
+}
+
+export type VoiceRow = { key: string; service: string; model: string; conversations: number; seconds: number }
+/** One row per voice model, in the server's order (longest first). */
+export function voiceRows(period: Pick<UsagePeriod, 'voice'>, services: ReadonlyArray<{ id: string; display_name: string }>): VoiceRow[] {
+  return (period.voice?.by_model ?? []).map((item) => ({
+    key: `${item.kind}:${item.provider_id}:${item.model_id}`,
+    service: ((found) => found ? serviceName(found) : item.provider_id)(services.find((service) => service.id === item.provider_id)),
+    model: item.model_id,
+    conversations: item.conversations,
+    seconds: item.seconds,
+  }))
+}
+
+/** What can be chosen for one kind of voice conversation. */
+export function voiceOfferingsFor<T extends { kind: string }>(offerings: readonly T[], kind: string): T[] {
+  return offerings.filter((offering) => offering.kind === kind)
+}
+
+/** A voice service needs a service and a model; the thinking model needs both or neither. */
+export function canSaveVoice(input: { kind: string; provider_id: string; model_id: string; thinking_provider_id: string; thinking_model_id: string }) {
+  if (input.kind === 'off') return true
+  if (!input.provider_id || !input.model_id.trim()) return false
+  return Boolean(input.thinking_provider_id) === Boolean(input.thinking_model_id)
 }
 
 export type UsageRole = 'main' | 'utility'

@@ -21,6 +21,39 @@ CAREFUL: the user's side of this conversation was SPOKEN and written down by a s
 - When in doubt, extract nothing.
 "#;
 
+/// What the model that extracts facts is told. A spoken exchange is
+/// read with more care: a speech recogniser mishears.
+fn extraction_prompt(existing_summary: &str, lang_name: &str, spoken: bool) -> String {
+    format!(
+        r#"You extract facts about a user from conversations. Facts are persistent things about the user such as their name, where they live, what they like, their job, hobbies, family, preferences, etc.
+
+Analyse the following conversation and identify NEW facts about the user. Only include facts that are:
+- Genuinely about the user as a person (not about the current task)
+- Persistent (not temporary states like "I'm tired right now")
+- Not already known (see existing facts below)
+
+Existing facts:
+{existing}
+
+Respond with a JSON array. Each element must have:
+- "category": one of "personal", "preferences", "location", "work", "other"
+- "fact": a short, clear statement in {lang} (e.g. "Name is Jan", "Lives in Berlin", "Prefers dark mode")
+
+IMPORTANT: Always write the facts in {lang}. This is the user's preferred language.
+
+If there are NO new facts to extract, respond with an empty array: []
+{spoken_care}
+Respond ONLY with the JSON array, nothing else."#,
+        existing = if existing_summary.is_empty() {
+            "(none yet)"
+        } else {
+            existing_summary
+        },
+        lang = lang_name,
+        spoken_care = if spoken { SPOKEN_CARE } else { "" },
+    )
+}
+
 // ── Auto-extraction ───────────────────────────────────────────────────────────
 
 /// Extract personality facts from a conversation exchange.
@@ -70,34 +103,7 @@ pub async fn extract_from_conversation(
         _ => "German",
     };
 
-    let system_prompt = format!(
-        r#"You extract facts about a user from conversations. Facts are persistent things about the user such as their name, where they live, what they like, their job, hobbies, family, preferences, etc.
-
-Analyse the following conversation and identify NEW facts about the user. Only include facts that are:
-- Genuinely about the user as a person (not about the current task)
-- Persistent (not temporary states like "I'm tired right now")
-- Not already known (see existing facts below)
-
-Existing facts:
-{existing}
-
-Respond with a JSON array. Each element must have:
-- "category": one of "personal", "preferences", "location", "work", "other"
-- "fact": a short, clear statement in {lang} (e.g. "Name is Jan", "Lives in Berlin", "Prefers dark mode")
-
-IMPORTANT: Always write the facts in {lang}. This is the user's preferred language.
-
-If there are NO new facts to extract, respond with an empty array: []
-{spoken_care}
-Respond ONLY with the JSON array, nothing else."#,
-        existing = if existing_summary.is_empty() {
-            "(none yet)".to_string()
-        } else {
-            existing_summary
-        },
-        lang = lang_name,
-        spoken_care = if spoken { SPOKEN_CARE } else { "" },
-    );
+    let system_prompt = extraction_prompt(&existing_summary, lang_name, spoken);
 
     let messages = vec![
         ChatMessage::system(system_prompt),
@@ -179,6 +185,17 @@ Respond ONLY with the JSON array, nothing else."#,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_was_recognised_from_speech_is_learned_from_with_care() {
+        let written = extraction_prompt("", "English", false);
+        let spoken = extraction_prompt("", "English", true);
+        assert!(!written.contains("speech recogniser"));
+        assert!(spoken.contains("SPOKEN and written down by a speech recogniser"));
+        assert!(spoken.contains("When in doubt, extract nothing."));
+        // Everything else about the task stays as it is.
+        assert_eq!(spoken.replace(SPOKEN_CARE, ""), written);
+    }
 
     #[test]
     fn test_parse_extraction_response() {

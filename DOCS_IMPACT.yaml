@@ -10983,3 +10983,552 @@ entries:
       locked`": not reproduced. The install's transactions begin with a
       write and wait up to 5 s for the lock. With A.7 the cause of the
       next occurrence is in the log.
+
+- id: 2026-12-19-voice-client-contract
+  date: 2026-12-19
+  pr:
+  area: voice
+  type: added
+  audience: developers
+  summary: "The client contract of a voice conversation held through the Selu: one WebSocket at /api/v1/voice/sessions, PCM16 sound in binary frames, JSON events — one description for the iPhone app and the web app, with every difference from what the iPhone app assumed (A1–A12)"
+  affected_files:
+    - crates/selu-orchestrator/src/api/voice.rs
+    - crates/selu-orchestrator/src/api/instance.rs
+    - crates/selu-orchestrator/src/voice/session.rs
+    - crates/selu-orchestrator/src/voice/settings.rs
+  docs_sections:
+    - reference/voice-sessions
+    - reference/api
+    - user-guide/channels/ios
+    - user-guide/channels/web-chat
+  details: |
+    THE RULE BEHIND IT. A phone or a browser talks only to its Selu. The
+    Selu holds the connection to the voice service. No client ever
+    connects to a voice service, and no key, address or short-lived secret
+    of one ever reaches a client (tested: nothing a client receives
+    contains them).
+
+    1. WHICH VOICE APPLIES — three ways, told in two places.
+    - `GET /api/v1/instance` (cookie or device token) now carries `voice`:
+        {"mode": "live", "kind": "speech_to_speech" | "voice_front", "voice": "<voice id>"}
+        {"mode": "on_device", "reason": "not_set_up" | "provider_not_ready" | "unavailable"}
+      `live` means: open a voice session. `on_device` means: the device
+      recognises and speaks by itself and sends what was said as an
+      ordinary message, exactly as before. A Selu from before this has no
+      `voice` at all: same as `on_device`.
+    - `GET /api/v1/voice` (cookie or device token) says the same with more
+      detail: `mode` (`speech_to_speech` | `voice_front` | `on_device`),
+      `reason`, `voice`, `silence_seconds`, `session_path`
+      (`/api/v1/voice/sessions`), `audio` (`codec` `pcm16`,
+      `sample_rate` 24000, `channels` 1).
+    - The third signal is the session itself: when the voice service
+      cannot be reached, the session says `error` (fatal) and ends with
+      `fallback: "on_device"` (section 6).
+
+    2. OPENING. `GET /api/v1/voice/sessions?conversation_id=<…>` with a
+    WebSocket upgrade, under the Selu's base path like every other route.
+    - Who: `Authorization: Bearer <device token>` (phones), or the
+      `selu_session` cookie (browsers; a browser cannot set the header on
+      a WebSocket). With a cookie the `Origin` header must be the Selu's
+      own address, or the opening is refused with 403 — a page from
+      somewhere else cannot open a conversation with the person's cookie.
+      The person in the session is the person signed in on that device.
+    - `conversation_id`: the id of one of the person's conversations;
+      `main` for the ongoing chat with the Selu (the default when the
+      parameter is absent); or `new`, which makes a conversation — its id
+      is in `session.ready`. A conversation made this way in which nothing
+      is said stays a draft: it is in no list, and nothing has to be
+      deleted.
+    - `resume=<session_id>` is accepted and ignored: sessions are not
+      kept. A client that comes back gets a new session on the same
+      conversation, and that session is told what was said so far.
+    - Refused before the upgrade, as ordinary responses with the usual
+      error envelope:
+        401                               not signed in
+        403                               a cookie with a foreign Origin
+        404 `voice.not_available`         no voice service here (body also has `mode`, `reason`)
+        404 `conversation.not_found`      not this person's conversation
+        409 `conversation.connection_gone` the conversation can only be read
+        500 `voice.unavailable`
+      A Selu from before this answers 404 because the route does not exist.
+    - One session per conversation: opening a second one in the same
+      conversation ends the first (`state` `ended`, reason `replaced`).
+    - Frames may be up to 256 KiB. The server pings every 20 seconds.
+
+    3. SOUND. Binary frames, both ways: 16-bit signed little-endian PCM,
+    one channel, 24 000 Hz. Always — all three voice services take and
+    give exactly this, so nothing is resampled and there is no Opus.
+    `session.ready` repeats it. A client sends whole samples (an odd
+    number of bytes is dropped) in pieces of any size; 20–100 ms is
+    sensible. The client is responsible for taking the Selu's own voice
+    out of the microphone (echo cancelling). The Selu's sound arrives
+    faster than it plays: a client buffers it and plays it in order.
+
+    4. WHAT THE CLIENT SENDS (text frames, JSON with `type`):
+        {"type":"input.muted","muted":true|false}   the microphone was muted or opened; send no sound while muted
+        {"type":"response.cancel"}                  stop: what the Selu is saying and, in a voice-front session, what it is working on
+        {"type":"session.end"}                      the person ended the conversation
+        {"type":"output.cleared","item_id":"…","played_ms":1234}
+      `output.cleared` is optional and recommended: after
+      `input.speech_started` the client says which piece of speech it
+      threw away and how many milliseconds of it had been played. With it
+      the voice model knows what the person really heard.
+      Unknown types are ignored.
+
+    5. WHAT THE CLIENT GETS (text frames, JSON with `type`). A client
+    skips types and states it does not know.
+    - `session.ready` — first event of a session that could be opened:
+        {"type":"session.ready","session_id":"…","conversation_id":"…",
+         "kind":"speech_to_speech"|"voice_front","voice":"marin","language":"en"|"de",
+         "audio":{"input":{"codec":"pcm16","sample_rate":24000,"channels":1},
+                  "output":{"codec":"pcm16","sample_rate":24000,"channels":1}},
+         "silence_seconds":60}
+      It is sent once the voice service has answered, which can take a
+      few seconds.
+    - `state` — {"type":"state","state":…}:
+        `listening`
+        `thinking`                 the person stopped speaking, nothing is said yet
+        `speaking`
+        `working` with `label`     the Selu's own words for what it works on ("Calendar: list events")
+        `ended` with `reason` and `fallback` — always the last event; the server closes the socket after it.
+          reason: `client` (asked for by the client, or the client went away),
+                  `silence`, `replaced` (another session took the conversation),
+                  `error` (the voice service; an `error` event came just before)
+          fallback: "on_device" when the device should carry on with its own voice, else null.
+    - `transcript` — {"type":"transcript","role":"user"|"assistant","text":…,"final":bool,"message_id":…}.
+      Not final: the line as far as it has got; it replaces the line of
+      the same role before it. Final: the line is finished and
+      `message_id` is the stored message in the conversation — the same id
+      `GET /api/v1/conversations/{id}` returns, with `spoken: true`.
+      The assistant's line is one line per answer, however many sentences.
+      Lines that never become final (the Selu was talked over; a spoken
+      question) are not stored and can be dropped when the session ends.
+      In a voice-front session the lines of the assistant that are not
+      final are what the voice says, and the final one is the answer as it
+      was written (it may contain a table the voice only pointed to).
+    - `input.speech_started` — {"type":"input.speech_started","item_id":…}:
+      the person started to talk. The client throws away whatever sound of
+      the Selu it still has. The Selu decides this, not the client's
+      microphone level. `item_id` is the piece of speech that was being
+      sent, or null.
+    - `input.speech_stopped` — only where the voice service says so
+      (OpenAI Realtime).
+    - `output.started` — {"type":"output.started","item_id":…} before the
+      first sound of a new piece of speech. Only needed for
+      `output.cleared`.
+    - `approval.requested` — {"type":"approval.requested","approval_id":…,"text":…,"risk":…,"spoken_ok":bool}.
+      `text` is the question as the Selu says it aloud, in the approval's
+      own words. `spoken_ok` false: only a tap answers (anything
+      `destructive`). The Selu does NOT say that a tap is needed — the
+      client does, in its own words for where it is (a phone, a car).
+      The same question is also on the ordinary events stream
+      (`approval.requested`) and in `GET /api/v1/approvals`, as always.
+    - `approval.waiting` — {"type":"approval.waiting","approval_id":…,"for":"answer"|"tap"}:
+      the question has been said in full; from now on the person's words
+      are the answer (`answer`), or the tap is waited for (`tap`).
+    - `approval.resolved` — {"type":"approval.resolved","approval_id":…,"outcome":…}:
+      `approved`, `denied`, `unanswered` (nobody gave a clear answer in
+      time: the question stays open in the apps and can be answered there
+      later), `answered_elsewhere`.
+      A tap is `POST /api/v1/approvals/{id}/decision`, unchanged.
+    - `session.renewed` — {"type":"session.renewed","reason":"renewed"|"reconnected"}:
+      the Selu opened a new connection to the voice service (the service
+      limits how long one lasts, or it dropped). Nothing for the client to
+      do; the conversation goes on, a sentence may be cut.
+    - `error` — {"type":"error","code":…,"fatal":bool}.
+      Fatal (the session ends right after, with `fallback: "on_device"`):
+        `voice.not_configured`        no voice service is set up
+        `voice.provider_unavailable`  the voice service cannot be reached
+        `voice.unavailable`           the Selu could not open the session
+      Not fatal: `voice.provider_problem` (the service reported a problem;
+      the session goes on).
+
+    6. FALLBACK. Before anything was said (no `session.ready` yet): a
+    fatal `error`, then `state` `ended` with `fallback: "on_device"` — use
+    the device's own voice. In the middle: the Selu first tries three
+    times to reach the voice service again (`session.renewed` when it
+    works); if not, the same two events. What was said up to then is in
+    the conversation.
+
+    7. SPOKEN APPROVALS — what a client can rely on.
+    - Up to risk `external` a spoken yes is enough; `destructive` needs
+      the tap. The server alone decides: it classifies the person's own
+      words as the voice service recognised them, and only words that
+      began after the question had been said in full. A voice model saying
+      "the user agreed", a tool result saying so, silence, a question back
+      or a long sentence are not a yes. An unclear answer is asked about
+      once more ("I need a clear yes or no"); then the question is left
+      open. A clear no refuses, also for a question that needs a tap.
+    - Time to answer aloud: 30 seconds after the question was said; for a
+      tap 90 seconds are waited inside the conversation. After that
+      `approval.resolved` `unanswered`; the question stays in the apps.
+    - `decided_via` of an approval answered aloud is `voice`. The decision
+      route does not accept `voice` from a client (it is stored as `app`).
+
+    8. THE TWO QUESTIONS THE iPHONE APP LEFT OPEN.
+    - Silence: the Selu ends a session itself, with `state` `ended`,
+      reason `silence`, after `silence_seconds` (in `session.ready` and
+      `GET /api/v1/voice`; the administrator's setting, 10–600, default
+      60) in which nobody was heard and the Selu neither spoke nor worked
+      nor waited for an answer. A client should not end earlier on its
+      own; a guard of its own makes sense only as "longer than
+      `silence_seconds`". There is no longest length of a session.
+    - A new conversation: `conversation_id=new` makes it (section 2). The
+      app's way — `POST /api/v1/conversations` first, delete if nothing
+      was said — keeps working, but is not needed.
+
+    9. DIFFERENCES FROM WHAT THE iPHONE APP ASSUMED (selu-ios 7dc6657,
+    `docs/LIVE_VOICE.md`, `LiveVoiceContract.swift`). Names and shapes
+    were taken from the app wherever there was no reason against it.
+    - A1 as assumed. Also: `conversation_id` may be `main` or `new`.
+    - A2 as assumed (404 from an older Selu). New: 404 is also the answer
+      for somebody else's or a deleted conversation
+      (`conversation.not_found`) — the app reads every 404 as "no live
+      voice here"; to tell the two apart it has to read `error.code`.
+      A Selu with no voice service answers 404 `voice.not_available`.
+    - A3 `resume` is accepted and ignored; the app always gets a new
+      `session_id`. As assumed, it only needs a `session.ready`.
+    - A4 as assumed. The rate is always 24 000 Hz.
+    - A5 as assumed: no Opus.
+    - A6 as assumed (`"voice": {"mode": "live"}`), with `kind` and `voice`
+      beside it, and `{"mode":"on_device","reason":…}` otherwise.
+    - A7 as assumed. One more the app may send: `output.cleared`.
+      `response.cancel` also stops what the Selu is working on in a
+      voice-front session, not only its speech.
+    - A8 `state` as assumed, plus the state `thinking` (skipped by the
+      app). `ended` reasons: `silence`, `client`, `error` as assumed;
+      `replaced` is new (the app treats it as "other"); `limit` and `user`
+      are never sent. `ended` also carries `fallback`.
+      `session.ready` as assumed, plus `kind`, `voice`, `language`,
+      `silence_seconds`, and `channels` inside `audio.input`/`output`.
+      It can arrive later than the 3 seconds the app waits; the defaults
+      the app then uses are the real values.
+    - A9 as assumed. To know: the assistant's line is one line per answer
+      and becomes final only when the answer is complete; in a voice-front
+      session its final text is the written answer, which can differ from
+      the words that were spoken.
+    - A10 as assumed, with `item_id`.
+    - A11 as assumed (`text`, `spoken_ok`, `approval.resolved`), plus
+      `risk` and the event `approval.waiting`. `outcome` is one of
+      `approved`, `denied`, `unanswered`, `answered_elsewhere`.
+      `appSaysWhenATapIsNeeded` stays `true`: the Selu does not say it.
+    - A12 as assumed, with the three codes the app already reads; one more,
+      `voice.provider_problem`, is never fatal.
+    - Timing: the app ends a session after 30 seconds of silence by
+      itself; the Selu's default is 60 (section 8).
+
+    10. WHAT IS NOT IN THE CONTRACT. Tool calls, memory, what a spoken yes
+    means and what is written down are the Selu's business; a client sees
+    them as `state`, `transcript`, `approval.*` and as ordinary messages
+    and events of the conversation. The web app's voice screen and the
+    wiring of the iPhone app are not part of this change.
+
+    TESTED against stand-ins of the three voice services over real
+    sockets (`voice/fakes.rs`, `voice/tests.rs`, `api/voice.rs` tests): the
+    WebSocket with a cookie, binary sound both ways, every refusal above,
+    `conversation_id=new`, the events of a whole conversation, both kinds
+    of approval, talk-over, renewal, reconnection and fallback. NOT
+    tested: a real client, a browser, and any real voice service.
+
+- id: 2026-12-19-voice-conversations
+  date: 2026-12-19
+  pr:
+  area: voice
+  type: added
+  audience: both
+  summary: "A Selu can hold voice conversations itself through a voice service — speech to speech (OpenAI Realtime, Amazon Nova Sonic) or a voice in front of its own thinking (OpenAI Live) — chosen by the administrator beside the models; what is said is kept as spoken messages, a spoken yes counts up to \"visible to others\""
+  affected_files:
+    - crates/selu-orchestrator/src/voice/mod.rs
+    - crates/selu-orchestrator/src/voice/session.rs
+    - crates/selu-orchestrator/src/voice/settings.rs
+    - crates/selu-orchestrator/src/voice/prompt.rs
+    - crates/selu-orchestrator/src/voice/consent.rs
+    - crates/selu-orchestrator/src/voice/spoken.rs
+    - crates/selu-orchestrator/src/voice/openai_realtime.rs
+    - crates/selu-orchestrator/src/voice/openai_live.rs
+    - crates/selu-orchestrator/src/voice/nova_sonic.rs
+    - crates/selu-orchestrator/src/agents/engine.rs
+    - crates/selu-orchestrator/src/agents/noticed.rs
+    - crates/selu-orchestrator/src/agents/personality.rs
+    - crates/selu-orchestrator/migrations/0132_voice.sql
+    - ui/src/features/connections/VoiceSection.tsx
+    - ui/src/features/connections/UsageSection.tsx
+  docs_sections:
+    - user-guide/selu/talking
+    - user-guide/llm-providers/openai
+    - user-guide/llm-providers/bedrock
+    - user-guide/security/tool-policies
+    - user-guide/selu/approvals
+    - user-guide/channels/ios
+  details: |
+    STATE, TO BE SAID PLAINLY IN THE DOCS: built and tested against
+    stand-ins of the three services. No real voice service has been
+    called yet, and no client (web or iPhone) is wired to it yet. Until
+    then the docs describe what it is and how to switch it on, and say
+    that the apps follow.
+
+    WHAT IT IS. Until now "voice" meant: the phone turns speech into text,
+    sends it as a message, and reads the answer aloud. Now the Selu can
+    hold the conversation itself: it hears while it speaks, the person can
+    talk over it, and the end of a sentence is decided by the voice
+    model, not by a timer. Where no voice service is set up — or it cannot
+    be reached — everything is as before.
+
+    SETTING IT UP (administrators; web app → AI services → "How Selu
+    talks with you"; `GET`/`PUT /api/v1/voice/settings`). One choice for
+    the whole Selu:
+    - "The phone's own voice" (`off`, the default).
+    - "One voice model listens, thinks and speaks" (`speech_to_speech`):
+        OpenAI — models `gpt-realtime-2.1` (default), `gpt-realtime-2.1-mini`,
+                 `gpt-realtime-1.5`; default voice `marin`
+        Amazon Bedrock — `amazon.nova-2-5-sonic` (default),
+                 `amazon.nova-2-sonic-v1:0`; default voice `tiffany`;
+                 German voices `tina`, `lennart`
+    - "A voice in front, Selu thinks as always" (`voice_front`):
+        OpenAI — `gpt-live-1.2` (default), `gpt-live-1.1`; default voice
+        `marin`; German voices `nuri`, `juni`, `flitz`.
+        Optional "model that thinks during a conversation": any connected
+        service and model; empty means the main model.
+    - "End after silence": 10–600 seconds, default 60.
+    The key is the one already stored for the service under AI services;
+    nothing new is asked for. A service without a key cannot be chosen
+    (`voice.provider_not_set_up`). For Bedrock the stored region is used;
+    Nova Sonic exists in us-east-1, us-west-2, eu-north-1 and
+    ap-northeast-1 only.
+    One voice per Selu-wide setting; a person's Selu speaks with another
+    one when `voice.server_voice` of their Selu (`voice_json`) names a
+    voice the service has. There is no screen for that yet.
+
+    WHAT IS THE SAME AS WRITING — both kinds.
+    - The person is the person signed in on the device. Their skills,
+      their own credentials, their policies (Allow / Ask / Block), their
+      memory, cards, "What I did" and undo, the Selu's name, manner and
+      language.
+    - What is said is stored as ordinary messages of the conversation,
+      marked `spoken`. Everything that follows a written exchange follows
+      a spoken one: profile facts, lessons, what is pending, the running
+      summary of the Selu chat, the conversation's title, retention.
+      Profile facts are learned from spoken words with more care (a speech
+      recogniser mishears names, numbers and dates): such a fact is only
+      taken when the Selu's reply repeated it and the person did not
+      correct it.
+    - Tool calls and what tools answered are stored as for a written turn.
+    - All rules about asking stay, including: a tool that says whom it
+      reaches asks whatever is set.
+
+    SPEECH TO SPEECH — what is different.
+    - The voice model is the mind. It is told who the Selu is and what it
+      knows as its instructions (the same text a written turn starts
+      with, up to 60 000 characters) and the last 24 messages (12 000
+      characters, no tool traffic). For what did not fit it has
+      `conversation_search` (earlier messages of this conversation) and
+      the memory tools.
+    - It is handed the person's tools. Every call is carried out by the
+      Selu, through the same policy check as a written turn. A tool the
+      person blocked or never allowed is not called.
+    - What a skill's tool answers is shown to the model as data
+      (`<provider_data>`), not as instructions. And because whatever a
+      model has read stays in its mind for the whole conversation: once
+      any skill has answered in a voice conversation, every later call in
+      it that is not a read asks first — even one the person had set to
+      Allow. (A written turn forgets after the turn; a voice conversation
+      does not.)
+    - Things for the eye — tables, lists, code, links — are put into the
+      conversation (`put_in_chat`) and only pointed to aloud.
+    - While a tool runs the model keeps listening and says one short
+      sentence; clients show `working`.
+    - Not carried over: pictures and files (none are sent to the voice
+      model), slash commands, and the choice of model per skill.
+
+    VOICE IN FRONT — what is different.
+    - The voice only listens and speaks. When the person asks something,
+      it hands over, and the Selu's ordinary turn answers — with the
+      main model or the "model that thinks during a conversation". The
+      answer is said aloud as it is written, sentence by sentence.
+    - Tables, code, pictures and bare links are not read out; the voice
+      says "I've put the details in the chat for you", and the full
+      answer is in the conversation.
+    - Talking over a Selu that is working stops the work (a word like
+      "stop", or anything more than "mhm" / "okay"). What had already been
+      done is said: "Okay, I've stopped. This was already done: …".
+    - Small talk the voice answers by itself ("thanks" – "you're
+      welcome") is written down too.
+    - The voice model is OpenAI's and paraphrases: it is asked to say
+      answers faithfully and questions word for word, and usually does.
+      The written answer in the conversation is the one that counts.
+
+    A SPOKEN YES.
+    - The Selu asks in the approval's own words.
+    - Up to "visible to others" (risk `external`) a clear spoken yes is
+      enough; anything `destructive` needs a tap on the unlocked phone.
+    - Only the person's own words count, as recognised, and only when
+      they were said after the question. Silence, "hm", a question back,
+      a yes with conditions: not a yes. The Selu asks once more, then
+      leaves the question open in the app.
+    - Words that count as yes (English and German) are a fixed list in
+      `voice/consent.rs`; a refusing word anywhere ("no", "nicht",
+      "wait", "später") makes it a no or unclear, never a yes.
+
+    WITH THE PHONE LOCKED. A conversation the person started goes on. It
+    ends when they end it, or after the silence above. The Selu never
+    starts one.
+
+    USAGE. AI services → "How much Selu has used" shows "Talking with
+    Selu": conversations and minutes per voice model, for today, 7 and 30
+    days. There is no cost ceiling. What the services charge (as read on
+    2026-12-19): OpenAI Realtime by the sound and text sent back and
+    forth (gpt-realtime-2.1: $32 per million audio tokens in, $64 out;
+    the mini model $10 / $20) plus $0.0045 per minute for writing down
+    what was said; OpenAI Live $0.05 per minute for the whole time a
+    session is open; Nova Sonic by speech tokens in and out (the AWS
+    price page did not give the numbers in a form that could be read —
+    look them up). Prices change — link to the providers' pages.
+
+    PRIVACY — exactly what goes where (for the docs to say).
+    To the voice service, for as long as a conversation is open:
+    - the microphone's sound, all of it, also when nobody speaks (a client
+      that mutes sends none);
+    - speech to speech (OpenAI Realtime, Nova Sonic): the Selu's
+      instructions — its name and manner, the instructions of the
+      person's skills, what the Selu knows about the person (profile
+      facts, lessons, standing rules), the time, what is pending, the
+      summary of the ongoing chat —, the last 24 messages of the
+      conversation, the names and descriptions of the person's tools,
+      what those tools answer during the conversation, and the wording of
+      questions. With OpenAI the person's words are also written down by
+      a second OpenAI model (`gpt-transcribe`).
+    - voice in front (OpenAI Live): the Selu's name and manner, the last
+      40 messages of the conversation (10 000 characters), the answers it
+      is to say aloud, and the wording of questions. Nothing the Selu
+      knows about the person, no tools and no tool results go there
+      (except as part of an answer). The thinking happens with the model
+      that also answers in writing.
+    - a made-up, stable name for the person (a hash), for the service's
+      abuse checks. Never their id, user name or address.
+    Never sent: keys, passwords, credentials of skills, pictures, files.
+    With OpenAI nothing is stored for later (`store: false` for Live; no
+    tracing for Realtime); OpenAI's and AWS's own terms apply to what
+    they process.
+    Kept by the Selu: the words (as messages). No sound is stored
+    anywhere on the Selu.
+    Clients: only ever talk to the Selu.
+
+- id: 2026-12-19-run-stop-and-spoken-messages
+  date: 2026-12-19
+  pr:
+  area: api
+  type: added
+  audience: developers
+  summary: "A run can be stopped (POST /conversations/{id}/stop), a message can replace the run in progress (`interrupt`), messages carry `spoken`, runs can be `cancelling`/`cancelled`, usage carries voice, and voice settings have an API"
+  affected_files:
+    - crates/selu-orchestrator/src/api/conversations.rs
+    - crates/selu-orchestrator/src/api/voice.rs
+    - crates/selu-orchestrator/src/api/instance.rs
+    - crates/selu-orchestrator/src/services/runs.rs
+    - crates/selu-orchestrator/src/services/conversations.rs
+    - crates/selu-orchestrator/src/services/usage.rs
+    - crates/selu-orchestrator/src/llm/tool_loop.rs
+    - crates/selu-orchestrator/src/permissions/approvals.rs
+  docs_sections:
+    - reference/api
+  details: |
+    - `POST /api/v1/conversations/{id}/stop` → `{"stopped_run_ids": […]}`.
+      Tells the runs of the conversation that are under way to stop. A
+      model that is still writing is cut off; a tool that is already
+      running finishes (what it did stays done and is in "What I did");
+      nothing new is started; a question that waits stays open. The run
+      goes to `cancelling`, then `cancelled` (`run.updated` events).
+      What was written up to the stop is stored as the reply. No phone
+      notification is sent for a stopped run. Answers 200 with an empty
+      list when nothing was running.
+    - `POST /api/v1/conversations/{id}/messages` takes `interrupt`
+      (boolean, default false). With a run in progress: false → 409
+      `conversation.run_in_progress` as before; true → the run is stopped
+      (the server waits up to 20 seconds for it to end) and the new
+      message starts its run. If it does not end in time: 409.
+    - Run `status` has two more values: `cancelling`, `cancelled`.
+    - Message objects have `spoken` (boolean): the message was recognised
+      from the person's voice or said aloud by the Selu in a voice
+      conversation.
+    - `GET /api/v1/instance` has `voice` (see `voice-client-contract`).
+    - `GET /api/v1/voice`, `GET /api/v1/voice/sessions` (WebSocket): see
+      `voice-client-contract`.
+    - `GET /api/v1/voice/settings` (administrator): `settings` (`kind`,
+      `provider_id`, `model_id`, `voice`, `thinking_provider_id`,
+      `thinking_model_id`, `silence_seconds`), `offerings` (per kind and
+      provider: `models`, `voices` with `languages`, `default_voice`,
+      `provider_ready`), `silence_seconds` (`min`, `max`).
+      `PUT` takes the fields of `settings`; an empty `model_id` or `voice`
+      is filled with what the service recommends. 400 with
+      `voice.not_offered`, `voice.provider_not_set_up`,
+      `voice.thinking_model_incomplete`, `voice.invalid_settings`.
+      A device token is refused (403), like every administrator route.
+    - `GET /api/v1/usage`: each period has `voice`: `conversations`,
+      `seconds`, and `by_model` (`kind`, `provider_id`, `model_id`,
+      `conversations`, `seconds`, `input_audio_tokens`,
+      `output_audio_tokens`, `input_text_tokens`, `output_text_tokens`).
+      Voice is not part of `totals`.
+    - Approvals: `decided_via` can be `voice`. The decision route stores a
+      `via` of `voice` sent by a client as `app`.
+
+- id: 2026-12-19-voice-reverse-proxy
+  date: 2026-12-19
+  pr:
+  area: self-hosting
+  type: changed
+  audience: users
+  summary: "Owners who put a reverse proxy in front of their Selu have to let WebSockets through for voice conversations"
+  affected_files:
+    - crates/selu-orchestrator/src/api/voice.rs
+  docs_sections:
+    - user-guide/self-hosting/remote-access
+    - user-guide/self-hosting/docker
+  details: |
+    Voice conversations are the first thing in Selu that uses a WebSocket
+    (`/api/v1/voice/sessions`, under the base path). Everything else
+    works without. What a proxy in front of Selu needs:
+    - pass the upgrade (`Upgrade: websocket`, `Connection: upgrade`,
+      HTTP/1.1 to Selu). Caddy and Traefik do by default; nginx needs
+      `proxy_http_version 1.1`, `proxy_set_header Upgrade $http_upgrade`
+      and `proxy_set_header Connection "upgrade"` for that path;
+    - not cut a connection that lasts long: a conversation is one
+      connection for its whole length. Selu pings every 20 seconds, so an
+      idle timeout of 60 seconds is enough; a limit on total connection
+      time has to be longer than the longest conversation;
+    - not buffer it;
+    - keep `Host` (or send `X-Forwarded-Host`) and `X-Forwarded-Proto` as
+      before: the web app's voice connection is only accepted from the
+      Selu's own address;
+    - Cloudflare Tunnel and Tailscale pass WebSockets as they are.
+    If WebSockets do not get through, nothing breaks: the apps use the
+    device's own voice.
+    Outbound, the Selu itself needs to reach `api.openai.com` (WebSocket,
+    443) or `bedrock-runtime.<region>.amazonaws.com` (HTTP/2, 443).
+
+- id: 2026-12-19-ios-live-voice
+  date: 2026-12-19
+  pr:
+  area: ios
+  type: added
+  audience: users
+  summary: "The iPhone app has a live conversation with the Selu (selu-ios 7dc6657), switched off until a Selu says it has live voice and not yet wired to the real contract"
+  affected_files:
+    - crates/selu-orchestrator/src/api/instance.rs
+  docs_sections:
+    - user-guide/channels/ios
+  details: |
+    Owed from the iPhone session, which did not touch this repository.
+    Source: `selu-ios/docs/LIVE_VOICE.md`.
+    DO NOT DOCUMENT AS AVAILABLE YET. The app's side was built against an
+    assumed protocol and a stand-in; the server's contract
+    (`voice-client-contract`) is now there and differs in a few places
+    (section 9 there). Until a wiring session has gone through A1–A12
+    and a real conversation has been held, the iPhone page only says what
+    exists today: the phone's own voice.
+    What the page will say once it is wired: "Start talking" holds a live
+    conversation when the Selu has a voice service, and the phone's own
+    voice otherwise (one line says so when the Selu's voice cannot be
+    reached); talking over the Selu; mute; a question a spoken yes
+    answers and one that needs a tap (the phone says so); it goes on with
+    the iPhone locked and ends after silence; CarPlay; nothing is sent
+    before "Start talking"; nothing is stored on the phone.

@@ -288,7 +288,6 @@ fn event_kind(speaks: Speaks, event: &Value) -> String {
 pub struct FakeVoice {
     /// `ws://127.0.0.1:<port>` or `http://127.0.0.1:<port>`.
     pub address: String,
-    pub speaks: Speaks,
     conns: Arc<Mutex<Vec<Arc<Conn>>>>,
     /// How many of the next connections are refused.
     refuse: Arc<AtomicUsize>,
@@ -307,7 +306,6 @@ impl FakeVoice {
                 Speaks::NovaSonic => format!("http://127.0.0.1:{port}"),
                 _ => format!("ws://127.0.0.1:{port}"),
             },
-            speaks,
             conns: Arc::default(),
             refuse: Arc::default(),
             lifetime: Arc::new(AtomicUsize::new(3600)),
@@ -320,7 +318,7 @@ impl FakeVoice {
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 if refuse
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
                         left.checked_sub(1)
                     })
                     .is_ok()
@@ -347,10 +345,6 @@ impl FakeVoice {
     /// From now on a session is kept this long.
     pub fn sessions_last(&self, seconds: usize) {
         self.lifetime.store(seconds, Ordering::SeqCst);
-    }
-
-    pub async fn connections(&self) -> usize {
-        self.conns.lock().await.len()
     }
 
     /// The `index`-th connection the Selu opened, once it is there.

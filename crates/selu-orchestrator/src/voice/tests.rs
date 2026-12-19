@@ -929,7 +929,7 @@ async fn voice_time_and_what_the_service_counted_are_recorded_and_silence_ends_i
 async fn a_second_session_in_the_same_conversation_takes_it_over() {
     let voice = voice_app(Kind::SpeechToSpeech, Speaks::Realtime).await;
     let mut first = talk(&voice).await;
-    let mut second = talk(&voice).await;
+    let second = talk(&voice).await;
     let ended = first.until_state("ended").await;
     assert_eq!(ended["reason"], "replaced");
     assert_eq!(voice.app.state.voice.held(), 1);
@@ -1226,9 +1226,6 @@ async fn talking_over_a_working_selu_stops_the_turn_and_says_what_was_done() {
                 .fetch_all(&voice.app.state.db)
                 .await
                 .unwrap();
-        if status != ["cancelled"] {
-            eprintln!("statuses: {status:?}");
-        }
         status == ["cancelled"]
     })
     .await;

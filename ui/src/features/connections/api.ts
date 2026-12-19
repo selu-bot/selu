@@ -34,7 +34,25 @@ export type UsagePeriod = {
   totals: UsageCounts
   by_role: Array<UsageCounts & { role: string }>
   by_model: Array<UsageCounts & { provider_id: string; model_id: string }>
+  /** Voice conversations held through a voice service. Absent on a Selu from before them. */
+  voice?: VoiceUsage
 }
+export type VoiceUsage = {
+  conversations: number; seconds: number
+  by_model: Array<{ kind: string; provider_id: string; model_id: string; conversations: number; seconds: number }>
+}
+
+export type VoiceKind = 'off' | 'speech_to_speech' | 'voice_front'
+export type VoiceSettings = {
+  kind: VoiceKind; provider_id: string; model_id: string; voice: string
+  thinking_provider_id: string; thinking_model_id: string; silence_seconds: number
+}
+export type VoiceOffering = {
+  kind: VoiceKind; provider_id: string; models: string[]
+  voices: Array<{ id: string; languages: string[] }>; default_voice: string; provider_ready: boolean
+}
+export type VoiceSettingsView = { settings: VoiceSettings; offerings: VoiceOffering[]; silence_seconds: { min: number; max: number } }
+export type VoiceSettingsInput = Omit<VoiceSettings, 'silence_seconds'> & { silence_seconds?: number }
 export type UsageSummary = { generated_at: string; today: UsagePeriod; last_7_days: UsagePeriod; last_30_days: UsagePeriod }
 
 export const connectionsApi = {
@@ -46,4 +64,6 @@ export const connectionsApi = {
   modelDefaults: () => apiRequest<ModelDefaults>('/api/v1/agents'),
   setModelDefaults: (input: ModelDefaultsInput) => apiRequest<void>('/api/v1/agents/defaults', json('PATCH', input)),
   usage: () => apiRequest<UsageSummary>('/api/v1/usage'),
+  voice: () => apiRequest<VoiceSettingsView>('/api/v1/voice/settings'),
+  setVoice: (input: VoiceSettingsInput) => apiRequest<VoiceSettingsView>('/api/v1/voice/settings', json('PUT', input)),
 }

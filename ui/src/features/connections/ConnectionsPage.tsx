@@ -13,6 +13,7 @@ import '../management/final-management.css'
 import { SystemBackLink } from '../system/SystemBackLink'
 import { ModelsSection } from './ModelsSection'
 import { UsageSection } from './UsageSection'
+import { VoiceSection } from './VoiceSection'
 import { connectionsApi, type Provider, type ProviderConfiguration } from './api'
 import { serviceName } from './serviceName'
 import './ConnectionsPage.css'
@@ -77,6 +78,7 @@ export function ConnectionsPage() {
             />)}</OverviewGrid> : <EmptyState icon={<Bot />} title={copy.noProviders} description={copy.noProvidersBody} />}
           </ManagementSection>
           <ModelsSection />
+          <VoiceSection services={providers.data ?? []} />
           <UsageSection services={providers.data ?? []} />
         </div>}
     <ProviderSheet provider={editing} copy={copy} busy={configure.isPending} onClose={() => setEditing(null)} onSave={(input) => editing && configure.mutate({ provider: editing, input })} />

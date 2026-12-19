@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { UsagePeriod } from './api'
 import { UsagePeriodPanel, usageMessages } from './UsageSection'
-import { canSaveModel, formatAmount, isChosen, isUnused, isValidCreativity, modelDefaultsInput, modelRows, reusedShare, roleRows, share, totalTokens } from './usage'
+import { canSaveModel, canSaveVoice, formatAmount, isChosen, isUnused, isValidCreativity, modelDefaultsInput, modelRows, reusedShare, roleRows, share, totalTokens, voiceMinutes, voiceOfferingsFor } from './usage'
 
 const counts = (calls: number, input_tokens: number, output_tokens: number, cache_read_tokens = 0, cache_write_tokens = 0) => ({ calls, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens })
 
@@ -97,6 +97,45 @@ describe('usage summary on the page', () => {
 
   it('says so plainly when nothing was used', () => {
     expect(render(empty, 'en')).toBe('<p class="management-muted ai-services-flush">Selu has not used an AI service in this time.</p>')
+  })
+})
+
+describe('voice conversations under usage', () => {
+  const spoken: UsagePeriod = { ...today, voice: { conversations: 2, seconds: 754, by_model: [
+    { kind: 'speech_to_speech', provider_id: 'anthropic', model_id: 'talker', conversations: 1, seconds: 700 },
+    { kind: 'voice_front', provider_id: 'elsewhere', model_id: 'front', conversations: 1, seconds: 54 },
+  ] } }
+
+  it('counts minutes the way people say them', () => {
+    expect(voiceMinutes(0, 'en')).toBe('0')
+    expect(voiceMinutes(20, 'en')).toBe('1')
+    expect(voiceMinutes(90, 'en')).toBe('1.5')
+    expect(voiceMinutes(90, 'de')).toBe('1,5')
+    expect(voiceMinutes(754, 'en')).toBe('13')
+  })
+
+  it('shows each voice model with its conversations and minutes, in both languages', () => {
+    const html = (language: 'en' | 'de') => renderToStaticMarkup(createElement(UsagePeriodPanel, { period: spoken, services, copy: usageMessages[language], language }))
+    expect(html('en')).toContain('Talking with Selu')
+    expect(html('en')).toContain('Anthropic · 1 conversation · 12 min')
+    expect(html('en')).toContain('elsewhere · 1 conversation · 1 min')
+    expect(html('de')).toContain('Anthropic · 1 Gespräch · 12 Min.')
+  })
+
+  it('is left out where nobody talked, and a period with only talking is not empty', () => {
+    expect(renderToStaticMarkup(createElement(UsagePeriodPanel, { period: today, services, copy: usageMessages.en, language: 'en' }))).not.toContain('Talking with Selu')
+    expect(isUnused({ ...empty, voice: { conversations: 1, seconds: 30, by_model: [] } })).toBe(false)
+    expect(isUnused({ ...empty, voice: { conversations: 0, seconds: 0, by_model: [] } })).toBe(true)
+  })
+
+  it('needs a service and a model, and a thinking model whole or not at all', () => {
+    const base = { kind: 'voice_front', provider_id: 'openai', model_id: 'live', thinking_provider_id: '', thinking_model_id: '' }
+    expect(canSaveVoice({ ...base, kind: 'off', provider_id: '', model_id: '' })).toBe(true)
+    expect(canSaveVoice(base)).toBe(true)
+    expect(canSaveVoice({ ...base, model_id: ' ' })).toBe(false)
+    expect(canSaveVoice({ ...base, thinking_provider_id: 'anthropic' })).toBe(false)
+    expect(canSaveVoice({ ...base, thinking_provider_id: 'anthropic', thinking_model_id: 'quick' })).toBe(true)
+    expect(voiceOfferingsFor([{ kind: 'voice_front' }, { kind: 'speech_to_speech' }], 'voice_front')).toEqual([{ kind: 'voice_front' }])
   })
 })
 
