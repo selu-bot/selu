@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT name, relation, importance FROM people WHERE id = ? AND user_id = ?",
+  "query": "SELECT name, relation, importance, kind FROM people WHERE id = ? AND user_id = ?",
   "describe": {
     "columns": [
       {
@@ -35,6 +35,17 @@
             "name": "importance"
           }
         }
+      },
+      {
+        "name": "kind",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "people",
+            "name": "kind"
+          }
+        }
       }
     ],
     "parameters": {
@@ -43,8 +54,9 @@
     "nullable": [
       false,
       true,
+      false,
       false
     ]
   },
-  "hash": "120ec8b5ebd56c9b07615ea5840e6d53c8d62792da7870786258b1a5db507916"
+  "hash": "7db44e2c8fb36b55fe33729c97ca042f2a0433912213226f6791de21dbc83fc5"
 }

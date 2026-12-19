@@ -186,6 +186,9 @@ pub async fn resolve(
             "match": found.matched,
             "name": found.name,
             "stated_name": stated_name.filter(|stated| *stated != found.name),
+            // The source told them apart by a number, an address or an
+            // account, whoever they turned out to be.
+            "identified": identifier.is_some(),
             "role": field("role"),
         }));
     }

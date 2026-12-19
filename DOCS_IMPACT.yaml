@@ -12043,6 +12043,74 @@ entries:
     NOT CHECKED ON A DEVICE: nothing of this was seen on an iPhone or in
     a car, and nothing was heard. It was run in the simulator with the
     app's offline fixtures.
+
+- id: 2026-12-19-direct-requests-reach-the-phone
+  date: 2026-12-19
+  pr:
+  area: proactive
+  type: changed
+  audience: both
+  summary: "A message from one person to the user alone that asks them something is told the same day on the phone, without a sound; on Balanced, what is for today and important enough no longer waits for a summary"
+  affected_files:
+    - crates/selu-orchestrator/src/proactive/triage.rs
+    - crates/selu-orchestrator/src/proactive/deliberate.rs
+    - crates/selu-orchestrator/src/proactive/delivery.rs
+    - crates/selu-orchestrator/src/agents/context.rs
+    - crates/selu-orchestrator/src/providers/people/named.rs
+  docs_sections:
+    - user-guide/selu/notifications
+    - developer-guide/capabilities/proactivity
+  details: |
+    The page `user-guide/selu/notifications` was updated in selu-site in
+    the same session (English and German): the list under "When it
+    rings", a new section "When someone asks you for something", and the
+    row for Balanced; and `developer-guide/capabilities/proactivity`
+    got a section "Messages from people" (see FOR SKILL AUTHORS below).
+
+    WHAT CHANGED FOR PEOPLE.
+    - A skill that reports messages people write (any such skill; core
+      names none) used to have them judged like mail: a request from a
+      person was usually kept for the next summary. Now a message from
+      one person to the user alone that asks them to do something or to
+      answer a question is passed on at once, looked at, and — unless
+      the user has read or answered it since — told on a card that says
+      who asks, what, and by when if they said.
+    - That card reaches the phone the day the message arrives (two waits
+      of 60 seconds and a tick or two: a few minutes), without a sound,
+      whether what is asked is due today, later or has no date, and
+      whatever importance the look gave it. It rings only where things
+      rang before: urgency `now` and importance at or above the level's
+      threshold (Balanced 65, Eager 50). In quiet hours it is kept and
+      told in the morning. On Quiet it waits for the summary.
+    - Who counts: someone the user's contacts confirm, or someone the
+      skill tells apart by a number or an address AND knows by name. A
+      bare number or address, an organisation, a name alone, group or
+      board messages, newsletters, automatic senders, "someone new
+      wrote" without text and messages that only tell something are
+      judged as before.
+    - Balanced now also shows on the phone, without a sound, any card
+      that is for today with importance at or above 65 (Eager did
+      already, from 50). Nothing new rings.
+    - Turning it down: a rule "Only in the daily summary" (or "Never
+      tell me") for the watched thing, in words in the chat or under How
+      I decide, is applied before any model sees the message; setting
+      "How often it speaks up" to Quiet; or "Stop watching this".
+
+    FOR SKILL AUTHORS.
+    - Declare the writer of a message under `item.people` with a number,
+      address or account (`type: phone|email|…`), `name` and
+      `role: sender`. Core treats a writer with an identifier and a name
+      as a person writing; with the identifier alone it does not.
+    - A sentence in a kind's `description` such as "the user was already
+      notified, repeating is not useful" does not hold back a direct
+      request any more: core's rule wins. Describe when a message was
+      read or answered through the `detail` tool instead; the look reads
+      it before it tells.
+    - Mark what should never be told this way with `importance: low`
+      (the rule does not apply to it), and report group messages as a
+      kind of their own whose description says so.
+    - The cheap tier's answer has a new field `asks` (boolean); nothing
+      a skill sends changes.
 - id: 2026-12-19-voice-answers-where-they-were-said
   date: 2026-12-19
   pr:
