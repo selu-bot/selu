@@ -16,6 +16,8 @@ mod criterion_b;
 pub mod deliberate;
 pub mod delivery;
 pub mod digest;
+#[cfg(test)]
+mod direct_requests;
 pub mod learning;
 pub mod lock_screen_tools;
 pub mod loop_tools;

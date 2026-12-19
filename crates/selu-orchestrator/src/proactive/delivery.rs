@@ -40,7 +40,7 @@ pub const PROACTIVITY_LEVELS: [ProactivityLevel; 3] = [
         proactivity: "balanced",
         notify_from: 65,
         critical_from: 90,
-        today_notifies_passively: false,
+        today_notifies_passively: true,
     },
     ProactivityLevel {
         proactivity: "eager",
@@ -140,6 +140,9 @@ pub struct DeliveryState {
     /// about. Set by core from the rule that passed the signal on, never by
     /// a model.
     pub stated: Option<Stated>,
+    /// The card is about something a person asked the user for directly.
+    /// Set by core from why the signal was passed on, never by a model.
+    pub asked_directly: bool,
 }
 
 /// What the user's rule says about how to tell.
@@ -154,6 +157,10 @@ pub struct Stated {
 /// Why a card the user asked for was kept for the morning.
 pub const STATED_HELD: &str =
     "held: quiet hours; you asked to be told, so you hear of it in the morning";
+
+/// Why a card about something a person asked for was kept for the morning.
+pub const ASKED_HELD: &str =
+    "held: quiet hours; someone asks you for something, so you hear of it in the morning";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
@@ -235,6 +242,31 @@ pub fn route(proposal: &Proposal, state: &DeliveryState, policy: &Policy) -> Rou
             quietly("delivered without a sound: you asked not to be disturbed")
         } else {
             card(Decision::Notify, None)
+        };
+    }
+    // Someone asked the user for something directly: they hear of it the
+    // day it arrives, once and without a sound, whatever number a model
+    // put on it and whether what is asked is due today, later or never.
+    // It rings only where anything rings — urgent and important enough,
+    // decided below — and at night it waits for the morning. A Selu set
+    // to quiet keeps it for the briefing like everything else.
+    if state.asked_directly
+        && policy.today_notifies_passively
+        && !matches!(
+            proposal.kind.as_str(),
+            "approval" | "question" | "done" | "briefing"
+        )
+        && !(proposal.urgency == "now" && proposal.importance >= policy.notify_from)
+    {
+        if let Some(card_id) = &state.same_topic_card {
+            return Route::Merge {
+                card_id: card_id.clone(),
+            };
+        }
+        return if quiet_hours {
+            card(Decision::Digest, Some(ASKED_HELD))
+        } else {
+            quietly("delivered without a sound: someone asks you for something")
         };
     }
     if proposal.importance < policy.drop_below {
@@ -365,6 +397,7 @@ pub async fn load_state(
         digest_run: false,
         user_request: false,
         stated: None,
+        asked_directly: false,
     })
 }
 
@@ -431,37 +464,127 @@ mod tests {
     }
 
     #[test]
-    fn an_eager_selu_shows_what_is_for_today_without_a_sound() {
-        let eager = with("eager", "22:00", "07:00");
-        let today = proposal("heads_up", 60, "today");
-        assert!(passive(route(&today, &at(14), &eager)));
-        // Not at night, not when it matters little, not for "whenever".
-        assert_eq!(decision(route(&today, &at(3), &eager)).0, Decision::Digest);
-        assert_eq!(
-            decision(route(&proposal("heads_up", 40, "today"), &at(14), &eager)).0,
-            Decision::Digest
-        );
-        assert_eq!(
-            decision(route(
-                &proposal("heads_up", 99, "whenever"),
-                &at(14),
-                &eager
-            ))
-            .0,
-            Decision::Digest
-        );
-        // The other two hold it for the briefing.
-        for proactivity in ["quiet", "balanced"] {
+    fn what_is_for_today_is_shown_without_a_sound_unless_the_selu_is_quiet() {
+        for (proactivity, from) in [("balanced", 65), ("eager", 50)] {
+            let policy = with(proactivity, "22:00", "07:00");
+            let today = proposal("heads_up", from, "today");
+            assert!(passive(route(&today, &at(14), &policy)), "{proactivity}");
+            // Not at night, not when it matters little, not for "whenever".
+            assert_eq!(decision(route(&today, &at(3), &policy)).0, Decision::Digest);
             assert_eq!(
                 decision(route(
-                    &proposal("heads_up", 99, "today"),
+                    &proposal("heads_up", from - 1, "today"),
                     &at(14),
-                    &with(proactivity, "22:00", "07:00")
+                    &policy
                 ))
                 .0,
                 Decision::Digest
             );
+            assert_eq!(
+                decision(route(
+                    &proposal("heads_up", 99, "whenever"),
+                    &at(14),
+                    &policy
+                ))
+                .0,
+                Decision::Digest
+            );
+            // It rings only where it rang before: for "now".
+            let now = route(&proposal("heads_up", from, "now"), &at(14), &policy);
+            assert_eq!(decision(now.clone()).0, Decision::Notify);
+            assert!(!passive(now));
         }
+        // A quiet Selu holds it for the briefing.
+        assert_eq!(
+            decision(route(
+                &proposal("heads_up", 99, "today"),
+                &at(14),
+                &with("quiet", "22:00", "07:00")
+            ))
+            .0,
+            Decision::Digest
+        );
+    }
+
+    #[test]
+    fn what_someone_asks_for_directly_is_told_the_same_day_without_a_sound() {
+        let asked = |hour| DeliveryState {
+            asked_directly: true,
+            ..at(hour)
+        };
+        let quietly = |route: Route| {
+            passive(route.clone())
+                && decision(route).1
+                    == Some("delivered without a sound: someone asks you for something")
+        };
+        for proactivity in ["balanced", "eager"] {
+            let policy = with(proactivity, "22:00", "07:00");
+            // Whatever number and urgency the look put on it: due on a
+            // later day, no date at all, rated low.
+            for (importance, urgency) in [
+                (55, "today"),
+                (40, "whenever"),
+                (5, "today"),
+                (policy.notify_from - 1, "now"),
+            ] {
+                assert!(
+                    quietly(route(
+                        &proposal("heads_up", importance, urgency),
+                        &asked(14),
+                        &policy
+                    )),
+                    "{proactivity} {importance} {urgency}"
+                );
+            }
+            // At night it waits for the morning, and says why.
+            assert_eq!(
+                decision(route(
+                    &proposal("heads_up", 55, "today"),
+                    &asked(3),
+                    &policy
+                )),
+                (Decision::Digest, Some(ASKED_HELD))
+            );
+            // It rings where anything rings, by the rules that were there.
+            let urgent = route(&proposal("heads_up", 80, "now"), &asked(14), &policy);
+            assert_eq!(decision(urgent.clone()), (Decision::Notify, None));
+            assert!(!passive(urgent));
+            assert_eq!(
+                decision(route(&proposal("heads_up", 80, "now"), &asked(3), &policy)).0,
+                Decision::Digest
+            );
+        }
+        // Told once: more about the same thing joins the card that is there.
+        let again = DeliveryState {
+            same_topic_card: Some("card-1".into()),
+            ..asked(14)
+        };
+        assert_eq!(
+            route(&proposal("heads_up", 55, "today"), &again, &balanced()),
+            Route::Merge {
+                card_id: "card-1".into()
+            }
+        );
+        // A quiet Selu keeps it for the briefing, like everything else.
+        assert_eq!(
+            decision(route(
+                &proposal("heads_up", 55, "today"),
+                &asked(14),
+                &with("quiet", "22:00", "07:00")
+            ))
+            .0,
+            Decision::Digest
+        );
+        // What the Selu needs an answer to keeps its own way.
+        assert_eq!(
+            decision(route(
+                &proposal("question", 55, "today"),
+                &asked(14),
+                &balanced()
+            ))
+            .0,
+            Decision::Ask
+        );
     }
 
     #[test]
@@ -623,9 +746,10 @@ mod tests {
 
     #[test]
     fn what_can_wait_or_matters_little_is_held_or_dropped() {
+        // For today and below what a balanced Selu speaks up for.
         assert_eq!(
             decision(route(
-                &proposal("heads_up", 95, "today"),
+                &proposal("heads_up", 64, "today"),
                 &at(14),
                 &balanced()
             ))

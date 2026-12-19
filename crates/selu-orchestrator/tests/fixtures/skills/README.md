@@ -20,6 +20,10 @@ read from these files, and a test fails if one of them appears under `src/`
   container per person, a private store, a connect step it drives, a tool
   whose text the person may change before allowing it, and "just do it"
   per recipient with recipients it is never offered for.
+- `writes-to-you/` — a skill that reports what people write to the user:
+  a note from one person to the user alone (with a description that says
+  the user has seen it already), a mention on a board many read, and a
+  first note from an unknown number that carries no text.
 - `plain/` — a skill from before all this: tools with a recommended policy,
   no risk class and no `proactivity` block.
 

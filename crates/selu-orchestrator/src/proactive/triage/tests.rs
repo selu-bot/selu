@@ -27,6 +27,7 @@ fn person(importance: Option<i64>, by_identifier: bool) -> NamedPerson {
         relation: None,
         importance,
         by_identifier,
+        ..NamedPerson::default()
     }
 }
 
@@ -217,6 +218,7 @@ fn fixture_people(signal: &Value) -> Vec<NamedPerson> {
                     relation: person["relation"].as_str().map(str::to_string),
                     importance: person["importance"].as_i64(),
                     by_identifier: person["match"] == "identifier",
+                    ..NamedPerson::default()
                 })
                 .collect()
         })
@@ -500,6 +502,7 @@ fn a_reply_is_read_through_a_code_fence_and_prose() {
             decision: Tier1Decision::Escalate,
             reason: "the quote they wait for".to_string(),
             loop_index: Some(1),
+            asks: false,
         })
     );
     let second = parsed[1].clone().unwrap();
@@ -1380,4 +1383,93 @@ async fn each_judged_signal_is_one_line_in_the_log_without_what_it_says() {
     for private in ["Mirabelle", "plumber", "Zanzibar", "Quorvex", "Quince"] {
         assert!(!text.contains(private), "{private} is in the log");
     }
+}
+
+// ── A person who asks the user for something ─────────────────────────────────
+
+fn writer(name: &str) -> NamedPerson {
+    NamedPerson {
+        name: name.to_string(),
+        importance: Some(0),
+        by_source: true,
+        wrote_it: true,
+        ..NamedPerson::default()
+    }
+}
+
+#[test]
+fn only_someone_with_a_name_whom_the_source_or_the_contacts_know_counts_as_a_person_writing() {
+    // The source tells them apart by a number and knows their name.
+    assert!(written_by_a_named_person(&[writer("Mira Lindqvist")]));
+    // The user's own contacts confirm them.
+    assert!(written_by_a_named_person(&[NamedPerson {
+        by_source: false,
+        by_identifier: true,
+        importance: Some(2),
+        ..writer("Mira")
+    }]));
+    // A number or an address standing in for a name is nobody.
+    for unnamed in ["+49 1555 000123", "0155 5000123", "someone@example.org", ""] {
+        assert!(!written_by_a_named_person(&[writer(unnamed)]), "{unnamed}");
+    }
+    // A name alone is free text anyone can write.
+    assert!(!written_by_a_named_person(&[NamedPerson {
+        by_source: false,
+        ..writer("Mira")
+    }]));
+    // An organisation is not a person, and someone merely named did not write.
+    assert!(!written_by_a_named_person(&[NamedPerson {
+        org: true,
+        ..writer("Mira & Co")
+    }]));
+    assert!(!written_by_a_named_person(&[NamedPerson {
+        wrote_it: false,
+        ..writer("Mira")
+    }]));
+    assert!(!written_by_a_named_person(&[]));
+}
+
+#[test]
+fn a_reply_says_whether_someone_asks_and_an_older_reply_without_it_says_no() {
+    let parsed = parse_reply(
+        r#"{"results":[
+            {"id":"s1","score":30,"decision":"hold","reason":"seen on the phone","loop":null,"asks":true},
+            {"id":"s2","score":30,"decision":"hold","reason":"fine"},
+            {"id":"s3","score":30,"decision":"hold","reason":"fine","asks":"yes"}]}"#,
+        3,
+    );
+    let asks: Vec<bool> = parsed.into_iter().map(|j| j.unwrap().asks).collect();
+    assert_eq!(asks, [true, false, false]);
+}
+
+#[test]
+fn the_cheap_tier_is_told_what_a_direct_request_is_and_that_it_is_passed_on() {
+    for part in [
+        "or one person wrote to them directly and asks them to do something or to answer a question",
+        "also when the kind's description says the person was already notified elsewhere or that repeating it is not useful",
+        "anything sent to a group or to many, newsletters, shops, services and anything automatic",
+        "a notice that someone new wrote without what they wrote",
+        "\"asks\":false",
+    ] {
+        assert!(TIER1_SYSTEM.contains(part), "{part}");
+    }
+    // How a writer stands is said so the model can tell a name from a number.
+    let batch = [
+        Tier1Signal {
+            kind: "skill:outside.note".to_string(),
+            title: "Mira: can you fetch it?".to_string(),
+            people: vec![writer("Mira")],
+            ..Tier1Signal::default()
+        },
+        Tier1Signal {
+            kind: "skill:outside.note".to_string(),
+            title: "+49 1555 000123: hello".to_string(),
+            people: vec![writer("+49 1555 000123")],
+            ..Tier1Signal::default()
+        },
+    ];
+    let text = render_batch(&HashMap::new(), &UserPicture::default(), &batch);
+    assert!(text.contains("people: Mira (known to its source, not in the person's contacts)"));
+    assert!(text.contains("people: +49 1555 000123 (a number or address without a name)"));
+    assert!(!text.contains("looks like"));
 }

@@ -20,6 +20,7 @@ use crate::proactive::delivery::{self, Route};
 use crate::proactive::digest;
 use crate::proactive::planner::TIME_PROVIDER;
 use crate::proactive::tools::ProactiveTurn;
+use crate::proactive::triage::ASKED_DIRECTLY;
 use crate::proactive::{DEBOUNCE_SECONDS, MAX_SIGNALS_PER_RUN, user_time_zone};
 use crate::services::runs::{
     self, Run, RunInput, RunMode, RunRequest, RunStatus, RunTrigger, RunWatch,
@@ -144,12 +145,15 @@ async fn people_lines(db: &SqlitePool, user_id: &str, people_json: &str) -> Resu
                     (Some(relation), Some(importance)) => {
                         line.push_str(&format!(" ({relation}, importance {importance} of 3)"))
                     }
+                    (None, Some(0)) if person.by_source => line.push_str(
+                        " (known to its source by a number or an address, not in the user's contacts)",
+                    ),
                     (None, Some(importance)) => {
                         line.push_str(&format!(" (known, importance {importance} of 3)"))
                     }
                     _ => line.push_str(" (not known)"),
                 }
-                if person.importance.is_some() && !person.by_identifier {
+                if person.importance.is_some() && !person.by_identifier && !person.by_source {
                     line.push_str(" — looks like them, by name only");
                 }
                 line
@@ -378,6 +382,14 @@ async fn load_signals(
         .iter()
         .find(|row| row.rule_id.is_some())
         .map(|row| row.id.clone());
+    // And so do the things a person asks the user for directly: what the
+    // look tells about them reaches the user the same day, which must not
+    // rub off on anything else that happened to wait.
+    let any_request = stated.is_none()
+        && !any_asked
+        && rows
+            .iter()
+            .any(|row| row.reason.as_deref() == Some(ASKED_DIRECTLY));
     let mut signals = Vec::new();
     for row in rows {
         match &stated {
@@ -388,6 +400,7 @@ async fn load_signals(
             {
                 continue;
             }
+            None if any_request && row.reason.as_deref() != Some(ASKED_DIRECTLY) => continue,
             None => {}
         }
         let payload: Value = serde_json::from_str(&row.payload_json).unwrap_or(Value::Null);
@@ -959,6 +972,19 @@ async fn accept_proposal_at(
     };
     moment.stated = stated.as_ref().map(|rule| rule.how);
     let under_rule = stated.is_some();
+    // The look is about what people ask the user for directly (such looks
+    // share a run with nothing else). Set from why core passed the signals
+    // on, never by a model.
+    let requests = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) as "n!: i64" FROM signals
+           WHERE user_id = ? AND id IN (SELECT value FROM json_each(?)) AND reason = ?"#,
+        user_id,
+        signal_ids,
+        ASKED_DIRECTLY
+    )
+    .fetch_one(db)
+    .await?;
+    moment.asked_directly = !turn.signal_ids.is_empty() && requests == turn.signal_ids.len() as i64;
     match delivery::route(proposal, &moment, &policy) {
         Route::Drop { note } => {
             crate::activity::not_worth_telling(state, user_id, &turn.run_id, &proposal.title).await;

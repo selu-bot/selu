@@ -1,0 +1,4 @@
+id: pigeonhole
+name: Pigeonhole
+capabilities:
+  - id: pigeonhole-notes
