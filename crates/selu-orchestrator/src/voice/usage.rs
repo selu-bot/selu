@@ -1,5 +1,5 @@
 //! What a voice conversation used: how long it lasted and what the voice
-//! service counted. One row per conversation in `voice_sessions`; this is
+//! service counted. One row per conversation in `voice_talks`; this is
 //! where "voice minutes" under usage come from.
 
 use anyhow::{Context, Result};
@@ -20,7 +20,7 @@ pub struct Opened<'a> {
 
 pub async fn opened(db: &SqlitePool, session: &Opened<'_>) -> Result<()> {
     sqlx::query!(
-        "INSERT INTO voice_sessions (id, user_id, thread_id, kind, provider_id, model_id)
+        "INSERT INTO voice_talks (id, user_id, thread_id, kind, provider_id, model_id)
          VALUES (?, ?, ?, ?, ?, ?)",
         session.id,
         session.user_id,
@@ -46,7 +46,7 @@ pub async fn update(
     ended: Option<&str>,
 ) {
     let result = sqlx::query!(
-        "UPDATE voice_sessions
+        "UPDATE voice_talks
          SET seconds = ?, renewals = ?, input_audio_tokens = ?, output_audio_tokens = ?,
              input_text_tokens = ?, output_text_tokens = ?, cached_input_tokens = ?,
              end_reason = COALESCE(?, end_reason),
@@ -104,7 +104,7 @@ pub async fn period(db: &SqlitePool, since: DateTime<Utc>) -> Result<VoicePeriod
                   COALESCE(SUM(output_audio_tokens), 0) AS "output_audio_tokens!: i64",
                   COALESCE(SUM(input_text_tokens), 0) AS "input_text_tokens!: i64",
                   COALESCE(SUM(output_text_tokens), 0) AS "output_text_tokens!: i64"
-           FROM voice_sessions
+           FROM voice_talks
            WHERE started_at >= ?
            GROUP BY kind, provider_id, model_id
            ORDER BY 5 DESC"#,

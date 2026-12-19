@@ -829,7 +829,7 @@ async fn a_connection_that_runs_out_is_renewed_and_a_lost_one_reopened() {
     );
 
     let (renewals, reason): (i64, String) =
-        sqlx::query_as("SELECT renewals, end_reason FROM voice_sessions WHERE thread_id = ?")
+        sqlx::query_as("SELECT renewals, end_reason FROM voice_talks WHERE thread_id = ?")
             .bind(&talk.thread_id)
             .fetch_one(&voice.app.state.db)
             .await
@@ -902,7 +902,7 @@ async fn voice_time_and_what_the_service_counted_are_recorded_and_silence_ends_i
 
     let row: (String, String, i64, i64, i64, i64, Option<String>) = sqlx::query_as(
         "SELECT kind, model_id, seconds, input_audio_tokens, output_audio_tokens,
-                cached_input_tokens, ended_at FROM voice_sessions WHERE user_id = ?",
+                cached_input_tokens, ended_at FROM voice_talks WHERE user_id = ?",
     )
     .bind(&voice.app.user_id)
     .fetch_one(&voice.app.state.db)
@@ -1060,7 +1060,7 @@ async fn nova_sonic_is_held_over_one_two_way_stream() {
             .any(|message| message.role == "user" && message.spoken)
     );
     let tokens: (i64, i64) = sqlx::query_as(
-        "SELECT input_audio_tokens, output_audio_tokens FROM voice_sessions WHERE user_id = ?",
+        "SELECT input_audio_tokens, output_audio_tokens FROM voice_talks WHERE user_id = ?",
     )
     .bind(&voice.app.user_id)
     .fetch_one(&voice.app.state.db)

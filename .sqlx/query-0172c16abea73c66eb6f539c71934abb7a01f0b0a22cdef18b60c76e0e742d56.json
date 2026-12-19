@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE voice_talks\n         SET seconds = ?, renewals = ?, input_audio_tokens = ?, output_audio_tokens = ?,\n             input_text_tokens = ?, output_text_tokens = ?, cached_input_tokens = ?,\n             end_reason = COALESCE(?, end_reason),\n             ended_at = CASE WHEN ? IS NULL THEN ended_at\n                             ELSE strftime('%Y-%m-%dT%H:%M:%fZ', 'now') END\n         WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 10
+    },
+    "nullable": []
+  },
+  "hash": "0172c16abea73c66eb6f539c71934abb7a01f0b0a22cdef18b60c76e0e742d56"
+}

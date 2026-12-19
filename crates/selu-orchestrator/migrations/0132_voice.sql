@@ -26,7 +26,7 @@ INSERT INTO voice_settings (id) VALUES ('global');
 
 -- One row per voice conversation: whose it was, how long it lasted and what
 -- it used. This is what "voice minutes" under usage adds up.
-CREATE TABLE voice_sessions (
+CREATE TABLE voice_talks (
     id            TEXT PRIMARY KEY,
     user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     thread_id     TEXT REFERENCES threads(id) ON DELETE SET NULL,
@@ -46,5 +46,5 @@ CREATE TABLE voice_sessions (
     output_text_tokens  INTEGER NOT NULL DEFAULT 0,
     cached_input_tokens INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX idx_voice_sessions_started ON voice_sessions(started_at);
-CREATE INDEX idx_voice_sessions_user ON voice_sessions(user_id, started_at);
+CREATE INDEX idx_voice_talks_started ON voice_talks(started_at);
+CREATE INDEX idx_voice_talks_user ON voice_talks(user_id, started_at);

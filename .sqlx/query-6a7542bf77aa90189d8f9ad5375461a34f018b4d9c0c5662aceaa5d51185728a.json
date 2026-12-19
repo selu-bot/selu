@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO voice_talks (id, user_id, thread_id, kind, provider_id, model_id)\n         VALUES (?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "6a7542bf77aa90189d8f9ad5375461a34f018b4d9c0c5662aceaa5d51185728a"
+}

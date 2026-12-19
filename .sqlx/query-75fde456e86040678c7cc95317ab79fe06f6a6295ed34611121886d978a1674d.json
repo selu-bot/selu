@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT kind, provider_id, model_id,\n                  COUNT(*) AS \"conversations!: i64\",\n                  COALESCE(SUM(seconds), 0) AS \"seconds!: i64\",\n                  COALESCE(SUM(input_audio_tokens), 0) AS \"input_audio_tokens!: i64\",\n                  COALESCE(SUM(output_audio_tokens), 0) AS \"output_audio_tokens!: i64\",\n                  COALESCE(SUM(input_text_tokens), 0) AS \"input_text_tokens!: i64\",\n                  COALESCE(SUM(output_text_tokens), 0) AS \"output_text_tokens!: i64\"\n           FROM voice_sessions\n           WHERE started_at >= ?\n           GROUP BY kind, provider_id, model_id\n           ORDER BY 5 DESC",
+  "query": "SELECT kind, provider_id, model_id,\n                  COUNT(*) AS \"conversations!: i64\",\n                  COALESCE(SUM(seconds), 0) AS \"seconds!: i64\",\n                  COALESCE(SUM(input_audio_tokens), 0) AS \"input_audio_tokens!: i64\",\n                  COALESCE(SUM(output_audio_tokens), 0) AS \"output_audio_tokens!: i64\",\n                  COALESCE(SUM(input_text_tokens), 0) AS \"input_text_tokens!: i64\",\n                  COALESCE(SUM(output_text_tokens), 0) AS \"output_text_tokens!: i64\"\n           FROM voice_talks\n           WHERE started_at >= ?\n           GROUP BY kind, provider_id, model_id\n           ORDER BY 5 DESC",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "voice_sessions",
+            "table": "voice_talks",
             "name": "kind"
           }
         }
@@ -20,7 +20,7 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "voice_sessions",
+            "table": "voice_talks",
             "name": "provider_id"
           }
         }
@@ -31,7 +31,7 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "voice_sessions",
+            "table": "voice_talks",
             "name": "model_id"
           }
         }
@@ -88,5 +88,5 @@
       false
     ]
   },
-  "hash": "f36573299d0eec7a69be2d0c51a1278d2c8c4527320209fa018094856dcfb17c"
+  "hash": "75fde456e86040678c7cc95317ab79fe06f6a6295ed34611121886d978a1674d"
 }
