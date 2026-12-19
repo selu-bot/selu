@@ -7,7 +7,7 @@
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
@@ -16,6 +16,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::api::auth::{ApiPrincipal, internal_error, json_error_in};
+use crate::services::connect::{self, ConnectError};
 use crate::services::skills::{self, CHECK_WAIT, FieldValue, SkillError, Viewer};
 use crate::state::AppState;
 
@@ -29,6 +30,18 @@ pub fn router() -> Router<AppState> {
             delete(remove),
         )
         .route("/api/v1/skills/{id}/check", post(check))
+        .route("/api/v1/skills/{id}/connect", post(connect_start))
+        .route(
+            "/api/v1/skills/{id}/connect/{session}",
+            get(connect_step)
+                .post(connect_submit)
+                .delete(connect_cancel),
+        )
+        .route(
+            "/api/v1/skills/{id}/connect/{session}/refresh",
+            post(connect_refresh),
+        )
+        .route("/api/v1/skills/{id}/disconnect", post(disconnect))
 }
 
 fn viewer(principal: &ApiPrincipal) -> Viewer<'_> {
@@ -138,6 +151,191 @@ async fn check(
     }
 }
 
+// ── The connect step a skill drives itself ───────────────────────────────────
+
+fn connect_refused(principal: &ApiPrincipal, error: ConnectError) -> Response {
+    let language = principal.language.as_str();
+    match error {
+        ConnectError::NotFound => json_error_in(
+            language,
+            StatusCode::NOT_FOUND,
+            "connect.not_found",
+            "This is no longer open. Start connecting again.",
+            "Das ist nicht mehr offen. Fang das Verbinden noch einmal an.",
+        ),
+        ConnectError::NoConnectStep => json_error_in(
+            language,
+            StatusCode::NOT_FOUND,
+            "connect.nothing_to_connect",
+            "There is nothing to connect for this skill.",
+            "Bei diesem Skill gibt es nichts zu verbinden.",
+        ),
+        ConnectError::FieldsFirst => json_error_in(
+            language,
+            StatusCode::CONFLICT,
+            "connect.fields_first",
+            "Fill in what this skill asks for first, then connect it.",
+            "Trag zuerst ein, wonach dieser Skill fragt, und verbinde ihn dann.",
+        ),
+        ConnectError::Resting => json_error_in(
+            language,
+            StatusCode::CONFLICT,
+            "connect.paused",
+            "This is paused for now. There is nothing to do — it carries on by itself.",
+            "Das macht gerade Pause. Du musst nichts tun – es geht von selbst weiter.",
+        ),
+        ConnectError::NotExpected => json_error_in(
+            language,
+            StatusCode::CONFLICT,
+            "connect.not_expected",
+            "That doesn't fit where this is right now. Look at it again.",
+            "Das passt gerade nicht zu dem, was offen ist. Schau es dir noch einmal an.",
+        ),
+        ConnectError::BadValues => json_error_in(
+            language,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "connect.bad_values",
+            "Something is missing or too long. Check what you entered.",
+            "Es fehlt etwas oder etwas ist zu lang. Prüfe, was du eingetragen hast.",
+        ),
+        ConnectError::Other(error) => {
+            // Never carries what was typed: values only travel to the skill.
+            tracing::error!("A connect step could not be carried on: {error:#}");
+            internal_error()
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct WhichCapability {
+    #[serde(default)]
+    capability_id: Option<String>,
+}
+
+/// `POST /api/v1/skills/{id}/connect` — begin the connect step of one of
+/// the caller's skills. The answer is the first step.
+async fn connect_start(
+    principal: ApiPrincipal,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    input: Option<Json<WhichCapability>>,
+) -> Response {
+    let input = input.map(|Json(input)| input).unwrap_or_default();
+    match connect::start(
+        &state,
+        viewer(&principal),
+        &id,
+        input.capability_id.as_deref(),
+    )
+    .await
+    {
+        Ok(step) => Json(json!({ "step": step })).into_response(),
+        Err(error) => connect_refused(&principal, error),
+    }
+}
+
+#[derive(Deserialize)]
+struct Follow {
+    /// The number of the step the caller has. With it the request waits
+    /// for a newer one.
+    after: Option<u64>,
+    /// How many seconds to wait at most (up to 25).
+    wait_s: Option<u64>,
+}
+
+/// `GET /api/v1/skills/{id}/connect/{session}` — the step a session is at.
+/// With `?after=<rev>` it answers as soon as there is a newer step, or
+/// after `wait_s` seconds with the same one.
+async fn connect_step(
+    principal: ApiPrincipal,
+    State(state): State<AppState>,
+    Path((id, session)): Path<(String, String)>,
+    Query(follow): Query<Follow>,
+) -> Response {
+    let wait = std::time::Duration::from_secs(follow.wait_s.unwrap_or(20));
+    match connect::current(
+        &state,
+        viewer(&principal),
+        &id,
+        &session,
+        follow.after,
+        wait,
+    )
+    .await
+    {
+        Ok(step) => Json(json!({ "step": step })).into_response(),
+        Err(error) => connect_refused(&principal, error),
+    }
+}
+
+#[derive(Deserialize)]
+struct StepValues {
+    #[serde(default)]
+    values: serde_json::Map<String, serde_json::Value>,
+}
+
+/// `POST /api/v1/skills/{id}/connect/{session}` — what the caller typed
+/// into the step's fields. The answer is the next step.
+async fn connect_submit(
+    principal: ApiPrincipal,
+    State(state): State<AppState>,
+    Path((id, session)): Path<(String, String)>,
+    Json(input): Json<StepValues>,
+) -> Response {
+    match connect::submit(&state, viewer(&principal), &id, &session, &input.values).await {
+        Ok(step) => Json(json!({ "step": step })).into_response(),
+        Err(error) => connect_refused(&principal, error),
+    }
+}
+
+/// `POST /api/v1/skills/{id}/connect/{session}/refresh` — ask for a fresh
+/// code where the step offers one.
+async fn connect_refresh(
+    principal: ApiPrincipal,
+    State(state): State<AppState>,
+    Path((id, session)): Path<(String, String)>,
+) -> Response {
+    match connect::refresh(&state, viewer(&principal), &id, &session).await {
+        Ok(step) => Json(json!({ "step": step })).into_response(),
+        Err(error) => connect_refused(&principal, error),
+    }
+}
+
+/// `DELETE /api/v1/skills/{id}/connect/{session}` — give up.
+async fn connect_cancel(
+    principal: ApiPrincipal,
+    State(state): State<AppState>,
+    Path((id, session)): Path<(String, String)>,
+) -> Response {
+    match connect::cancel(&state, viewer(&principal), &id, &session).await {
+        Ok(step) => Json(json!({ "step": step })).into_response(),
+        Err(error) => connect_refused(&principal, error),
+    }
+}
+
+/// `POST /api/v1/skills/{id}/disconnect` — end what the skill keeps for
+/// the caller: the skill undoes the link on its side, then its private
+/// store is wiped.
+async fn disconnect(
+    principal: ApiPrincipal,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    input: Option<Json<WhichCapability>>,
+) -> Response {
+    let input = input.map(|Json(input)| input).unwrap_or_default();
+    match connect::disconnect(
+        &state,
+        viewer(&principal),
+        &id,
+        input.capability_id.as_deref(),
+    )
+    .await
+    {
+        Ok(skill) => Json(json!({ "skill": skill })).into_response(),
+        Err(error) => connect_refused(&principal, error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,6 +433,172 @@ mod tests {
             .fetch_one(&app.state.db)
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_connect_step_is_for_whoever_is_signed_in_and_only_ever_theirs() {
+        let app = test_app().await;
+        let fixture = install_fixture(&app, "keeps-a-link").await;
+        let tool = app
+            .state
+            .skills
+            .load()
+            .get(&fixture.skill_id)
+            .unwrap()
+            .capability_manifests[&fixture.capability_id]
+            .connect
+            .as_ref()
+            .unwrap()
+            .tool
+            .clone();
+        let anna = member(&app, "annabell", "de").await;
+        let ben = member(&app, "benedikt", "en").await;
+        let base = format!("/api/v1/skills/{}", fixture.skill_id);
+
+        // Nobody who is not signed in.
+        for (method, path) in [
+            ("POST", format!("{base}/connect")),
+            ("GET", format!("{base}/connect/some-session")),
+            ("POST", format!("{base}/connect/some-session")),
+            ("POST", format!("{base}/connect/some-session/refresh")),
+            ("DELETE", format!("{base}/connect/some-session")),
+            ("POST", format!("{base}/disconnect")),
+        ] {
+            let (status, _) = call(&app, method, &path, None, Some(json!({}))).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
+        }
+
+        // Her skill says what there is to connect.
+        let (_, body) = call(&app, "GET", &base, Some(&anna), None).await;
+        assert_eq!(body["skill"]["status"], "needs_you");
+        assert_eq!(body["skill"]["connections"][0]["state"], "not_connected");
+        assert_eq!(body["skill"]["connections"][0]["can_connect"], true);
+
+        // She starts; the skill asks for something secret.
+        fixture
+            .fake
+            .respond_once(
+                &tool,
+                json!({ "state": "input", "fields": [{ "name": "word", "type": "secret", "label": { "en": "Password", "de": "Passwort" } }] }),
+            )
+            .await;
+        let (status, body) =
+            call(&app, "POST", &format!("{base}/connect"), Some(&anna), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let step = &body["step"];
+        assert_eq!(
+            (step["state"].as_str(), step["rev"].as_u64()),
+            (Some("input"), Some(1))
+        );
+        assert_eq!(step["fields"][0]["label"], "Passwort");
+        assert_eq!(step["fields"][0]["type"], "secret");
+        let session = step["session"].as_str().unwrap().to_string();
+        let path = format!("{base}/connect/{session}");
+
+        // It is hers alone: for anyone else it is not there.
+        for (method, path) in [
+            ("GET", path.clone()),
+            ("POST", path.clone()),
+            ("POST", format!("{path}/refresh")),
+            ("DELETE", path.clone()),
+        ] {
+            let (status, body) = call(
+                &app,
+                method,
+                &path,
+                Some(&ben),
+                Some(json!({ "values": { "word": "x" } })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method}");
+            assert_eq!(body["error"]["code"], "connect.not_found");
+        }
+
+        // What does not fit is said in her language, and nothing of it is
+        // echoed back.
+        let (status, body) = call(
+            &app,
+            "POST",
+            &path,
+            Some(&anna),
+            Some(json!({ "values": {} })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["code"], "connect.bad_values");
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Es fehlt etwas")
+        );
+
+        // She answers and is connected; what she typed went to the skill
+        // and is stored nowhere.
+        fixture
+            .fake
+            .respond_once(&tool, json!({ "state": "done", "account": "Annabell" }))
+            .await;
+        let (status, body) = call(
+            &app,
+            "POST",
+            &path,
+            Some(&anna),
+            Some(json!({ "values": { "word": "open-sesame-7" } })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["step"]["state"], "done");
+        assert!(!body.to_string().contains("open-sesame-7"));
+        assert_eq!(
+            fixture.fake.calls_of(&tool).await.last().unwrap().args["values"]["word"],
+            "open-sesame-7"
+        );
+        assert_eq!(stored(&app, "annabell").await, 0);
+        let (_, body) = call(
+            &app,
+            "GET",
+            &format!("{path}?after=1&wait_s=0"),
+            Some(&anna),
+            None,
+        )
+        .await;
+        assert_eq!(body["step"]["state"], "done");
+        let (_, body) = call(&app, "GET", &base, Some(&anna), None).await;
+        assert_eq!(body["skill"]["status"], "connected");
+        assert_eq!(body["skill"]["connections"][0]["account"], "Annabell");
+
+        // Ben is not connected by any of it, and has nothing to disconnect
+        // of hers.
+        let (_, body) = call(&app, "GET", &base, Some(&ben), None).await;
+        assert_eq!(body["skill"]["connections"][0]["state"], "not_connected");
+        let (status, _) = call(
+            &app,
+            "POST",
+            &format!("{base}/disconnect"),
+            Some(&ben),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, body) = call(&app, "GET", &base, Some(&anna), None).await;
+        assert_eq!(body["skill"]["connections"][0]["state"], "connected");
+
+        // She disconnects.
+        let (status, body) = call(
+            &app,
+            "POST",
+            &format!("{base}/disconnect"),
+            Some(&anna),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["skill"]["connections"][0]["state"], "not_connected");
+        assert_eq!(
+            fixture.fake.calls_of(&tool).await.last().unwrap().args["action"],
+            "disconnect"
+        );
     }
 
     #[tokio::test]

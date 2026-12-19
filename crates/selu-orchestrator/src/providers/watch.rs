@@ -90,6 +90,8 @@ pub mod causes {
     pub const NOT_READABLE: &str = "not_readable";
     /// The declaration names a tool core does not have.
     pub const UNKNOWN_TOOL: &str = "unknown_tool";
+    /// The skill said the person's link is gone and has to be made again.
+    pub const NEEDS_CONNECTING: &str = "needs_connecting";
 }
 
 /// Why a poll did not work: the code the person's row is worded from, and
@@ -162,6 +164,8 @@ fn transport_status(status: tonic::Code) -> &'static str {
 pub async fn reconcile(state: &AppState) -> Result<()> {
     let db = &state.db;
     let loaded = state.skills.load_full();
+    // A pause a skill named that is over is over for everything below.
+    crate::providers::connection::resume_rested(state, Utc::now()).await?;
     // Core's own watches are declared like everybody else's.
     crate::providers::core::ensure(db).await?;
     crate::providers::core::watches::forget_old_suggestions(db, Utc::now()).await?;
@@ -188,7 +192,11 @@ pub async fn reconcile(state: &AppState) -> Result<()> {
             // again when the skill is given back. `enabled` is core's own
             // switch; what the person stopped themselves stays stopped.
             let has_skill = access.allows(skill_id, &user.id);
-            let wanted = i64::from(has_skill);
+            // A skill that keeps a link for the person is only looked at
+            // while that link is there.
+            let linked = manifest.connect.is_none()
+                || crate::permissions::connection::is_connected(db, &user.id, &manifest.id).await?;
+            let wanted = i64::from(has_skill && linked);
             sqlx::query!(
                 "UPDATE sources SET enabled = ?1
                  WHERE user_id = ?2 AND provider_id = ?3 AND mode IN ('watch', 'listen')
@@ -737,8 +745,22 @@ async fn run(
         }
     } else {
         let text = call_skill_tool(state, row, tool, args).await?;
-        serde_json::from_str(&text)
-            .map_err(|_| Failure::new(errors::BAD_RESULT, causes::NOT_JSON))?
+        let result: Value = serde_json::from_str(&text)
+            .map_err(|_| Failure::new(errors::BAD_RESULT, causes::NOT_JSON))?;
+        // The skill says the person's link is gone: this is not a failure
+        // to try again, it is the end of looking until they link it again.
+        if let Some(notice) = crate::providers::connection::notice_in(&result) {
+            if let Some(capability_id) = row.provider_id.strip_prefix("skill:") {
+                if let Err(error) =
+                    crate::providers::connection::ended(state, &row.user_id, capability_id, &notice)
+                        .await
+                {
+                    tracing::error!(source_id = %source.id, "Could not write down that a link ended: {error:#}");
+                }
+            }
+            return Err(Failure::new(errors::NOT_SET_UP, causes::NEEDS_CONNECTING));
+        }
+        result
     };
     let tz = crate::proactive::user_time_zone(db, &row.user_id).await;
 

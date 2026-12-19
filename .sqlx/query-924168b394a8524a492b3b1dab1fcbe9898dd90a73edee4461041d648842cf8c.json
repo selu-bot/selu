@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT user_id, capability_id, state, account, reason, reason_text, until\n         FROM skill_connections WHERE user_id = ? AND capability_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "user_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "skill_connections",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "name": "capability_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "skill_connections",
+            "name": "capability_id"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "skill_connections",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "account",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "skill_connections",
+            "name": "account"
+          }
+        }
+      },
+      {
+        "name": "reason",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "skill_connections",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "name": "reason_text",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "skill_connections",
+            "name": "reason_text"
+          }
+        }
+      },
+      {
+        "name": "until",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "skill_connections",
+            "name": "until"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "924168b394a8524a492b3b1dab1fcbe9898dd90a73edee4461041d648842cf8c"
+}

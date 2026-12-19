@@ -88,6 +88,36 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
             "Once a week I look back, so you can steer me.",
         );
         en.insert("learning.week_reply", "Tell me what to change");
+        en.insert("connection.card_title", "{skill} needs to be linked again");
+        en.insert(
+            "connection.card_why",
+            "I can't use this until it is linked again, so I stopped trying.",
+        );
+        en.insert("connection.card_action", "Link again");
+        en.insert("connection.paused_title", "{skill} is paused for now");
+        en.insert(
+            "connection.paused_body",
+            "There is nothing you need to do. I'll carry on by myself as soon as the pause is over.",
+        );
+        en.insert(
+            "connection.paused_why",
+            "I can't use this for a while, so I stopped trying until then.",
+        );
+        en.insert("connection.reason.logged_out", "You were signed out there.");
+        en.insert(
+            "connection.reason.removed",
+            "The link to your Selu was removed there.",
+        );
+        en.insert("connection.reason.banned", "The account was blocked there.");
+        en.insert(
+            "connection.reason.temporarily_banned",
+            "The account is blocked there for a while.",
+        );
+        en.insert("connection.reason.expired", "The sign-in has run out.");
+        en.insert(
+            "connection.reason.other",
+            "Something changed on the other side.",
+        );
         en.insert("trust.offer_title", "Shall I just do this from now on?");
         en.insert("trust.offer_body", "You have said yes to \"{what}\" {times} times. If you like, I do it without asking from now on and tell you afterwards — you can always take it back.");
         en.insert(
@@ -245,6 +275,39 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
             "Einmal pro Woche schaue ich zurück, damit du mich lenken kannst.",
         );
         de.insert("learning.week_reply", "Sag mir, was anders sein soll");
+        de.insert("connection.card_title", "{skill} muss neu verbunden werden");
+        de.insert(
+            "connection.card_why",
+            "Ich kann das erst wieder nutzen, wenn es neu verbunden ist. Bis dahin versuche ich es nicht weiter.",
+        );
+        de.insert("connection.card_action", "Neu verbinden");
+        de.insert("connection.paused_title", "{skill} macht gerade Pause");
+        de.insert(
+            "connection.paused_body",
+            "Du musst nichts tun. Sobald die Pause vorbei ist, mache ich von selbst weiter.",
+        );
+        de.insert(
+            "connection.paused_why",
+            "Ich kann das eine Weile nicht nutzen und versuche es bis dahin nicht weiter.",
+        );
+        de.insert(
+            "connection.reason.logged_out",
+            "Du wurdest dort abgemeldet.",
+        );
+        de.insert(
+            "connection.reason.removed",
+            "Die Verbindung zu deinem Selu wurde dort entfernt.",
+        );
+        de.insert("connection.reason.banned", "Das Konto wurde dort gesperrt.");
+        de.insert(
+            "connection.reason.temporarily_banned",
+            "Das Konto ist dort vorübergehend gesperrt.",
+        );
+        de.insert("connection.reason.expired", "Die Anmeldung ist abgelaufen.");
+        de.insert(
+            "connection.reason.other",
+            "Auf der anderen Seite hat sich etwas geändert.",
+        );
         de.insert("trust.offer_title", "Soll ich das ab jetzt einfach machen?");
         de.insert("trust.offer_body", "Du hast {times}-mal Ja zu „{what}“ gesagt. Wenn du magst, mache ich das ab jetzt ohne Nachfrage und sage dir danach Bescheid – du kannst es immer zurücknehmen.");
         de.insert(

@@ -9838,3 +9838,344 @@ entries:
     Admission order is unchanged (fast pace first, then by age). Memory:
     a held container rests at roughly 30–60 MB; the default ceiling of 32
     is about 1–2 GB at worst.
+
+- id: 2026-12-19-skill-connect-step
+  date: 2026-12-19
+  pr:
+  area: capabilities
+  type: added
+  audience: both
+  summary: "A skill can lead a person through connecting it itself — ask for something, show a code, a picture or a link, wait, show a fresh one — and undo the link when they disconnect"
+  affected_files:
+    - crates/selu-orchestrator/src/capabilities/manifest.rs
+    - crates/selu-orchestrator/src/services/connect.rs
+    - crates/selu-orchestrator/src/permissions/connection.rs
+    - crates/selu-orchestrator/src/permissions/enforcer.rs
+    - crates/selu-orchestrator/src/services/skills.rs
+    - crates/selu-orchestrator/src/api/skills.rs
+    - crates/selu-orchestrator/src/providers/watch.rs
+    - crates/selu-orchestrator/migrations/0128_skill_connections.sql
+    - ui/src/features/selu/LinkSkill.tsx
+    - ui/src/features/selu/WhatICanDo.tsx
+    - ui/src/features/selu/mySkillsApi.ts
+  docs_sections:
+    - developer-guide/capabilities/connect-step
+    - developer-guide/capabilities/container-guidelines
+    - reference/manifest-yaml-schema
+    - reference/api
+    - user-guide/skills/connecting
+  details: |
+    Until now a skill was connected by filling in the fields its manifest
+    declares (`credentials`). That cannot express pairing codes, QR codes,
+    OAuth or device-code logins. A capability can now drive the steps
+    itself. Opt-in; a capability without `connect` is unchanged.
+
+    MANIFEST
+
+        connect:
+          tool: link_account     # the name of the tool core calls
+
+    - The tool is NOT listed under `tools`: the Selu (the model) never sees
+      or calls it, it has no tool policy and no risk class. Listing it
+      under `tools` as well, an empty name, or combining `connect` with
+      `sharing.mode: shared` makes the package fail to load.
+    - Recommended together with `sharing.mode: person` and
+      `store.enabled: true`: every call of the step then reaches the
+      person's one container, which stays running between calls, and what
+      the login yields is kept in the private store. Without `person`
+      mode the calls go to the container core uses for that person on its
+      own (the one watcher polls use), which is also kept between calls.
+    - `credentials` may still be declared (an API key everyone shares, a
+      server address). Required ones must be filled in before the step can
+      start (`409 connect.fields_first`), and they arrive in `config_json`
+      as always.
+
+    WHAT "CONNECTED" MEANS
+
+    A capability with `connect` is set up for a person when their step
+    ended with `done` — not when fields are filled. Until then, and after
+    the link ended (see 2026-12-19-skill-needs-connecting):
+    - none of its tools is called for that person: a call from chat is
+      answered to the model with a fixed sentence telling it to send the
+      person to "Your Selu → What I can do" (never to ask for numbers or
+      codes in the chat);
+    - none of its watchers, context feeds or listeners exists or runs for
+      them (their sources are switched off; nothing is polled, no stream
+      is opened).
+
+    HOW CORE CALLS THE TOOL
+
+    A normal `Invoke` of the connect tool, in the person's container, with
+    their declared credentials in `config_json`, the store key in
+    `context_json` (if `store.enabled`), and `args_json`:
+
+        { "action": "start" | "submit" | "poll" | "refresh" | "cancel" | "disconnect",
+          "session": "<uuid>",        # one per attempt; "" for disconnect
+          "language": "de",           # the person's language
+          "values": { "<field name>": "<what they typed>" } }   # submit only
+
+    - `start`: begin. A skill that finds the link still intact may answer
+      `done` at once.
+    - `submit`: the values of the fields of the `input` step that was
+      shown. Only names that step declared, trimmed, empty ones left out,
+      each at most 4096 bytes. Core stores none of them and logs none.
+    - `poll`: asked by core every `poll_after_s` seconds while a `show`
+      step is in front of the person. Answer with the same step while
+      nothing changed (cheap; the client is not woken), with a new step
+      when something did.
+    - `refresh`: the person pressed "Get a new one" on a `show` step with
+      `can_refresh: true`.
+    - `cancel`: the person gave up, started again, closed the page, or
+      core gave up (see limits). The answer is ignored. `session` says
+      which attempt; a skill should ignore a cancel for an attempt that is
+      not its current one.
+    - `disconnect`: the person disconnects, loses the skill, or the skill
+      is uninstalled. Undo the link on the other side (unlink the device,
+      revoke the token). The answer is ignored. Core waits at most 20 s,
+      asks once, and then wipes the private store whatever happened — so
+      this is the last call that sees the store.
+
+    Each call may take at most 30 s (`disconnect`/`cancel`: 20 s).
+
+    WHAT THE TOOL ANSWERS: A STEP
+
+    JSON, one object. `state` decides what it is:
+
+        { "state": "input",
+          "title": "…", "text": "…",
+          "fields": [ { "name": "phone", "type": "phone", "label": "…",
+                        "hint": "…", "required": true } ] }
+
+        { "state": "show",
+          "title": "…", "text": "…",
+          "code": "ABCD-EFGH",
+          "image": { "media_type": "image/png", "data": "<base64>" },
+          "link": { "url": "https://…", "label": "…" },
+          "expires_at": "2026-12-19T10:02:40Z",
+          "can_refresh": true,
+          "poll_after_s": 2 }
+
+        { "state": "done", "account": "+49 170 1234567", "text": "…" }
+
+        { "state": "failed", "reason": "…", "retry": true }
+
+    - `input`: the person fills in `fields` (1 to 8). Core waits for them
+      — no polling. `name`: `[a-z0-9_]{1,40}`, unique. `type`: `text`
+      (default), `secret` (hidden while typing), `phone`, `email`,
+      `number`, `code`. `label` is required; `hint` optional; `required`
+      defaults to true. `link` may be shown with it.
+    - `show`: something for the person to type, scan or open somewhere
+      else. Any of `code` (≤ 64 characters, shown large, with a copy
+      button), `image` (PNG, JPEG, GIF or WebP, ≤ 256 KB decoded, base64
+      standard alphabet — a QR code), `link` (`https://` only, ≤ 2000
+      characters; opened in a new tab / the system browser).
+      `expires_at` (RFC 3339): clients count down to it and then say it
+      ran out; with `can_refresh` they offer a new one. `poll_after_s`:
+      1 to 30, default 2.
+      OAuth: `show` with `link` to the authorisation page, then `poll`
+      until the skill's own callback/redirect or device-code poll has the
+      token. Device code: `show` with `code` + `link`.
+    - `done`: connected. `account` (≤ 120 characters) is what the person
+      sees as "Connected as …".
+    - `failed`: `reason` (or `text`) is shown as it is — write it for a
+      person. `retry: false` hides "Try again" (default true).
+    - Every text (`title` ≤ 120, `text`/`reason` ≤ 2000, `label` ≤ 80,
+      `hint` ≤ 300 characters) is either a string — the skill uses the
+      `language` it was given — or an object by language
+      (`{ "en": "…", "de": "…" }`, `en` is the fallback). Longer texts are
+      cut; control characters are removed. Plain text, no Markdown.
+    - A step that breaks a rule (unknown `state`, no fields, a bad field
+      name or type, an image of another type or too large, a link that is
+      not https, an unreadable `expires_at`), an answer that is not JSON,
+      a tool error or a timeout ends the attempt: the person reads "That
+      didn't work just now. Please try again.", the skill gets `cancel`,
+      and the log has one line with a fixed word for what was wrong —
+      never the skill's text or what was typed. A failed `poll` is
+      forgiven twice; the third in a row ends the attempt.
+
+    LIMITS
+
+    - One attempt per person and capability at a time; starting again
+      cancels the one under way first.
+    - An attempt lasts at most 20 minutes, then core cancels it ("This
+      took too long…").
+    - Attempts live in the server's memory: a restart of Selu ends them
+      (the client gets `404 connect.not_found` and starts again). The
+      skill gets no `cancel` in that case and should expire its own
+      half-made links.
+    - A finished attempt can be read for 2 more minutes.
+
+    WHEN IT ENDS WELL
+
+    Core writes down that the person is connected (with `account`),
+    creates the sources of the capability's watchers, feeds and
+    listeners for them, opens what can be listened to, and puts away an
+    open "needs to be linked again" card.
+
+    DISCONNECTING
+
+    The person can disconnect in the skill's sheet (web: Your Selu → What
+    I can do → the skill → Disconnect). In this order: `disconnect` call
+    to the skill (best effort, 20 s) → the connection is forgotten →
+    nothing is watched, the listener is closed → the person's container
+    is stopped and the private store wiped. Declared credential fields
+    are kept (they have their own Remove). The same happens when the
+    skill is taken from the person; on uninstall the skill is asked to
+    `disconnect` for everyone who was linked before it is removed. When
+    an account is deleted the skill is NOT asked (the store is wiped).
+
+    API (also what the iPhone app builds against — see
+    2026-12-19-ios-connect-draft-recipient)
+
+    All under the signed-in person (`ApiPrincipal`), JSON, errors in the
+    usual envelope `{"error": {"code", "message"}}` with a plain sentence
+    in the person's language.
+
+    - `GET /api/v1/skills`, `GET /api/v1/skills/{id}`: each skill has a
+      new array `connections`, one entry per capability with a connect
+      step: `{ capability_id, state, account, message, until,
+      can_connect, can_disconnect }`. `state`: `not_connected`,
+      `connected`, `needs_connecting` (with `message`, the skill's
+      reason) or `paused` (with `until`). `status` of the skill is
+      `needs_you` while anything is `not_connected`/`needs_connecting`,
+      and the NEW value `paused` while something is paused and nothing
+      needs the person.
+    - `POST /api/v1/skills/{id}/connect`, body `{ "capability_id": "…" }`
+      (optional when the skill has one) → `{ "step": Step }`.
+    - `GET /api/v1/skills/{id}/connect/{session}?after=<rev>&wait_s=<0..25>`
+      → `{ "step": Step }`. Without `after` it answers at once. With it,
+      it answers as soon as the step's `rev` is greater or the attempt is
+      over, or after `wait_s` seconds (default 20) with the unchanged
+      step. Clients loop on this while `state` is `show`.
+    - `POST /api/v1/skills/{id}/connect/{session}`, body
+      `{ "values": { "<name>": "<text>" } }` → the next step.
+    - `POST /api/v1/skills/{id}/connect/{session}/refresh` → the next step.
+    - `DELETE /api/v1/skills/{id}/connect/{session}` → the (failed) step.
+    - `POST /api/v1/skills/{id}/disconnect`, body `{ "capability_id" }`
+      (optional) → `{ "skill": Skill }`.
+
+    `Step`: `{ session, capability_id, rev, state, title, text, code,
+    image: { media_type, data }, link: { url, label }, fields: [{ name,
+    label, type, hint, required }], expires_at, can_refresh, account,
+    can_retry }` — texts already in the person's language; absent parts
+    are `null`, `fields` is `[]`.
+
+    Errors: `404 connect.not_found` (no such attempt of this person — also
+    for somebody else's), `404 connect.nothing_to_connect`,
+    `409 connect.fields_first`, `409 connect.paused`,
+    `409 connect.not_expected` (submit on a step that is not `input`,
+    refresh where none is offered, anything on a finished attempt),
+    `422 connect.bad_values` (a required field empty, a name the step did
+    not ask for, a value over 4096 bytes).
+
+    WEB UI
+
+    The skill's sheet under "What I can do" shows, below any fields, the
+    state of each link and Connect / Link again / Disconnect; the steps
+    run inside the sheet (fields with the right keyboard, the code large
+    with Copy, the picture, the link, a countdown, "Get a new one", and a
+    plain end). Closing the sheet half-way cancels the attempt.
+
+    Tested in `services/connect/tests.rs` (reading steps and every limit;
+    the whole flow with the `keeps-a-link` fixture; nobody else can read
+    or steer a session; failure, cancel, restart; disconnect asks the
+    skill before the wipe, and wipes even when the skill fails; losing
+    the skill does the same) and `api/skills.rs` (auth on every route,
+    another person's session is 404, typed values are stored nowhere).
+
+- id: 2026-12-19-skill-needs-connecting
+  date: 2026-12-19
+  pr:
+  area: capabilities
+  type: added
+  audience: both
+  summary: "A skill can say that a person's link is gone (`needs_connecting`): core stops calling it for them and shows one card that leads to connecting again"
+  affected_files:
+    - crates/selu-orchestrator/src/providers/connection.rs
+    - crates/selu-orchestrator/src/providers/watch.rs
+    - crates/selu-orchestrator/src/providers/listen.rs
+    - crates/selu-orchestrator/src/agents/engine.rs
+    - crates/selu-orchestrator/src/services/cards.rs
+    - crates/selu-orchestrator/src/i18n.rs
+    - ui/src/features/home/CardView.tsx
+    - ui/src/features/home/forYouApi.ts
+  docs_sections:
+    - developer-guide/capabilities/connect-step
+    - developer-guide/capabilities/proactivity
+    - reference/api
+    - user-guide/selu/notifications
+  details: |
+    Before: a skill whose login was revoked could only fail. A watcher
+    failed three times and rested for six hours, forever; a listener
+    retried every few seconds; the person was told nothing.
+
+    Now a capability WITH A CONNECT STEP (`connect.tool`) can answer any
+    call with the reserved top-level key `needs_connecting`:
+
+        { "needs_connecting": {
+            "reason": "logged_out",        # see below
+            "text": "…" | { "en": "…", "de": "…" },   # optional
+            "until": "2026-12-20T08:00:00Z"            # optional
+        } }
+
+    Where it is read:
+    - the result of a tool call from a chat or a run (a successful
+      result — not an error — whose JSON has the key at the top level).
+      The model still reads the result as it is and can tell the person.
+    - the result of a watcher or context-feed poll (instead of items),
+    - a chunk of a listener stream (the stream is then closed by core).
+    It is ignored from a capability without a connect step, and anywhere
+    but the top level. `true` instead of an object means reason `other`.
+
+    `reason`: `logged_out`, `removed` (the link/device was removed on the
+    other side), `banned`, `temporarily_banned`, `expired`, `other`.
+    Anything else is treated as `other`. `text` is the skill's own
+    sentence for the person (≤ 300 characters, string or by language,
+    plain text); without it core uses a fixed sentence per reason.
+
+    WHAT CORE DOES — WITHOUT `until`
+
+    - The person's connection becomes `needs_connecting` (reason and text
+      kept).
+    - Everything the capability lets the Selu watch for that person is
+      switched off at once: no poll, no retry, no six-hour rest, the
+      listener is closed and not reopened. Tool calls are refused before
+      they reach the skill (the model is told to send the person to the
+      connect step). Other people are not affected.
+    - ONE card: title "<skill name> needs to be linked again" /
+      "<Skill> muss neu verbunden werden", body = the skill's sentence,
+      delivered as a notification (decision `notify`, importance 85,
+      urgency `today`), topic `connection:<capability id>`. Its one
+      action is `{ "id": "a1", "kind": "connect", "label": "Link again",
+      "skill_id": "…", "capability_id": "…" }`. Saying it again with the
+      same reason changes nothing; a different reason updates the open
+      card instead of adding one.
+    - When the person connects again (`done`), the card is put away
+      (status `acted`), watching resumes without the old failures.
+
+    WITH `until` (a moment in the future)
+
+    A pause, not an end: the same switching off, but connecting again is
+    not offered (`409 connect.paused`; the link's state is `paused`, the
+    skill's status `paused`). The card says "<skill> is paused for now",
+    the skill's sentence and "There is nothing you need to do…", and has
+    no action. From `until` on the capability counts as connected again
+    by itself (checked with every call and every 30-second tick): polls
+    and the listener resume and the card is put away. If the skill is in
+    fact still blocked it simply says `needs_connecting` again.
+
+    NEW CARD ACTION KIND `connect` (clients)
+
+    `POST /api/v1/cards/{id}/actions/{action_id}` on it marks the card
+    opened and starts nothing in the chat (`run` is null). The client
+    opens the connect step for `skill_id` itself (web: a sheet over the
+    card that starts the step at once). A client that does not know the
+    kind should not show the button.
+
+    Polls record the case as error code `not_set_up` with cause
+    `needs_connecting` (administrators' failed-checks view).
+
+    Tested in `services/connect/tests.rs`: from a poll, from a stream and
+    from a tool call in chat; one card, not two; nobody else affected; no
+    further calls; linking again; a pause that is over by itself; and in
+    `providers/connection.rs` (reading the key strictly).

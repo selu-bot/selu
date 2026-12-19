@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE skill_connections\n         SET state = 'connected', reason = NULL, reason_text = NULL, until = NULL,\n             changed_at = datetime('now')\n         WHERE state = 'needs_connecting' AND until IS NOT NULL AND until <= ?\n         RETURNING user_id, capability_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "user_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "skill_connections",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "name": "capability_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "skill_connections",
+            "name": "capability_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "5fb6839fc4be271cf50806738c332ad326fc4f43beb793cdcb78a99586549208"
+}

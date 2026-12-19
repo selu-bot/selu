@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { checkTone, fieldKey, inOrder, needingYou, showsInput, statusTone, stillMissing, valuesToSend, withSkill, type MySkill, type SkillField } from './mySkillsApi'
+import { checkTone, countdown, fieldKey, imageSource, inOrder, inputFor, needingYou, safeLink, secondsLeft, showsInput, statusTone, stepIsOver, stepMissing, stepValues, stillMissing, valuesToSend, withSkill, type MySkill, type SkillField, type StepField } from './mySkillsApi'
 import { connectableSkill, rowConnects, type WatchGroup, type WatchItem } from './watchingApi'
 
 const field = (name: string, extra: Partial<SkillField> = {}): SkillField => ({ capability_id: 'lists', name, label: name, hint: null, required: true, secret: true, is_set: false, set_at: null, ...extra })
@@ -79,5 +79,55 @@ describe('Connect in What I watch', () => {
     expect(rowConnects(connectable, row('tool_failed'))).toBeNull()
     expect(rowConnects(connectable, row(null))).toBeNull()
     expect(rowConnects(group({ id: 'lists', status: 'waiting' }), row('not_set_up'))).toBeNull()
+  })
+})
+
+describe('the steps a skill leads through itself', () => {
+  const asked = (name: string, extra: Partial<StepField> = {}): StepField => ({ name, label: name, type: 'text', hint: null, required: true, ...extra })
+
+  it('sends what was typed into the step’s own fields, trimmed, and nothing else', () => {
+    const fields = [asked('number', { type: 'phone' }), asked('note', { required: false })]
+    expect(stepValues(fields, { number: ' +00 123 ', note: '  ', stray: 'x' })).toEqual({ number: '+00 123' })
+    expect(stepMissing(fields, { note: 'x' })).toEqual(['number'])
+    expect(stepMissing(fields, { number: ' 1 ' })).toEqual([])
+  })
+
+  it('gives every kind of field the right keyboard and hides only what is secret', () => {
+    expect(inputFor({ type: 'phone' })).toEqual({ type: 'tel', inputMode: 'tel', secret: false })
+    expect(inputFor({ type: 'email' })).toEqual({ type: 'email', inputMode: 'email', secret: false })
+    expect(inputFor({ type: 'number' })).toEqual({ type: 'text', inputMode: 'numeric', secret: false })
+    expect(inputFor({ type: 'secret' }).secret).toBe(true)
+    expect(inputFor({ type: 'code' })).toEqual({ type: 'text', inputMode: 'text', secret: false })
+    expect(inputFor({ type: 'something-new' })).toEqual({ type: 'text', inputMode: 'text', secret: false })
+  })
+
+  it('counts down to the moment a code runs out and never below zero', () => {
+    const now = Date.parse('2026-12-19T10:00:00Z')
+    expect(secondsLeft('2026-12-19T10:02:40Z', now)).toBe(160)
+    expect(secondsLeft('2026-12-19T09:59:00Z', now)).toBe(0)
+    expect(secondsLeft(null, now)).toBeNull()
+    expect(secondsLeft('soon', now)).toBeNull()
+    expect(countdown(160)).toBe('2:40')
+    expect(countdown(5)).toBe('0:05')
+  })
+
+  it('shows only pictures and links of the kinds that are safe to show', () => {
+    expect(imageSource({ media_type: 'image/png', data: 'iVBORw0KGgo=' })).toBe('data:image/png;base64,iVBORw0KGgo=')
+    expect(imageSource({ media_type: 'image/svg+xml', data: 'PHN2Zz4=' })).toBeNull()
+    expect(imageSource({ media_type: 'image/png', data: '"><script>' })).toBeNull()
+    expect(imageSource(null)).toBeNull()
+    expect(safeLink({ url: 'https://example.org/sign-in?x=1' })).toBe('https://example.org/sign-in?x=1')
+    expect(safeLink({ url: 'http://example.org' })).toBeNull()
+    expect(safeLink({ url: 'javascript:alert(1)' })).toBeNull()
+    expect(safeLink({ url: 'not a link' })).toBeNull()
+    expect(safeLink(null)).toBeNull()
+  })
+
+  it('knows when connecting is over, and shows a pause as something to wait for', () => {
+    expect(stepIsOver({ state: 'done' })).toBe(true)
+    expect(stepIsOver({ state: 'failed' })).toBe(true)
+    expect(stepIsOver({ state: 'show' })).toBe(false)
+    expect(stepIsOver({ state: 'input' })).toBe(false)
+    expect(statusTone('paused')).toBe('info')
   })
 })

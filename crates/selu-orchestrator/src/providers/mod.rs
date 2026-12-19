@@ -8,6 +8,7 @@
 //! No file here is named after a skill or a connector, and none handles one.
 
 pub mod concepts;
+pub mod connection;
 pub mod contract;
 pub mod core;
 pub mod declared;

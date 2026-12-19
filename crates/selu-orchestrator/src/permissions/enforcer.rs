@@ -45,6 +45,13 @@ pub enum PermissionError {
         credential_name: String,
     },
 
+    /// The capability drives its own connect step and this person has not
+    /// gone through it, or the other side ended the link since.
+    #[error(
+        "This skill is not connected for this person: they have to connect it themselves first, or connect it again. Tell them they can do that under Your Selu → What I can do (in German: Dein Selu → Was ich kann), in the app or on the web. Do not ask them to type passwords, numbers or codes into the chat."
+    )]
+    NotConnected { capability_id: String },
+
     /// A database error occurred while resolving credentials.
     #[error(
         "Database error resolving credential '{credential_name}' for '{capability_id}': {source}"
@@ -56,7 +63,36 @@ pub enum PermissionError {
     },
 }
 
-/// Resolve and return all credentials declared in `manifest` for `user_id`.
+/// Resolve what a call for `user_id` needs: every declared credential, and
+/// — for a capability that drives its own connect step — that the person is
+/// connected. This is what "set up" means everywhere.
+pub async fn resolve_credentials(
+    store: &CredentialStore,
+    manifest: &CapabilityManifest,
+    user_id: &str,
+) -> Result<Value, PermissionError> {
+    let credentials = declared_credentials(store, manifest, user_id).await?;
+    if manifest.connect.is_some() {
+        let connected =
+            crate::permissions::connection::is_connected(store.db(), user_id, &manifest.id)
+                .await
+                .map_err(|source| PermissionError::DatabaseError {
+                    capability_id: manifest.id.clone(),
+                    credential_name: "connection".to_string(),
+                    source,
+                })?;
+        if !connected {
+            return Err(PermissionError::NotConnected {
+                capability_id: manifest.id.clone(),
+            });
+        }
+    }
+    Ok(credentials)
+}
+
+/// Resolve and return all credentials declared in `manifest` for `user_id`,
+/// without asking whether the person is connected: what the connect step
+/// itself is called with.
 ///
 /// Returns a JSON object `{ "credential_name": "plaintext_value", … }` that
 /// is safe to inject into the capability container's `config_json`.
@@ -65,7 +101,7 @@ pub enum PermissionError {
 /// Returns `PermissionError::MissingUserCredential` or
 /// `PermissionError::MissingSystemCredential` if a required credential
 /// has not been set.
-pub async fn resolve_credentials(
+pub async fn declared_credentials(
     store: &CredentialStore,
     manifest: &CapabilityManifest,
     user_id: &str,

@@ -10,3 +10,8 @@ signal.*
 # Keys of the words the nightly learning says (`src/i18n.rs`).
 learning.*
 trust.*
+# Keys of the words said when a skill's link ended (`src/i18n.rs`).
+connection.*
+# Events on the stream that tell clients about a card.
+card.created
+card.updated

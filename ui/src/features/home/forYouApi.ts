@@ -26,7 +26,8 @@ export type Card = {
 }
 
 /** `approve` / `deny`: the two answers of a card that asks for the person's okay. */
-export type CardAction = { id: string; kind: 'tool' | 'reply' | 'approve' | 'deny'; label: string }
+/** `connect`: the button opens the steps that link a skill again; `skill_id` says which. */
+export type CardAction = { id: string; kind: 'tool' | 'reply' | 'approve' | 'deny' | 'connect'; label: string; skill_id?: string }
 export type CardFeedback = 'useful' | 'not_useful' | 'less_like_this' | 'more_like_this'
 export type CardList = { cards: Card[]; event_cursor: number }
 /** What using one of a card's buttons led to. `run` is set when the Selu carries it out in its chat. */
@@ -176,7 +177,7 @@ export function cardActions(card: Card): CardAction[] {
     return wellFormed.filter((action) => action.kind === 'approve' || action.kind === 'deny')
       .sort((left, right) => Number(right.kind === 'approve') - Number(left.kind === 'approve')).slice(0, 2)
   }
-  return wellFormed.filter((action) => action.kind === 'tool' || action.kind === 'reply').slice(0, 3)
+  return wellFormed.filter((action) => action.kind === 'tool' || action.kind === 'reply' || (action.kind === 'connect' && typeof action.skill_id === 'string')).slice(0, 3)
 }
 
 export const HOME_KEY = ['home'] as const

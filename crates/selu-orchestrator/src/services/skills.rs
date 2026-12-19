@@ -56,6 +56,9 @@ pub enum Status {
     Waiting,
     /// It asks nothing of this person.
     NothingNeeded,
+    /// The other side paused it until a moment it named. Nothing for the
+    /// person to do; it goes on by itself.
+    Paused,
 }
 
 impl Status {
@@ -65,6 +68,7 @@ impl Status {
             Self::NeedsYou => "needs_you",
             Self::Waiting => "waiting",
             Self::NothingNeeded => "nothing_needed",
+            Self::Paused => "paused",
         }
     }
 }
@@ -106,6 +110,89 @@ pub struct SkillView {
     pub can_check: bool,
     /// How the last look went, when there was one.
     pub check: Option<Check>,
+    /// What this skill connects by a step it drives itself, and where each
+    /// stands. Empty for a skill that only has fields.
+    pub connections: Vec<Linked>,
+}
+
+/// Where one thing a skill connects by its own step stands for a person.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Linked {
+    pub capability_id: String,
+    /// `not_connected`, `connected`, `needs_connecting` or `paused`.
+    pub state: &'static str,
+    /// What the skill calls the connected account.
+    pub account: Option<String>,
+    /// Why it ended, in the skill's words.
+    pub message: Option<String>,
+    /// `paused`: when it goes on by itself.
+    pub until: Option<String>,
+    /// Whether starting the connect step makes sense right now.
+    pub can_connect: bool,
+    /// Whether there is something to disconnect.
+    pub can_disconnect: bool,
+}
+
+/// Where everything a skill connects by its own step stands for a person.
+async fn linked(
+    state: &AppState,
+    user_id: &str,
+    skill: &SkillDefinition,
+    fields_missing: bool,
+) -> Result<Vec<Linked>> {
+    let now = Utc::now();
+    let mut all = Vec::new();
+    for manifest in manifests(skill) {
+        if manifest.connect.is_none() {
+            continue;
+        }
+        let connection =
+            crate::permissions::connection::get(&state.db, user_id, &manifest.id).await?;
+        let state_now = match &connection {
+            None => "not_connected",
+            Some(connection) if connection.is_usable(now) => "connected",
+            Some(connection) if connection.is_resting(now) => "paused",
+            Some(_) => "needs_connecting",
+        };
+        let ended = matches!(state_now, "needs_connecting" | "paused");
+        all.push(Linked {
+            capability_id: manifest.id.clone(),
+            state: state_now,
+            account: connection
+                .as_ref()
+                .and_then(|connection| connection.account.clone()),
+            message: connection
+                .as_ref()
+                .filter(|_| ended)
+                .and_then(|connection| connection.reason_text.clone()),
+            until: connection
+                .as_ref()
+                .filter(|_| state_now == "paused")
+                .and_then(|connection| connection.until.clone()),
+            can_connect: !fields_missing
+                && matches!(state_now, "not_connected" | "needs_connecting"),
+            can_disconnect: connection.is_some(),
+        });
+    }
+    Ok(all)
+}
+
+/// Where a skill stands once its links are counted in: anything that still
+/// has to be linked needs the person; a pause needs nobody.
+fn with_links(status: Status, links: &[Linked]) -> Status {
+    if links.is_empty() || matches!(status, Status::NeedsYou | Status::Waiting) {
+        return status;
+    }
+    if links
+        .iter()
+        .any(|link| matches!(link.state, "not_connected" | "needs_connecting"))
+    {
+        Status::NeedsYou
+    } else if links.iter().any(|link| link.state == "paused") {
+        Status::Paused
+    } else {
+        Status::Connected
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -151,7 +238,7 @@ pub async fn available(state: &AppState, user_id: &str) -> Result<Vec<Arc<SkillD
     Ok(skills)
 }
 
-async fn find(
+pub(crate) async fn find(
     state: &AppState,
     user_id: &str,
     skill_id: &str,
@@ -271,6 +358,8 @@ pub async fn view(
     } else {
         Status::NothingNeeded
     };
+    let connections = linked(state, viewer.user_id, skill, needs_you).await?;
+    let status = with_links(status, &connections);
     let provider_ids = provider_ids(skill);
     let watched = check_source(state, viewer.user_id, &provider_ids).await?;
     let check = match (&watched, status) {
@@ -286,6 +375,7 @@ pub async fn view(
         can_check: status == Status::Connected && (watched.is_some() || declares_watch(skill)),
         provider_ids,
         check,
+        connections,
     })
 }
 
@@ -317,7 +407,7 @@ pub async fn status_of(state: &AppState, user_id: &str, skill: &SkillDefinition)
             }
         }
     }
-    Ok(if needs_you {
+    let status = if needs_you {
         Status::NeedsYou
     } else if shared_missing {
         Status::Waiting
@@ -325,7 +415,9 @@ pub async fn status_of(state: &AppState, user_id: &str, skill: &SkillDefinition)
         Status::Connected
     } else {
         Status::NothingNeeded
-    })
+    };
+    let links = linked(state, user_id, skill, needs_you).await?;
+    Ok(with_links(status, &links))
 }
 
 /// The sentence under a skill's name.
@@ -343,6 +435,10 @@ fn status_line(viewer: Viewer<'_>, status: Status, has_fields: bool) -> String {
         Status::Waiting => viewer.say(
             "This is waiting for the person who looks after this Selu. There is nothing for you to do.",
             "Das wartet auf die Person, die sich um dieses Selu kümmert. Du musst hier nichts tun.",
+        ),
+        Status::Paused => viewer.say(
+            "Paused for now. There is nothing you need to do — I'll carry on by myself.",
+            "Macht gerade Pause. Du musst nichts tun – ich mache von selbst weiter.",
         ),
         Status::NothingNeeded if has_fields => viewer.say(
             "Ready. You can add something here, but I don't need it.",
@@ -624,6 +720,15 @@ async fn run_check(
                 },
             });
         }
+        Status::Paused => {
+            return Ok(Check {
+                outcome: "waiting",
+                message: viewer.say(
+                    "Saved. This is paused for now; I'll carry on by myself.",
+                    "Gespeichert. Das macht gerade Pause; ich mache von selbst weiter.",
+                ),
+            });
+        }
         Status::Connected | Status::NothingNeeded => {}
     }
     // What the skill lets the Selu watch starts existing for this person now,
@@ -652,21 +757,15 @@ async fn run_check(
         .unwrap_or_else(nothing_to_try))
 }
 
-/// Remove what a skill kept for one person by itself: every private store
-/// its capabilities have for them. Used when the person loses the skill and
-/// when they disconnect it. A store that cannot be removed this moment
-/// stays marked — nothing can use it — and is removed by the reaper.
+/// End what a skill kept for one person by itself: for every capability
+/// with a connect step the skill is asked to undo the link on its side, the
+/// connection is forgotten, and every private store is wiped. Used when the
+/// person loses the skill. A store that cannot be removed this moment stays
+/// marked — nothing can use it — and is removed by the reaper.
 pub async fn forget_person(state: &AppState, skill: &SkillDefinition, user_id: &str) {
     for manifest in manifests(skill) {
-        if !manifest.store.enabled {
-            continue;
-        }
-        if let Err(error) = state
-            .capabilities
-            .wipe_store(&state.db, user_id, &manifest.id)
-            .await
-        {
-            tracing::error!(capability = %manifest.id, "A private store could not be removed: {error:#}");
+        if manifest.store.enabled || manifest.connect.is_some() {
+            crate::services::connect::end(state, skill, manifest, user_id).await;
         }
     }
 }
@@ -768,6 +867,10 @@ pub async fn annotate_watching(
             Status::Waiting => viewer.say(
                 "This is waiting for the person who looks after this Selu. After that I can keep an eye on things here.",
                 "Das wartet auf die Person, die sich um dieses Selu kümmert. Danach kann ich hier für dich aufpassen.",
+            ),
+            Status::Paused => viewer.say(
+                "Paused for now. I'll carry on by myself.",
+                "Macht gerade Pause. Ich mache von selbst weiter.",
             ),
             Status::Connected | Status::NothingNeeded => continue,
         };

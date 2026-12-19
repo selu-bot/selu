@@ -1390,7 +1390,7 @@ fn container_key(manifest: &CapabilityManifest, thread_id: &str, user_id: Option
 }
 
 /// The key of the one container a person has of a capability.
-fn person_key(user_id: &str, capability_id: &str) -> String {
+pub(crate) fn person_key(user_id: &str, capability_id: &str) -> String {
     format!("{PERSON_KEY_PREFIX}{user_id}::{capability_id}")
 }
 

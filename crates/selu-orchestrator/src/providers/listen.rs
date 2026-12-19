@@ -316,6 +316,19 @@ pub async fn supervise(state: &AppState) -> Result<()> {
     Ok(())
 }
 
+/// As [`supervise`], a moment from now and from anywhere — also from inside
+/// a listener, which cannot wait for itself to be closed.
+pub fn supervise_soon(state: &AppState) {
+    let state = state.clone();
+    let supervising: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
+        Box::pin(async move {
+            if let Err(error) = supervise(&state).await {
+                tracing::error!("Could not bring the listeners in line: {error:#}");
+            }
+        });
+    tokio::spawn(supervising);
+}
+
 /// How one attempt to listen ended.
 enum Ended {
     /// Core no longer wants this listener.
@@ -527,6 +540,21 @@ async fn listen_once(
             _ = stop.changed() => break Ended::Stopped,
             next = open.chunks.next() => match next {
                 Some(Ok(chunk)) => {
+                    // The skill says the person's link is gone: the stream is
+                    // let go and not opened again until they link it again.
+                    if let Some(notice) = crate::providers::connection::notice_in_text(&chunk) {
+                        if let Err(error) = crate::providers::connection::ended(
+                            state,
+                            &row.user_id,
+                            &manifest.id,
+                            &notice,
+                        )
+                        .await
+                        {
+                            tracing::error!(source_id, "Could not write down that a link ended: {error:#}");
+                        }
+                        break Ended::Stopped;
+                    }
                     let now = Utc::now();
                     match take_chunk(db, &own, stands_in_for.as_deref(), listener, &kind, &chunk, &mut cursor, now).await {
                         Ok(new) => brought_something |= new > 0,

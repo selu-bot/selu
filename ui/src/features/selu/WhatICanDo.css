@@ -24,6 +24,22 @@
   .can-do-result.is-error { border-color: color-mix(in srgb, var(--coral-deep) 30%, var(--line)); color: var(--coral-deep); background: color-mix(in srgb, var(--coral) 7%, var(--panel)); }
   .can-do-result.is-error svg { color: var(--coral-deep); }
 
+  .can-do-link { display: grid; gap: 14px; padding-top: 4px; }
+  .can-do-form > form + .can-do-link { padding-top: 18px; border-top: 1px solid var(--line); }
+  .can-do-step { display: grid; gap: 14px; }
+  .can-do-step-title { margin: 0; color: var(--ink); font-size: 15px; font-weight: 720; overflow-wrap: anywhere; }
+  .can-do-step-text { margin: 0; color: var(--ink-soft); font-size: 13.5px; line-height: 1.55; white-space: pre-line; overflow-wrap: anywhere; }
+  .can-do-code { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 18px; border: 1px solid var(--line); border-radius: 16px; background: color-mix(in srgb, var(--ink) 4%, var(--panel)); }
+  .can-do-code output { color: var(--ink); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: clamp(22px, 6vw, 30px); font-weight: 700; letter-spacing: 0.14em; overflow-wrap: anywhere; user-select: all; }
+  .can-do-code.is-expired output { color: var(--muted); text-decoration: line-through; }
+  .can-do-step-picture { justify-self: center; width: min(100%, 260px); height: auto; padding: 10px; border: 1px solid var(--line); border-radius: 16px; background: #fff; image-rendering: pixelated; }
+  .can-do-step-picture.is-expired { opacity: 0.25; }
+  .can-do-step-link { display: inline-flex; align-items: center; justify-self: start; gap: 7px; color: var(--coral-deep); font-size: 13.5px; font-weight: 650; overflow-wrap: anywhere; }
+  .can-do-step-link svg { width: 15px; height: 15px; flex: none; }
+  .can-do-step-left { display: flex; align-items: center; gap: 7px; margin: 0; color: var(--ink-soft); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  .can-do-step-left svg { width: 14px; height: 14px; flex: none; }
+  .can-do-step-left.is-expired { color: var(--coral-deep); font-weight: 650; }
+
   @media (max-width: 640px) {
     .can-do-row { grid-template-columns: auto minmax(0, 1fr); }
     .can-do-row > .selu-ui-button { grid-column: 2; justify-self: start; }

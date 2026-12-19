@@ -628,6 +628,9 @@ pub async fn submit_rating(
 
 pub async fn uninstall_agent(state: &AppState, agent_id: &str) -> Result<(), ServiceError> {
     ensure_agent_exists(&state.db, agent_id).await?;
+    // While the skill can still be asked: it undoes what people linked
+    // through it on the other side.
+    crate::services::connect::undo_links_of(state, agent_id).await;
     marketplace::uninstall_agent(
         agent_id,
         &state.config.installed_agents_dir,

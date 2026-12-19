@@ -97,6 +97,11 @@ impl CredentialStore {
         Self { db, key }
     }
 
+    /// The database the values are kept in.
+    pub(crate) fn db(&self) -> &SqlitePool {
+        &self.db
+    }
+
     /// Decrypt a raw encrypted blob using this store's key.
     /// Used by the LLM registry to decrypt API keys from the llm_providers table.
     pub fn decrypt_raw(&self, blob_b64: &str) -> Result<Vec<u8>> {

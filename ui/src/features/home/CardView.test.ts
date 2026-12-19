@@ -33,6 +33,14 @@ describe('what a card offers', () => {
     expect(cardActions(card({ actions })).map((action) => action.id)).toEqual(['a3'])
   })
 
+  it('offers to link a skill again only when the button says which skill', () => {
+    const actions = [
+      { id: 'a1', kind: 'connect', label: 'Link again', skill_id: 'penpal' },
+      { id: 'a2', kind: 'connect', label: 'Link nothing' },
+    ] as Card['actions']
+    expect(cardActions(card({ actions })).map((action) => action.id)).toEqual(['a1'])
+  })
+
   it('says how a card that asked was answered', () => {
     const time = (value: string) => value
     expect(closedLine(card({ kind: 'approval', status: 'acted' }), copy, time)).toBe('allowed')

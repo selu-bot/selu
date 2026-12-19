@@ -9,6 +9,7 @@ import { useNotices } from '../../notices'
 import { Button, ConfirmDialog, Field, Input, SecretField, StatusBadge } from '../../shared/ui'
 import { ManagementSection, ManagementSheet } from '../management/Management'
 import { MY_SKILLS_KEY, checkTone, fieldKey, inOrder, mySkillsApi, showsInput, statusTone, stillMissing, valuesToSend, withSkill, type MySkill, type SkillCheck, type SkillField } from './mySkillsApi'
+import { SkillLinks } from './LinkSkill'
 import { WATCHING_KEY } from './watchingApi'
 import '../management/final-management.css'
 import './WhatICanDo.css'
@@ -21,7 +22,7 @@ const messages = defineTranslations(
     retry: 'Try again',
     empty: 'No skills yet',
     emptyBody: 'The person who looks after this Selu can add skills. They show up here once they are there.',
-    connected: 'Connected', needsYou: 'Needs something from you', waiting: 'Waiting', nothingNeeded: 'Nothing needed',
+    connected: 'Connected', needsYou: 'Needs something from you', waiting: 'Waiting', nothingNeeded: 'Nothing needed', paused: 'Paused',
     connect: 'Connect', manage: 'Manage', open: 'Open',
     sheetIntro: 'I keep what you enter encrypted and never show it again. You can replace or remove it at any time.',
     required: 'Needed', optional: 'Optional',
@@ -45,7 +46,7 @@ const messages = defineTranslations(
     retry: 'Erneut versuchen',
     empty: 'Noch keine Skills',
     emptyBody: 'Wer sich um dieses Selu kümmert, kann Skills hinzufügen. Sie erscheinen hier, sobald es welche gibt.',
-    connected: 'Verbunden', needsYou: 'Braucht etwas von dir', waiting: 'Wartet', nothingNeeded: 'Nichts nötig',
+    connected: 'Verbunden', needsYou: 'Braucht etwas von dir', waiting: 'Wartet', nothingNeeded: 'Nichts nötig', paused: 'Pausiert',
     connect: 'Verbinden', manage: 'Verwalten', open: 'Öffnen',
     sheetIntro: 'Ich bewahre verschlüsselt auf, was du einträgst, und zeige es nie wieder an. Du kannst es jederzeit ersetzen oder entfernen.',
     required: 'Nötig', optional: 'Optional',
@@ -65,7 +66,7 @@ const messages = defineTranslations(
 )
 type Copy = Record<keyof typeof messages.en, string>
 
-const STATUS_COPY: Record<string, 'connected' | 'needsYou' | 'waiting' | 'nothingNeeded'> = { connected: 'connected', needs_you: 'needsYou', waiting: 'waiting', nothing_needed: 'nothingNeeded' }
+const STATUS_COPY: Record<string, 'connected' | 'needsYou' | 'waiting' | 'nothingNeeded' | 'paused'> = { connected: 'connected', needs_you: 'needsYou', waiting: 'waiting', nothing_needed: 'nothingNeeded', paused: 'paused' }
 
 /** The server's own sentence for a refusal it explained; the general wording otherwise. */
 function useSkillFailure() {
@@ -91,7 +92,7 @@ export function WhatICanDo() {
       {skills.length > 0 && <ul className="can-do-list">
         {skills.map((skill) => {
           const needs = skill.status === 'needs_you'
-          const action = needs ? copy.connect : skill.fields.length > 0 ? copy.manage : null
+          const action = needs ? copy.connect : skill.fields.length > 0 || (skill.connections?.length ?? 0) > 0 ? copy.manage : null
           return <li key={skill.id} className="can-do-row">
             <span className="can-do-icon" aria-hidden="true"><Puzzle /></span>
             <div className="can-do-copy">
@@ -180,12 +181,16 @@ function ConnectForm({ skill, copy, onClose }: { skill: MySkill; copy: Copy; onC
   }
   const tone = checkTone(check)
 
+  const links = skill.connections ?? []
   if (skill.fields.length === 0) return <div className="can-do-form">
-    <p className="management-muted">{copy.noFields}</p>
-    <div className="final-actions"><Button onClick={onClose}>{copy.close}</Button></div>
+    {links.length > 0 ? <SkillLinks skill={skill} /> : <>
+      <p className="management-muted">{copy.noFields}</p>
+      <div className="final-actions"><Button onClick={onClose}>{copy.close}</Button></div>
+    </>}
   </div>
 
-  return <form className="can-do-form" noValidate onSubmit={(event) => { event.preventDefault(); if (!busy) submit() }}>
+  return <div className="can-do-form">
+  <form className="can-do-form" noValidate onSubmit={(event) => { event.preventDefault(); if (!busy) submit() }}>
     <p className="management-muted">{copy.sheetIntro}</p>
     {skill.fields.map((field) => {
       const key = fieldKey(field)
@@ -221,4 +226,6 @@ function ConnectForm({ skill, copy, onClose }: { skill: MySkill; copy: Copy; onC
     </div>
     <ConfirmDialog open={Boolean(removing)} title={copy.removeTitle} message={copy.removeBody.replace('{name}', skill.name)} confirmLabel={copy.remove} cancelLabel={copy.cancel} destructive busy={remove.isPending} onCancel={() => setRemoving(null)} onConfirm={() => removing && remove.mutate(removing)} />
   </form>
+  {links.length > 0 && <SkillLinks skill={skill} />}
+  </div>
 }

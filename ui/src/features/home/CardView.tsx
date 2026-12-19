@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Check, Clock3, Reply, ShieldCheck, Sparkles, ThumbsDown, ThumbsUp, X } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
@@ -7,6 +8,7 @@ import { useNotices } from '../../notices'
 import { formatInTimeZone } from '../../shared/dateTime'
 import { Button, Menu } from '../../shared/ui'
 import { cardActions, forYouApi, isApprovalCard, isOpenCard, readApprovalsAgain, showCardEverywhere, type ActionDone, type Card, type CardAction, type CardFeedback } from './forYouApi'
+import { LinkSkillSheet } from '../selu/LinkSkill'
 import { snoozeChoices, type SnoozeChoice } from './snooze'
 import './ForYou.css'
 
@@ -168,7 +170,8 @@ export function useCardControls({ timezone, inChat, onReply, onStarted }: {
         void cache.invalidateQueries({ queryKey: ['approvals'] })
         notices.info(action.kind === 'approve' ? copy.allowed : copy.notAllowed)
       } else if (action.kind === 'reply') onReply(done.card.id)
-      else onStarted(done)
+      // `connect`: the steps are opened by the card itself; nothing starts in the chat.
+      else if (action.kind !== 'connect') onStarted(done)
     },
     onError: (error, { action }) => { notices.error(error, action.kind === 'approve' || action.kind === 'deny' ? copy.answerError : copy.actionError); readAgain() },
   })
@@ -208,6 +211,14 @@ export function CardView({ card, controls, time, highlighted = false, answeredBe
   const closed = open ? null : closedLine(card, copy, controls.formatBackAt)
   // The first thing the card offers leads; a question is answered by replying.
   const leading = actions[0]?.id ?? (card.kind === 'question' ? 'reply' : null)
+  // A card that says a skill has to be linked again opens the steps for it right here.
+  const [linking, setLinking] = useState<string | null>(null)
+  // The sheet is only there once it was asked for, and stays to close gently.
+  const [linked, setLinked] = useState(false)
+  const press = (action: CardAction) => {
+    if (action.kind === 'connect' && action.skill_id) { setLinked(true); setLinking(action.skill_id) }
+    controls.act(card, action)
+  }
 
   return <article className={`for-you-card${isNew ? ' is-new' : ''}${open ? '' : ' is-closed'}${highlighted ? ' is-highlighted' : ''}${asks ? ' is-asking' : ''}`} aria-labelledby={`card-${card.id}`}>
     <span className="for-you-card-icon" aria-hidden="true">{asks ? <ShieldCheck /> : <Sparkles />}</span>
@@ -226,7 +237,7 @@ export function CardView({ card, controls, time, highlighted = false, answeredBe
       {pinnedBelow && <footer><span className="for-you-card-closed">{copy.answerBelow}</span></footer>}
       {open && !pinnedBelow && <div className="for-you-card-actions">
         {actions.map((action) => <Button key={action.id} size="sm" variant={action.id === leading ? 'primary' : 'secondary'}
-          leadingIcon={action.kind === 'reply' ? <Reply /> : undefined} disabled={busy} onClick={() => controls.act(card, action)}>{action.label}</Button>)}
+          leadingIcon={action.kind === 'reply' ? <Reply /> : undefined} disabled={busy} onClick={() => press(action)}>{action.label}</Button>)}
         {!offersReply && <Button size="sm" variant={leading === 'reply' ? 'primary' : 'secondary'} leadingIcon={<Reply />} disabled={busy} onClick={() => controls.reply(card.id)}>{copy.reply}</Button>}
       </div>}
       {asks ? closed && <footer><span className="for-you-card-closed">{closed}</span></footer> : <footer>
@@ -250,6 +261,7 @@ export function CardView({ card, controls, time, highlighted = false, answeredBe
         <p className="for-you-card-thanks" role="status">{side === 'useful' ? copy.thanksUseful : side === 'less' ? copy.thanksLess : ''}</p>
       </footer>}
     </div>
+    {linked && <LinkSkillSheet skillId={linking} onClose={() => setLinking(null)} />}
   </article>
 }
 

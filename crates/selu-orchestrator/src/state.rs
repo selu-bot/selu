@@ -83,6 +83,8 @@ pub struct AppState {
     /// Which conversations are on somebody's screen right now, so an answer
     /// they are watching arrive is not also sent to their phones.
     pub looking: crate::notifications::answer::Looking,
+    /// The connect steps skills are driving for people right now.
+    pub connects: crate::services::connect::Sessions,
 }
 
 impl AppState {
@@ -124,6 +126,7 @@ impl AppState {
                 conversation_events,
             ),
             looking: Default::default(),
+            connects: Default::default(),
         }
     }
 

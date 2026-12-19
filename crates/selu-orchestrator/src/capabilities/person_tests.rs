@@ -56,7 +56,27 @@ async fn person(app: &TestApp, id: &str) -> String {
     .execute(&app.state.db)
     .await
     .unwrap();
+    link(app, id).await;
     id.to_string()
+}
+
+/// The person has gone through the connect step of everything installed
+/// that has one.
+async fn link(app: &TestApp, user_id: &str) {
+    for skill in app.state.skills.load().values() {
+        for manifest in skill.capability_manifests.values() {
+            if manifest.connect.is_some() {
+                crate::permissions::connection::mark_connected(
+                    &app.state.db,
+                    user_id,
+                    &manifest.id,
+                    None,
+                )
+                .await
+                .unwrap();
+            }
+        }
+    }
 }
 
 impl Linked {

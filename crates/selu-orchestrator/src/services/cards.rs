@@ -292,7 +292,9 @@ pub async fn perform_action_via(
         .get("kind")
         .and_then(|kind| kind.as_str())
         .unwrap_or("");
-    if kind == "reply" {
+    // `connect`: the client opens the skill's connect step itself; here the
+    // card is only marked as opened, like a reply.
+    if kind == "reply" || kind == crate::providers::connection::ACTION_CONNECT {
         let card = set_state(state, user_id, card_id, UserState::Opened).await?;
         return Ok(ActionDone {
             card,

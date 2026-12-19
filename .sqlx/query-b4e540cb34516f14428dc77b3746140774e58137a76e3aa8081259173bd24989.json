@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO skill_connections (user_id, capability_id, state, account)\n         SELECT ?1, ?2, 'connected', ?3 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?1)\n         ON CONFLICT (user_id, capability_id) DO UPDATE SET\n            state = 'connected', account = excluded.account, reason = NULL, reason_text = NULL,\n            until = NULL, connected_at = datetime('now'), changed_at = datetime('now')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "b4e540cb34516f14428dc77b3746140774e58137a76e3aa8081259173bd24989"
+}

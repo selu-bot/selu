@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE skill_connections\n         SET state = 'needs_connecting', reason = ?3, reason_text = ?4, until = ?5,\n             changed_at = datetime('now')\n         WHERE user_id = ?1 AND capability_id = ?2\n           AND NOT (state = 'needs_connecting' AND reason IS ?3 AND until IS ?5)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "0915fad5f870e684d67a8c32d03e6985a74929aed7d56032cb3719d6105495ad"
+}

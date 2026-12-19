@@ -4,6 +4,7 @@ pub mod approvals;
 pub mod auth;
 pub mod cache_admin;
 pub mod cards;
+pub mod connect;
 pub mod conversation_recovery;
 pub mod conversations;
 pub mod digest;

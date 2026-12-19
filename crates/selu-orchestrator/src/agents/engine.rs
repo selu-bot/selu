@@ -1277,6 +1277,7 @@ async fn dispatch_tool(
             let artifacts = state.artifacts.clone();
             let cap_id_for_touch = cap_id.clone();
             let owner_id = owner_id.clone();
+            let state = state.clone();
             Box::pin(async move {
                 let manifests = &toolbox.manifests;
                 if let Some(manifest) = manifests.get(&cap_id_for_touch) {
@@ -1348,6 +1349,22 @@ async fn dispatch_tool(
                         &db,
                     )
                     .await?;
+
+                // The skill says this person's link is gone. The Selu reads
+                // the answer as it is and can say so; core stops looking and
+                // puts the way to link it again in front of the person.
+                if let Some(notice) = crate::providers::connection::notice_in_text(&result) {
+                    if let Err(error) = crate::providers::connection::ended(
+                        &state,
+                        &user,
+                        &cap_id_for_touch,
+                        &notice,
+                    )
+                    .await
+                    {
+                        warn!(capability_id = %cap_id_for_touch, "Could not write down that a link ended: {error:#}");
+                    }
+                }
 
                 crate::agents::artifacts::capture_artifacts_from_result(
                     &artifacts,

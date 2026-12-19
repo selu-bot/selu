@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE sources SET enabled = 0\n         WHERE user_id = ? AND provider_id = ? AND mode IN ('watch', 'listen') AND enabled <> 0",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "773e939baa3a5d76cb8013a206de211c53ec9ac46c094d423efaab986dc28201"
+}
