@@ -206,6 +206,10 @@ struct ToolResponse {
     policy: String,
     global_default: String,
     has_override: bool,
+    /// The tool asks by itself, whatever is set — Allow cannot be chosen:
+    /// `per_recipient` (until the person said "just do it" for that one
+    /// recipient) or `always`. `null` for every other tool.
+    asks: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -277,6 +281,8 @@ struct SetupPermissionResponse {
     display_name: String,
     description: String,
     recommended: String,
+    /// As on a tool: `per_recipient`, `always` or `null`.
+    asks: Option<&'static str>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -741,6 +747,7 @@ async fn detail(
                     &admin.language,
                     &global_policies,
                     &personal_policies,
+                    tool.asks(),
                 )
             })
             .collect();
@@ -840,6 +847,7 @@ async fn detail(
                 policy: personal.clone().unwrap_or_else(|| global_default.clone()),
                 global_default,
                 has_override: personal.is_some(),
+                asks: None,
             }
         })
         .collect::<Vec<_>>();
@@ -992,7 +1000,8 @@ async fn setup(
                     &tool.description,
                     &admin.language,
                 ),
-                recommended: tool.effective_recommended_policy().to_string(),
+                recommended: shown_policy(tool.effective_recommended_policy(), tool.asks()),
+                asks: tool.asks().map(|asks| asks.as_str()),
             });
         }
     }
@@ -1579,13 +1588,16 @@ fn tool_response(
     language: &str,
     global: &HashMap<(String, String), String>,
     personal: &HashMap<(String, String), String>,
+    asks: Option<crate::capabilities::manifest::Asks>,
 ) -> ToolResponse {
     let key = (capability_id.to_string(), name.to_string());
+    // An Allow somebody stored for a tool that asks by itself is not what
+    // happens: shown is what does.
     let global_default = global
         .get(&key)
-        .cloned()
+        .map(|policy| shown_policy(policy, asks))
         .unwrap_or_else(|| "not set".to_string());
-    let personal_value = personal.get(&key).cloned();
+    let personal_value = personal.get(&key).map(|policy| shown_policy(policy, asks));
     ToolResponse {
         capability_id: capability_id.to_string(),
         name: name.to_string(),
@@ -1608,6 +1620,17 @@ fn tool_response(
             .unwrap_or_else(|| global_default.clone()),
         global_default,
         has_override: personal_value.is_some(),
+        asks: asks.map(|asks| asks.as_str()),
+    }
+}
+
+/// A stored policy as a client is shown it: for a tool that asks by
+/// itself, Allow reads as Ask — that is how its calls are treated.
+fn shown_policy(policy: &str, asks: Option<crate::capabilities::manifest::Asks>) -> String {
+    if asks.is_some() && policy == "allow" {
+        "ask".to_string()
+    } else {
+        policy.to_string()
     }
 }
 
@@ -1849,6 +1872,11 @@ impl IntoResponse for ApiError {
                 "agent_conflict",
                 "The skill cannot be changed in its current state.",
             ),
+            ServiceError::AsksByItself => (
+                StatusCode::CONFLICT,
+                "tool_asks_by_itself",
+                "This asks each time and can't be set to run without asking.",
+            ),
             ServiceError::DockerUnavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "docker_unavailable",
@@ -1866,7 +1894,19 @@ impl IntoResponse for ApiError {
             ),
         };
         if status.is_server_error() {
-            tracing::error!(error = %self.0, "Agents API request failed");
+            // With what went wrong underneath: the errors that end up here
+            // name files, images, addresses and database failures — never
+            // a value a person typed (a credential's value is only ever
+            // handed to the store, whose errors do not repeat it).
+            match &self.0 {
+                ServiceError::Operation(cause) => {
+                    tracing::error!(error = %self.0, cause = %format!("{cause:#}"), "Agents API request failed");
+                }
+                ServiceError::Database(cause) => {
+                    tracing::error!(error = %self.0, cause = %cause, "Agents API request failed");
+                }
+                _ => tracing::error!(error = %self.0, "Agents API request failed"),
+            }
         }
         error(status, code, message)
     }
@@ -2121,6 +2161,109 @@ mod tests {
             .unwrap()["has"]
             .as_bool()
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_tool_that_asks_by_itself_says_so_and_cannot_be_set_to_allow() {
+        let app = test_app().await;
+        let fixture = install_fixture(&app, "keeps-a-link").await;
+        crate::permissions::tool_policy::set_global_policies(&app.state.db, &fixture.recommended())
+            .await
+            .unwrap();
+        let admin = admin_session(&app).await;
+        let manifest = app
+            .state
+            .skills
+            .load()
+            .get(&fixture.skill_id)
+            .unwrap()
+            .capability_manifests[&fixture.capability_id]
+            .clone();
+        let named = |asks: Option<crate::capabilities::manifest::Asks>| {
+            manifest
+                .tools
+                .iter()
+                .find(|tool| tool.asks() == asks)
+                .expect("the fixture has a tool of each kind")
+                .name
+                .clone()
+        };
+        use crate::capabilities::manifest::Asks;
+        let (per_person, always, plain) = (
+            named(Some(Asks::PerRecipient)),
+            named(Some(Asks::Always)),
+            named(None),
+        );
+        let page = format!("/api/v1/agents/{}", fixture.skill_id);
+        let permissions = format!("{page}/permissions");
+        let shown = |detail: &Value, name: &str| {
+            detail["capabilities"][0]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == name)
+                .unwrap()
+                .clone()
+        };
+
+        let (status, detail) = call(&app, "GET", &page, &admin, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(shown(&detail, &per_person)["asks"], "per_recipient");
+        assert_eq!(shown(&detail, &always)["asks"], "always");
+        assert!(shown(&detail, &plain)["asks"].is_null());
+
+        // Allow is refused for them, for one person and for everyone, in
+        // words; every other tool takes it as before.
+        for tool in [&per_person, &always] {
+            for scope in ["user", "global"] {
+                let (status, body) = call(
+                    &app,
+                    "PUT",
+                    &permissions,
+                    &admin,
+                    Some(json!({ "capability_id": fixture.capability_id, "tool_name": tool, "policy": "allow", "scope": scope })),
+                )
+                .await;
+                assert_eq!(status, StatusCode::CONFLICT, "{tool} {scope}");
+                assert_eq!(body["error"]["code"], "tool_asks_by_itself");
+            }
+        }
+        let set = |tool: String, policy: &'static str| {
+            let (app, permissions, admin, capability_id) =
+                (&app, &permissions, &admin, fixture.capability_id.clone());
+            async move {
+                call(
+                    app,
+                    "PUT",
+                    permissions,
+                    admin,
+                    Some(json!({ "capability_id": capability_id, "tool_name": tool, "policy": policy, "scope": "user" })),
+                )
+                .await
+                .0
+            }
+        };
+        assert!(set(plain.clone(), "allow").await.is_success());
+        assert!(set(always.clone(), "block").await.is_success());
+        assert!(set(per_person.clone(), "ask").await.is_success());
+
+        // An Allow somebody stored before the tool said whom it reaches is
+        // shown as what happens: it asks.
+        crate::permissions::tool_policy::set_policies(
+            &app.state.db,
+            &app.user_id,
+            &[(
+                fixture.capability_id.clone(),
+                per_person.clone(),
+                crate::permissions::tool_policy::ToolPolicy::Allow,
+            )],
+        )
+        .await
+        .unwrap();
+        let (_, detail) = call(&app, "GET", &page, &admin, None).await;
+        assert_eq!(shown(&detail, &per_person)["policy"], "ask");
+        assert_eq!(shown(&detail, &always)["policy"], "block");
+        assert_eq!(shown(&detail, &plain)["policy"], "allow");
     }
 
     #[tokio::test]

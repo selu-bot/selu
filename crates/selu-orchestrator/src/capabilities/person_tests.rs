@@ -537,3 +537,81 @@ async fn losing_the_skill_or_the_account_wipes_what_the_skill_kept() {
     );
     assert!(running(&app).is_empty());
 }
+
+#[tokio::test]
+async fn a_call_that_is_not_a_read_is_made_exactly_once_whatever_its_error_says() {
+    let app = test_app().await;
+    let linked = linked(&app).await;
+    let anna = person(&app, "anna").await;
+    let sends = linked.manifests[&linked.fixture.capability_id]
+        .tools
+        .iter()
+        .find(|tool| tool.risk.as_deref().is_some_and(|risk| risk != "read"))
+        .expect("the fixture has a tool that does more than read")
+        .name
+        .clone();
+    let send = |thread: &'static str| {
+        let (app, linked, anna, sends) = (&app, &linked, &anna, &sends);
+        async move {
+            app.state
+                .capabilities
+                .invoke(
+                    &linked.manifests,
+                    &format!("{}__{}", linked.fixture.capability_id, sends),
+                    json!({ "to": "mara", "text": "Hello" }),
+                    thread,
+                    anna,
+                    &linked.fixture.skill_id,
+                    &app.state.credentials,
+                    &app.state.db,
+                )
+                .await
+        }
+    };
+    // Her container is up and holds her link: a stream is open on it.
+    let stream = linked.listen(&app, &anna).await;
+    assert_eq!(starts(&app), [linked.key_of(&anna)]);
+
+    // The tool answers with an error in every wording that used to be
+    // taken for a crashed container.
+    for said in [
+        "not connected",
+        "connection lost",
+        "could not connect to the other side",
+        "transport error while sending",
+    ] {
+        let before = linked.fixture.fake.calls_of(&sends).await.len();
+        linked.fixture.fake.fail_next_saying(&sends, said).await;
+        let failed = send("thread-1").await.unwrap_err();
+        assert!(failed.to_string().contains(said), "{failed}");
+        assert_eq!(
+            failure::stage_of(&failed),
+            Some(failure::CallStage::ToolError)
+        );
+        // Made once — not a second time on a fresh container.
+        assert_eq!(
+            linked.fixture.fake.calls_of(&sends).await.len(),
+            before + 1,
+            "{said}"
+        );
+        // And her container was neither stopped nor started again.
+        assert_eq!(starts(&app), [linked.key_of(&anna)], "{said}");
+        assert!(running(&app).contains(&linked.key_of(&anna)), "{said}");
+    }
+    // The same for a read: what a tool says is never a lost container.
+    let before = linked.fixture.fake.calls_of(&linked.list_tool).await.len();
+    linked
+        .fixture
+        .fake
+        .fail_next_saying(&linked.list_tool, "not connected")
+        .await;
+    assert!(linked.in_chat(&app, &anna, "thread-1").await.is_err());
+    assert_eq!(
+        linked.fixture.fake.calls_of(&linked.list_tool).await.len(),
+        before + 1
+    );
+    assert_eq!(starts(&app), [linked.key_of(&anna)]);
+    // The stream that was open is still open on the same container.
+    assert_eq!(stream.container, linked.key_of(&anna));
+    assert_eq!(linked.fixture.fake.open_streams(&linked.live_tool).await, 1);
+}

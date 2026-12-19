@@ -542,7 +542,11 @@ async fn listen_once(
                 Some(Ok(chunk)) => {
                     // The skill says the person's link is gone: the stream is
                     // let go and not opened again until they link it again.
-                    if let Some(notice) = crate::providers::connection::notice_in_text(&chunk) {
+                    // (Only a capability with a connect step has one.)
+                    let notice = crate::providers::connection::has_link(state, &manifest.id)
+                        .then(|| crate::providers::connection::notice_in_text(&chunk))
+                        .flatten();
+                    if let Some(notice) = notice {
                         if let Err(error) = crate::providers::connection::ended(
                             state,
                             &row.user_id,

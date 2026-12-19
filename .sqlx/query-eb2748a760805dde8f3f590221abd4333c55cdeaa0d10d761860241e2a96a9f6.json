@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id as \"id!\", user_id, run_id, thread_id,\n                  (SELECT title FROM threads WHERE threads.id = approvals.thread_id) as \"thread_title?: String\",\n                  pipe_id, mode, capability_id, tool_name,\n                  call_name, args_json, tool_label, summary, risk, status, decided_via, card_id,\n                  result_json, error_code, executed_at, expires_at, created_at, decided_at,\n                  draft_field, draft_answers, draft_max_chars, draft_edited as \"draft_edited: bool\",\n                  recipient_key, recipient_name, recipient_never as \"recipient_never: bool\"\n           FROM approvals\n           WHERE user_id = ? AND status IN (SELECT value FROM json_each(?))\n           ORDER BY created_at, id LIMIT 200",
+  "query": "SELECT id as \"id!\", user_id, run_id, thread_id,\n                  (SELECT title FROM threads WHERE threads.id = approvals.thread_id) as \"thread_title?: String\",\n                  pipe_id, mode, capability_id, tool_name,\n                  call_name, args_json, tool_label, summary, risk, status, decided_via, card_id,\n                  result_json, error_code, executed_at, expires_at, created_at, decided_at,\n                  draft_field, draft_answers, draft_max_chars, draft_edited as \"draft_edited: bool\",\n                  recipient_key, recipient_name, recipient_never as \"recipient_never: bool\",\n                  per_recipient as \"per_recipient: bool\"\n           FROM approvals\n           WHERE user_id = ? AND run_id = ? AND card_id IS NULL AND status = 'pending'\n           ORDER BY created_at, id",
   "describe": {
     "columns": [
       {
@@ -332,6 +332,17 @@
             "name": "recipient_never"
           }
         }
+      },
+      {
+        "name": "per_recipient: bool",
+        "ordinal": 30,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "approvals",
+            "name": "per_recipient"
+          }
+        }
       }
     ],
     "parameters": {
@@ -367,8 +378,9 @@
       false,
       true,
       true,
+      false,
       false
     ]
   },
-  "hash": "bf0fac73d9b6e56524d0e65fd2439a19a4fd376b16dc17213f982f252eb7faa7"
+  "hash": "eb2748a760805dde8f3f590221abd4333c55cdeaa0d10d761860241e2a96a9f6"
 }

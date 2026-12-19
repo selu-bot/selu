@@ -8,13 +8,21 @@
 //! A yes is an allowance for exactly that pair. Everyone else is asked
 //! about as before.
 //!
-//! Recipients a skill marks as never eligible (a group, a list) are never
-//! asked about and never allowed this way.
+//! This is the only way such a tool runs without a question. Whatever is
+//! set for the tool as a whole — the person's level of independence, a
+//! policy of Allow by them or by the administrator — it asks until the
+//! allowance for the recipient exists (`agents::engine`).
 //!
-//! What this does not touch: a tool somebody blocked stays blocked, what
-//! the administrator chose stands, and a look the Selu takes on its own
-//! that has read outside content still asks for everything that is not
-//! read-only — an allowance here changes nothing about that.
+//! Recipients a skill marks as never eligible (a group, a list) — by a
+//! pattern in its manifest, or in the answer of a call — are never asked
+//! about here and never allowed: a call that reaches them is a question
+//! every time.
+//!
+//! What this does not touch: a tool somebody blocked stays blocked, an
+//! administrator's choice that everybody is asked stands, and a look the
+//! Selu takes on its own that has read outside content still asks for
+//! everything that is not read-only — an allowance here changes nothing
+//! about that.
 
 use anyhow::Result;
 use chrono::Utc;
@@ -79,6 +87,11 @@ pub async fn offer(state: &AppState, user_id: &str, approval: &Approval) -> Resu
     };
     let (capability_id, tool_name, key) =
         (&approval.capability_id, &approval.tool_name, &recipient.key);
+    // What the skill itself called them the last time it reached them
+    // comes before the Selu's own wording of this call.
+    let confirmed =
+        approvals::confirmed_recipient_name(db, user_id, capability_id, tool_name, key).await?;
+    let name = confirmed.as_deref().unwrap_or(name);
     let existing = sqlx::query!(
         r#"SELECT id as "id!", answer, answered_at FROM recipient_trust
            WHERE user_id = ? AND capability_id = ? AND tool_name = ? AND recipient_key = ?"#,
@@ -230,8 +243,10 @@ pub async fn answered(
 }
 
 /// The skill itself said, after a call ran, that "just do it" can never be
-/// offered for this recipient: a question that waits is taken back and an
-/// allowance that was given ends.
+/// offered for this recipient: a question that waits is taken back, an
+/// allowance that was given ends, and it is written down — so that it is
+/// never asked about, however often the person says yes, for as long as
+/// the link it was said under lasts.
 pub async fn never_for(
     state: &AppState,
     user_id: &str,
@@ -241,18 +256,32 @@ pub async fn never_for(
 ) -> Result<()> {
     let db = &state.db;
     let now = to_rfc3339_utc(Utc::now());
+    let id = Uuid::new_v4().to_string();
+    // The card of a question that waited, or of an allowance that stood.
     let rows = sqlx::query!(
-        r#"UPDATE recipient_trust SET answer = 'no', answered_at = ?
+        r#"SELECT card_id FROM recipient_trust
            WHERE user_id = ? AND capability_id = ? AND tool_name = ? AND recipient_key = ?
-             AND (answer IS NULL OR answer = 'yes')
-           RETURNING card_id"#,
-        now,
+             AND (answer IS NULL OR answer = 'yes')"#,
         user_id,
         capability_id,
         tool_name,
         recipient_key
     )
     .fetch_all(db)
+    .await?;
+    sqlx::query!(
+        "INSERT INTO recipient_trust (id, user_id, capability_id, tool_name, recipient_key, answer, answered_at)
+         VALUES (?, ?, ?, ?, ?, 'never', ?)
+         ON CONFLICT (user_id, capability_id, tool_name, recipient_key) DO UPDATE SET
+            answer = 'never', answered_at = excluded.answered_at",
+        id,
+        user_id,
+        capability_id,
+        tool_name,
+        recipient_key,
+        now
+    )
+    .execute(db)
     .await?;
     for row in rows {
         let Some(card_id) = row.card_id else {
@@ -265,6 +294,31 @@ pub async fn never_for(
             }
         }
     }
+    Ok(())
+}
+
+/// The skill said what it knows a recipient by: that is the name the
+/// person reads where their allowance for them is listed.
+pub async fn known_as(
+    state: &AppState,
+    user_id: &str,
+    capability_id: &str,
+    tool_name: &str,
+    recipient_key: &str,
+    name: &str,
+) -> Result<()> {
+    sqlx::query!(
+        "UPDATE recipient_trust SET recipient_name = ?1
+         WHERE user_id = ?2 AND capability_id = ?3 AND tool_name = ?4 AND recipient_key = ?5
+           AND recipient_name IS NOT ?1",
+        name,
+        user_id,
+        capability_id,
+        tool_name,
+        recipient_key
+    )
+    .execute(&state.db)
+    .await?;
     Ok(())
 }
 

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT recipient_name FROM approvals\n           WHERE user_id = ? AND capability_id = ? AND tool_name = ? AND recipient_key = ?\n             AND recipient_confirmed = 1 AND recipient_name IS NOT NULL\n           ORDER BY executed_at DESC, created_at DESC, id DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "recipient_name",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "approvals",
+            "name": "recipient_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "c293022501a64f8dd3e2b18551ef3aba4791e17795d72cc2d4059c11267e6dc2"
+}

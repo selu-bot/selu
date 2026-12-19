@@ -327,6 +327,13 @@ pub async fn perform_action_with(
             {
                 return Err(CardError::BadDraft(DraftRefused::NotEditable));
             }
+            // And every text: one that cannot be used keeps all of them
+            // as they were.
+            for (approval_id, text) in drafts {
+                crate::permissions::approvals::check_draft(db, user_id, approval_id, text)
+                    .await?
+                    .map_err(CardError::BadDraft)?;
+            }
             for (approval_id, text) in drafts {
                 crate::services::approvals::edit_draft(state, user_id, approval_id, text)
                     .await?

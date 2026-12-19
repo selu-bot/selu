@@ -1943,26 +1943,40 @@ where
         warn!(tool = %namespaced_name, "Failed to look up tool policy (defaulting to blocked): {e}");
         None
     });
-    // "Just do it" the user gave for exactly this recipient: what would be
-    // asked about is allowed. It lifts no ban and nothing the administrator
-    // chose, and never applies to a recipient the skill rules out.
-    let policy = match (&policy, &asking.notes.recipient) {
-        (Some((ToolPolicy::Ask, by)), Some(recipient))
-            if *by != tool_policy::DecidedBy::Admin
-                && !recipient.never
-                && crate::proactive::recipients::is_trusted(
-                    &state.db,
-                    user_id,
-                    capability_id,
-                    tool_name,
-                    &recipient.key,
-                )
-                .await
-                .unwrap_or(false) =>
+    // A tool that says whom it reaches is allowed per recipient and never
+    // as a whole: it asks until the user said "just do it" for exactly this
+    // recipient — at every level of independence, and whatever anybody set
+    // for the tool, Allow included. A recipient the skill rules out, or a
+    // call that does not say whom it reaches, is asked about every time.
+    // What stays as it is: a ban, a tool nobody configured, and an
+    // administrator's choice that everybody is asked.
+    let policy = match &policy {
+        Some((asked_or_allowed @ (ToolPolicy::Allow | ToolPolicy::Ask), by))
+            if asking.notes.per_recipient =>
         {
-            Some(ToolPolicy::Allow)
+            let everybody_is_asked =
+                *asked_or_allowed == ToolPolicy::Ask && *by == tool_policy::DecidedBy::Admin;
+            let just_do_it = match &asking.notes.recipient {
+                Some(recipient) if !recipient.never && !everybody_is_asked => {
+                    crate::proactive::recipients::is_trusted(
+                        &state.db,
+                        user_id,
+                        capability_id,
+                        tool_name,
+                        &recipient.key,
+                    )
+                    .await
+                    .unwrap_or(false)
+                }
+                _ => false,
+            };
+            Some(if just_do_it {
+                ToolPolicy::Allow
+            } else {
+                ToolPolicy::Ask
+            })
         }
-        (policy, _) => policy.as_ref().map(|(policy, _)| *policy),
+        policy => policy.as_ref().map(|(policy, _)| *policy),
     };
     // What a source wrote must not be able to make the Selu act. A look it
     // takes on its own that has read source content changes nothing and
@@ -2389,6 +2403,22 @@ impl Report<'_> {
                 warn!("Could not keep what a skill said about a recipient: {error:#}");
             }
         }
+        // The name the skill knows them by is the one shown wherever the
+        // person is asked about them or sees what they allowed.
+        if let Some(name) = name.as_deref() {
+            if let Err(error) = crate::proactive::recipients::known_as(
+                self.state,
+                self.user_id,
+                self.capability_id,
+                self.tool_name,
+                &recipient.key,
+                name,
+            )
+            .await
+            {
+                warn!("Could not keep the name a skill gave a recipient: {error:#}");
+            }
+        }
         if never {
             if let Err(error) = crate::proactive::recipients::never_for(
                 self.state,
@@ -2431,15 +2461,20 @@ fn stored_command(call: &crate::providers::tools::CommandCall) -> serde_json::Va
     })
 }
 
-/// A tool's answer with a note for the Selu that the user changed the text
-/// before allowing the call, and what went out instead.
-fn with_edit_note(result: &str, field: &str, sent: &str) -> String {
-    let note = serde_json::json!({
+/// The note for the Selu that the user changed the text before allowing a
+/// call, and what went out instead.
+pub fn edit_note(field: &str, sent: &str) -> serde_json::Value {
+    serde_json::json!({
         "argument": field,
         "used_instead": sent,
         "say": "The user changed this text before allowing the call. What was used is \
                 their wording, not yours. Do not repeat your own draft as if it had been used.",
-    });
+    })
+}
+
+/// A tool's answer with that note.
+fn with_edit_note(result: &str, field: &str, sent: &str) -> String {
+    let note = edit_note(field, sent);
     match serde_json::from_str::<serde_json::Value>(result) {
         Ok(serde_json::Value::Object(mut answer)) => {
             answer.insert("changed_by_the_user".to_string(), note);

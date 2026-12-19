@@ -139,6 +139,12 @@ fn connecting_skill(
     })
 }
 
+/// Whether a capability drives its own connect step — the only kind whose
+/// link core knows of, and so the only kind that can say it is gone.
+pub fn has_link(state: &AppState, capability_id: &str) -> bool {
+    connecting_skill(state, capability_id).is_some()
+}
+
 fn default_text(language: &str, reason: &str) -> String {
     crate::i18n::t(language, &format!("connection.reason.{reason}")).to_string()
 }

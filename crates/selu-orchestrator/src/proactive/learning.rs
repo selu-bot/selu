@@ -714,9 +714,10 @@ pub async fn offer_trust(
     if approval.risk != "write" {
         return Ok(false);
     }
-    // A call that reaches someone earns trust for that someone, not for
-    // the action as a whole (`proactive::recipients`).
-    if approval.notes.recipient.is_some() {
+    // A tool that reaches someone earns trust for that someone, never for
+    // the action as a whole (`proactive::recipients`) — also when this
+    // call did not say whom it reaches.
+    if approval.notes.per_recipient || approval.notes.recipient.is_some() {
         return Ok(false);
     }
     let (capability_id, tool_name) = (&approval.capability_id, &approval.tool_name);

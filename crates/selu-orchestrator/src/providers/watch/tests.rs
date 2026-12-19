@@ -1406,3 +1406,32 @@ async fn a_stated_rule_can_be_about_a_skills_own_kind_one_watch_and_one_person()
         )
     );
 }
+
+#[tokio::test]
+async fn a_skill_without_a_connect_step_cannot_say_its_link_is_gone() {
+    let app = test_app().await;
+    let (fixture, tool, watcher) = ledger(&app).await;
+    fixture.set_up(&app).await;
+    // The reserved key means something only where core knows of a link.
+    fixture
+        .fake
+        .respond(
+            &tool,
+            json!({
+                "needs_connecting": { "reason": "logged_out" },
+                "bookings": [booking("b-0", "Rent November")],
+                "newest": "b-0",
+            }),
+        )
+        .await;
+    let reports = tick(&app, Utc::now()).await;
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].items, 1);
+    let source_id = fixture.source_id(&app, &watcher).await.unwrap();
+    // Read like any other answer: nothing failed, and it is still watched.
+    assert_eq!(source_field(&app, &source_id, "last_error").await, None);
+    assert_eq!(
+        source_field(&app, &source_id, "enabled").await.as_deref(),
+        Some("1")
+    );
+}

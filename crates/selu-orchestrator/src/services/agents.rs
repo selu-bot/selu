@@ -38,6 +38,8 @@ pub enum ServiceError {
     Validation(&'static str),
     #[error("operation cannot be completed: {0}")]
     Conflict(&'static str),
+    #[error("the tool asks by itself and cannot be set to allow")]
+    AsksByItself,
     #[error("Docker is unavailable")]
     DockerUnavailable,
     #[error("marketplace request failed")]
@@ -227,6 +229,18 @@ pub async fn complete_setup(
             .and_then(|tool| {
                 tool_policy::ToolPolicy::from_str(&tool.effective_recommended_policy()).ok()
             });
+        // A tool that says whom it reaches asks for each recipient,
+        // whatever is set: Allow is never stored for it.
+        let asks_by_itself = manifest
+            .tools
+            .iter()
+            .find(|tool| &tool.name == tool_name)
+            .is_some_and(|tool| tool.asks().is_some());
+        let policy = if asks_by_itself && policy == tool_policy::ToolPolicy::Allow {
+            tool_policy::ToolPolicy::Ask
+        } else {
+            policy
+        };
         let entry = (capability_id.clone(), tool_name.clone(), policy);
         if recommended.is_some_and(|recommended| recommended != policy) {
             chosen.push(entry);
@@ -346,6 +360,13 @@ pub async fn set_permission(
     ensure_owns_tool_policy(state, agent_id, capability_id)?;
     let policy = tool_policy::ToolPolicy::from_str(policy)
         .map_err(|_| ServiceError::Validation("invalid tool policy"))?;
+    // A tool that says whom it reaches asks for each recipient, whatever
+    // is set. Nobody is left believing they switched that off.
+    if policy == tool_policy::ToolPolicy::Allow
+        && tool_asks(state, agent_id, capability_id, tool_name).is_some()
+    {
+        return Err(ServiceError::AsksByItself);
+    }
     let entry = [(capability_id.to_string(), tool_name.to_string(), policy)];
     match scope {
         "global" => tool_policy::choose_global_policies(&state.db, &entry)
@@ -802,6 +823,26 @@ fn ensure_capability_exists(
 
 /// A skill's page may change the policies of that skill's capabilities — not
 /// those of another skill. Built-in tools belong to no skill and exist once.
+/// How one of a skill's tools asks by itself, if it does (see
+/// `ToolDefinition::asks`).
+pub fn tool_asks(
+    state: &AppState,
+    agent_id: &str,
+    capability_id: &str,
+    tool_name: &str,
+) -> Option<crate::capabilities::manifest::Asks> {
+    state
+        .skills
+        .load()
+        .get(agent_id)?
+        .capability_manifests
+        .get(capability_id)?
+        .tools
+        .iter()
+        .find(|tool| tool.name == tool_name)?
+        .asks()
+}
+
 fn ensure_owns_tool_policy(
     state: &AppState,
     agent_id: &str,

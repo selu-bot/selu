@@ -203,6 +203,10 @@ pub struct Approval {
 pub struct CallNotes {
     pub draft: Option<DraftNote>,
     pub recipient: Option<RecipientNote>,
+    /// The tool says whom it reaches (`recipient` in its manifest), so it
+    /// is allowed per recipient and never as a whole — also for a call
+    /// that did not say whom it reaches.
+    pub per_recipient: bool,
 }
 
 /// A text in the call that the person may change before they allow it.
@@ -263,7 +267,11 @@ impl CallNotes {
                 never: recipient.never_for(key),
             })
         });
-        Self { draft, recipient }
+        Self {
+            draft,
+            recipient,
+            per_recipient: tool.recipient.is_some(),
+        }
     }
 }
 
@@ -421,6 +429,7 @@ struct Row {
     recipient_key: Option<String>,
     recipient_name: Option<String>,
     recipient_never: bool,
+    per_recipient: bool,
 }
 
 impl From<Row> for Approval {
@@ -467,6 +476,7 @@ impl From<Row> for Approval {
                     name: row.recipient_name,
                     never: row.recipient_never,
                 }),
+                per_recipient: row.per_recipient,
             },
             draft_edited: row.draft_edited,
         }
@@ -530,8 +540,8 @@ pub async fn create_with_notes(
             (id, user_id, run_id, thread_id, pipe_id, mode, capability_id, tool_name, call_name,
              args_json, tool_label, summary, risk, status, expires_at, created_at,
              draft_field, draft_answers, draft_max_chars,
-             recipient_key, recipient_name, recipient_never)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)",
+             recipient_key, recipient_name, recipient_never, per_recipient)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id,
         new.user_id,
         new.run_id,
@@ -552,7 +562,8 @@ pub async fn create_with_notes(
         draft_max_chars,
         recipient_key,
         recipient_name,
-        recipient_never
+        recipient_never,
+        notes.per_recipient
     )
     .execute(db)
     .await
@@ -593,7 +604,8 @@ pub async fn get(db: &SqlitePool, user_id: &str, id: &str) -> Result<Option<Appr
                   call_name, args_json, tool_label, summary, risk, status, decided_via, card_id,
                   result_json, error_code, executed_at, expires_at, created_at, decided_at,
                   draft_field, draft_answers, draft_max_chars, draft_edited as "draft_edited: bool",
-                  recipient_key, recipient_name, recipient_never as "recipient_never: bool"
+                  recipient_key, recipient_name, recipient_never as "recipient_never: bool",
+                  per_recipient as "per_recipient: bool"
            FROM approvals WHERE id = ? AND user_id = ?"#,
         id,
         user_id
@@ -615,7 +627,8 @@ pub async fn list(db: &SqlitePool, user_id: &str, statuses: &[&str]) -> Result<V
                   call_name, args_json, tool_label, summary, risk, status, decided_via, card_id,
                   result_json, error_code, executed_at, expires_at, created_at, decided_at,
                   draft_field, draft_answers, draft_max_chars, draft_edited as "draft_edited: bool",
-                  recipient_key, recipient_name, recipient_never as "recipient_never: bool"
+                  recipient_key, recipient_name, recipient_never as "recipient_never: bool",
+                  per_recipient as "per_recipient: bool"
            FROM approvals
            WHERE user_id = ? AND status IN (SELECT value FROM json_each(?))
            ORDER BY created_at, id LIMIT 200"#,
@@ -637,7 +650,8 @@ pub async fn on_card(db: &SqlitePool, user_id: &str, card_id: &str) -> Result<Ve
                   call_name, args_json, tool_label, summary, risk, status, decided_via, card_id,
                   result_json, error_code, executed_at, expires_at, created_at, decided_at,
                   draft_field, draft_answers, draft_max_chars, draft_edited as "draft_edited: bool",
-                  recipient_key, recipient_name, recipient_never as "recipient_never: bool"
+                  recipient_key, recipient_name, recipient_never as "recipient_never: bool",
+                  per_recipient as "per_recipient: bool"
            FROM approvals WHERE user_id = ? AND card_id = ?
            ORDER BY created_at, id"#,
         user_id,
@@ -662,7 +676,8 @@ pub async fn of_run_without_card(
                   call_name, args_json, tool_label, summary, risk, status, decided_via, card_id,
                   result_json, error_code, executed_at, expires_at, created_at, decided_at,
                   draft_field, draft_answers, draft_max_chars, draft_edited as "draft_edited: bool",
-                  recipient_key, recipient_name, recipient_never as "recipient_never: bool"
+                  recipient_key, recipient_name, recipient_never as "recipient_never: bool",
+                  per_recipient as "per_recipient: bool"
            FROM approvals
            WHERE user_id = ? AND run_id = ? AND card_id IS NULL AND status = 'pending'
            ORDER BY created_at, id"#,
@@ -740,21 +755,11 @@ pub async fn edit_draft(
     let Some(approval) = get(db, user_id, id).await? else {
         return Ok(Err(DraftRefused::NotEditable));
     };
-    let (true, Some(draft), Some(current)) = (
-        approval.is_pending(),
-        &approval.notes.draft,
-        approval.draft(),
-    ) else {
-        return Ok(Err(DraftRefused::NotEditable));
+    let (draft, current, text) = match draft_as_it_would_be(&approval, text) {
+        Ok(checked) => checked,
+        Err(refused) => return Ok(Err(refused)),
     };
-    let text = text.trim();
-    if text.is_empty() {
-        return Ok(Err(DraftRefused::Empty));
-    }
-    if text.chars().count() as i64 > draft.max_chars {
-        return Ok(Err(DraftRefused::TooLong));
-    }
-    if text == current.text {
+    if text == current {
         return Ok(Ok(false));
     }
     let mut args = approval.args.clone();
@@ -781,6 +786,44 @@ pub async fn edit_draft(
     })
 }
 
+/// Whether the person's wording could replace the draft of this question,
+/// without changing anything: the draft's declaration, the text as it
+/// stands, and theirs as it would be stored.
+fn draft_as_it_would_be<'a>(
+    approval: &'a Approval,
+    text: &'a str,
+) -> Result<(&'a DraftNote, String, &'a str), DraftRefused> {
+    let (true, Some(draft), Some(current)) = (
+        approval.is_pending(),
+        &approval.notes.draft,
+        approval.draft(),
+    ) else {
+        return Err(DraftRefused::NotEditable);
+    };
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(DraftRefused::Empty);
+    }
+    if text.chars().count() as i64 > draft.max_chars {
+        return Err(DraftRefused::TooLong);
+    }
+    Ok((draft, current.text, text))
+}
+
+/// Check the person's wording for a question without changing anything:
+/// what [`edit_draft`] would refuse, it refuses.
+pub async fn check_draft(
+    db: &SqlitePool,
+    user_id: &str,
+    id: &str,
+    text: &str,
+) -> Result<Result<(), DraftRefused>> {
+    let Some(approval) = get(db, user_id, id).await? else {
+        return Ok(Err(DraftRefused::NotEditable));
+    };
+    Ok(draft_as_it_would_be(&approval, text).map(|_| ()))
+}
+
 /// What the skill itself said about who a call reached, once it ran: the
 /// name it knows them by, and whether "just do it" can never be offered
 /// for them.
@@ -791,9 +834,10 @@ pub async fn confirm_recipient(
     never: bool,
 ) -> Result<()> {
     sqlx::query!(
-        "UPDATE approvals SET recipient_name = COALESCE(?, recipient_name),
-                recipient_never = MAX(recipient_never, ?)
-         WHERE id = ? AND recipient_key IS NOT NULL",
+        "UPDATE approvals SET recipient_name = COALESCE(?1, recipient_name),
+                recipient_confirmed = MAX(recipient_confirmed, ?1 IS NOT NULL),
+                recipient_never = MAX(recipient_never, ?2)
+         WHERE id = ?3 AND recipient_key IS NOT NULL",
         name,
         never,
         id
@@ -801,6 +845,31 @@ pub async fn confirm_recipient(
     .execute(db)
     .await?;
     Ok(())
+}
+
+/// The name the skill itself last gave this recipient in an answer — what
+/// the tool knows them by, where the Selu's own wording of a call may have
+/// been off.
+pub async fn confirmed_recipient_name(
+    db: &SqlitePool,
+    user_id: &str,
+    capability_id: &str,
+    tool_name: &str,
+    recipient_key: &str,
+) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT recipient_name FROM approvals
+           WHERE user_id = ? AND capability_id = ? AND tool_name = ? AND recipient_key = ?
+             AND recipient_confirmed = 1 AND recipient_name IS NOT NULL
+           ORDER BY executed_at DESC, created_at DESC, id DESC LIMIT 1"#,
+        user_id,
+        capability_id,
+        tool_name,
+        recipient_key
+    )
+    .fetch_optional(db)
+    .await?
+    .flatten())
 }
 
 /// How often the user has said yes to this tool for this recipient.

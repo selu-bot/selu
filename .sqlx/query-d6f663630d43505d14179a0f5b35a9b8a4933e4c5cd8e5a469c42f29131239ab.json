@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE recipient_trust SET recipient_name = ?1\n         WHERE user_id = ?2 AND capability_id = ?3 AND tool_name = ?4 AND recipient_key = ?5\n           AND recipient_name IS NOT ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "d6f663630d43505d14179a0f5b35a9b8a4933e4c5cd8e5a469c42f29131239ab"
+}

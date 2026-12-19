@@ -97,6 +97,16 @@ impl FakeCapability {
         }
     }
 
+    /// Make a tool fail the next time, in these words.
+    pub async fn fail_next_saying(&self, tool: &str, said: &str) {
+        let mut script = self.script.lock().await;
+        script
+            .once
+            .entry(tool.to_string())
+            .or_default()
+            .push_back(Err(said.to_string()));
+    }
+
     // ── Streams: a tool that stays open ──────────────────────────────────
 
     /// Send one chunk on every open stream of a tool. Returns how many

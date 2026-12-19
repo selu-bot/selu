@@ -564,6 +564,9 @@ pub async fn start(
         Ok(step) => step,
         Err(code) => {
             tracing::warn!(capability = %target.manifest.id, code, "A connect step could not be started");
+            // The skill may have begun something before its answer was
+            // lost or turned out unusable: it is told to let go of it.
+            let _ = ask(state, &target, "cancel", None, CLEANUP_TIMEOUT).await;
             did_not_work(&target.language)
         }
     };

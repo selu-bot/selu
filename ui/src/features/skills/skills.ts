@@ -1,8 +1,19 @@
 import { ApiError } from '../../api'
 import type { DeclarationProblem, WatchGroup } from '../selu/watchingApi'
-import type { CatalogueSkill, Credential, InstalledSkill, Policy, SkillDetail, SkillPart, SkillSetup, SkillsSnapshot, Tool, UpdateJob } from './api'
+import type { Asks, CatalogueSkill, Credential, InstalledSkill, Policy, SkillDetail, SkillPart, SkillSetup, SkillsSnapshot, Tool, UpdateJob } from './api'
 
 /** The server reports "not set" for a tool nobody decided on; such a tool is blocked. */
+/** What can be chosen for a tool: one that asks by itself is never offered Allow. */
+export function policyChoices(asks?: Asks | null): Policy[] {
+  return asks ? ['ask', 'block'] : ['allow', 'ask', 'block']
+}
+
+/** What a tool's select shows: an Allow left over for a tool that asks by itself reads as what happens — it asks. */
+export function shownPolicy(value: string, asks?: Asks | null): Policy {
+  const policy = policyOf(value)
+  return asks && policy === 'allow' ? 'ask' : policy
+}
+
 export function policyOf(value: string): Policy {
   return value === 'allow' || value === 'ask' ? value : 'block'
 }

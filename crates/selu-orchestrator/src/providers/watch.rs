@@ -749,14 +749,21 @@ async fn run(
             .map_err(|_| Failure::new(errors::BAD_RESULT, causes::NOT_JSON))?;
         // The skill says the person's link is gone: this is not a failure
         // to try again, it is the end of looking until they link it again.
-        if let Some(notice) = crate::providers::connection::notice_in(&result) {
-            if let Some(capability_id) = row.provider_id.strip_prefix("skill:") {
-                if let Err(error) =
-                    crate::providers::connection::ended(state, &row.user_id, capability_id, &notice)
-                        .await
-                {
-                    tracing::error!(source_id = %source.id, "Could not write down that a link ended: {error:#}");
-                }
+        // Only a capability with a connect step has a link that can be
+        // gone: from any other the key means nothing and the answer is
+        // read like every other.
+        let links = row
+            .provider_id
+            .strip_prefix("skill:")
+            .filter(|capability_id| crate::providers::connection::has_link(state, capability_id));
+        if let (Some(capability_id), Some(notice)) =
+            (links, crate::providers::connection::notice_in(&result))
+        {
+            if let Err(error) =
+                crate::providers::connection::ended(state, &row.user_id, capability_id, &notice)
+                    .await
+            {
+                tracing::error!(source_id = %source.id, "Could not write down that a link ended: {error:#}");
             }
             return Err(Failure::new(errors::NOT_SET_UP, causes::NEEDS_CONNECTING));
         }

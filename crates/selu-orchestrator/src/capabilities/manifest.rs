@@ -155,6 +155,31 @@ impl RecipientDeclaration {
     pub fn never_for(&self, key: &str) -> bool {
         self.never.iter().any(|pattern| glob_matches(pattern, key))
     }
+
+    /// Whether every recipient is ruled out: the tool asks every time.
+    pub fn never_for_anyone(&self) -> bool {
+        self.never
+            .iter()
+            .any(|pattern| !pattern.is_empty() && pattern.chars().all(|c| c == '*'))
+    }
+}
+
+/// How a tool that says whom it reaches asks, whatever is set for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asks {
+    /// For each recipient, until the person said "just do it" for them.
+    PerRecipient,
+    /// Every time: no recipient can ever be allowed.
+    Always,
+}
+
+impl Asks {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Asks::PerRecipient => "per_recipient",
+            Asks::Always => "always",
+        }
+    }
 }
 
 /// `*` stands for any run of characters; everything else is literal.
@@ -197,6 +222,20 @@ where
 }
 
 impl ToolDefinition {
+    /// Whether this tool asks by itself — because it says whom it reaches —
+    /// and how. `None` for every tool that declares no `recipient`: those
+    /// are treated as the policy and their class say.
+    pub fn asks(&self) -> Option<Asks> {
+        let recipient = self.recipient.as_ref()?;
+        // What cannot be undone never earns "just do it" either.
+        let never = recipient.never_for_anyone() || self.risk.as_deref() == Some("destructive");
+        Some(if never {
+            Asks::Always
+        } else {
+            Asks::PerRecipient
+        })
+    }
+
     /// Return the effective recommended policy for this tool.
     ///
     /// Priority:

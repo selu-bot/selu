@@ -557,6 +557,12 @@ async fn a_step_that_fails_or_is_given_up_connects_nothing() {
         nonsense.step.text.as_deref(),
         Some("That didn't work just now. Please try again.")
     );
+    // The skill is told to let go of whatever it began for that attempt.
+    let last = linking.asked().await.pop().unwrap();
+    assert_eq!(
+        (last["action"].as_str(), last["session"].as_str()),
+        (Some("cancel"), Some(nonsense.session.as_str()))
+    );
     fake.fail_next(&linking.tool, 1).await;
     let broken = start(&app.state, me, &skill_id, None).await.unwrap();
     assert_eq!(broken.step.state, "failed");

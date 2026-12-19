@@ -10743,3 +10743,243 @@ entries:
     along with the skill's private store. The tool's display name is
     what remains visible in "What I did", so it should say what the
     action is without content ("Send a message").
+
+- id: 2026-12-19-recipient-tools-ask-whatever-is-set
+  date: 2026-12-19
+  pr:
+  area: permissions
+  type: changed
+  audience: both
+  summary: "A tool that says whom it reaches asks for each recipient until \"just do it\" was said for that one — at every independence level and under every policy except Block; a recipient the skill rules out is a question every time. Allow can no longer be chosen for such a tool"
+  affected_files:
+    - crates/selu-orchestrator/src/agents/engine.rs
+    - crates/selu-orchestrator/src/capabilities/manifest.rs
+    - crates/selu-orchestrator/src/permissions/approvals.rs
+    - crates/selu-orchestrator/src/proactive/recipients.rs
+    - crates/selu-orchestrator/src/proactive/learning.rs
+    - crates/selu-orchestrator/src/services/agents.rs
+    - crates/selu-orchestrator/src/api/agents.rs
+    - crates/selu-orchestrator/migrations/0131_ask_per_recipient.sql
+    - ui/src/features/skills/SkillSheet.tsx
+    - ui/src/features/skills/skills.ts
+    - ui/src/features/skills/messages.ts
+  docs_sections:
+    - user-guide/security/tool-policies
+    - user-guide/selu/how-it-decides
+    - user-guide/selu/approvals
+    - user-guide/skills/overview
+    - developer-guide/capabilities/tool-definitions
+    - reference/manifest-yaml-schema
+    - reference/api
+    - user-guide/channels/ios
+  details: |
+    This CHANGES what `2026-12-19-just-do-it-per-recipient` said about
+    policies. There, the per-recipient allowance only turned an Ask into
+    an Allow; a tool policy of Allow, or the independence level
+    "trusted" (where `external` is allowed as a whole), ran the tool
+    without a question for everybody, ruled-out recipients included.
+
+    THE RULE NOW. For a tool that declares `recipient` in its manifest,
+    the only way a call runs without a question is the person's own
+    "just do it" for exactly that recipient:
+
+    | what is set for the tool                          | recipient with "just do it" | any other recipient | ruled out (`never`) / call names no recipient |
+    | Block (person or administrator)                   | blocked                     | blocked             | blocked                                       |
+    | tool not configured at all                        | blocked                     | blocked             | blocked                                       |
+    | administrator chose Ask for everyone              | asks                        | asks                | asks                                          |
+    | Ask (default, person's choice)                    | runs                        | asks                | asks                                          |
+    | Allow (person's or administrator's, left over)    | runs                        | asks                | asks                                          |
+    | nothing chosen; independence careful/balanced/trusted | runs                    | asks                | asks                                          |
+
+    - It holds in a conversation and in a look the Selu takes on its
+      own (there the question goes on a card). Unchanged on top: a look
+      on its own that read outside content asks for everything that is
+      not read-only, allowance or not.
+    - "Ruled out" is: the key matches a `recipient.never` pattern; the
+      tool's class is `destructive`; or the skill said
+      `"recipient": { "never": true }` in the answer of an earlier call
+      for that key. The last is now REMEMBERED per person, tool and
+      recipient (it used to only end an existing allowance): from then
+      on that recipient is a question every time and is never offered
+      "just do it", however often the person says yes. It is forgotten
+      with the link (disconnect, another account, losing the skill).
+    - A call of such a tool that does not carry the `recipient.key`
+      argument is a question every time, and its yeses never count
+      towards "just do it" for the tool as a whole (they did, for a
+      `write` tool).
+    - Tools that declare no `recipient` are untouched: class,
+      independence level and policies mean what they always meant.
+
+    WHY NO NEW MANIFEST FIELD. `recipient` already means "the trust
+    unit of this tool is the recipient". Making that hold under every
+    setting needs nothing from a skill, and no released skill declared
+    `recipient` for another purpose. A skill that wants its tool to be
+    switchable to Allow as a whole simply does not declare `recipient`.
+    If a later skill needs both (per-recipient earning AND a whole-tool
+    Allow), that would be an opt-out flag on `recipient`; none exists.
+
+    WHAT THE POLICY SCREEN SHOWS (web, skill sheet → permissions, and
+    the permissions step of set-up):
+    - For such a tool the select offers only "Ask me first" and
+      "Block". Under the tool's description one line says why:
+      per recipient — "Asks you for each person, until you say “just do
+      it” for them. It can’t be set to run without asking." / every
+      recipient ruled out or `destructive` — "Always asks you first.
+      That can’t be switched off." (German alongside.)
+    - An Allow stored earlier is shown as "Ask me first", because that
+      is what happens.
+    - Where the allowances are: Your Selu → How I decide lists each
+      "just do it" with its recipient and lets the person take it back
+      (unchanged).
+
+    API
+    - `GET /api/v1/agents/{id}`: each tool has `asks`:
+      `"per_recipient" | "always" | null`. For a tool with `asks`,
+      `policy` and `global_default` never read `allow`.
+    - `GET /api/v1/agents/{id}/setup`: each permission has the same
+      `asks`; `recommended` never reads `allow` for such a tool.
+    - `PUT /api/v1/agents/{id}/permissions` with `policy: "allow"` for
+      such a tool (scope `user` or `global`) → `409` with code
+      `tool_asks_by_itself`. Ask and Block are stored as before.
+    - Finishing set-up with Allow for such a tool stores Ask.
+    - Approvals have nothing new.
+
+    FOR SKILL DEVELOPERS (developer-guide, manifest reference)
+    - Declaring `recipient` on a tool is now a promise core keeps for
+      you: no setting makes it reach someone unasked except the
+      person's "just do it" for that recipient. Say so where
+      `recipient` is documented, and that `never: ["*"]` or class
+      `destructive` means "asks every time, for good".
+    - `recipient.never: true` in a result is remembered (see above);
+      `recipient.name` in a result is now also the name used on the
+      "shall I just do this for …?" card and in the list under How I
+      decide (it used to change only that one approval): the card
+      uses the name the skill last confirmed for the key, and a later
+      result with another name renames the listed allowance.
+
+    FOR THE IPHONE APP: nothing to build. It has no policy screen.
+    People on "trusted" will now get questions for such tools where
+    they got none, as ordinary approvals and cards.
+
+- id: 2026-12-19-skill-contract-corrections
+  date: 2026-12-19
+  pr:
+  area: capabilities
+  type: changed
+  audience: developers
+  summary: "Fixes found while wiring a skill against today's contract additions, and corrections to what today's entries said"
+  affected_files:
+    - crates/selu-orchestrator/src/capabilities/mod.rs
+    - crates/selu-orchestrator/src/capabilities/grpc.rs
+    - crates/selu-orchestrator/src/capabilities/failure.rs
+    - crates/selu-orchestrator/src/providers/watch.rs
+    - crates/selu-orchestrator/src/providers/listen.rs
+    - crates/selu-orchestrator/src/providers/connection.rs
+    - crates/selu-orchestrator/src/services/approvals.rs
+    - crates/selu-orchestrator/src/services/cards.rs
+    - crates/selu-orchestrator/src/services/connect.rs
+    - crates/selu-orchestrator/src/services/skills.rs
+    - crates/selu-orchestrator/src/api/agents.rs
+  docs_sections:
+    - developer-guide/capabilities/container-guidelines
+    - developer-guide/capabilities/tool-definitions
+    - developer-guide/capabilities/proactivity
+    - reference/api
+    - reference/settings
+    - user-guide/channels/ios
+  details: |
+    A. BEHAVIOUR THAT CHANGED
+
+    1. A call is never made a second time unless it only reads.
+       For `sharing.mode: person` and `shared`, core used to stop the
+       container and repeat the call whenever the error TEXT contained
+       "connect" or "transport error" — so a tool answering "not
+       connected" was called twice and its container (and the live link
+       in it) was torn down. Now:
+       - Only the transport decides that a container is gone (nothing
+         answers at its address, or the connection broke under the
+         call). What a tool answers, in whatever words, never counts.
+       - When it is gone, the stale container is removed so the next
+         call starts a fresh one. The call itself is repeated once only
+         if the tool's declared `risk` is `read`. Everything else
+         (`write`, `external`, `destructive`, undeclared) fails once
+         and is reported as failed; the Selu may tell the person and
+         they decide.
+       - The same for opening a listener: a refusal or an error answer
+         no longer discards the container.
+       Tell skill authors: a tool that is not `read` must be safe to
+       fail without having been retried; a `read` tool may be called
+       twice.
+    2. `needs_connecting` from a capability WITHOUT a `connect` step is
+       now really ignored (the entry `2026-12-19-skill-needs-connecting`
+       said so; a watcher poll was recorded as failed and a listener
+       stream was closed). The answer is read like any other.
+    3. Connect step: when the very first call (`start`) fails, times
+       out or answers something unusable, the skill now gets `cancel`
+       for that attempt, as the connect entry says for every failed
+       step.
+    4. Editable draft on a card with several questions: all texts are
+       checked before any is stored (the entry said so; one could be
+       stored before another was refused).
+    5. Editable draft allowed on a card after its run ended: the look
+       that follows up is told `changed_by_the_user` (`argument`,
+       `used_instead`, `say`) inside `the_user_allowed[]`, as a run
+       that was still waiting always was.
+    6. Losing a skill ends the person's per-recipient "just do it" for
+       every capability of it (it did only for capabilities with a
+       store or a connect step).
+    7. A failed install / uninstall / set-up call (HTTP 500
+       `internal_error`) now logs its cause in the server log
+       (`cause=…` on the "Agents API request failed" line). The
+       response is unchanged.
+
+    B. CORRECTIONS TO TODAY'S ENTRIES (the code was right)
+
+    - `2026-12-19-one-container-per-person`, lifetime: read "a poll
+      that had to start the container stops it again right after,
+      unless the watcher polls AT LEAST every 5 minutes (interval of
+      300 s or less), something else is using it or a stream is open".
+    - `2026-12-19-just-do-it-per-recipient`: "earned again by three
+      further yeses" applies after the person took it back or the link
+      ended — not for a recipient the skill reported as
+      `never: true`; that one is never offered again while the link
+      lasts.
+    - `2026-12-19-skill-connect-step`:
+      - Not "anything on a finished attempt → 409". Submitting values
+        or asking for a refresh on a finished attempt is refused
+        (`409 connect.not_expected`);
+        reading it (`GET`, for 2 more minutes) and leaving it
+        (`DELETE`) answer 200.
+      - Limits are applied, not enforced by failing: a `code` longer
+        than 64 characters is cut, `poll_after_s` is pulled into
+        1–30 s (2 s when absent), `can_refresh` is false when absent.
+      - `GET …/connect/{session}?wait_s=`: default 20, at most 25.
+    - Wipes (`2026-12-19-skill-private-store`,
+      `2026-12-19-skill-connect-step`): Disconnect exists only for a
+      capability with a connect step; uninstalling a skill leaves a
+      capability's store and content alone while another installed
+      skill brings the same capability.
+    - `2026-12-19-listener-ceiling`: what is counted is one held
+      container per PERSON AND CAPABILITY (one for everyone where the
+      capability is `shared`), not per skill. The line that says a
+      listener does not fit is `WARN`; the line that says everything
+      fits again is `INFO`.
+    - `2026-12-19-ios-connect-draft-recipient`:
+      - Every route named there also works with the phone's device
+        token (`Authorization: Bearer …`), not only the session cookie.
+      - The two buttons of the "shall I just do this for …?" card are
+        actions of kind `answer` and carry `value` (`"yes"` / `"no"`)
+        next to `id` and `label`; a client presses them by `id` and
+        can ignore `value`.
+      - Notifications: the server labels the yes button of a card with
+        a draft "Send" / "Senden". The iPhone app replaces that button
+        with "Read it first" when the card has a draft and opens the
+        app instead of answering; that is the app's choice and fits —
+        the server's label is what the web and other clients show.
+
+    C. LOOKED AT AND LEFT
+
+    - "Install right after uninstall failed once with `database is
+      locked`": not reproduced. The install's transactions begin with a
+      write and wait up to 5 s for the lock. With A.7 the cause of the
+      next occurrence is in the log.

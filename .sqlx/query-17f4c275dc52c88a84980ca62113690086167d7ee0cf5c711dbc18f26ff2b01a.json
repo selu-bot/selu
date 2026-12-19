@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE approvals SET recipient_name = COALESCE(?1, recipient_name),\n                recipient_confirmed = MAX(recipient_confirmed, ?1 IS NOT NULL),\n                recipient_never = MAX(recipient_never, ?2)\n         WHERE id = ?3 AND recipient_key IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "17f4c275dc52c88a84980ca62113690086167d7ee0cf5c711dbc18f26ff2b01a"
+}

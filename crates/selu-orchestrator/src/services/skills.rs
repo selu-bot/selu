@@ -767,7 +767,14 @@ pub async fn forget_person(state: &AppState, skill: &SkillDefinition, user_id: &
         if manifest.store.enabled || manifest.connect.is_some() {
             crate::services::connect::end(state, skill, manifest, user_id).await;
         } else {
-            // Nothing of its own to end, but what it reported was quoted.
+            // Nothing of its own to end, but what was allowed for single
+            // recipients was allowed while the person had the skill …
+            if let Err(error) =
+                crate::proactive::recipients::forget(state, user_id, &manifest.id).await
+            {
+                tracing::error!(capability = %manifest.id, "Could not end what was allowed for recipients: {error:#}");
+            }
+            // … and what it reported was quoted.
             crate::services::connect::left_behind(state, user_id, &manifest.id).await;
         }
     }

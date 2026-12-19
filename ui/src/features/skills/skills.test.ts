@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { ApiError } from '../../api'
 import type { CatalogueSkill, InstalledSkill, SkillDetail, SkillPart } from './api'
 import { skillMessages } from './messages'
-import { allCredentials, allTools, declarationProblemKind, missingCredentials, partsToDownload, partsWithAddressList, policyOf, problemsToShow, setupDefaults, setupPayload, sheetView, skillProblem, skillState, skillsToAdd, updatePhase, watchGroupsOf } from './skills'
+import { allCredentials, allTools, declarationProblemKind, missingCredentials, partsToDownload, partsWithAddressList, policyChoices, policyOf, problemsToShow, setupDefaults, setupPayload, sheetView, shownPolicy, skillProblem, skillState, skillsToAdd, updatePhase, watchGroupsOf } from './skills'
 
 const installed = (extra: Partial<InstalledSkill> = {}): InstalledSkill => ({ id: 'mail', name: 'Mail', version: '1.0.0', capability_count: 1, is_bundled: false, setup_complete: true, auto_update: false, update_available: false, marketplace_version: '1.0.0', ...extra })
 const entry = (extra: Partial<CatalogueSkill> = {}): CatalogueSkill => ({ id: 'mail', name: 'Mail', description: 'Reads your mail.', version: '1.1.0', author: 'Selu', is_installed: true, installed_version: '1.0.0', update_available: false, entry_json: '{"id":"mail"}', ...extra })
@@ -14,6 +14,20 @@ describe('skill list', () => {
     expect(policyOf('ask')).toBe('ask')
     expect(policyOf('block')).toBe('block')
     expect(policyOf('not set')).toBe('block')
+  })
+
+  it('never offers Allow for a tool that asks by itself, and never shows one that was left over', () => {
+    expect(policyChoices()).toEqual(['allow', 'ask', 'block'])
+    expect(policyChoices(null)).toEqual(['allow', 'ask', 'block'])
+    expect(policyChoices('per_recipient')).toEqual(['ask', 'block'])
+    expect(policyChoices('always')).toEqual(['ask', 'block'])
+    // Somebody stored Allow before the tool said whom it reaches: what happens is that it asks.
+    expect(shownPolicy('allow', 'always')).toBe('ask')
+    expect(shownPolicy('allow', 'per_recipient')).toBe('ask')
+    expect(shownPolicy('block', 'always')).toBe('block')
+    expect(shownPolicy('allow')).toBe('allow')
+    // Both languages say why.
+    for (const copy of Object.values(skillMessages)) expect([copy.asksAlways, copy.asksPerRecipient].every(Boolean)).toBe(true)
   })
 
   it('shows set-up before an update', () => {

@@ -348,8 +348,17 @@ impl CapabilityEngine {
 
         let (scope_for_start, user_for_start) = start_identity(manifest, thread_id, user_id);
 
-        // Clone args + credentials for potential retry when a pooled container crashed.
-        let (args_retry, creds_retry) = if pooled {
+        // Only a call that changes nothing may be made a second time: a
+        // tool that sends, writes or deletes might have done so before the
+        // answer was lost.
+        let only_reads = manifest
+            .tools
+            .iter()
+            .find(|declared| declared.name == *tool)
+            .is_some_and(|declared| declared.risk.as_deref() == Some("read"));
+        // Clone args + credentials for the one retry of a read whose
+        // container turned out to be gone.
+        let (args_retry, creds_retry) = if pooled && only_reads {
             (Some(args.clone()), Some(credentials.clone()))
         } else {
             (None, None)
@@ -382,14 +391,20 @@ impl CapabilityEngine {
         // A long call must not make the container look idle the moment it ends.
         self.mark_used(&key).await;
 
-        // Crash recovery for pooled containers: if the gRPC call fails with a
-        // transport error, remove the stale entry and retry once with a fresh container.
+        // Crash recovery for containers that outlive a conversation: when
+        // the transport says the container is gone, its stale entry is
+        // removed so that the next call starts a fresh one. What the tool
+        // itself answered — whatever its words — is never a reason: the
+        // container is there, and may hold a person's live link.
         if pooled {
             if let Err(ref e) = result {
-                let msg = e.to_string();
-                if msg.contains("transport error") || msg.contains("connect") {
-                    warn!(capability = %cap_id, "Shared container may have crashed, retrying with fresh container");
+                if failure::is_container_lost(e) {
                     self.remove_active(&key).await;
+                    let (Some(args_retry), Some(creds_retry)) = (args_retry, creds_retry) else {
+                        warn!(capability = %cap_id, "Container was gone during a call that is not a read; not made a second time");
+                        return result;
+                    };
+                    warn!(capability = %cap_id, "Container was gone, reading once more from a fresh one");
                     let client = self
                         .get_or_start(
                             agent_id,
@@ -411,8 +426,8 @@ impl CapabilityEngine {
                     return client
                         .invoke(
                             tool,
-                            args_retry.unwrap(),
-                            creds_retry.unwrap(),
+                            args_retry,
+                            creds_retry,
                             &context,
                             thread_id,
                             thread_id,
@@ -685,9 +700,9 @@ impl CapabilityEngine {
             }),
             Err(error) => {
                 // A container that no longer answers is put away, so the
-                // next attempt starts a fresh one.
-                let message = error.to_string();
-                let dead = message.contains("transport error") || message.contains("connect");
+                // next attempt starts a fresh one. One that answered — with
+                // whatever words — stays: it may hold a person's live link.
+                let dead = failure::is_container_lost(&error);
                 self.release_hold(&key, dead).await;
                 Err(error)
             }

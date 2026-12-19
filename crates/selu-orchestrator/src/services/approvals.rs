@@ -423,6 +423,13 @@ async fn carry_out(state: &AppState, allowed: Vec<Approval>) -> Result<()> {
             // How the record words it once it is done: the words to use
             // when telling the user that it was.
             "once_done_it_reads": crate::agents::engine::done_message(&approval.args),
+            // The person put it in their own words before they said yes:
+            // the Selu's draft is not what went out.
+            "changed_by_the_user": approval
+                .draft()
+                .filter(|draft| draft.edited)
+                .zip(approval.notes.draft.as_ref())
+                .map(|(sent, draft)| crate::agents::engine::edit_note(&draft.field, &sent.text)),
             "outcome": if error_code.is_some() {
                 "It could not be done."
             } else {

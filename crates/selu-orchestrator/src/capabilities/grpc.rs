@@ -96,7 +96,13 @@ impl CapabilityGrpcClient {
             .keep_alive_while_idle(true)
             .connect()
             .await
-            .map_err(|e| anyhow!("Failed to connect to capability gRPC: {}", e))?;
+            .map_err(|e| {
+                // Nothing answers at its address.
+                failure::container_lost(
+                    CallStage::Start,
+                    anyhow!("Failed to connect to capability gRPC: {}", e),
+                )
+            })?;
         Ok(Self {
             channel,
             capability_id: self.capability_id.clone(),
@@ -154,10 +160,15 @@ impl CapabilityGrpcClient {
                     tool = %tool_name,
                     "gRPC invoke failed: {}", e
                 );
-                failure::at(
+                let (stage, error) = (
                     CallStage::Transport(e.code()),
                     anyhow!("gRPC invoke failed: {}", e),
-                )
+                );
+                if failure::connection_failed(&e) {
+                    failure::container_lost(stage, error)
+                } else {
+                    failure::at(stage, error)
+                }
             })?
             .into_inner();
 
@@ -263,7 +274,17 @@ impl CapabilityGrpcClient {
         let stream = client
             .stream_invoke(request)
             .await
-            .map_err(|e| anyhow!("gRPC stream_invoke failed: {}", e))?
+            .map_err(|e| {
+                let (stage, error) = (
+                    CallStage::Transport(e.code()),
+                    anyhow!("gRPC stream_invoke failed: {}", e),
+                );
+                if failure::connection_broke(&e) {
+                    failure::container_lost(stage, error)
+                } else {
+                    failure::at(stage, error)
+                }
+            })?
             .into_inner();
 
         let mapped =

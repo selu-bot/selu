@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO recipient_trust (id, user_id, capability_id, tool_name, recipient_key, answer, answered_at)\n         VALUES (?, ?, ?, ?, ?, 'never', ?)\n         ON CONFLICT (user_id, capability_id, tool_name, recipient_key) DO UPDATE SET\n            answer = 'never', answered_at = excluded.answered_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "105307e52ac10c68a48ec941a203aed71aca443d69ea4afba1c0aa9439bf9745"
+}

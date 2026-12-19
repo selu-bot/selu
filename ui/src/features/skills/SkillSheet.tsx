@@ -9,13 +9,13 @@ import { Button, ConfirmDialog, EmptyState, Field, Input, SecretField, Select, S
 import { ManagementLoading, ManagementSheet } from '../management/Management'
 import { asLine, declaredThings, namedOnce } from '../selu/WhatIWatch'
 import { WATCHING_KEY, watchingApi, type WatchGroup } from '../selu/watchingApi'
-import { skillsApi, type CatalogueSkill, type Credential, type InstalledSkill, type Policy, type SkillPart, type Tool } from './api'
+import { skillsApi, type Asks, type CatalogueSkill, type Credential, type InstalledSkill, type Policy, type SkillPart, type Tool } from './api'
 import type { SkillCopy } from './messages'
 import { peopleApi } from '../people/api'
 import { FOR_EVERYONE, type AudienceChoice } from './audience'
 import { AudiencePicker, audienceMessages, WhoHasIt } from './WhoHasIt'
 import { useTranslations } from '../../i18n'
-import { allCredentials, allTools, credentialKey, declarationProblemKind, missingCredentials, partsToDownload, partsWithAddressList, policyOf, problemsToShow, setupDefaults, setupPayload, skillProblem, toolKey, updatePhase, watchGroupsOf, type DeclarationProblemKind, type SheetView } from './skills'
+import { allCredentials, allTools, credentialKey, declarationProblemKind, missingCredentials, partsToDownload, partsWithAddressList, policyChoices, policyOf, problemsToShow, setupDefaults, setupPayload, shownPolicy, skillProblem, toolKey, updatePhase, watchGroupsOf, type DeclarationProblemKind, type SheetView } from './skills'
 
 export type SkillSheetProps = {
   view: SheetView
@@ -99,16 +99,19 @@ function Section({ title, description, children }: { title: string; description?
   return <section className="skill-section"><h3>{title}</h3>{description && <p className="management-muted">{description}</p>}{children}</section>
 }
 
+/** Why Allow is missing for a tool that asks by itself. */
+function asksText(copy: SkillCopy, asks?: Asks | null) {
+  return asks === 'always' ? copy.asksAlways : asks === 'per_recipient' ? copy.asksPerRecipient : null
+}
+
 function policyText(copy: SkillCopy, policy: string) {
   const value = policyOf(policy)
   return value === 'allow' ? copy.allow : value === 'ask' ? copy.ask : copy.block
 }
 
-function PolicySelect({ copy, label, value, disabled, onChange }: { copy: SkillCopy; label: string; value: Policy; disabled?: boolean; onChange: (policy: Policy) => void }) {
-  return <Select aria-label={label} value={value} disabled={disabled} onChange={(event) => onChange(policyOf(event.target.value))}>
-    <option value="allow">{copy.allow}</option>
-    <option value="ask">{copy.ask}</option>
-    <option value="block">{copy.block}</option>
+function PolicySelect({ copy, label, value, asks, disabled, onChange }: { copy: SkillCopy; label: string; value: Policy; /** The tool asks by itself: Allow is not offered. */ asks?: Asks | null; disabled?: boolean; onChange: (policy: Policy) => void }) {
+  return <Select aria-label={label} value={shownPolicy(value, asks)} disabled={disabled} onChange={(event) => onChange(policyOf(event.target.value))}>
+    {policyChoices(asks).map((policy) => <option key={policy} value={policy}>{policyText(copy, policy)}</option>)}
   </Select>
 }
 
@@ -189,8 +192,8 @@ function SetupView({ skill, update, copy, footer, onBusy, onClose, onRefresh, on
       </div>)}</div> : <p className="management-muted">{copy.setupNothing}</p>}
     {setup.data.permissions.length > 0 && <Section title={copy.permissions} description={copy.permissionsBody}>
       <div className="final-list">{setup.data.permissions.map((permission) => <div className="final-list-row" key={permission.key}>
-        <div className="final-list-copy"><strong>{permission.display_name}</strong><small>{permission.description}{permission.description && <br />}{copy.recommended.replace('{policy}', policyText(copy, permission.recommended))}</small></div>
-        <PolicySelect copy={copy} label={copy.permissionFor.replace('{name}', permission.display_name)} value={policies[permission.key] ?? policyOf(permission.recommended)} onChange={(policy) => setPolicies((current) => ({ ...current, [permission.key]: policy }))} />
+        <div className="final-list-copy"><strong>{permission.display_name}</strong><small>{permission.description}{permission.description && <br />}{asksText(copy, permission.asks) ?? copy.recommended.replace('{policy}', policyText(copy, permission.recommended))}</small></div>
+        <PolicySelect copy={copy} asks={permission.asks} label={copy.permissionFor.replace('{name}', permission.display_name)} value={policies[permission.key] ?? policyOf(permission.recommended)} onChange={(policy) => setPolicies((current) => ({ ...current, [permission.key]: policy }))} />
       </div>)}</div>
     </Section>}
   </div>
@@ -331,9 +334,10 @@ function Permissions({ skillId, tools, copy, onChanged }: { skillId: string; too
     <div className="final-list-copy">
       <strong>{tool.display_name}</strong>
       <small>{tool.description}{tool.description && <br />}{tool.has_override ? copy.yourChoice : copy.usualChoice.replace('{policy}', policyText(copy, tool.global_default))}</small>
+      {asksText(copy, tool.asks) && <small>{asksText(copy, tool.asks)}</small>}
     </div>
     <div className="final-list-actions">
-      <PolicySelect copy={copy} label={copy.permissionFor.replace('{name}', tool.display_name)} value={policyOf(tool.policy)} onChange={(policy) => change.mutate({ tool, policy })} />
+      <PolicySelect copy={copy} asks={tool.asks} label={copy.permissionFor.replace('{name}', tool.display_name)} value={policyOf(tool.policy)} onChange={(policy) => change.mutate({ tool, policy })} />
       {tool.has_override && <Button size="sm" variant="ghost" loading={reset.isPending && reset.variables !== undefined && toolKey(reset.variables) === toolKey(tool)} onClick={() => reset.mutate(tool)}>{copy.useUsual}</Button>}
     </div>
   </div>)}</div>
