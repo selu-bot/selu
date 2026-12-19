@@ -12111,6 +12111,42 @@ entries:
       kind of their own whose description says so.
     - The cheap tier's answer has a new field `asks` (boolean); nothing
       a skill sends changes.
+
+- id: 2026-12-19-direct-request-is-judged-by-its-sense
+  date: 2026-12-19
+  pr:
+  area: proactive
+  type: changed
+  audience: both
+  summary: "Whether a message asks the user for something is judged by what it means, not by its wording: a message that only keeps in touch is not passed on"
+  affected_files:
+    - crates/selu-orchestrator/src/proactive/triage.rs
+    - crates/selu-orchestrator/src/agents/context.rs
+  docs_sections:
+    - user-guide/selu/notifications
+    - developer-guide/capabilities/proactivity
+  details: |
+    Both pages were updated in selu-site in the same session (English and
+    German): "When someone asks you for something" on the notifications
+    page and "Messages from people" on the proactivity page.
+
+    The first check and the closer look are no longer told that a direct
+    request is a message that "asks them to do something or to answer a
+    question, also when it is small and friendly" — a "how are you" is
+    such a question. They are asked what the message means: what does
+    the writer want from the user, and does anything depend on it — would
+    something stay undone or undecided, or the writer be left without
+    something they need, if the user did not learn of it today? A message
+    whose sense is only contact or politeness (a hello, a "how are you")
+    wants nothing and is kept or let go like any other message; one that
+    greets and then asks for something concrete is a request because of
+    what it asks. Small requests still count. The closer look judges the
+    sense again itself before it tells anything.
+
+    For skill authors: a kind's `description` that says when a message
+    is worth telling should describe it the same way, by what the
+    message needs from the user (do, decide, answer), not by types of
+    message.
 - id: 2026-12-19-voice-answers-where-they-were-said
   date: 2026-12-19
   pr:

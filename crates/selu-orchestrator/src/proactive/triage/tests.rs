@@ -1445,7 +1445,15 @@ fn a_reply_says_whether_someone_asks_and_an_older_reply_without_it_says_no() {
 #[test]
 fn the_cheap_tier_is_told_what_a_direct_request_is_and_that_it_is_passed_on() {
     for part in [
-        "or one person wrote to them directly and asks them to do something or to answer a question",
+        "or one person wrote to them directly and needs them to do, decide or answer something",
+        // It is asked what the message means, not what it looks like.
+        "Judge the sense of the message, not its form, in whatever language it is written",
+        "what does the writer want from this person, and does anything depend on it",
+        "if this person did not learn of it today",
+        "A message whose sense is only contact or politeness wants nothing",
+        "to show the judgement and not as wording to look for",
+        "however small what is asked",
+        "messages that want nothing from this person",
         "also when the kind's description says the person was already notified elsewhere or that repeating it is not useful",
         "anything sent to a group or to many, newsletters, shops, services and anything automatic",
         "a notice that someone new wrote without what they wrote",
@@ -1453,6 +1461,8 @@ fn the_cheap_tier_is_told_what_a_direct_request_is_and_that_it_is_passed_on() {
     ] {
         assert!(TIER1_SYSTEM.contains(part), "{part}");
     }
+    // Small is no longer said in a way that takes politeness with it.
+    assert!(!TIER1_SYSTEM.contains("small and friendly"));
     // How a writer stands is said so the model can tell a name from a number.
     let batch = [
         Tier1Signal {
