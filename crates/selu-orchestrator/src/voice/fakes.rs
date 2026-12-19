@@ -47,6 +47,8 @@ pub struct Conn {
     speaks: Speaks,
     received: Mutex<Vec<Value>>,
     pub audio_bytes: AtomicUsize,
+    /// The microphone's sound as the Selu passed it on, when it is kept.
+    heard: std::sync::Mutex<Option<Vec<u8>>>,
     out: mpsc::UnboundedSender<Option<Value>>,
     closed: std::sync::atomic::AtomicBool,
     items: AtomicUsize,
@@ -82,6 +84,23 @@ impl Conn {
             "the Selu never sent {what}; it sent: {:#?}",
             self.received.lock().await
         );
+    }
+
+    /// From now on keep the sound the Selu passes on, to look at it.
+    pub fn keep_sound(&self) {
+        self.heard.lock().unwrap().get_or_insert_with(Vec::new);
+    }
+
+    /// The sound kept so far.
+    pub fn sound(&self) -> Vec<u8> {
+        self.heard.lock().unwrap().clone().unwrap_or_default()
+    }
+
+    fn hear(&self, audio: &[u8]) {
+        self.audio_bytes.fetch_add(audio.len(), Ordering::SeqCst);
+        if let Some(kept) = self.heard.lock().unwrap().as_mut() {
+            kept.extend_from_slice(audio);
+        }
     }
 
     pub fn is_closed(&self) -> bool {
@@ -347,6 +366,16 @@ impl FakeVoice {
         self.lifetime.store(seconds, Ordering::SeqCst);
     }
 
+    /// How many connections the Selu has opened so far.
+    pub async fn opened(&self) -> usize {
+        self.conns.lock().await.len()
+    }
+
+    /// The connection the Selu opened last.
+    pub async fn latest(&self) -> Option<Arc<Conn>> {
+        self.conns.lock().await.last().cloned()
+    }
+
     /// The `index`-th connection the Selu opened, once it is there.
     pub async fn conn(&self, index: usize) -> Arc<Conn> {
         for _ in 0..500 {
@@ -425,6 +454,7 @@ async fn serve_ws(
         speaks,
         received: Mutex::default(),
         audio_bytes: AtomicUsize::new(0),
+        heard: Default::default(),
         out,
         closed: Default::default(),
         items: AtomicUsize::new(0),
@@ -455,7 +485,7 @@ async fn serve_ws(
                         let audio = STANDARD
                             .decode(event["audio"].as_str().unwrap_or_default())
                             .unwrap_or_default();
-                        conn.audio_bytes.fetch_add(audio.len(), Ordering::SeqCst);
+                        conn.hear(&audio);
                         continue;
                     }
                     "session.update" => conn.send(json!({ "type": "session.updated", "session": session() })),
@@ -513,6 +543,7 @@ async fn serve_h2(stream: tokio::net::TcpStream, conns: Arc<Mutex<Vec<Arc<Conn>>
                 speaks: Speaks::NovaSonic,
                 received: Mutex::default(),
                 audio_bytes: AtomicUsize::new(0),
+                heard: Default::default(),
                 out,
                 closed: Default::default(),
                 items: AtomicUsize::new(0),
@@ -544,7 +575,7 @@ async fn serve_h2(stream: tokio::net::TcpStream, conns: Arc<Mutex<Vec<Arc<Conn>>
                             let audio = STANDARD
                                 .decode(audio["content"].as_str().unwrap_or_default())
                                 .unwrap_or_default();
-                            reading.audio_bytes.fetch_add(audio.len(), Ordering::SeqCst);
+                            reading.hear(&audio);
                             continue;
                         }
                         if let Some(name) = inner["promptStart"]["promptName"].as_str() {

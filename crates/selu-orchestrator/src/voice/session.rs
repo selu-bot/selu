@@ -218,6 +218,10 @@ struct Session {
     used_done: Used,
     used_link: Used,
     last_activity: Instant,
+    /// Until when the client is still playing what was sent to it. Sound
+    /// arrives faster than it plays, so the Selu can have "finished" an
+    /// answer the person is still listening to.
+    playing_until: Option<Instant>,
     last_checkpoint: Instant,
     client_state: &'static str,
     muted: bool,
@@ -416,6 +420,7 @@ pub async fn run(
         used_done: Used::default(),
         used_link: Used::default(),
         last_activity: now,
+        playing_until: None,
         last_checkpoint: now,
         client_state: "",
         muted: false,
@@ -681,7 +686,10 @@ impl Session {
             id: id.clone(),
             role: role.to_string(),
             content: content.to_string(),
-            created_at,
+            // As every other message says it: UTC, with its zone. A time
+            // without one is read as local time by a browser.
+            created_at: crate::services::timestamps::canonical_utc(&created_at)
+                .unwrap_or(created_at),
             tool_calls: None,
             tool_call_id: None,
             attachments: None,
@@ -762,9 +770,11 @@ impl Session {
         match message {
             FromClient::Audio(pcm) => self.up(Up::Audio(pcm)).await,
             FromClient::Cleared { item_id, played_ms } => {
+                self.playing_until = None;
                 self.up(Up::Heard { item_id, played_ms }).await;
             }
             FromClient::Interrupt => {
+                self.playing_until = None;
                 self.active();
                 self.up(Up::Cancel).await;
                 self.stop_run().await;
@@ -780,6 +790,7 @@ impl Session {
     /// The person started to talk: the client throws away what it still
     /// has of the Selu's voice.
     async fn clear_output(&mut self) {
+        self.playing_until = None;
         let item_id = self.item.clone();
         self.tell(event("input.speech_started", json!({ "item_id": item_id })))
             .await;
@@ -817,6 +828,10 @@ impl Session {
                     *audio_ms += pcm.len() as u64 * 1000 / (u64::from(SAMPLE_RATE) * 2);
                 }
                 self.last_audio = Some(now);
+                let length =
+                    Duration::from_millis(pcm.len() as u64 * 1000 / (u64::from(SAMPLE_RATE) * 2));
+                self.playing_until =
+                    Some(self.playing_until.map_or(now, |until| until.max(now)) + length);
                 self.set_state("speaking").await;
                 self.tell(ToClient::Audio(pcm)).await;
             }
@@ -1966,12 +1981,16 @@ impl Session {
             || self.run.is_some()
             || self.asking.is_some()
             || self.user_speaking;
-        if busy {
+        // What the client still plays is not silence: the quiet stretch
+        // begins when the person has heard the Selu out.
+        let playing = self.playing_until.is_some_and(|until| now < until);
+        if busy || playing {
             self.active();
         }
-        let speaking = self
-            .last_audio
-            .is_some_and(|at| now.duration_since(at) < Duration::from_millis(800));
+        let speaking = playing
+            || self
+                .last_audio
+                .is_some_and(|at| now.duration_since(at) < Duration::from_millis(800));
 
         // A connection that runs out is replaced before it does, at a
         // quiet moment if there is one.

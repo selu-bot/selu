@@ -11,7 +11,7 @@ import { canSaveVoice, voiceOfferingsFor } from './usage'
 
 export const voiceMessages = defineTranslations({
   title: 'How Selu talks with you',
-  description: 'When you talk with Selu instead of writing, it can hold the conversation itself: it listens while it speaks, and you can talk over it. Without this, your phone listens and reads the answers aloud by itself.',
+  description: 'When you talk with Selu instead of writing, it can hold the conversation itself: it listens while it speaks, and you can talk over it. Without this, your phone listens and reads the answers aloud by itself, and in the browser you can only write.',
   loadError: 'The voice choice could not be loaded',
   retry: 'Try again',
   card: 'Voice',
@@ -22,7 +22,7 @@ export const voiceMessages = defineTranslations({
   choose: 'Choose',
   change: 'Change',
   kind: 'How Selu talks',
-  offHint: 'Nothing is sent to a voice service. Your phone turns what you say into text and reads the answer aloud.',
+  offHint: 'Nothing is sent to a voice service. Your phone turns what you say into text and reads the answer aloud. In the browser there is no talking, only writing.',
   speechToSpeechHint: 'The quickest to answer. The voice model does the thinking in the conversation; it uses your skills and what Selu knows, and Selu checks everything it wants to do.',
   voiceFrontHint: 'The voice only listens and speaks. Everything is thought through by the same model that answers you in writing, so answers are as good as written ones and take a moment longer.',
   service: 'Voice service',
@@ -46,7 +46,7 @@ export const voiceMessages = defineTranslations({
   saveError: 'The voice was not saved',
 }, {
   title: 'Wie Selu mit dir spricht',
-  description: 'Wenn du mit Selu sprichst statt zu schreiben, kann es das Gespräch selbst führen: Es hört zu, während es spricht, und du kannst ihm ins Wort fallen. Ohne das hört dein Handy selbst zu und liest die Antworten vor.',
+  description: 'Wenn du mit Selu sprichst statt zu schreiben, kann es das Gespräch selbst führen: Es hört zu, während es spricht, und du kannst ihm ins Wort fallen. Ohne das hört dein Handy selbst zu und liest die Antworten vor, und im Browser kannst du nur schreiben.',
   loadError: 'Die Auswahl der Stimme konnte nicht geladen werden',
   retry: 'Erneut versuchen',
   card: 'Stimme',
@@ -57,7 +57,7 @@ export const voiceMessages = defineTranslations({
   choose: 'Auswählen',
   change: 'Ändern',
   kind: 'Wie Selu spricht',
-  offHint: 'Nichts geht an einen Sprachdienst. Dein Handy macht aus dem, was du sagst, Text und liest die Antwort vor.',
+  offHint: 'Nichts geht an einen Sprachdienst. Dein Handy macht aus dem, was du sagst, Text und liest die Antwort vor. Im Browser kannst du dann nicht sprechen, nur schreiben.',
   speechToSpeechHint: 'Antwortet am schnellsten. Das Sprachmodell denkt im Gespräch selbst; es nutzt deine Fähigkeiten und das, was Selu weiß, und Selu prüft alles, was es tun möchte.',
   voiceFrontHint: 'Die Stimme hört nur zu und spricht. Gedacht wird mit demselben Modell, das dir auch schriftlich antwortet – die Antworten sind so gut wie geschriebene und brauchen einen Moment länger.',
   service: 'Sprachdienst',

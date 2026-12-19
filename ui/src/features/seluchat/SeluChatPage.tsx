@@ -18,6 +18,9 @@ import { MAIN_CONVERSATION_KEY, seluApi } from '../selu/api'
 import { isQuietTime } from '../selu/quietHours'
 import { SeluIdentityProvider } from '../../components/SeluIdentity'
 import { useAppChrome } from '../shell/useAppChrome'
+import { statusOf, voiceCopy } from '../voice/copy'
+import { isSpokenIn } from '../voice/session'
+import { useVoice } from '../voice/VoiceProvider'
 import './SeluChatPage.css'
 
 const messages = defineTranslations(
@@ -149,7 +152,11 @@ export function SeluChatPage({ cardId }: { cardId: string | null }) {
   })
   // The server's sentence counts only while it speaks of the same cards as the chat shows.
   const serverLine = home.data && home.data.cards.length === openCards.length ? home.data.selu.status_line : null
-  const status = statusLine(state, { openCards: openCards.length, streamDown: thread.streamDown, pendingApproval, serverLine }, copy)
+  // While the two talk, the line under the name says what the conversation is doing.
+  const voice = useVoice()
+  const voiceWords = useTranslations(voiceCopy)
+  const talking = isSpokenIn(voice.state, main.data?.id ?? null) && voice.state.phase !== 'ended'
+  const status = talking ? statusOf(voice.state, voiceWords, name).title : statusLine(state, { openCards: openCards.length, streamDown: thread.streamDown, pendingApproval, serverLine }, copy)
   // The oldest card that is still open and has a place in the chat.
   const oldestOpen = [...openCards].reverse().find((card) => thread.visibleMessages.some((message) => cardForMessage(message, [card])))
   // The quiet line: while nothing is going on, the last thing it looked at and left alone.

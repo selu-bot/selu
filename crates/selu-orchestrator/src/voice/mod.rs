@@ -36,6 +36,8 @@ pub mod usage;
 #[cfg(test)]
 pub mod fakes;
 #[cfg(test)]
+mod stage;
+#[cfg(test)]
 mod tests;
 
 /// The audio every client sends and gets: 16-bit signed little-endian PCM,

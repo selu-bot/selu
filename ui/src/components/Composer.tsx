@@ -1,4 +1,4 @@
-import { ArrowUp, CornerDownLeft, ImagePlus, LockKeyhole, Slash, X } from 'lucide-react'
+import { ArrowUp, AudioLines, CornerDownLeft, ImagePlus, LockKeyhole, Slash, X } from 'lucide-react'
 import { FormEvent, KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { SlashCommand } from '../api'
 import { t } from '../i18n'
@@ -17,9 +17,11 @@ type ComposerProps = {
   onAddPhotos: (files: File[]) => void
   onRemovePhoto: (id: string) => void
   onSend: () => void
+  /** Start a voice conversation here. Only given when this Selu holds voice conversations itself: without it there is no voice control at all. */
+  onTalk?: () => void
 }
 
-export function Composer({ value, disabled, busy, commands, photos, supportsPhotoUploads, photoSelectionBusy = false, onChange, onAddPhotos, onRemovePhoto, onSend }: ComposerProps) {
+export function Composer({ value, disabled, busy, commands, photos, supportsPhotoUploads, photoSelectionBusy = false, onChange, onAddPhotos, onRemovePhoto, onSend, onTalk }: ComposerProps) {
   const field = useRef<HTMLTextAreaElement>(null)
   const placeholder = t('placeholder').replace('{name}', useSeluIdentity().name)
   const [highlight, setHighlight] = useState(0)
@@ -90,6 +92,7 @@ export function Composer({ value, disabled, busy, commands, photos, supportsPhot
         aria-activedescendant={menuOpen ? `command-option-${highlight}` : undefined}
         disabled={disabled}
       />
+      {onTalk && <button type="button" className="composer-tool is-voice" aria-label={t('startTalking')} title={t('startTalking')} disabled={disabled} onClick={onTalk}><AudioLines aria-hidden="true" /></button>}
       <button className="send-button" disabled={disabled || !canSend} aria-label={t('send')}>
         <ArrowUp />
       </button>

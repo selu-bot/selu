@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Copy, ShieldCheck, Sparkles, ThumbsDown, ThumbsUp, Wrench } from 'lucide-react'
+import { AudioLines, Check, ChevronDown, Copy, ShieldCheck, Sparkles, ThumbsDown, ThumbsUp, Wrench } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -73,6 +73,7 @@ export function ConversationMessage({ message, entering = false, feedback, langu
       <div className="message-meta">
         <span>{message.role === 'user' ? t('you') : 'Selu'}</span>
         <time dateTime={message.created_at}>{formatTime(message.created_at, language, timezone)}</time>
+        {message.spoken && <AudioLines className="spoken-mark" role="img" aria-label={t('spoken')} />}
       </div>
       <PhotoAttachments photos={photos} />
       {hasText && <div className="message-surface">

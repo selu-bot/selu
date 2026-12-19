@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Menu, Sparkles } from 'lucide-react'
+import { AudioLines, Menu, Sparkles } from 'lucide-react'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { api, type Snapshot } from '../../api'
@@ -14,6 +14,8 @@ import { SeluIdentityProvider } from '../../components/SeluIdentity'
 import { useAppChrome } from '../shell/useAppChrome'
 import { ConversationThreadView } from './ConversationThreadView'
 import { useConversationThread } from './useConversationThread'
+import { VoiceBar } from '../voice/VoiceBar'
+import { useVoice } from '../voice/VoiceProvider'
 
 const messages = defineTranslations({
   connectionGone: 'This conversation was held over a connection that is no longer there. You can still read it.',
@@ -52,6 +54,20 @@ export function ChatPage({ conversationId }: { conversationId: string | null }) 
   const selected = conversationId
   const thread = useConversationThread(selected)
   const { snapshot, active } = thread
+  // A conversation begun by voice: the Selu makes it, and the page moves into it as soon as it is there.
+  const voice = useVoice()
+  const beganByVoice = voice.state.target === 'new' ? voice.state.conversationId : null
+  useEffect(() => {
+    if (!conversationId && beganByVoice && voice.state.phase !== 'ended') void navigate({ to: '/app/conversations/$conversationId', params: { conversationId: beganByVoice } })
+  }, [beganByVoice, conversationId, navigate, voice.state.phase])
+  // Nothing was said in it: it is in no list, so there is nothing to stay for.
+  const { abandoned, forgetAbandoned } = voice
+  useEffect(() => {
+    if (!abandoned) return
+    forgetAbandoned()
+    if (abandoned === conversationId) void navigate({ to: '/app/conversations', replace: true })
+  }, [abandoned, conversationId, forgetAbandoned, navigate])
+  const talkingInNew = !conversationId && voice.state.target === 'new' && voice.state.phase !== 'idle'
 
   const createConversation = useMutation({
     mutationFn: api.createConversation,
@@ -108,7 +124,10 @@ export function ChatPage({ conversationId }: { conversationId: string | null }) 
         <div className={`presence-pill${active ? ' is-active' : ''}`}><span>{active ? t('working') : t('ready')}</span><i /></div>
         {selected && <ConversationMenu onRename={() => setDialog({ kind: 'rename' })} onDelete={() => setDialog({ kind: 'delete' })} />}
       </header>
-      {!selected ? <WelcomeState onCreate={() => createConversation.mutate()} /> : <>
+      {!selected ? <>
+        <WelcomeState onCreate={() => createConversation.mutate()} onTalk={voice.offered && voice.state.phase === 'idle' ? () => void voice.controller?.start('new') : undefined} />
+        {talkingInNew && <div className="welcome-voice"><VoiceBar restartIn="new" /></div>}
+      </> : <>
         <ConversationThreadView
           thread={thread}
           language={language}
@@ -124,7 +143,11 @@ export function ChatPage({ conversationId }: { conversationId: string | null }) 
   </main></SeluIdentityProvider>
 }
 
-function WelcomeState({ onCreate }: { onCreate: () => void }) {
-  return <div className="welcome-state"><div className="welcome-mark"><BrandMark animated /></div><span className="eyebrow">{t('yourSelu')}</span><h1>{t('welcomeTitle')}</h1><p>{t('welcomeBody')}</p><button className="primary-button" onClick={onCreate}>{t('startConversation')}<Sparkles /></button></div>
+/** Where a conversation begins: by writing, or — when this Selu holds voice conversations itself — by talking. */
+export function WelcomeState({ onCreate, onTalk }: { onCreate: () => void; onTalk?: () => void }) {
+  return <div className="welcome-state"><div className="welcome-mark"><BrandMark animated /></div><span className="eyebrow">{t('yourSelu')}</span><h1>{t('welcomeTitle')}</h1><p>{t('welcomeBody')}</p><div className="welcome-actions">
+    <button className="primary-button" onClick={onCreate}>{t('startConversation')}<Sparkles /></button>
+    {onTalk && <button type="button" className="welcome-talk" onClick={onTalk}><AudioLines aria-hidden="true" />{t('startTalking')}</button>}
+  </div></div>
 }
 

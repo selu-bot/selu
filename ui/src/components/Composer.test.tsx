@@ -13,7 +13,7 @@ const photo: SelectedPhoto = {
   size_bytes: 3,
 }
 
-function render(supportsPhotoUploads: boolean, photos: SelectedPhoto[] = []) {
+function render(supportsPhotoUploads: boolean, photos: SelectedPhoto[] = [], onTalk?: () => void) {
   return renderToStaticMarkup(createElement(Composer, {
     value: '',
     disabled: false,
@@ -25,6 +25,7 @@ function render(supportsPhotoUploads: boolean, photos: SelectedPhoto[] = []) {
     onAddPhotos: vi.fn(),
     onRemovePhoto: vi.fn(),
     onSend: vi.fn(),
+    onTalk,
   }))
 }
 
@@ -49,5 +50,19 @@ describe('Composer photo controls', () => {
     expect(html).toContain('src="data:image/jpeg;base64,/9j/"')
     expect(html).toContain('aria-label="Remove photo: garden.jpg"')
     expect(html).toMatch(/<button class="send-button" aria-label="Send">/)
+  })
+})
+
+describe('Composer voice control', () => {
+  it('has no voice control at all when the Selu holds no voice conversations', () => {
+    const html = render(true)
+    expect(html).not.toContain('Start talking')
+    expect(html).not.toContain('is-voice')
+  })
+
+  it('offers to start talking when it does', () => {
+    const html = render(false, [], vi.fn())
+    expect(html).toContain('aria-label="Start talking"')
+    expect(html).toMatch(/<button type="button" class="composer-tool is-voice"/)
   })
 })

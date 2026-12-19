@@ -11532,3 +11532,122 @@ entries:
     answers and one that needs a tap (the phone says so); it goes on with
     the iPhone locked and ends after silence; CarPlay; nothing is sent
     before "Start talking"; nothing is stored on the phone.
+
+- id: 2026-12-19-web-live-voice
+  date: 2026-12-19
+  pr:
+  area: web
+  type: added
+  audience: users
+  summary: "The web app holds a live voice conversation with the Selu: Start talking in any chat, talk over it, mute, answer its questions by voice or by click"
+  affected_files:
+    - ui/src/features/voice/VoiceProvider.tsx
+    - ui/src/features/voice/VoiceBar.tsx
+    - ui/src/features/voice/controller.ts
+    - ui/src/features/voice/session.ts
+    - ui/src/features/voice/audio.ts
+    - ui/src/features/voice/pcm.ts
+    - ui/src/features/voice/copy.ts
+    - ui/src/components/Composer.tsx
+    - ui/src/components/ConversationMessage.tsx
+    - ui/src/features/chat/ChatPage.tsx
+    - ui/src/features/chat/ConversationThreadView.tsx
+    - ui/src/features/seluchat/SeluChatPage.tsx
+    - ui/src/features/connections/VoiceSection.tsx
+    - crates/selu-orchestrator/src/voice/session.rs
+  docs_sections:
+    - user-guide/channels/web-chat
+    - user-guide/selu/talking
+    - user-guide/selu/approvals
+    - user-guide/self-hosting/remote-access
+    - reference/voice-sessions
+  details: |
+    The docs pages are not written yet; this is what they have to say.
+    Checked in Chromium, Chrome, Firefox and WebKit against the real
+    server code with stand-ins for the voice services. Nobody has yet
+    held a conversation through a real microphone, real speakers and a
+    real voice service in a browser: say what it does, not how it sounds.
+
+    WHERE IT IS (web-chat)
+    - Only when the Selu has a voice service set up (Settings ->
+      Connections -> Voice; `voice.mode` is `live` in
+      `GET /api/v1/instance`). Without one there is no voice control in
+      the browser at all: the browser has no voice of its own to fall
+      back to, unlike the iPhone. The settings card says so.
+    - A button "Start talking" (wave icon) sits in the message box, left
+      of Send, in the chat with the Selu and in every other chat. The
+      start page of a new chat has a "Start talking" button too: it
+      starts a new chat by voice. That chat appears in the list with the
+      first thing said; if nothing is said, no chat is left behind.
+    - While talking, the message box is replaced by a voice bar: what is
+      happening ("Allow the microphone", "Getting ready…", "I'm
+      listening", "<name> is working" or the name of what it is doing,
+      "<name> is speaking", "Reconnecting…"), a level meter, and the
+      buttons Mute/Unmute, "Stop the answer" (while it speaks) and End.
+    - One can speak while the Selu is speaking; it stops at once.
+    - What was said appears in the chat as ordinary messages with a
+      small "Spoken" mark, the person's words once they are understood,
+      the Selu's answer as it forms and for good when the answer ends.
+      They are there after a reload and on the phone.
+    - Muting keeps the conversation; the Selu does not hear anything
+      until the microphone is switched on again.
+    - Leaving the chat ends the conversation. One conversation per
+      browser tab.
+    - First use: the browser asks for the microphone. The line under the
+      bar says where the sound goes: to the Selu and the voice service
+      set up there; nothing is recorded in the browser.
+
+    QUESTIONS (approvals)
+    - When the Selu needs a confirmation it asks aloud and shows the
+      question in the chat with "Yes, go ahead" and "No". For most
+      questions a spoken yes or no is enough ("Say yes or no — or choose
+      here."); a click works as well.
+    - For the ones the Selu does not accept by voice (the same ones as
+      on the phone) the card says "This one needs your answer here. A
+      spoken yes isn't enough." and only the click counts. The click is
+      the ordinary approval decision of the signed-in web app
+      (`POST /api/v1/approvals/{id}/decision`, `via: web`).
+      OPEN DECISION FOR JAN: whether a click in a signed-in browser
+      should count for these as a tap on the unlocked phone does. The
+      contract and the server allow it today; if that changes, this
+      paragraph changes.
+    - The same question is not shown twice (no second approval card).
+
+    WHEN IT ENDS OR CANNOT START (web-chat; each is one plain sentence
+    in the bar, with "Start talking" again where that makes sense)
+    - quiet for a while; held somewhere else now (another window or the
+      phone: the newest wins, the older one says why and does not take
+      it back); the Selu's voice cannot be reached; connection
+      interrupted (it first tries again by itself for about 15 seconds,
+      "Reconnecting…"); microphone refused; no microphone; microphone or
+      speakers not available; signed out; chat no longer there; voice
+      switched off in the settings meanwhile.
+    - No secure address: browsers give a page the microphone only over
+      `https://` or on the computer itself (`localhost`). Opened as
+      `http://<name or address in the home network>`, "Start talking"
+      says so and does not start. THIS BELONGS ON remote-access AND IN
+      THE VOICE SETUP: whoever wants voice in the browser from another
+      device needs Selu behind https (a reverse proxy with a
+      certificate, Tailscale with HTTPS, Cloudflare Tunnel). The iPhone
+      app is not affected.
+    - Sound held back by the browser (autoplay rules): the bar offers
+      "Turn sound on". Starting by click normally allows sound.
+    - Browsers: current Chrome, Edge, Firefox and Safari. A browser
+      that cannot cancel its own echo is used turn by turn (the bar
+      says to wait until the Selu has finished). Safari on a real Mac,
+      iPhone or iPad has not been tried, only its engine.
+    - A reverse proxy has to pass WebSockets (entry
+      `2026-12-19-voice-reverse-proxy`).
+
+    FOR reference/voice-sessions (two things the server now does; the
+    contract's messages are unchanged)
+    - Silence is counted from when the client has played the answer out,
+      not from when the Selu has sent it: the server reckons the playing
+      time of the audio it sent (and forgets it when the client reports
+      `output.cleared` or the answer is cancelled). Before, a long answer
+      delivered faster than it plays could end the conversation for
+      silence while the person was still listening to it.
+    - `message.created` for spoken messages (the ordinary conversation
+      events) carries `created_at` in the same UTC form as everywhere
+      else; it had no zone, so a browser showed the time off by its
+      offset until the next reload.

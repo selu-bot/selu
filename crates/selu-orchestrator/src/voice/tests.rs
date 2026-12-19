@@ -925,6 +925,120 @@ async fn voice_time_and_what_the_service_counted_are_recorded_and_silence_ends_i
     assert!(summary.today.voice.seconds >= 1);
 }
 
+/// Sound arrives faster than it plays. A browser showed it: with a short
+/// silence setting, a long answer was cut off in the middle by "it was
+/// quiet for a while".
+#[tokio::test]
+async fn an_answer_the_person_is_still_listening_to_is_not_silence() {
+    let voice = voice_app(Kind::SpeechToSpeech, Speaks::Realtime).await;
+    voice.app.state.voice.set_timing(Timing {
+        silence: Some(Duration::from_millis(500)),
+        ..quick()
+    });
+    let mut talk = talk(&voice).await;
+    let conn = voice.fake.conn(0).await;
+    let speak = |seconds: usize| {
+        let audio = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            vec![0u8; 48_000 * seconds],
+        );
+        conn.send(json!({ "type": "response.created", "response": { "id": "resp" } }));
+        conn.send(json!({
+            "type": "response.output_audio.delta", "item_id": "long",
+            "output_index": 0, "content_index": 0, "delta": audio,
+        }));
+        conn.send(json!({
+            "type": "response.output_audio_transcript.done", "item_id": "long",
+            "output_index": 0, "content_index": 0, "transcript": "A long answer.",
+        }));
+        conn.send(
+            json!({ "type": "response.done", "response": { "id": "resp", "status": "completed" } }),
+        );
+    };
+
+    // Two seconds of answer, all of it there at once.
+    conn.user_says("Tell me about the week.").await;
+    let sent = std::time::Instant::now();
+    speak(2);
+    let ended = talk.until_state("ended").await;
+    assert_eq!(ended["reason"], "silence");
+    assert!(
+        sent.elapsed() >= Duration::from_millis(2400),
+        "the silence began only after the answer had played, not {:?} after it was sent",
+        sent.elapsed()
+    );
+
+    // Talked over, the rest is never played: the silence counts from there.
+    let mut talk = self::talk(&voice).await;
+    let conn = voice.fake.conn(1).await;
+    let speak = |seconds: usize| {
+        let audio = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            vec![0u8; 48_000 * seconds],
+        );
+        conn.send(json!({ "type": "response.created", "response": { "id": "resp" } }));
+        conn.send(json!({
+            "type": "response.output_audio.delta", "item_id": "long",
+            "output_index": 0, "content_index": 0, "delta": audio,
+        }));
+    };
+    speak(60);
+    talk.until_state("speaking").await;
+    let cut = std::time::Instant::now();
+    conn.user_says("Stop.").await;
+    talk.from
+        .send(FromClient::Cleared {
+            item_id: "long".into(),
+            played_ms: 300,
+        })
+        .await
+        .unwrap();
+    let ended = talk.until_state("ended").await;
+    assert_eq!(ended["reason"], "silence");
+    assert!(cut.elapsed() < Duration::from_secs(5));
+}
+
+/// A spoken message is announced to everyone who has the conversation open
+/// with the same time, in the same form, that reading the conversation
+/// gives: UTC with its zone. A browser reads a time without one as local.
+#[tokio::test]
+async fn a_spoken_message_is_announced_with_the_time_the_conversation_gives() {
+    let voice = voice_app(Kind::SpeechToSpeech, Speaks::Realtime).await;
+    let mut bus = voice.app.state.conversation_events.subscribe();
+    let mut talk = talk(&voice).await;
+    let conn = voice.fake.conn(0).await;
+    conn.user_says("Hello Selu.").await;
+    conn.selu_says("Hello!").await;
+    talk.until_where("the answer as a message", |event| {
+        event["type"] == "transcript" && event["role"] == "assistant" && event["final"] == true
+    })
+    .await;
+
+    let mut announced = Vec::new();
+    while let Ok(event) = bus.try_recv() {
+        if event.event_type == "message.created" {
+            announced.push(event.payload["message"].clone());
+        }
+    }
+    assert_eq!(announced.len(), 2);
+    let stored =
+        crate::services::conversations::list_messages(&voice.app.state.db, &talk.thread_id, 100)
+            .await
+            .unwrap();
+    for message in announced {
+        let at = message["created_at"].as_str().unwrap();
+        assert!(at.ends_with('Z'), "{at} names no zone");
+        assert!(chrono::DateTime::parse_from_rfc3339(at).is_ok());
+        let read = stored
+            .iter()
+            .find(|stored| stored.id == message["id"].as_str().unwrap())
+            .expect("the announced message is in the conversation");
+        assert_eq!(read.created_at, at);
+        assert_eq!(message["spoken"], true);
+    }
+    talk.end().await;
+}
+
 #[tokio::test]
 async fn a_second_session_in_the_same_conversation_takes_it_over() {
     let voice = voice_app(Kind::SpeechToSpeech, Speaks::Realtime).await;

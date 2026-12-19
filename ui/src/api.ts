@@ -32,6 +32,8 @@ export type Message = {
   compacted: boolean
   /** Set when the message is a card Selu put into the Selu chat. */
   card_id?: string | null
+  /** Said in a voice conversation: recognised from the person's voice, or said aloud by the Selu. */
+  spoken?: boolean
   tool_calls?: unknown
   attachments?: MessageAttachment[] | null
 }

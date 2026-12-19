@@ -4,6 +4,9 @@ import type { Message, SlashCommand } from '../../api'
 import { ActivityTrail, ApprovalCard, ConversationMessage, StreamingMessage } from '../../components/ConversationMessage'
 import { Composer } from '../../components/Composer'
 import { t } from '../../i18n'
+import { isSpokenIn } from '../voice/session'
+import { VoiceBar, VoiceLines, VoiceQuestion } from '../voice/VoiceBar'
+import { useVoice } from '../voice/VoiceProvider'
 import type { ConversationThread } from './useConversationThread'
 
 type ThreadViewProps = {
@@ -35,6 +38,10 @@ export function ConversationThreadView({ thread, language, timezone, supportsPho
   const [showJump, setShowJump] = useState(false)
   const { snapshot, visibleMessages, active } = thread
   const approval = snapshot.data?.pending_approval ?? null
+  // A voice conversation held here takes the composer's place; what is said forms at the end of the messages.
+  const voice = useVoice()
+  const spoken = isSpokenIn(voice.state, thread.id)
+  const canTalk = voice.offered && thread.id !== null && voice.state.phase === 'idle'
 
   useEffect(() => {
     const node = viewport.current
@@ -48,12 +55,14 @@ export function ConversationThreadView({ thread, language, timezone, supportsPho
     }
     if (showJump) return
     node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' })
-  }, [openAtId, visibleMessages.length, thread.streamedText, thread.streamedParts, thread.progress, showJump])
+  }, [openAtId, visibleMessages.length, thread.streamedText, thread.streamedParts, thread.progress, showJump, voice.state.userLine, voice.state.assistantLine])
   useEffect(() => {
     if (focusComposerKey) viewport.current?.parentElement?.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus({ preventScroll: true })
   }, [focusComposerKey])
 
-  const approvalCard = approval && <ApprovalCard key={approval.approval_id} approval={approval} busy={thread.decideApproval.isPending} onDecision={(approved, draft) => thread.decideApproval.mutate({ id: approval.approval_id, approved, draft })} />
+  // A question asked aloud is shown by the voice conversation itself, once.
+  const askedAloud = spoken && voice.state.question !== null && voice.state.question.id === approval?.approval_id
+  const approvalCard = approval && !askedAloud && <ApprovalCard key={approval.approval_id} approval={approval} busy={thread.decideApproval.isPending} onDecision={(approved, draft) => thread.decideApproval.mutate({ id: approval.approval_id, approved, draft })} />
 
   return <>
     <div className="message-viewport" ref={viewport} onScroll={(event) => {
@@ -65,11 +74,12 @@ export function ConversationThreadView({ thread, language, timezone, supportsPho
       <ActivityTrail items={thread.progress} active={active} />
       {!pinApproval && approvalCard}
       <StreamingMessage parts={thread.streamedParts} text={thread.streamedText} />
+      {spoken && <VoiceLines withoutAssistant={Boolean(thread.streamedText) || thread.streamedParts.length > 0} />}
     </div></div>
     {showJump && <button className="jump-to-latest" onClick={() => { viewport.current?.scrollTo({ top: viewport.current.scrollHeight, behavior: 'smooth' }); setShowJump(false) }}><ArrowDown />{t('jumpToLatest')}</button>}
     {/* What the conversation itself waits for comes first; a card that asks follows once that is answered. */}
-    {pinApproval && approvalCard ? <div className="pinned-approval">{approvalCard}</div> : pinned && <div className="pinned-approval">{pinned}</div>}
-    {readOnlyNote ? <p className="composer composer-elsewhere" role="note">{readOnlyNote}</p> : <Composer
+    {spoken && voice.state.question ? <VoiceQuestion /> : pinApproval && approvalCard ? <div className="pinned-approval">{approvalCard}</div> : pinned && <div className="pinned-approval">{pinned}</div>}
+    {readOnlyNote ? <p className="composer composer-elsewhere" role="note">{readOnlyNote}</p> : spoken && thread.id ? <VoiceBar restartIn={thread.id} /> : <Composer
       value={thread.draft}
       photos={thread.photos}
       supportsPhotoUploads={supportsPhotoUploads}
@@ -81,6 +91,7 @@ export function ConversationThreadView({ thread, language, timezone, supportsPho
       disabled={thread.sending || active}
       busy={active}
       commands={commands}
+      onTalk={canTalk ? () => void voice.controller?.start(thread.id!) : undefined}
     />}
   </>
 }
