@@ -39,6 +39,11 @@ struct InstanceResponse {
     /// Further addresses this Selu can be reached at, as the administrator
     /// listed them. A phone adds them to the ones it tries.
     addresses: Vec<String>,
+    /// How voice conversations are held: `{"mode": "live", "kind": …}`
+    /// when this Selu holds them itself through a voice service, or
+    /// `{"mode": "on_device", "reason": …}` when the device recognises
+    /// and speaks by itself.
+    voice: serde_json::Value,
 }
 
 async fn instance(principal: ApiPrincipal, State(db): State<SqlitePool>) -> Response {
@@ -59,7 +64,18 @@ async fn instance(principal: ApiPrincipal, State(db): State<SqlitePool>) -> Resp
             return internal_error();
         }
     };
+    let voice = match crate::voice::settings::mode_for(&db, &principal.user_id).await {
+        Ok(mode) if mode.mode != crate::voice::settings::ON_DEVICE => {
+            serde_json::json!({ "mode": "live", "kind": mode.mode, "voice": mode.voice })
+        }
+        Ok(mode) => serde_json::json!({ "mode": "on_device", "reason": mode.reason }),
+        Err(error) => {
+            tracing::error!("Could not read the voice mode: {error:#}");
+            serde_json::json!({ "mode": "on_device", "reason": "unavailable" })
+        }
+    };
     Json(InstanceResponse {
+        voice,
         instance_id,
         push_enabled: crate::notifications::settings::push_enabled(&db).await,
         timezone: principal.timezone.clone(),

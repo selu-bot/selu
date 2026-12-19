@@ -967,7 +967,12 @@ async fn decide_approval(
 ) -> Response {
     // The question is a row: it can be answered after a restart, and by
     // whichever of the user's clients gets there first.
-    let via = decision.via.as_deref().unwrap_or("app");
+    // "voice" is only ever recorded by a voice session that heard the yes.
+    let via = decision
+        .via
+        .as_deref()
+        .filter(|via| *via != "voice")
+        .unwrap_or("app");
     if let (true, Some(text)) = (decision.approved, decision.draft.as_deref()) {
         use crate::permissions::approvals::DraftRefused;
         match crate::services::approvals::edit_draft(&state, &user.user_id, &approval_id, text)

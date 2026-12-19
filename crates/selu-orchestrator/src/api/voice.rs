@@ -3,7 +3,7 @@
 //! - `GET /api/v1/voice` — how this person's voice conversations are held
 //!   right now: through a voice service (`speech_to_speech`, `voice_front`)
 //!   or on the device itself (`on_device`).
-//! - `GET /api/v1/voice/session` — the WebSocket of one voice conversation.
+//! - `GET /api/v1/voice/sessions` — the WebSocket of one voice conversation.
 //! - `GET` / `PUT /api/v1/voice/settings` — which voice service this Selu
 //!   uses. Administrators only.
 //!
@@ -48,7 +48,7 @@ const PING_EVERY: Duration = Duration::from_secs(20);
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/voice", get(read_mode))
-        .route("/api/v1/voice/session", get(open_session))
+        .route("/api/v1/voice/sessions", get(open_session))
         .route(
             "/api/v1/voice/settings",
             get(read_settings).put(put_settings),
@@ -73,8 +73,8 @@ async fn read_mode(user: ApiPrincipal, State(state): State<AppState>) -> Respons
             "reason": mode.reason,
             "voice": mode.voice,
             "silence_seconds": mode.silence_seconds,
-            "session_path": "/api/v1/voice/session",
-            "audio": { "format": "pcm16", "sample_rate": SAMPLE_RATE, "channels": 1 },
+            "session_path": "/api/v1/voice/sessions",
+            "audio": { "codec": "pcm16", "sample_rate": SAMPLE_RATE, "channels": 1 },
         }))
         .into_response(),
         Err(error) => {
@@ -164,7 +164,13 @@ struct SessionQuery {
     /// `main` (the ongoing chat with the Selu), `new`, or the id of one of
     /// the person's conversations.
     #[serde(default)]
-    conversation: Option<String>,
+    conversation_id: Option<String>,
+    /// The session a client had before its connection dropped. Sessions
+    /// are not kept: it gets a new one on the same conversation, which is
+    /// told what was said so far.
+    #[serde(default)]
+    #[allow(dead_code)]
+    resume: Option<String>,
 }
 
 /// A browser sends where the page came from; a page from somewhere else
@@ -224,8 +230,10 @@ async fn open_session(
     match settings::mode_for(&state.db, &user.user_id).await {
         Ok(mode) if mode.mode != settings::ON_DEVICE => {}
         Ok(mode) => {
+            // The same answer a Selu from before live voice gives, so an
+            // app takes its own voice without more ado.
             return (
-                StatusCode::CONFLICT,
+                StatusCode::NOT_FOUND,
                 Json(json!({
                     "error": {
                         "code": "voice.not_available",
@@ -248,7 +256,7 @@ async fn open_session(
     }
 
     let found = async {
-        match query.conversation.as_deref().unwrap_or("main") {
+        match query.conversation_id.as_deref().unwrap_or("main") {
             "main" => {
                 let (pipe_id, thread_id) =
                     crate::agents::main_thread::get_or_create(&state.db, &user.user_id).await?;
@@ -306,16 +314,22 @@ async fn open_session(
         .on_upgrade(move |socket| serve(socket, state, who))
 }
 
+/// The last event of a conversation.
+fn is_end(event: &Value) -> bool {
+    event["type"] == "state" && event["state"] == "ended"
+}
+
 /// What a client says in a text frame.
 fn read_event(text: &str) -> Option<FromClient> {
     let event: Value = serde_json::from_str(text).ok()?;
     match event["type"].as_str()? {
-        "interrupt" => Some(FromClient::Interrupt),
+        "response.cancel" => Some(FromClient::Interrupt),
+        "input.muted" => Some(FromClient::Muted(event["muted"].as_bool().unwrap_or(false))),
         "output.cleared" => Some(FromClient::Cleared {
             item_id: event["item_id"].as_str()?.to_string(),
             played_ms: event["played_ms"].as_u64().unwrap_or(0),
         }),
-        "end" => Some(FromClient::End),
+        "session.end" => Some(FromClient::End),
         _ => None,
     }
 }
@@ -336,7 +350,7 @@ async fn serve(socket: WebSocket, state: AppState, who: Who) {
                 let (message, last) = match out {
                     ToClient::Audio(pcm) => (Message::Binary(pcm), false),
                     ToClient::Event(event) => {
-                        let last = event["type"] == "session.ended";
+                        let last = is_end(&event);
                         (Message::Text(event.to_string().into()), last)
                     }
                 };
@@ -355,7 +369,7 @@ async fn serve(socket: WebSocket, state: AppState, who: Who) {
                         let _ = from_client.send(FromClient::End).await;
                         // Let the session write down what was said.
                         while let Some(out) = session_rx.recv().await {
-                            if matches!(&out, ToClient::Event(event) if event["type"] == "session.ended") {
+                            if matches!(&out, ToClient::Event(event) if is_end(event)) {
                                 break;
                             }
                         }
@@ -384,4 +398,470 @@ async fn serve(socket: WebSocket, state: AppState, who: Who) {
         .await;
     drop(from_client);
     let _ = session.await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proactive::test_support::{TestApp, test_app};
+    use crate::services::auth::{self as sessions, SESSION_COOKIE};
+    use crate::voice::fakes::{FakeVoice, Speaks, tenth_of_a_second};
+    use crate::voice::link::Endpoints;
+    use axum::body::Body;
+    use axum::http::Request;
+    use http_body_util::BodyExt;
+    use tokio_tungstenite::tungstenite::{
+        self, client::IntoClientRequest, protocol::Message as Frame,
+    };
+    use tower::ServiceExt;
+
+    const ORIGIN: &str = "http://selu.test";
+
+    fn app_router(app: &TestApp) -> Router {
+        router()
+            .merge(crate::api::instance::router())
+            .merge(crate::api::conversations::router())
+            .layer(Extension(ExternalOrigin(ORIGIN.to_string())))
+            .with_state(app.state.clone())
+    }
+
+    /// The API on a real port, for a real WebSocket.
+    async fn serve_api(app: &TestApp) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = app_router(app);
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        format!("ws://{address}")
+    }
+
+    async fn with_voice(app: &TestApp) -> FakeVoice {
+        let fake = FakeVoice::start(Speaks::Realtime).await;
+        let key = app.state.credentials.encrypt_raw(b"sk-test").unwrap();
+        sqlx::query(
+            "INSERT INTO llm_providers (id, display_name, api_key_encrypted, active)
+             VALUES ('openai', 'OpenAI', ?, 1)",
+        )
+        .bind(key)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE voice_settings SET kind = 'speech_to_speech', provider_id = 'openai',
+             model_id = 'gpt-realtime-2.1', voice = 'marin'",
+        )
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+        app.state.voice.set_endpoints(Endpoints {
+            openai_ws: fake.address.clone(),
+            bedrock: fake.address.clone(),
+            bedrock_h2_prior_knowledge: true,
+        });
+        fake
+    }
+
+    async fn cookie(app: &TestApp, user_id: &str) -> String {
+        let session = sessions::create_session(&app.state.db, user_id)
+            .await
+            .unwrap();
+        format!("{SESSION_COOKIE}={session}")
+    }
+
+    fn opening(
+        base: &str,
+        query: &str,
+        cookie: Option<&str>,
+        origin: Option<&str>,
+    ) -> tungstenite::handshake::client::Request {
+        let mut request = format!("{base}/api/v1/voice/sessions{query}")
+            .into_client_request()
+            .unwrap();
+        if let Some(cookie) = cookie {
+            request
+                .headers_mut()
+                .insert("Cookie", cookie.parse().unwrap());
+        }
+        if let Some(origin) = origin {
+            request
+                .headers_mut()
+                .insert("Origin", origin.parse().unwrap());
+        }
+        request
+    }
+
+    /// The status and error code a refused opening is answered with.
+    async fn refused(request: tungstenite::handshake::client::Request) -> (u16, String) {
+        match tokio_tungstenite::connect_async(request).await {
+            Err(tungstenite::Error::Http(response)) => {
+                let body: Value = response
+                    .body()
+                    .as_deref()
+                    .and_then(|body| serde_json::from_slice(body).ok())
+                    .unwrap_or_default();
+                (
+                    response.status().as_u16(),
+                    body["error"]["code"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                )
+            }
+            Ok(_) => panic!("the voice conversation was opened"),
+            Err(error) => panic!("unexpected: {error}"),
+        }
+    }
+
+    async fn get_json(app: &TestApp, path: &str, cookie: &str) -> (StatusCode, Value) {
+        send_json(app, "GET", path, cookie, None).await
+    }
+
+    async fn send_json(
+        app: &TestApp,
+        method: &str,
+        path: &str,
+        cookie: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::COOKIE, cookie)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
+            .unwrap();
+        let response = app_router(app).oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&body).unwrap_or_default())
+    }
+
+    #[tokio::test]
+    async fn a_signed_in_client_holds_a_voice_conversation_over_one_websocket() {
+        let app = test_app().await;
+        let fake = with_voice(&app).await;
+        let base = serve_api(&app).await;
+        let cookie = cookie(&app, &app.user_id).await;
+
+        // The Selu says that it holds voice conversations itself.
+        let (_, instance) = get_json(&app, "/api/v1/instance", &cookie).await;
+        assert_eq!(instance["voice"]["mode"], "live");
+        assert_eq!(instance["voice"]["kind"], "speech_to_speech");
+        let (_, mode) = get_json(&app, "/api/v1/voice", &cookie).await;
+        assert_eq!(mode["mode"], "speech_to_speech");
+        assert_eq!(mode["audio"]["sample_rate"], 24000);
+
+        let (mut socket, _) = tokio_tungstenite::connect_async(opening(
+            &base,
+            "?conversation_id=new&resume=gone",
+            Some(&cookie),
+            Some(ORIGIN),
+        ))
+        .await
+        .expect("the conversation opens");
+        let mut events: Vec<Value> = Vec::new();
+        let mut audio = 0;
+        let mut until = async |socket: &mut tokio_tungstenite::WebSocketStream<_>,
+                               events: &mut Vec<Value>,
+                               audio: &mut usize,
+                               test: &dyn Fn(&Value) -> bool| {
+            loop {
+                let frame = tokio::time::timeout(Duration::from_secs(8), socket.next())
+                    .await
+                    .unwrap_or_else(|_| panic!("nothing more came; got {events:#?}"));
+                match frame {
+                    Some(Ok(Frame::Binary(pcm))) => *audio += pcm.len(),
+                    Some(Ok(Frame::Text(text))) => {
+                        let event: Value = serde_json::from_str(text.as_str()).unwrap();
+                        events.push(event.clone());
+                        if test(&event) {
+                            return event;
+                        }
+                    }
+                    Some(Ok(Frame::Close(_))) | None => panic!("closed early; got {events:#?}"),
+                    Some(Ok(_)) => {}
+                    Some(Err(error)) => panic!("{error}"),
+                }
+            }
+        };
+        let ready = until(&mut socket, &mut events, &mut audio, &|event| {
+            event["type"] == "session.ready"
+        })
+        .await;
+        assert_eq!(ready["audio"]["output"]["codec"], "pcm16");
+        assert_eq!(ready["audio"]["input"]["sample_rate"], 24000);
+        // A new conversation was made for it, and it is this person's.
+        let conversation_id = ready["conversation_id"].as_str().unwrap().to_string();
+        let owner = conversations::conversation_owner(&app.state.db, &conversation_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(owner.0, app.user_id);
+
+        // Sound goes in as binary frames and comes back as binary frames.
+        let conn = fake.conn(0).await;
+        socket
+            .send(Frame::Binary(tenth_of_a_second().into()))
+            .await
+            .unwrap();
+        socket
+            .send(Frame::text(
+                json!({ "type": "input.muted", "muted": false }).to_string(),
+            ))
+            .await
+            .unwrap();
+        conn.user_says("Hello Selu.").await;
+        conn.selu_says("Hello!").await;
+        let said = until(&mut socket, &mut events, &mut audio, &|event| {
+            event["type"] == "transcript" && event["role"] == "assistant" && event["final"] == true
+        })
+        .await;
+        assert_eq!(said["text"], "Hello!");
+        assert_eq!(audio, 4800);
+        assert_eq!(
+            conn.audio_bytes.load(std::sync::atomic::Ordering::SeqCst),
+            4800
+        );
+        // No key and no address of the voice service ever reaches the client.
+        assert!(!format!("{events:?}").contains("sk-test"));
+        assert!(!format!("{events:?}").contains(&fake.address));
+
+        socket
+            .send(Frame::text(json!({ "type": "session.end" }).to_string()))
+            .await
+            .unwrap();
+        let ended = until(&mut socket, &mut events, &mut audio, &|event| {
+            event["type"] == "state" && event["state"] == "ended"
+        })
+        .await;
+        assert_eq!(ended["reason"], "client");
+    }
+
+    #[tokio::test]
+    async fn an_opening_is_refused_before_the_upgrade() {
+        let app = test_app().await;
+        let base = serve_api(&app).await;
+        let mine = cookie(&app, &app.user_id).await;
+
+        // No voice service: the same answer a Selu from before gives.
+        let (_, instance) = get_json(&app, "/api/v1/instance", &mine).await;
+        assert_eq!(
+            instance["voice"],
+            json!({ "mode": "on_device", "reason": "not_set_up" })
+        );
+        assert_eq!(
+            refused(opening(&base, "", Some(&mine), Some(ORIGIN))).await,
+            (404, "voice.not_available".to_string())
+        );
+
+        let _fake = with_voice(&app).await;
+        // Nobody signed in.
+        assert_eq!(refused(opening(&base, "", None, None)).await.0, 401);
+        // A page from somewhere else, with the person's cookie.
+        assert_eq!(
+            refused(opening(
+                &base,
+                "",
+                Some(&mine),
+                Some("https://evil.example")
+            ))
+            .await
+            .0,
+            403
+        );
+        // Somebody else's conversation.
+        let other = uuid::Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO users (id, username, display_name, password_hash, language, timezone) VALUES (?, ?, 'Other', 'x', 'en', 'UTC')")
+            .bind(&other)
+            .bind(&other)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        crate::services::pipes::ensure_web_pipe(&app.state.db, &other, "Other").await;
+        let (_, theirs) = crate::agents::main_thread::get_or_create(&app.state.db, &other)
+            .await
+            .unwrap();
+        assert_eq!(
+            refused(opening(
+                &base,
+                &format!("?conversation_id={theirs}"),
+                Some(&mine),
+                Some(ORIGIN)
+            ))
+            .await,
+            (404, "conversation.not_found".to_string())
+        );
+        assert_eq!(app.state.voice.held(), 0);
+    }
+
+    #[tokio::test]
+    async fn only_an_administrator_chooses_the_voice_service() {
+        let app = test_app().await;
+        let person = cookie(&app, &app.user_id).await;
+        let (status, _) = get_json(&app, "/api/v1/voice/settings", &person).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        sqlx::query("UPDATE users SET is_admin = 1 WHERE id = ?")
+            .bind(&app.user_id)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        let admin = cookie(&app, &app.user_id).await;
+        let (status, view) = get_json(&app, "/api/v1/voice/settings", &admin).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(view["settings"]["kind"], "off");
+        assert_eq!(view["offerings"].as_array().unwrap().len(), 3);
+
+        let choose = |kind: &str, provider: &str| json!({ "kind": kind, "provider_id": provider, "model_id": "", "voice": "" });
+        // Bedrock has no voice in front.
+        let (status, body) = send_json(
+            &app,
+            "PUT",
+            "/api/v1/voice/settings",
+            &admin,
+            Some(choose("voice_front", "bedrock")),
+        )
+        .await;
+        assert_eq!(
+            (status, body["error"]["code"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("voice.not_offered"))
+        );
+        // No key stored for the provider yet.
+        let (status, body) = send_json(
+            &app,
+            "PUT",
+            "/api/v1/voice/settings",
+            &admin,
+            Some(choose("voice_front", "openai")),
+        )
+        .await;
+        assert_eq!(
+            (status, body["error"]["code"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("voice.provider_not_set_up"))
+        );
+
+        let key = app.state.credentials.encrypt_raw(b"sk-test").unwrap();
+        sqlx::query("INSERT INTO llm_providers (id, display_name, api_key_encrypted, active) VALUES ('openai', 'OpenAI', ?, 1)")
+            .bind(key)
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        let (status, view) = send_json(
+            &app,
+            "PUT",
+            "/api/v1/voice/settings",
+            &admin,
+            Some(choose("voice_front", "openai")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{view}");
+        // What was left open is filled with what the service recommends.
+        assert_eq!(view["settings"]["model_id"], "gpt-live-1.2");
+        assert!(!view.to_string().contains("sk-test"));
+        let (_, mode) = get_json(&app, "/api/v1/voice", &person).await;
+        assert_eq!(mode["mode"], "voice_front");
+    }
+
+    #[tokio::test]
+    async fn a_run_can_be_stopped_and_new_words_can_replace_it() {
+        let app = test_app().await;
+        let person = cookie(&app, &app.user_id).await;
+        let (_, thread) = crate::agents::main_thread::get_or_create(&app.state.db, &app.user_id)
+            .await
+            .unwrap();
+        let send = |text: &str, interrupt: bool| json!({ "text": text, "client_message_id": uuid::Uuid::new_v4().to_string(), "interrupt": interrupt });
+        let status_of = async |run_id: &str| -> String {
+            sqlx::query_scalar("SELECT status FROM conversation_runs WHERE id = ?")
+                .bind(run_id)
+                .fetch_one(&app.state.db)
+                .await
+                .unwrap()
+        };
+        let messages = format!("/api/v1/conversations/{thread}/messages");
+
+        let _held = app.model.hold_next().await;
+        let (status, first) = send_json(
+            &app,
+            "POST",
+            &messages,
+            &person,
+            Some(send("Write a long story.", false)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        let first = first["run"]["id"].as_str().unwrap().to_string();
+        let thinking = async |calls: usize| {
+            for _ in 0..200 {
+                if app.model.calls().await.len() == calls {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+            panic!("the model was never asked");
+        };
+        thinking(1).await;
+        // A second message is refused while the first is being answered …
+        let (status, body) = send_json(
+            &app,
+            "POST",
+            &messages,
+            &person,
+            Some(send("Another.", false)),
+        )
+        .await;
+        assert_eq!(
+            (status, body["error"]["code"].as_str()),
+            (StatusCode::CONFLICT, Some("conversation.run_in_progress"))
+        );
+        // … unless it says that it replaces it.
+        let (status, second) = send_json(
+            &app,
+            "POST",
+            &messages,
+            &person,
+            Some(send("No, a short poem.", true)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{second}");
+        assert_eq!(status_of(&first).await, "cancelled");
+        let second = second["run"]["id"].as_str().unwrap().to_string();
+        for _ in 0..200 {
+            if status_of(&second).await == "completed" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert_eq!(status_of(&second).await, "completed");
+
+        // And a run can simply be stopped.
+        let _held = app.model.hold_next().await;
+        let (_, third) = send_json(
+            &app,
+            "POST",
+            &messages,
+            &person,
+            Some(send("Tell me everything.", false)),
+        )
+        .await;
+        let third = third["run"]["id"].as_str().unwrap().to_string();
+        thinking(3).await;
+        let (status, stopped) = send_json(
+            &app,
+            "POST",
+            &format!("/api/v1/conversations/{thread}/stop"),
+            &person,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(stopped["stopped_run_ids"], json!([third]));
+        for _ in 0..200 {
+            if status_of(&third).await == "cancelled" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert_eq!(status_of(&third).await, "cancelled");
+    }
 }

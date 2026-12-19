@@ -41,6 +41,9 @@ pub enum FromClient {
     Interrupt,
     /// The client stopped playing `item_id` after this much of it.
     Cleared { item_id: String, played_ms: u64 },
+    /// The microphone was muted or opened again. Nothing is sent while
+    /// it is muted; the session only needs to know for its own clocks.
+    Muted(bool),
     /// The person ended the conversation.
     End,
 }
@@ -217,6 +220,10 @@ struct Session {
     last_activity: Instant,
     last_checkpoint: Instant,
     client_state: &'static str,
+    muted: bool,
+    /// The line each side is saying, as far as it has got.
+    user_line: String,
+    selu_line: String,
     /// The piece of speech the client was last sent.
     item: Option<String>,
     last_audio: Option<Instant>,
@@ -286,16 +293,36 @@ pub async fn run(
     mut from_client: mpsc::Receiver<FromClient>,
     to_client: mpsc::Sender<ToClient>,
 ) {
-    let ended = |reason: &str, fallback: bool| {
-        event(
-            "session.ended",
-            json!({ "reason": reason, "fallback": fallback.then_some(settings::ON_DEVICE) }),
-        )
+    // How a conversation is over: a fatal error first when the voice
+    // service is why, then the state `ended`.
+    let ended = |reason: &str| -> Vec<ToClient> {
+        let (code, said) = match reason {
+            "not_available" => (Some("voice.not_configured"), "error"),
+            "provider_unreachable" => (Some("voice.provider_unavailable"), "error"),
+            "failed" => (Some("voice.unavailable"), "error"),
+            "ended" | "client_gone" => (None, "client"),
+            other => (None, other),
+        };
+        let mut events = Vec::new();
+        if let Some(code) = code {
+            events.push(event("error", json!({ "code": code, "fatal": true })));
+        }
+        events.push(event(
+            "state",
+            json!({
+                "state": "ended",
+                "reason": said,
+                "fallback": code.map(|_| settings::ON_DEVICE),
+            }),
+        ));
+        events
     };
     let settings = match settings::load(&state.db).await {
         Ok(settings) if settings.kind != Kind::Off => settings,
         _ => {
-            let _ = to_client.send(ended("not_available", true)).await;
+            for event in ended("not_available") {
+                let _ = to_client.send(event).await;
+            }
             return;
         }
     };
@@ -313,7 +340,9 @@ pub async fn run(
         Ok(desk) => Arc::new(desk),
         Err(error) => {
             tracing::error!("Could not open a voice conversation: {error:#}");
-            let _ = to_client.send(ended("failed", true)).await;
+            for event in ended("failed") {
+                let _ = to_client.send(event).await;
+            }
             return;
         }
     };
@@ -328,7 +357,9 @@ pub async fn run(
         Ok(setup) => setup,
         Err(error) => {
             tracing::error!("Could not prepare a voice conversation: {error:#}");
-            let _ = to_client.send(ended("failed", true)).await;
+            for event in ended("failed") {
+                let _ = to_client.send(event).await;
+            }
             return;
         }
     };
@@ -336,7 +367,9 @@ pub async fn run(
         Ok(link) => link,
         Err(error) => {
             tracing::warn!("The voice service could not be reached: {error:#}");
-            let _ = to_client.send(ended("provider_unreachable", true)).await;
+            for event in ended("provider_unreachable") {
+                let _ = to_client.send(event).await;
+            }
             return;
         }
     };
@@ -385,6 +418,9 @@ pub async fn run(
         last_activity: now,
         last_checkpoint: now,
         client_state: "",
+        muted: false,
+        user_line: String::new(),
+        selu_line: String::new(),
         item: None,
         last_audio: None,
         user_speaking: false,
@@ -409,11 +445,14 @@ pub async fn run(
             "session.ready",
             json!({
                 "session_id": session.id,
-                "mode": session.kind.as_str(),
                 "conversation_id": session.who.thread_id,
+                "kind": session.kind.as_str(),
                 "voice": session.voice,
                 "language": session.language,
-                "audio": { "format": "pcm16", "sample_rate": SAMPLE_RATE, "channels": 1 },
+                "audio": {
+                    "input": { "codec": "pcm16", "sample_rate": SAMPLE_RATE, "channels": 1 },
+                    "output": { "codec": "pcm16", "sample_rate": SAMPLE_RATE, "channels": 1 },
+                },
                 "silence_seconds": session.silence.as_secs(),
             }),
         ))
@@ -452,9 +491,11 @@ pub async fn run(
             Got::Tick => session.on_tick().await,
         }
     }
-    let (reason, fallback) = session.ending.unwrap_or(("ended", false));
+    let (reason, _) = session.ending.unwrap_or(("ended", false));
     session.finish(reason).await;
-    let _ = session.to_client.send(ended(reason, fallback)).await;
+    for event in ended(reason) {
+        let _ = session.to_client.send(event).await;
+    }
 }
 
 /// What a connection is opened with, from what is stored right now. A
@@ -552,6 +593,35 @@ impl Session {
         }
     }
 
+    /// The Selu works on something; `label` says on what, in its words.
+    async fn set_working(&mut self, label: &str) {
+        self.client_state = "working";
+        self.tell(event(
+            "state",
+            json!({ "state": "working", "label": label }),
+        ))
+        .await;
+    }
+
+    /// A line of what either side says. Without `message_id` it is the
+    /// line so far and replaces the one before; with it, the line is
+    /// finished and is that stored message.
+    async fn transcript(&mut self, role: &str, text: &str, message_id: Option<&str>) {
+        if text.trim().is_empty() {
+            return;
+        }
+        self.tell(event(
+            "transcript",
+            json!({
+                "role": role,
+                "text": text.trim(),
+                "final": message_id.is_some(),
+                "message_id": message_id,
+            }),
+        ))
+        .await;
+    }
+
     fn active(&mut self) {
         self.last_activity = Instant::now();
     }
@@ -633,6 +703,12 @@ impl Session {
                 json!({ "message": message }),
             )
             .await;
+        if spoken {
+            self.transcript(role, content, Some(&id)).await;
+            if role == "assistant" {
+                self.selu_line.clear();
+            }
+        }
         Some(id)
     }
 
@@ -691,19 +767,22 @@ impl Session {
             FromClient::Interrupt => {
                 self.active();
                 self.up(Up::Cancel).await;
-                self.clear_output().await;
                 self.stop_run().await;
+            }
+            FromClient::Muted(muted) => {
+                self.muted = muted;
+                self.active();
             }
             FromClient::End => self.ending = Some(("ended", false)),
         }
     }
 
-    /// Tell the client to stop playing what it has.
+    /// The person started to talk: the client throws away what it still
+    /// has of the Selu's voice.
     async fn clear_output(&mut self) {
-        if let Some(item_id) = self.item.clone() {
-            self.tell(event("output.clear", json!({ "item_id": item_id })))
-                .await;
-        }
+        let item_id = self.item.clone();
+        self.tell(event("input.speech_started", json!({ "item_id": item_id })))
+            .await;
     }
 
     // ── The voice service ─────────────────────────────────────────────────
@@ -745,14 +824,13 @@ impl Session {
                 self.active();
                 self.user_speaking = true;
                 self.speech_started = Some(Instant::now());
-                self.tell(event("speech.started", json!({}))).await;
                 self.talked_over().await;
                 self.set_state("listening").await;
             }
             Down::SpeechStopped => {
                 self.user_speaking = false;
                 self.heard_at = Some(now_stamp());
-                self.tell(event("speech.stopped", json!({}))).await;
+                self.tell(event("input.speech_stopped", json!({}))).await;
                 self.set_state("thinking").await;
             }
             Down::Interrupted => {
@@ -765,15 +843,16 @@ impl Session {
                 done,
             } => {
                 self.active();
-                self.tell(event(
-                    "transcript.user",
-                    json!({ "item_id": item_id, "text": text, "final": done }),
-                ))
-                .await;
+                let _ = item_id;
                 if self.kind == Kind::VoiceFront {
                     self.front_heard(&text).await;
                 } else if done {
+                    self.user_line.clear();
                     self.heard_whole(text).await;
+                } else {
+                    self.user_line.push_str(&text);
+                    let line = self.user_line.clone();
+                    self.transcript("user", &line, None).await;
                 }
             }
             Down::SeluSaid {
@@ -782,19 +861,23 @@ impl Session {
                 done,
             } => {
                 self.active();
-                self.tell(event(
-                    "transcript.assistant",
-                    json!({ "item_id": item_id, "text": text, "final": done }),
-                ))
-                .await;
+                let _ = item_id;
                 if self.kind == Kind::VoiceFront {
+                    self.selu_line.push_str(&text);
+                    let line = self.selu_line.clone();
+                    self.transcript("assistant", &line, None).await;
                     // Only what answers small talk is kept from here: what
                     // the Selu's own turn answered is stored by that turn.
                     if !self.heard.trim().is_empty() && self.run.is_none() {
                         self.said.push_str(&text);
                         self.last_words = Some(Instant::now());
                     }
+                } else if !done {
+                    self.selu_line.push_str(&text);
+                    let line = format!("{} {}", self.exchange.reply, self.selu_line);
+                    self.transcript("assistant", line.trim(), None).await;
                 } else if done && !text.trim().is_empty() {
+                    self.selu_line.clear();
                     if !self.exchange.reply.is_empty() {
                         self.exchange.reply.push(' ');
                     }
@@ -831,8 +914,11 @@ impl Session {
             }
             Down::Trouble { code } => {
                 tracing::warn!(code, "The voice service reported a problem");
-                self.tell(event("error", json!({ "code": "voice.provider_problem" })))
-                    .await;
+                self.tell(event(
+                    "error",
+                    json!({ "code": "voice.provider_problem", "fatal": false }),
+                ))
+                .await;
             }
             Down::Closed { reason } => self.lost(&reason).await,
         }
@@ -940,12 +1026,7 @@ impl Session {
         ))
         .await;
         let label = self.desk.label(&name);
-        self.tell(event(
-            "tool.progress",
-            json!({ "call_id": call_id, "label": label, "state": "started" }),
-        ))
-        .await;
-        self.set_state("working").await;
+        self.set_working(&label).await;
         self.exchange.open_calls += 1;
         let call = Call {
             call_id,
@@ -1068,11 +1149,6 @@ impl Session {
         };
         self.store_tool_message(stored).await;
         self.exchange.open_calls = self.exchange.open_calls.saturating_sub(1);
-        self.tell(event(
-            "tool.progress",
-            json!({ "call_id": call.call_id, "label": self.desk.label(&call.name), "state": "finished" }),
-        ))
-        .await;
         if after_yes || link_no != self.link_no {
             // The call the model made has its answer already, or was made
             // on a connection that is gone: it is told as something that
@@ -1206,9 +1282,9 @@ impl Session {
             "approval.requested",
             json!({
                 "approval_id": asking.approval_id,
-                "question": asking.question,
+                "text": asking.question,
                 "risk": asking.risk,
-                "spoken_yes": spoken_yes,
+                "spoken_ok": spoken_yes,
             }),
         ))
         .await;
@@ -1230,13 +1306,6 @@ impl Session {
             ));
         }
         text.push_str(&asking.question);
-        if !asking.spoken_yes() {
-            text.push_str(say(
-                &self.language,
-                " For this one I need a tap on your phone.",
-                " Dafür brauche ich einen Tipp auf deinem Handy.",
-            ));
-        }
         asking.phase = Phase::Saying {
             since: Instant::now(),
             first_audio: None,
@@ -1321,7 +1390,7 @@ impl Session {
         };
         self.active();
         self.tell(event(
-            "approval.decided",
+            "approval.resolved",
             json!({ "approval_id": asking.approval_id, "outcome": if approved { "approved" } else { "denied" } }),
         ))
         .await;
@@ -1336,7 +1405,8 @@ impl Session {
                     );
                 }
                 self.exchange.open_calls += 1;
-                self.set_state("working").await;
+                let label = self.desk.label(&call.name);
+                self.set_working(&label).await;
                 self.dispatch(call, true);
             } else {
                 let text = "The user denied this action. Do NOT retry it. Acknowledge the \
@@ -1368,7 +1438,7 @@ impl Session {
             return;
         };
         self.tell(event(
-            "approval.decided",
+            "approval.resolved",
             json!({ "approval_id": asking.approval_id, "outcome": outcome }),
         ))
         .await;
@@ -1409,13 +1479,6 @@ impl Session {
             .as_ref()
             .is_some_and(|run| event_.run_id.as_deref() == Some(run.run_id.as_str()));
         match event_.event_type.as_str() {
-            "message.created" => {
-                self.tell(event(
-                    "message.created",
-                    json!({ "message": event_.payload["message"] }),
-                ))
-                .await;
-            }
             "approval.requested" => {
                 let Some(approval_id) = event_.payload["approval_id"].as_str() else {
                     return;
@@ -1462,12 +1525,11 @@ impl Session {
             }
             "run.progress" if of_run => {
                 self.active();
-                self.tell(event(
-                    "tool.progress",
-                    json!({ "label": event_.payload["label"], "state": "started" }),
-                ))
-                .await;
-                self.set_state("working").await;
+                let label = event_.payload["label"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                self.set_working(&label).await;
             }
             _ => {}
         }
@@ -1520,6 +1582,8 @@ impl Session {
             self.clear_output().await;
         }
         self.heard.push_str(text);
+        let line = self.heard.clone();
+        self.transcript("user", &line, None).await;
     }
 
     /// Stop the Selu's own turn, when one runs.
@@ -1527,8 +1591,13 @@ impl Session {
         if let Some(run) = &mut self.run {
             if !run.stopping {
                 run.stopping = true;
-                run.stop.stop();
-                let _ = runs::stop_runs(&self.state, &self.who.user_id, &self.who.thread_id).await;
+                let stop = run.stop.clone();
+                let told =
+                    runs::stop_runs(&self.state, &self.who.user_id, &self.who.thread_id).await;
+                if !told.is_ok_and(|told| !told.is_empty()) {
+                    // Not on the list of what can be stopped: tell it directly.
+                    stop.stop();
+                }
             }
         }
     }
@@ -1556,6 +1625,8 @@ impl Session {
             return;
         }
         let stop = StopSignal::default();
+        let message_id = uuid::Uuid::new_v4().to_string();
+        let said = text.clone();
         let model = (!self.settings.thinking_provider_id.is_empty()
             && !self.settings.thinking_model_id.is_empty())
         .then(|| {
@@ -1573,7 +1644,7 @@ impl Session {
             mode: RunMode::Chat,
             input: RunInput {
                 text,
-                client_message_id: Some(uuid::Uuid::new_v4().to_string()),
+                client_message_id: Some(message_id.clone()),
                 extras: TurnExtras {
                     stop: stop.clone(),
                     model,
@@ -1602,6 +1673,9 @@ impl Session {
                 return;
             }
         };
+        // The person's words are that turn's message.
+        self.transcript("user", &said, Some(&message_id)).await;
+        self.selu_line.clear();
         self.run = Some(FrontRun {
             run_id: run.id.clone(),
             delegation_id: Some(delegation_id),
@@ -1667,6 +1741,19 @@ impl Session {
                 self.heard = std::mem::take(&mut run.over);
             }
             Ok(_) => {
+                // What the turn answered is the line that was said, as it
+                // stands in the conversation.
+                let stored = conversations::list_messages(&self.state.db, &self.who.thread_id, 4)
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .rev()
+                    .find(|message| message.role == "assistant" && message.tool_calls.is_none());
+                if let Some(message) = stored.filter(|message| message.spoken) {
+                    self.transcript("assistant", &message.content, Some(&message.id))
+                        .await;
+                    self.selu_line.clear();
+                }
                 let rest = run.chunker.finish();
                 if !rest.text.trim().is_empty() {
                     self.up(Up::Commentary {

@@ -242,7 +242,22 @@ pub async fn stop_runs(state: &AppState, user_id: &str, thread_id: &str) -> Resu
         let Some(stop) = state.run_stops.get(&run_id) else {
             continue;
         };
-        set_run_status(
+        // Only a run that is still under way is put into "cancelling":
+        // one that ended in the meantime keeps how it ended.
+        let still_running = sqlx::query(
+            "UPDATE conversation_runs SET status = 'cancelling'
+             WHERE id = ? AND status IN ('queued','running','waiting_for_approval')",
+        )
+        .bind(&run_id)
+        .execute(&state.db)
+        .await
+        .context("mark the run as stopping")?
+        .rows_affected()
+            == 1;
+        if !still_running {
+            continue;
+        }
+        publish_status(
             state,
             user_id,
             thread_id,

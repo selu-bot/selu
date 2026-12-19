@@ -312,12 +312,17 @@ impl FakeVoice {
             refuse: Arc::default(),
             lifetime: Arc::new(AtomicUsize::new(3600)),
         };
-        let (conns, refuse, lifetime) =
-            (fake.conns.clone(), fake.refuse.clone(), fake.lifetime.clone());
+        let (conns, refuse, lifetime) = (
+            fake.conns.clone(),
+            fake.refuse.clone(),
+            fake.lifetime.clone(),
+        );
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 if refuse
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                        left.checked_sub(1)
+                    })
                     .is_ok()
                 {
                     drop(stream);
@@ -432,9 +437,7 @@ async fn serve_ws(
         prompt: Mutex::default(),
     });
     conns.lock().await.push(conn.clone());
-    let session = || {
-        json!({ "id": "sess_fake", "expires_at": chrono::Utc::now().timestamp() + lifetime as i64 })
-    };
+    let session = || json!({ "id": "sess_fake", "expires_at": chrono::Utc::now().timestamp() + lifetime as i64 });
     if speaks == Speaks::Realtime {
         conn.send(json!({ "type": "session.created", "session": session() }));
     }
@@ -530,9 +533,13 @@ async fn serve_h2(stream: tokio::net::TcpStream, conns: Arc<Mutex<Vec<Arc<Conn>>
                 let mut decoder = MessageFrameDecoder::new();
                 let mut buffer = BytesMut::new();
                 'body: while let Some(Ok(frame)) = body.frame().await {
-                    let Ok(data) = frame.into_data() else { continue };
+                    let Ok(data) = frame.into_data() else {
+                        continue;
+                    };
                     buffer.extend_from_slice(&data);
-                    while let Ok(DecodedFrame::Complete(message)) = decoder.decode_frame(&mut buffer) {
+                    while let Ok(DecodedFrame::Complete(message)) =
+                        decoder.decode_frame(&mut buffer)
+                    {
                         let event = serde_json::from_slice::<Value>(message.payload().as_ref())
                             .ok()
                             .and_then(|payload| STANDARD.decode(payload["bytes"].as_str()?).ok())

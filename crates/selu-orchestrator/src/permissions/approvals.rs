@@ -123,7 +123,7 @@ impl ApprovalHub {
 }
 
 /// Where an answer came from.
-pub const VIA: &[&str] = &["app", "notification", "web"];
+pub const VIA: &[&str] = &["app", "notification", "web", "voice"];
 
 /// The kind of run that asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

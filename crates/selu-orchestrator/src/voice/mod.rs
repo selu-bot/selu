@@ -33,6 +33,11 @@ pub mod settings;
 pub mod spoken;
 pub mod usage;
 
+#[cfg(test)]
+pub mod fakes;
+#[cfg(test)]
+mod tests;
+
 /// The audio every client sends and gets: 16-bit signed little-endian PCM,
 /// one channel, at this rate. All three voice services take and give it
 /// natively, so nothing is resampled on the way.
