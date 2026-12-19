@@ -1,0 +1,21 @@
+{
+  "name": "selu-voice-check",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Opens a real Amazon Nova 2 Sonic voice session on Bedrock and says whether it worked.",
+  "type": "module",
+  "scripts": {
+    "check": "node check.mjs",
+    "selftest": "node selftest.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@aws-sdk/client-bedrock-runtime": "^3.0.0",
+    "@aws-sdk/credential-providers": "^3.0.0",
+    "@smithy/eventstream-codec": "^4.0.0",
+    "@smithy/node-http-handler": "^4.0.0",
+    "@smithy/signature-v4": "^5.0.0"
+  }
+}

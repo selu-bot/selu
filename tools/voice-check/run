@@ -1,0 +1,13 @@
+#!/bin/sh
+# One command: installs what the check needs the first time, then runs it.
+set -e
+cd "$(dirname "$0")"
+if ! command -v node >/dev/null 2>&1; then
+  echo "This check needs Node.js 20 or newer (https://nodejs.org)." >&2
+  exit 2
+fi
+if [ ! -d node_modules ]; then
+  echo "Installing the AWS SDK for JavaScript (first run only)…" >&2
+  npm ci --no-audit --no-fund --silent
+fi
+exec node check.mjs "$@"
