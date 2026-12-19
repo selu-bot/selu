@@ -294,7 +294,9 @@ async fn a_named_person_who_asks_for_something_is_on_the_phone_within_minutes() 
     let calls = app.model.calls().await;
     let look = calls[1].text();
     for part in [
-        "a person wrote to the user directly and asks them to do something",
+        "what the message means is that the user has to do, decide or answer something concrete",
+        "Judge the sense of the message yourself, whatever a first check made of it",
+        "A message whose sense is only contact or politeness wants nothing",
         "who asks, what they ask for, and by when if they said",
         "whether what is asked is due today, on a later day or has no date",
         "That the user's phone showed them the message already is no reason to stay quiet",
@@ -482,6 +484,173 @@ async fn board_talk_strangers_and_what_only_tells_something_stay_out() {
         (notes.board().is_empty(), notes.stranger().is_empty()),
         (false, false)
     );
+}
+
+/// A message that only keeps in touch wants nothing, whoever wrote it. A
+/// named person says hello and asks how the user is; the first check reads
+/// both as wanting nothing and keeps them at a low score. They stay kept:
+/// no look, no card, nothing on the phone. The same person then writes a
+/// message that greets and asks for something, and a plain small request;
+/// the first check keeps those at the same low score but says of both that
+/// she asks, and they are passed on and told as before.
+#[tokio::test]
+async fn a_message_that_only_keeps_in_touch_stays_kept_and_one_that_wants_something_is_told() {
+    let mut app = test_app().await;
+    let relay = RecordingRelay::failing(0);
+    app.state.push_relay = relay.clone();
+    pair_phone(&app, "push-token").await;
+    set_local_hour(&app, 14).await;
+    let notes = listening(&app).await;
+    let db = &app.state.db;
+
+    const HELLO: &str = "Hallo!";
+    const HOW_ARE_YOU: &str = "Na, wie geht's dir?";
+    const BOTH: &str = "Hi, wie geht's? Kannst du Montag die Fritteuse abholen?";
+    const MILK: &str = "Bringst du Milch mit?";
+    let title = |text: &str| format!("Mira: {text}");
+
+    arrive(
+        &app,
+        &notes,
+        &notes.direct_tool,
+        vec![
+            note("n-1", "Mira", "+4915550001", HELLO),
+            note("n-2", "Mira", "+4915550001", HOW_ARE_YOU),
+        ],
+    )
+    .await;
+    triage::run_tier0(db, Utc::now()).await.unwrap();
+    age_signals(&app).await;
+    app.model
+        .push(cheap_reply(&[
+            ("hold", false, "only says hello"),
+            ("hold", false, "keeps in touch, nothing depends on it"),
+        ]))
+        .await;
+    let report = triage::run_tier1_for_user(&app.state, &app.user_id, Utc::now())
+        .await
+        .unwrap();
+    assert_eq!((report.escalated, report.held, report.dropped), (0, 2, 0));
+    // The first check was asked what the writer wants and what depends on
+    // it, and was shown her as a person writing: it is the sense of the
+    // message that keeps it, not who wrote it.
+    let calls = app.model.calls().await;
+    let system = calls[0].messages[0].content.as_text();
+    assert!(system.contains("what does the writer want from this person"));
+    assert!(system.contains("does anything depend on it"));
+    assert!(
+        calls[0]
+            .text()
+            .contains("Mira (known to its source, not in the person's contacts)")
+    );
+    for (text, reason) in [
+        (HELLO, "only says hello"),
+        (HOW_ARE_YOU, "keeps in touch, nothing depends on it"),
+    ] {
+        assert_eq!(
+            became(&app, &title(text)).await,
+            ("held".into(), Some(1), Some(reason.to_string()))
+        );
+    }
+    // Nothing is looked at, nothing becomes a card, nothing is pushed.
+    age_signals(&app).await;
+    assert!(
+        deliberate::run_for_user(&app.state, &app.user_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    crate::notifications::outbox::drain(&app.state).await;
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM cards").await, 0);
+    assert_eq!(
+        count(&app, "SELECT COUNT(*) FROM notification_outbox").await,
+        0
+    );
+    assert!(relay.all.lock().await.is_empty());
+
+    // The same person, the same low score, but now she wants something.
+    arrive(
+        &app,
+        &notes,
+        &notes.direct_tool,
+        vec![
+            note("n-3", "Mira", "+4915550001", BOTH),
+            note("n-4", "Mira", "+4915550001", MILK),
+        ],
+    )
+    .await;
+    triage::run_tier0(db, Utc::now()).await.unwrap();
+    age_signals(&app).await;
+    app.model
+        .push(cheap_reply(&[
+            ("hold", true, "greets and asks to collect something Monday"),
+            ("hold", true, "small request, the phone showed it"),
+        ]))
+        .await;
+    let report = triage::run_tier1_for_user(&app.state, &app.user_id, Utc::now())
+        .await
+        .unwrap();
+    assert_eq!((report.escalated, report.held, report.dropped), (2, 0, 0));
+    for text in [BOTH, MILK] {
+        assert_eq!(
+            became(&app, &title(text)).await,
+            (
+                "escalated".into(),
+                Some(1),
+                Some(triage::ASKED_DIRECTLY.to_string())
+            )
+        );
+    }
+
+    age_signals(&app).await;
+    for (card, body, topic) in [
+        (
+            "Mira asks you to collect the fryer on Monday",
+            "Mira asks whether you can collect the fryer on Monday.",
+            "note:n-3",
+        ),
+        (
+            "Mira asks you to bring milk",
+            "Mira asks whether you bring milk.",
+            "note:n-4",
+        ),
+    ] {
+        app.model
+            .push_tool_call(
+                PROPOSE_CARD,
+                json!({
+                    "title": card, "body_md": body, "why": "She asks you for something.",
+                    "topic_key": topic, "importance": 30, "urgency": "today"
+                }),
+            )
+            .await;
+    }
+    deliberate::run_for_user(&app.state, &app.user_id)
+        .await
+        .unwrap()
+        .unwrap();
+    crate::notifications::outbox::drain(&app.state).await;
+
+    // The look saw the two requests and neither of the kept messages.
+    let calls = app.model.calls().await;
+    let look = calls[2].text();
+    assert!(look.contains(BOTH) && look.contains(MILK), "{look}");
+    assert!(
+        !look.contains(HELLO) && !look.contains(HOW_ARE_YOU),
+        "{look}"
+    );
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM cards").await, 2);
+    let pushes: Vec<String> = sqlx::query_scalar(
+        "SELECT interruption FROM notification_outbox WHERE card_id IS NOT NULL",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap();
+    assert_eq!(pushes, ["passive", "passive"]);
+    assert_eq!(relay.all.lock().await.len(), 2);
+    for text in [HELLO, HOW_ARE_YOU] {
+        assert_eq!(became(&app, &title(text)).await.0, "held");
+    }
 }
 
 /// At night nothing of this reaches the phone, and a quiet Selu keeps it
