@@ -4,6 +4,7 @@
 //! it happens. It is the answer to "what did my Selu do, and why?" — so an
 //! entry is written where the decision is taken, never reconstructed later.
 
+pub mod origins;
 pub mod retention;
 pub mod undo;
 
@@ -81,6 +82,13 @@ pub struct NewEntry<'a> {
     pub approval_id: Option<&'a str>,
     /// How to take back what the entry says was done (see `undo`).
     pub undo: Option<&'a serde_json::Value>,
+    /// What is left to say once the entry's text is no longer kept: what
+    /// was done in the tool's own words ("Send a message"), never what was
+    /// said or to whom.
+    pub plain: Option<&'a str>,
+    /// The provider whose content the entry quotes, beyond what its look,
+    /// its card and its question already rest on.
+    pub from: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -101,6 +109,9 @@ pub struct Entry {
     pub undo: Option<String>,
     /// When it was taken back.
     pub undone_at: Option<String>,
+    /// What it said in detail is no longer kept: `summary` only says what
+    /// kind of thing happened.
+    pub text_removed: bool,
     pub created_at: String,
 }
 
@@ -184,11 +195,15 @@ async fn record_at(
         .filter(|why| !why.is_empty());
     let created_at = to_rfc3339_utc(at);
     let undo_json = entry.undo.map(serde_json::Value::to_string);
+    let plain = entry
+        .plain
+        .map(|plain| clip(plain, 80))
+        .filter(|plain| !plain.is_empty());
     sqlx::query!(
         "INSERT INTO activity_log
             (id, user_id, kind, summary, why, run_id, card_id, command_id, approval_id,
-             undo_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             undo_json, created_at, plain)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id,
         user_id,
         entry.kind,
@@ -199,10 +214,32 @@ async fn record_at(
         entry.command_id,
         entry.approval_id,
         undo_json,
-        created_at
+        created_at,
+        plain
     )
     .execute(db)
     .await?;
+    // Where its text came from: the look that wrote it, the card and the
+    // question it is about, and whoever did what it says.
+    for (what, row_id) in [
+        (origins::RUN, entry.run_id),
+        (origins::CARD, entry.card_id),
+        (origins::APPROVAL, entry.approval_id),
+    ] {
+        if let Some(row_id) = row_id {
+            origins::inherit(db, user_id, (what, row_id), (origins::ACTIVITY, &id)).await?;
+        }
+    }
+    if let Some(provider_id) = entry.from {
+        origins::tag(
+            db,
+            user_id,
+            origins::ACTIVITY,
+            &id,
+            &[provider_id.to_string()],
+        )
+        .await?;
+    }
     Ok(id)
 }
 
@@ -308,6 +345,10 @@ pub struct About<'a> {
     pub approval_id: Option<&'a str>,
     /// How to take it back, when whoever did it said how.
     pub undo: Option<&'a serde_json::Value>,
+    /// What was done in the tool's own words, for when the text is gone.
+    pub plain: Option<&'a str>,
+    /// The provider of the tool that did it.
+    pub from: Option<&'a str>,
 }
 
 /// The entry that takes back what a card says was done: what the run that
@@ -434,6 +475,39 @@ pub async fn acted<'a>(
     write_action(log, user_id, kind, &summary, why, about).await
 }
 
+/// An entry about taking something back rests on what the entry it is
+/// about rests on, and is left with the same words once its text is gone.
+pub async fn follows(db: &SqlitePool, user_id: &str, entry_id: Option<&str>, original_id: &str) {
+    let Some(entry_id) = entry_id else {
+        return;
+    };
+    let copied = async {
+        origins::inherit(
+            db,
+            user_id,
+            (origins::ACTIVITY, original_id),
+            (origins::ACTIVITY, entry_id),
+        )
+        .await?;
+        sqlx::query!(
+            "UPDATE activity_log SET plain = (SELECT o.plain FROM activity_log o WHERE o.id = ?1)
+             WHERE id = ?2 AND user_id = ?3 AND plain IS NULL",
+            original_id,
+            entry_id,
+            user_id
+        )
+        .execute(db)
+        .await?;
+        anyhow::Ok(())
+    };
+    if let Err(error) = copied.await {
+        tracing::warn!(
+            entry_id,
+            "Could not note where an entry came from: {error:#}"
+        );
+    }
+}
+
 /// Write down that something could not be taken back. `what` is the entry
 /// that says it was done.
 pub async fn take_back_failed<'a>(
@@ -471,6 +545,8 @@ async fn write_action(
             command_id: about.command_id,
             approval_id: about.approval_id,
             undo: about.undo,
+            plain: about.plain,
+            from: about.from,
             ..NewEntry::default()
         },
     )
@@ -734,7 +810,7 @@ pub async fn list(
                   EXISTS (SELECT 1 FROM device_commands c
                           WHERE c.undo_of = activity_log.id
                             AND c.state IN ('pending', 'sent', 'needs_user')) as "underway!: bool",
-                  undone_at, created_at
+                  undone_at, text_removed_at IS NOT NULL as "text_removed!: bool", created_at
            FROM activity_log WHERE user_id = ? AND created_at < ?
            ORDER BY created_at DESC, id LIMIT ?"#,
         user_id,
@@ -757,6 +833,7 @@ pub async fn list(
             can_undo: row.undoable && !row.underway,
             undo: (row.undoable && row.underway).then(|| UNDO_UNDERWAY.to_string()),
             undone_at: row.undone_at,
+            text_removed: row.text_removed,
             created_at: row.created_at,
         })
         .collect())
@@ -770,7 +847,7 @@ pub async fn get(db: &SqlitePool, user_id: &str, id: &str) -> Result<Option<Entr
                   EXISTS (SELECT 1 FROM device_commands c
                           WHERE c.undo_of = activity_log.id
                             AND c.state IN ('pending', 'sent', 'needs_user')) as "underway!: bool",
-                  undone_at, created_at
+                  undone_at, text_removed_at IS NOT NULL as "text_removed!: bool", created_at
            FROM activity_log WHERE user_id = ? AND id = ?"#,
         user_id,
         id
@@ -789,6 +866,7 @@ pub async fn get(db: &SqlitePool, user_id: &str, id: &str) -> Result<Option<Entr
         can_undo: row.undoable && !row.underway,
         undo: (row.undoable && row.underway).then(|| UNDO_UNDERWAY.to_string()),
         undone_at: row.undone_at,
+        text_removed: row.text_removed,
         created_at: row.created_at,
     }))
 }

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM conversation_events\n         WHERE user_id = ? AND event_type IN ('activity.created', 'activity.updated')\n           AND entity_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "9f676ce8097a3dbbe19886a978d03b1766bb0a8831e6d1ee6982de8f17e1d455"
+}

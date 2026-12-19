@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM signals\n         WHERE user_id = ?1 AND status IN ('dropped', 'held', 'handled')\n           AND json_extract(payload_json, '$.card_id') = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "332b99f50da176434adc5d3cde60ac27b290a5ff6a203816a478db0c37872712"
+}

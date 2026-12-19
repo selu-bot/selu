@@ -11,9 +11,9 @@ const asks: Card = {
 }
 const nothing = () => undefined
 const controls = {
-  copy: { why: 'Why you’re seeing this', answerBelow: 'Waiting for your answer below.', okayNeeded: 'Your okay is needed', statusAllowed: 'You allowed this', statusNotAllowed: 'You said not now', statusAskedTooLong: 'Ran out', reply: 'Reply', gotIt: 'Got it', dismiss: 'Dismiss', later: 'Later', useful: 'Useful', lessLikeThis: 'Less like this', feedbackLabel: 'Worth it?' },
+  copy: { why: 'Why you’re seeing this', answerBelow: 'Waiting for your answer below.', okayNeeded: 'Your okay is needed', statusAllowed: 'You allowed this', statusNotAllowed: 'You said not now', statusAskedTooLong: 'Ran out', reply: 'Reply', gotIt: 'Got it', dismiss: 'Dismiss', later: 'Later', useful: 'Useful', lessLikeThis: 'Less like this', feedbackLabel: 'Worth it?', remove: 'Delete', removeWhat: 'Delete: {what}', removeTitle: 'Delete this for good?', removeBody: 'It disappears.', removeAsking: 'Nothing is done.', removeCancel: 'Keep it' },
   locale: 'en-US', timezone: 'UTC', busyId: null, formatBackAt: String,
-  seen: nothing, opened: nothing, dismiss: nothing, snooze: nothing, feedback: nothing, act: nothing, reply: nothing,
+  seen: nothing, opened: nothing, dismiss: nothing, remove: nothing, snooze: nothing, feedback: nothing, act: nothing, reply: nothing,
 } as unknown as CardControls
 
 describe('a card that asks for the person’s okay', () => {
@@ -29,6 +29,8 @@ describe('a card that asks for the person’s okay', () => {
   it('says how it was answered once it is', () => {
     const html = renderToStaticMarkup(createElement(CardView, { card: { ...asks, status: 'acted' }, controls, time: '09:00' }))
     expect(html).toContain('You allowed this')
+    // Answered or not, a card can be deleted for good.
+    expect(html).toContain('aria-label="Delete: May I do this for you?"')
     expect(html).not.toContain('>Allow<')
     expect(renderToStaticMarkup(createElement(CardView, { card: { ...asks, status: 'dismissed' }, controls, time: '09:00' }))).toContain('You said not now')
   })

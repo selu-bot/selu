@@ -2,7 +2,7 @@
 // the person's paired phones (`/api/v1/devices`). The phones are read-only
 // here; something the Selu did can be taken back where the server says so.
 import { apiRequest, appPath } from '../../api'
-import { ACTIVITY_EVENTS, type ActivityEntry } from '../home/forYouApi'
+import { ACTIVITY_EVENTS, ACTIVITY_REMOVED_EVENT, removedIdFromEvent, type ActivityEntry } from '../home/forYouApi'
 
 /** `event_cursor`: where the events stream goes on after this page was read. */
 export type ActivityPage = { entries: ActivityEntry[]; next_before: string | null; event_cursor?: number }
@@ -42,15 +42,18 @@ export const activityApi = {
     return apiRequest<ActivityPage>(`/api/v1/activity?${params}`)
   },
   undo: (id: string) => apiRequest<UndoResult>(`/api/v1/activity/${encodeURIComponent(id)}/undo`, { method: 'POST' }),
+  /** Delete one entry for good. */
+  remove: (id: string) => apiRequest<void>(`/api/v1/activity/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   devices: () => apiRequest<{ devices: PairedDevice[]; current_device_id: string | null }>('/api/v1/devices'),
 }
 
 /**
  * Listen for what the Selu does on the events stream, starting after the
  * cursor the list was read at: a new entry (`activity.created`) and one that
- * reads differently now (`activity.updated` — taken back, being taken back).
+ * reads differently now (`activity.updated` — taken back, being taken back,
+ * its details no longer kept), and one that was deleted (`activity.removed`).
  */
-export function openActivityEvents(after: number, onEntry: (entry: ActivityEntry) => void, onGap: () => void): EventSource {
+export function openActivityEvents(after: number, onEntry: (entry: ActivityEntry) => void, onGap: () => void, onRemoved?: (entryId: string) => void): EventSource {
   const source = new EventSource(appPath(`/api/v1/events?after=${after}`), { withCredentials: true })
   source.onerror = () => onGap()
   for (const type of ACTIVITY_EVENTS) {
@@ -59,6 +62,10 @@ export function openActivityEvents(after: number, onEntry: (entry: ActivityEntry
       if (entry) onEntry(entry)
     })
   }
+  if (onRemoved) source.addEventListener(ACTIVITY_REMOVED_EVENT, (raw) => {
+    const entryId = removedIdFromEvent((raw as MessageEvent).data, 'entry_id')
+    if (entryId) onRemoved(entryId)
+  })
   return source
 }
 

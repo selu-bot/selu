@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE approvals SET expires_at = ?1\n         WHERE user_id = ?2 AND status = 'pending' AND id IN (\n             SELECT row_id FROM content_origins\n             WHERE user_id = ?2 AND what = 'approval' AND provider_id = ?3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "d5a3293132b6d8ec11fd308f76f6820073d2a94ba7f18cb6a87b6a12eebc9b56"
+}

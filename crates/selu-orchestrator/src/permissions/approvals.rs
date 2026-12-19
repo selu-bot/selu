@@ -557,6 +557,28 @@ pub async fn create_with_notes(
     .execute(db)
     .await
     .context("store an approval")?;
+    // Where the call's text came from: the tool's own skill or device, and
+    // what the look that wants to make it was shown.
+    use crate::activity::origins;
+    if new.capability_id != crate::permissions::tool_policy::BUILTIN_CAPABILITY_ID {
+        origins::tag(
+            db,
+            new.user_id,
+            origins::APPROVAL,
+            id,
+            &[origins::of_capability(new.capability_id)],
+        )
+        .await?;
+    }
+    if let Some(run_id) = new.run_id {
+        origins::inherit(
+            db,
+            new.user_id,
+            (origins::RUN, run_id),
+            (origins::APPROVAL, id),
+        )
+        .await?;
+    }
     get(db, new.user_id, id)
         .await?
         .context("the approval vanished after it was stored")

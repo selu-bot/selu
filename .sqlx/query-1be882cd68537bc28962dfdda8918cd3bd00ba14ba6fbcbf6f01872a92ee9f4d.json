@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT e.id as \"id!\", e.user_id FROM activity_log e\n           WHERE e.created_at < ? AND e.text_removed_at IS NULL\n             AND EXISTS (SELECT 1 FROM content_origins o\n                         WHERE o.what = 'activity' AND o.row_id = e.id)\n           ORDER BY e.user_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "activity_log",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "user_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "activity_log",
+            "name": "user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "1be882cd68537bc28962dfdda8918cd3bd00ba14ba6fbcbf6f01872a92ee9f4d"
+}

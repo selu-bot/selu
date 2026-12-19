@@ -11,7 +11,7 @@ import { Button, ConfirmDialog, Field, Input } from '../../shared/ui'
 import { ManagementSheet } from '../management/Management'
 import { CardView, useCardControls } from './CardView'
 import { MAIN_CONVERSATION_KEY, seluApi } from '../selu/api'
-import { HOME_KEY, WAITING_APPROVALS_KEY, forYouApi, inOrder, isApprovalCard, openCardEvents, readApprovalsAgain, showCardEverywhere, type Card, type CreatedDoor, type InboundDoor } from './forYouApi'
+import { HOME_KEY, WAITING_APPROVALS_KEY, dropCardEverywhere, forYouApi, inOrder, isApprovalCard, openCardEvents, readApprovalsAgain, showCardEverywhere, type Card, type CreatedDoor, type InboundDoor } from './forYouApi'
 import { QuietLine } from './QuietLine'
 import './ForYou.css'
 
@@ -128,6 +128,8 @@ export function ForYou({ timezone, onReply }: { timezone: string; onReply: (card
       () => readApprovalsAgain(cache),
       // What the Selu did last is part of what Today says.
       () => void cache.invalidateQueries({ queryKey: HOME_KEY }),
+      // Deleted, or no longer kept: it leaves at once.
+      (cardId) => dropCardEverywhere(cache, cardId),
     )
     return () => source.close()
   }, [cache, cursor])

@@ -631,6 +631,12 @@ pub async fn uninstall_agent(state: &AppState, agent_id: &str) -> Result<(), Ser
     // While the skill can still be asked: it undoes what people linked
     // through it on the other side.
     crate::services::connect::undo_links_of(state, agent_id).await;
+    let capability_ids: Vec<String> = state
+        .skills
+        .load()
+        .get(agent_id)
+        .map(|skill| skill.capability_manifests.keys().cloned().collect())
+        .unwrap_or_default();
     marketplace::uninstall_agent(
         agent_id,
         &state.config.installed_agents_dir,
@@ -640,7 +646,25 @@ pub async fn uninstall_agent(state: &AppState, agent_id: &str) -> Result<(), Ser
         &state.docker_storage,
     )
     .await
-    .map_err(ServiceError::operation)
+    .map_err(ServiceError::operation)?;
+    // What its content left in people's cards, "What I did" and
+    // notifications goes with it — unless another skill that is still
+    // here brings the same capability.
+    let still_here = state.skills.load();
+    for capability_id in capability_ids {
+        if still_here
+            .values()
+            .any(|skill| skill.capability_manifests.contains_key(&capability_id))
+        {
+            continue;
+        }
+        let provider_id = crate::activity::origins::of_capability(&capability_id);
+        if let Err(error) = crate::activity::retention::wipe_for_everyone(state, &provider_id).await
+        {
+            tracing::error!(capability = %capability_id, "Could not remove what an uninstalled skill left behind: {error:#}");
+        }
+    }
+    Ok(())
 }
 
 pub async fn check_updates(state: &AppState) -> Result<usize, ServiceError> {

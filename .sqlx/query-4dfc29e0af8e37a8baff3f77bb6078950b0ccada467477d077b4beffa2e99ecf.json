@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT DISTINCT user_id as \"user_id!\" FROM (\n               SELECT user_id FROM content_origins WHERE provider_id = ?1\n               UNION SELECT user_id FROM signals WHERE provider_id = ?1)",
+  "describe": {
+    "columns": [
+      {
+        "name": "user_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signals",
+            "name": "user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4dfc29e0af8e37a8baff3f77bb6078950b0ccada467477d077b4beffa2e99ecf"
+}

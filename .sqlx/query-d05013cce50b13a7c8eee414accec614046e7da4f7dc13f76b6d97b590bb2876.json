@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT capability_id FROM recipient_trust WHERE id = ? AND user_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "capability_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "recipient_trust",
+            "name": "capability_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d05013cce50b13a7c8eee414accec614046e7da4f7dc13f76b6d97b590bb2876"
+}

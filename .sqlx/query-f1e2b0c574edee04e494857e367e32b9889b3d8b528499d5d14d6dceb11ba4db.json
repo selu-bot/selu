@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM signals WHERE user_id = ? AND provider_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "f1e2b0c574edee04e494857e367e32b9889b3d8b528499d5d14d6dceb11ba4db"
+}

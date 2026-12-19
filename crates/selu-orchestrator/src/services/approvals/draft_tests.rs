@@ -835,7 +835,8 @@ async fn what_was_allowed_for_a_recipient_ends_with_the_link_it_was_given_under(
     link_as(&app, &post, "first account").await;
     post.yes_to(&app, &post.send, post.letter("mara", Some("Mara"), "One"))
         .await;
-    assert_eq!(offers(&app).await.len(), 1, "only the question from before");
+    // The question from before named the recipient: it went with the link.
+    assert!(offers(&app).await.is_empty(), "one yes earns no question");
     just_do_it_for(&app, &post, "mara", "Mara").await;
 
     // The same account linked once more keeps it; another account ends it.

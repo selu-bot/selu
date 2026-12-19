@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ActivityEntry } from '../home/forYouApi'
-import { groupActivityByDay, undoState, withEntry, withLiveEntry } from './Activity'
+import { groupActivityByDay, undoState, withEntry, withLiveEntry, withoutEntry } from './Activity'
 import { activityEntryFromEvent } from './activityApi'
 import { shareState, sharedThings } from './OnYourPhone'
 
@@ -27,6 +27,13 @@ describe('taking back what the Selu did', () => {
     const after = withEntry(pages, did({ can_undo: false, undone_at: '2026-12-17T09:00:00.000Z' }))
     expect(after?.pages[0].entries.map((item) => [item.id, item.undone_at ?? null])).toEqual([['a', '2026-12-17T09:00:00.000Z'], ['b', null]])
     expect(withEntry(undefined, did())).toBeUndefined()
+  })
+
+  it('takes a deleted entry out of every page and leaves the others', () => {
+    const pages = { pageParams: ['', 'x'], pages: [{ entries: [did(), did({ id: 'b' })], next_before: 'x' }, { entries: [did({ id: 'c' })], next_before: null }] }
+    expect(withoutEntry(pages, 'b')?.pages.map((page) => page.entries.map((item) => item.id))).toEqual([['a'], ['c']])
+    expect(withoutEntry(pages, 'nobody')?.pages.map((page) => page.entries.length)).toEqual([2, 1])
+    expect(withoutEntry(undefined, 'a')).toBeUndefined()
   })
 })
 

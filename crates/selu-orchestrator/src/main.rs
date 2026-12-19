@@ -386,15 +386,18 @@ async fn main() -> Result<()> {
         }
     });
 
-    // Retention: signals older than 30 days and items their source reported
-    // as gone are removed once a day.
-    let retention_db = state.db.clone();
+    // Retention: once a day, items older than the period go, and with
+    // them what cards, "What I did", questions and notifications quoted
+    // from them.
+    let retention_state = state.clone();
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(120)).await;
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(24 * 60 * 60));
         loop {
             interval.tick().await;
-            match activity::retention::purge(&retention_db, chrono::Utc::now()).await {
+            let retention_db = &retention_state.db;
+            let days = activity::retention::days(&retention_state.config);
+            match activity::retention::purge(retention_db, chrono::Utc::now(), days).await {
                 Ok(purged) if purged.signals + purged.context_items > 0 => info!(
                     signals = purged.signals,
                     context_items = purged.context_items,
@@ -403,8 +406,18 @@ async fn main() -> Result<()> {
                 Ok(_) => {}
                 Err(error) => tracing::error!("Retention pass failed: {error:#}"),
             }
+            match activity::retention::purge_derived(&retention_state, chrono::Utc::now()).await {
+                Ok(removed) if removed.anything() => info!(
+                    cards = removed.cards,
+                    entries = removed.entries,
+                    questions = removed.questions,
+                    "Removed what was quoted from items that are no longer kept"
+                ),
+                Ok(_) => {}
+                Err(error) => tracing::error!("Retention pass over cards failed: {error:#}"),
+            }
             // What the Selu noticed is kept for a while, not for good.
-            match agents::memory::purge_expired(&retention_db, chrono::Utc::now()).await {
+            match agents::memory::purge_expired(retention_db, chrono::Utc::now()).await {
                 Ok(0) => {}
                 Ok(notes) => info!(notes, "Removed noticed notes that ran out"),
                 Err(error) => tracing::error!("Noticed notes pass failed: {error:#}"),

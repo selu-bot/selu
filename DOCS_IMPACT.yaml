@@ -10530,3 +10530,216 @@ entries:
 
     No new event types. `card.created` / `card.updated` and
     `approval.requested` / `approval.decided` carry everything above.
+
+- id: 2026-12-19-quoted-content-retention
+  date: 2026-12-19
+  pr:
+  area: activity
+  type: added
+  audience: both
+  summary: "What cards, \"What I did\", questions and stored notifications quote from a skill no longer outlives the items: it goes after the period, at once when a person parts with the skill, and a person can delete a single card or entry"
+  affected_files:
+    - crates/selu-orchestrator/migrations/0130_content_origins.sql
+    - crates/selu-orchestrator/src/activity/retention.rs
+    - crates/selu-orchestrator/src/activity/origins.rs
+    - crates/selu-orchestrator/src/activity/mod.rs
+    - crates/selu-orchestrator/src/activity/undo.rs
+    - crates/selu-orchestrator/src/api/cards.rs
+    - crates/selu-orchestrator/src/api/activity.rs
+    - crates/selu-orchestrator/src/services/connect.rs
+    - crates/selu-orchestrator/src/services/skills.rs
+    - crates/selu-orchestrator/src/services/agents.rs
+    - crates/selu-orchestrator/src/config/mod.rs
+    - crates/selu-orchestrator/src/main.rs
+    - .env.example
+    - ui/src/features/home/CardView.tsx
+    - ui/src/features/home/forYouApi.ts
+    - ui/src/features/selu/Activity.tsx
+    - ui/src/features/selu/activityApi.ts
+  docs_sections:
+    - user-guide/selu/activity
+    - user-guide/selu/today
+    - user-guide/selu/notifications
+    - user-guide/selu/what-it-knows
+    - user-guide/skills/connecting
+    - user-guide/selu/approvals
+    - user-guide/security/private-details
+    - user-guide/self-hosting/settings
+    - user-guide/channels/ios
+    - developer-guide/capabilities/proactivity
+    - reference/api
+    - reference/settings
+  details: |
+    WHY. Items a skill reports were always removed after 30 days, but the
+    cards, the "What I did" entries, the questions and the stored
+    notifications made from them kept the quoted text for good — other
+    people's messages, and since the editable draft also the draft.
+    Disconnecting or losing a skill left all of that behind. It no
+    longer does.
+
+    WHAT "QUOTED" MEANS. Nothing is declared by a skill and there is no
+    new manifest field. Core writes down, when it writes a card, an
+    entry or a question, which skill's (or phone's) items the look that
+    produced it had read, or whose tool the call was. Everything with
+    such a note is treated as quoting outside content. What comes from
+    the person's own words in a chat, from a reminder they set, or from
+    core itself (briefing wording, "a skill has to be linked again") has
+    no note and is not touched — except a briefing, which takes over
+    the notes of the cards it sums up. Rows that existed before this
+    version are noted from their items where those still exist and as
+    "from outside, skill unknown" otherwise, so the period applies to
+    them too (a disconnect cannot find those; the period does).
+
+    1. AFTER THE PERIOD (daily pass)
+
+    One setting for the items and for what was made from them:
+    `SELU__RETENTION_DAYS` (default 30, at least 1; smaller or
+    unreadable values mean 30). After that many days:
+
+    - A card that rests on outside content is REMOVED: the card, its
+      place in the Selu chat, the events that repeated it, the stored
+      notification text, its entry in what the Selu can recall. A
+      question still waiting on it is closed unanswered (nothing is
+      done). Cards from the person's own reminders or chats stay.
+    - An entry of "What I did" that rests on outside content is KEPT
+      and loses its text: it says what kind of thing happened —
+      "Told you something", "Kept something for your next briefing",
+      "Looked at something and saw nothing you needed to know",
+      "Done: <the tool's own name for the action>", "Asked you: …",
+      "Taken back: …", "Didn't work: …" (German equivalents) — never
+      whom it was about or what was said. The reason line goes. The
+      link "Show it" goes when its card is gone. The entry carries
+      `text_removed: true`; the web shows "The details are no longer
+      kept." under it.
+    - Undo: the way to take something back holds what the skill handed
+      over, so it goes with the text. Until then undo works as before.
+      Afterwards the entry no longer offers it (`can_undo: false`), and
+      `POST /api/v1/activity/{id}/undo` answers the same plain "this
+      can't be taken back" it gives for any entry without an undo —
+      nothing is sent to the skill, nothing breaks. An entry that was
+      taken back before stays "Taken back".
+    - Every answered question (approval), whoever's tool: who decided
+      what and when stays (it is what "just do it" is counted from),
+      the call goes — arguments, the summary sentence, the draft and
+      what it answered, the recipient's name and key, the tool's
+      result.
+    - Stored notification payloads that are no longer waiting to be
+      sent, the journal of card / activity / approval events, what the
+      Selu read during its own looks (kept internally, never shown),
+      and the arguments and results of settled phone commands go by
+      age regardless of where they came from.
+
+    2. AT ONCE, WHEN A PERSON PARTS WITH A SKILL
+
+    Three triggers, same effect, only for that person (uninstall: for
+    everyone who had content from it):
+    - they disconnect the skill's account (Disconnect in the skill's
+      sheet / `POST /api/v1/skills/{id}/disconnect`);
+    - they lose the skill (it is no longer one of theirs — the same
+      moment the skill's private store for them is removed, also for a
+      skill that has no account to connect);
+    - the skill is uninstalled (unless another installed skill brings
+      the same capability).
+    Then, whatever its age: cards resting on that skill's content are
+    removed, entries lose their text, its questions are closed and lose
+    their call (as in 1), and the skill's items, what the Selu knew
+    from them, the notes it took from them, and everything it read on
+    its own looks are deleted. Open web pages and the app drop the
+    cards immediately (`card.removed`).
+
+    A card the Selu wrote in one look over items from several skills
+    rests on all of them and goes when any one of them is wiped.
+
+    3. DELETING ONE CARD OR ONE ENTRY YOURSELF
+
+    - Web: every card (Today and the Selu chat, open or closed, also
+      one that asks) has a small bin next to its time; every entry in
+      Activity has one too. Both ask once ("Delete this for good?").
+      Deleting a card that still asks closes the question unanswered.
+      Deleting an entry does not undo what was done.
+    - `DELETE /api/v1/cards/{id}` → 204; 404 `card.not_found` for a
+      card that is not the caller's (or is gone).
+    - `DELETE /api/v1/activity/{id}` → 204; 404 `activity.not_found`.
+    A deleted card behaves as in 1 (its entries stay, without text and
+    without the link). A deleted entry is gone entirely.
+
+    4. NEW ON THE EVENTS STREAM (`/api/v1/events`)
+
+    - `card.removed`, payload `{ "card_id": "…" }`
+    - `activity.removed`, payload `{ "entry_id": "…" }`
+    - `activity.updated` is sent for an entry that lost its text on a
+      wipe or a delete (not for the daily pass: a list read again shows
+      it). `payload.entry.text_removed` is true.
+    - Entries in `GET /api/v1/activity` and in activity events have the
+      new boolean `text_removed`.
+    Events about a removed card are deleted from the journal, so a
+    client that resumes from an older cursor does not see it again; it
+    does see `card.removed`.
+
+    5. ON PHONES — WHAT IS AND IS NOT REMOVED
+
+    Say this plainly in the user guide:
+    - A notification that was already shown on a phone, a Lock Screen
+      or a watch cannot be called back by the server. It stays until
+      the person clears it or the app removes it (below). Anything the
+      phone's system kept (notification history, a screenshot, a
+      widget snapshot until its next refresh) is out of Selu's reach.
+    - What the server does: it stops sending anything still queued for
+      a removed card, forgets the stored notification text, refreshes
+      the badge count and the widgets, and — on a wipe — asks the
+      person's phones with a silent push to come and sync. Whether a
+      phone wakes for that is up to the phone.
+    - A notification tapped after its card is gone leads to
+      `404 card.not_found`; its Allow / Not now do nothing (the
+      question is closed).
+
+    WHAT THE IPHONE APP HAS TO DO (nothing here was changed in
+    selu-ios; an older app keeps working, it just shows a removed card
+    until its next full reload):
+    a. Handle `card.removed`: drop the card from every list and local
+       cache (Today, the Selu chat, widgets' data, Live Activities
+       about it) and call
+       `UNUserNotificationCenter.removeDeliveredNotifications(
+       withIdentifiers:)` for it. Delivered card notifications are
+       collapsed by the card id (`apns-collapse-id` = card id); if the
+       app cannot address them by that, it should match on the
+       `card_id` in the notification's userInfo via
+       `getDeliveredNotifications`.
+    b. Do the same reconciliation on every sync (foreground, the
+       silent sync push, background refresh): delivered notifications
+       and cached cards whose id the server no longer lists as open
+       are removed. This is what makes a wipe reach a phone that was
+       not listening.
+    c. Handle `activity.removed` (drop the entry) and an
+       `activity.updated` whose entry has `text_removed: true` (replace
+       it; show a quiet "The details are no longer kept." line; no
+       Undo, no "Show it").
+    d. `GET /api/v1/cards/{id}` → 404 after a tap on an old
+       notification: say calmly that it is no longer there, and remove
+       that notification.
+    e. Offer Delete on a card and on an activity entry with the two
+       DELETE routes, asking once; on 204 (or 404) drop it locally.
+    f. Do not keep card bodies, entry summaries or approval drafts in
+       any cache that survives a `card.removed` / wipe (search index,
+       Spotlight, Handoff, Siri donations).
+
+    6. NOT COVERED — say so where the docs describe privacy
+
+    - The running summary of the Selu chat and ordinary chat messages:
+      if the person talked with their Selu about a message, that
+      conversation is theirs and stays until they delete it.
+    - Things the Selu keeps on purpose because of content: open loops
+      ("waiting for Anna's answer"), reminders it set for itself with
+      their reason, people it knows, and rules the person taught it
+      that mention a card's title.
+    - Entries about something the person asked for in a chat (they
+      carry the person's own words).
+    - Backups of the database made before the removal.
+
+    FOR SKILL DEVELOPERS: nothing to declare and nothing to implement.
+    Worth knowing: what a skill reports is kept for the period and no
+    longer; after it, the undo descriptor a tool returned is gone too;
+    a disconnect removes what the skill's items left behind in core
+    along with the skill's private store. The tool's display name is
+    what remains visible in "What I did", so it should say what the
+    action is without content ("Send a message").

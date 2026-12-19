@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM messages\n         WHERE datetime(created_at) < datetime(?)\n           AND thread_id IN (SELECT id FROM threads WHERE thread_kind = 'notebook')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "f52ed2c2ca8630967d88aa7f915e1a83d08c880abb3d4510ab51679168a3d477"
+}

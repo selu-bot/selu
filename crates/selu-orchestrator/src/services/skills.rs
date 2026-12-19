@@ -766,6 +766,9 @@ pub async fn forget_person(state: &AppState, skill: &SkillDefinition, user_id: &
     for manifest in manifests(skill) {
         if manifest.store.enabled || manifest.connect.is_some() {
             crate::services::connect::end(state, skill, manifest, user_id).await;
+        } else {
+            // Nothing of its own to end, but what it reported was quoted.
+            crate::services::connect::left_behind(state, user_id, &manifest.id).await;
         }
     }
 }

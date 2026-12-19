@@ -1,6 +1,6 @@
 import { Fragment, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, Clock3, Pencil, Reply, ShieldCheck, Sparkles, ThumbsDown, ThumbsUp, X } from 'lucide-react'
+import { Check, Clock3, Pencil, Reply, ShieldCheck, Sparkles, ThumbsDown, ThumbsUp, Trash2, X } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { api, type ApprovalDraft, type ApprovalRecipient, type WaitingApproval } from '../../api'
@@ -8,8 +8,8 @@ import { ApprovalDraftView, changedDraft, draftProblem } from '../../components/
 import { defineTranslations, t, useLanguage, useTranslations } from '../../i18n'
 import { useNotices } from '../../notices'
 import { formatInTimeZone } from '../../shared/dateTime'
-import { Button, Menu } from '../../shared/ui'
-import { WAITING_APPROVALS_KEY, cardActions, forYouApi, isApprovalCard, isOpenCard, readApprovalsAgain, showCardEverywhere, type ActionDone, type Card, type CardAction, type CardFeedback } from './forYouApi'
+import { Button, ConfirmDialog, Menu } from '../../shared/ui'
+import { WAITING_APPROVALS_KEY, cardActions, dropCardEverywhere, forYouApi, isApprovalCard, isOpenCard, readApprovalsAgain, showCardEverywhere, type ActionDone, type Card, type CardAction, type CardFeedback } from './forYouApi'
 import { LinkSkillSheet } from '../selu/LinkSkill'
 import { snoozeChoices, type SnoozeChoice } from './snooze'
 import './ForYou.css'
@@ -47,6 +47,14 @@ const messages = defineTranslations(
     allowed: 'Thanks — I’m on it.',
     notAllowed: 'Okay — I’ll leave it.',
     answerBelow: 'Waiting for your answer below.',
+    remove: 'Delete',
+    removeWhat: 'Delete: {what}',
+    removeTitle: 'Delete this for good?',
+    removeBody: 'It disappears here and from your chat, and it can’t be brought back. What already showed up on your phone’s screen stays there until you clear it.',
+    removeAsking: 'It still waits for your answer. If you delete it, nothing is done.',
+    removeCancel: 'Keep it',
+    removed: 'Deleted',
+    removeError: 'Couldn’t delete this',
   },
   {
     why: 'Warum du das siehst',
@@ -80,6 +88,14 @@ const messages = defineTranslations(
     allowed: 'Danke – ich kümmere mich darum.',
     notAllowed: 'In Ordnung – ich lasse es.',
     answerBelow: 'Wartet unten auf deine Antwort.',
+    remove: 'Löschen',
+    removeWhat: 'Löschen: {what}',
+    removeTitle: 'Endgültig löschen?',
+    removeBody: 'Es verschwindet hier und aus deinem Chat und lässt sich nicht zurückholen. Was schon auf dem Bildschirm deines Handys erschienen ist, bleibt dort, bis du es wegwischst.',
+    removeAsking: 'Es wartet noch auf deine Antwort. Wenn du es löschst, wird nichts getan.',
+    removeCancel: 'Behalten',
+    removed: 'Gelöscht',
+    removeError: 'Das konnte nicht gelöscht werden',
   },
 )
 
@@ -218,15 +234,23 @@ export function useCardControls({ timezone, inChat, onReply, onStarted }: {
     },
     onError: (error, { action }) => { notices.error(error, action.kind === 'approve' || action.kind === 'deny' ? copy.answerError : copy.actionError); readAgain() },
   })
+  const remove = useMutation({
+    mutationFn: ({ card }: { card: Card }) => forYouApi.removeCard(card.id),
+    onSuccess: (_, { card }) => { dropCardEverywhere(cache, card.id); notices.success(copy.removed) },
+    // It may be gone already, or have changed: show what is true now.
+    onError: (error) => { notices.error(error, copy.removeError); readAgain(); void cache.invalidateQueries({ queryKey: ['conversation'] }) },
+  })
   // What waits on cards that ask: a text in it may be changed before the yes.
   const waiting = useQuery({ queryKey: WAITING_APPROVALS_KEY, queryFn: api.waitingApprovals })
-  const busyId = [setState, snooze, act].find((mutation) => mutation.isPending)?.variables?.card.id ?? null
+  const busyId = [setState, snooze, act, remove].find((mutation) => mutation.isPending)?.variables?.card.id ?? null
 
   return {
     copy, locale, timezone, busyId, formatBackAt,
     seen: (card: Card) => setState.mutate({ card, state: 'seen' }),
     opened: (card: Card) => setState.mutate({ card, state: 'opened' }),
     dismiss: (card: Card) => setState.mutate({ card, state: 'dismissed' }),
+    /** Delete it for good, everywhere. */
+    remove: (card: Card) => remove.mutate({ card }),
     snooze: (card: Card, until: Date) => snooze.mutate({ card, until }),
     feedback: (card: Card, value: CardFeedback) => feedback.mutate({ card, value }),
     act: (card: Card, action: CardAction, drafts?: Record<string, string>) => act.mutate({ card, action, drafts }),
@@ -263,6 +287,8 @@ export function CardView({ card, controls, time, highlighted = false, answeredBe
   // The sheet is only there once it was asked for, and stays to close gently.
   const [linked, setLinked] = useState(false)
   const texts = useCardDrafts(card, controls)
+  // Deleting is for good, so it is asked once more.
+  const [removing, setRemoving] = useState(false)
   const press = (action: CardAction) => {
     if (action.kind === 'connect' && action.skill_id) { setLinked(true); setLinking(action.skill_id) }
     controls.act(card, action, action.kind === 'approve' ? texts.changed() : undefined)
@@ -274,7 +300,10 @@ export function CardView({ card, controls, time, highlighted = false, answeredBe
       {asks && <span className="eyebrow for-you-card-kind">{copy.okayNeeded}</span>}
       <header>
         <h3 id={`card-${card.id}`}>{card.title}</h3>
-        <time dateTime={card.created_at}>{time}</time>
+        <span className="for-you-card-when">
+          <time dateTime={card.created_at}>{time}</time>
+          <button type="button" className="for-you-card-remove" disabled={busy} aria-label={copy.removeWhat.replace('{what}', card.title)} title={copy.remove} onClick={() => setRemoving(true)}><Trash2 aria-hidden="true" /></button>
+        </span>
       </header>
       <div className="for-you-card-body">
         <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={{
@@ -316,6 +345,9 @@ export function CardView({ card, controls, time, highlighted = false, answeredBe
       </footer>}
     </div>
     {linked && <LinkSkillSheet skillId={linking} onClose={() => setLinking(null)} />}
+    <ConfirmDialog open={removing} title={copy.removeTitle} message={open && asks ? `${copy.removeBody} ${copy.removeAsking}` : copy.removeBody}
+      confirmLabel={copy.remove} cancelLabel={copy.removeCancel} destructive
+      onCancel={() => setRemoving(false)} onConfirm={() => { setRemoving(false); controls.remove(card) }} />
   </article>
 }
 

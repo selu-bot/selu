@@ -210,11 +210,13 @@ async fn take_back_with_tool(
         )
         .execute(db)
         .await?;
-        activity::take_back_failed(state, user_id, summary, about).await;
+        let failed = activity::take_back_failed(state, user_id, summary, about).await;
+        activity::follows(db, user_id, failed.as_deref(), entry_id).await;
         return Err(UndoError::Failed);
     }
     activity::announce(state, user_id, entry_id, activity::EVENT_UPDATED).await;
-    activity::acted(state, user_id, activity::UNDONE, summary, None, about).await;
+    let undone = activity::acted(state, user_id, activity::UNDONE, summary, None, about).await;
+    activity::follows(db, user_id, undone.as_deref(), entry_id).await;
     let entry = activity::get(db, user_id, entry_id)
         .await?
         .ok_or(UndoError::NotFound)?;
@@ -236,7 +238,7 @@ pub async fn command_reported(log: activity::Log<'_>, command: &DeviceCommand, n
         run_id: command.run_id.as_deref(),
         command_id: Some(&command.id),
         approval_id: command.approval_id.as_deref(),
-        undo: None,
+        ..Default::default()
     };
     if let Some(entry_id) = command.undo_of.as_deref() {
         let settled = command_settled(db, command, now).await;
@@ -252,10 +254,14 @@ pub async fn command_reported(log: activity::Log<'_>, command: &DeviceCommand, n
         activity::announce(log, &command.user_id, entry_id, activity::EVENT_UPDATED).await;
         match settled {
             Ok(Some(_)) => {
-                activity::acted(log, &command.user_id, activity::UNDONE, &what, None, about).await;
+                let undone =
+                    activity::acted(log, &command.user_id, activity::UNDONE, &what, None, about)
+                        .await;
+                activity::follows(db, &command.user_id, undone.as_deref(), entry_id).await;
             }
             Ok(None) if !done => {
-                activity::take_back_failed(log, &command.user_id, &what, about).await;
+                let failed = activity::take_back_failed(log, &command.user_id, &what, about).await;
+                activity::follows(db, &command.user_id, failed.as_deref(), entry_id).await;
             }
             Ok(None) => {}
             Err(error) => {
@@ -521,7 +527,7 @@ mod tests {
             json!({
                 "id": entry_id, "kind": "did", "summary": "Wrote down: Milk", "why": null,
                 "run_id": null, "card_id": null, "command_id": null, "approval_id": null,
-                "can_undo": true, "undo": null, "undone_at": null,
+                "can_undo": true, "undo": null, "undone_at": null, "text_removed": false,
                 "created_at": event.payload["entry"]["created_at"],
             })
         );

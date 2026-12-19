@@ -7,7 +7,7 @@ import { isToolCallPlaceholder } from '../../components/ConversationMessage'
 import { removeConversation, type ConversationPages } from '../../shared/conversations'
 import { photoUploadPayload, preparePhotoFiles, type SelectedPhoto } from '../../shared/photoUploads'
 import { failedSendQueryKey, messageIdForSend, type RetryableSend } from '../../shared/sendRetry'
-import { HOME_KEY, cardFromEvent, readApprovalsAgain, showCardEverywhere } from '../home/forYouApi'
+import { HOME_KEY, cardFromEvent, dropCardEverywhere, readApprovalsAgain, removedIdFromEvent, showCardEverywhere } from '../home/forYouApi'
 
 const ACTIVE_RUN_STATUSES = ['queued', 'running', 'waiting_for_approval', 'cancelling']
 const TERMINAL_RUN_STATUSES = ['completed', 'failed', 'cancelled', 'interrupted']
@@ -223,8 +223,14 @@ function applyEvent(cache: QueryClient, event: ConversationEvent) {
     if (card) showCardEverywhere(cache, card)
     return
   }
+  // A card is gone for good: it leaves every list and the chat it stood in.
+  if (event.type === 'card.removed') {
+    const cardId = removedIdFromEvent(event, 'card_id')
+    if (cardId) dropCardEverywhere(cache, cardId)
+    return
+  }
   // The Selu did something: the line about what it did last is read again.
-  if (event.type === 'activity.created' || event.type === 'activity.updated') { void cache.invalidateQueries({ queryKey: HOME_KEY }); return }
+  if (event.type === 'activity.created' || event.type === 'activity.updated' || event.type === 'activity.removed') { void cache.invalidateQueries({ queryKey: HOME_KEY }); return }
   // A question was asked or answered — here or on the phone:
   // it shows up, or goes away, everywhere at once.
   if (event.type === 'approval.requested' || event.type === 'approval.decided') readApprovalsAgain(cache)

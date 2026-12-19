@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM content_origins\n         WHERE user_id = ? AND provider_id = ? AND what = 'run'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "17907ff3b7f8f9476643b4b2d5b01512322037c4b64cf1aa13b71669a9eadc4c"
+}

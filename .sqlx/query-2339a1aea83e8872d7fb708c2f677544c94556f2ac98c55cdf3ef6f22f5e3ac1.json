@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM conversation_events\n             WHERE user_id = ? AND event_type IN ('approval.requested', 'approval.decided')\n               AND entity_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "2339a1aea83e8872d7fb708c2f677544c94556f2ac98c55cdf3ef6f22f5e3ac1"
+}

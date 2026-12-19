@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE activity_log SET plain = (SELECT o.plain FROM activity_log o WHERE o.id = ?1)\n             WHERE id = ?2 AND user_id = ?3 AND plain IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "974b13a04185111c9a7e877f0174a0fd703b19ac5b7c4557c129fe370e913eca"
+}

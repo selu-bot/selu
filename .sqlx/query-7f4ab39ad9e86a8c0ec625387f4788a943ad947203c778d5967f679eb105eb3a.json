@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO content_origins (user_id, what, row_id, provider_id)\n             VALUES (?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "7f4ab39ad9e86a8c0ec625387f4788a943ad947203c778d5967f679eb105eb3a"
+}

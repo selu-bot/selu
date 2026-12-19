@@ -371,6 +371,7 @@ pub async fn insert(
     )
     .map(crate::services::timestamps::to_rfc3339_utc);
     let (refs_json, people_json) = about(db, user_id, signal_ids).await?;
+    let from = crate::activity::origins::of_signals(db, user_id, signal_ids).await?;
     let signal_ids = serde_json::to_string(signal_ids)?;
     sqlx::query!(
         "INSERT INTO cards (id, user_id, kind, title, body_md, why, topic_key, importance, urgency,
@@ -397,6 +398,15 @@ pub async fn insert(
     )
     .execute(db)
     .await?;
+    // Where its text came from: what it was made from, and what the look
+    // that made it was shown.
+    {
+        use crate::activity::origins;
+        origins::tag(db, user_id, origins::CARD, &id, &from).await?;
+        if let Some(run_id) = run_id {
+            origins::inherit(db, user_id, (origins::RUN, run_id), (origins::CARD, &id)).await?;
+        }
+    }
     get(db, user_id, &id)
         .await?
         .ok_or_else(|| anyhow::anyhow!("card vanished after insert"))

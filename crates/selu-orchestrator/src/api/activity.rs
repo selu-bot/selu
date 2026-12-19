@@ -5,7 +5,7 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +18,31 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/activity", get(list))
         .route("/api/v1/activity/{id}/undo", post(undo_entry))
+        .route("/api/v1/activity/{id}", delete(remove))
+}
+
+/// `DELETE /api/v1/activity/{id}` — remove one of the caller's entries for
+/// good. Answers 204; every client hears `activity.removed`. What the
+/// entry says was done is not taken back by this.
+async fn remove(
+    principal: ApiPrincipal,
+    State(state): State<AppState>,
+    Path(entry_id): Path<String>,
+) -> Response {
+    match activity::retention::remove_entry(&state, &principal.user_id, &entry_id).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => json_error_in(
+            &principal.language,
+            StatusCode::NOT_FOUND,
+            "activity.not_found",
+            "This entry is not there any more.",
+            "Diesen Eintrag gibt es nicht mehr.",
+        ),
+        Err(error) => {
+            tracing::error!("Could not remove an activity entry: {error:#}");
+            internal_error()
+        }
+    }
 }
 
 /// `POST /api/v1/activity/{id}/undo` — take back what the entry says was done.

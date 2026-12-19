@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT row_id as \"row_id!\" FROM content_origins\n           WHERE user_id = ? AND what = ? AND provider_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "row_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "content_origins",
+            "name": "row_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "18b5ed06747a24315d2322b3e35d36300a7ee5732a2cf348275eb55de8c1d9d2"
+}

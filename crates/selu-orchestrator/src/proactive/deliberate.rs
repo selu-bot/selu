@@ -612,6 +612,8 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
     .context("create proactive run")?;
     run.set_status(state, RunStatus::Running, None).await?;
     let run_id = run.id.clone();
+    // Everything this look writes rests on what it is shown.
+    crate::activity::origins::note_run(db, user_id, &run_id, &signal_ids).await?;
     for id in &signal_ids {
         sqlx::query!(
             "UPDATE signals SET run_id = ?, tier = 2 WHERE id = ?",
@@ -953,6 +955,14 @@ async fn accept_proposal_at(
             // Said already: the card is brought up to date and nobody is
             // told a second time.
             if let Some(card) = cards::merge(db, user_id, &card_id, proposal).await? {
+                // Its text now also rests on what this look was shown.
+                crate::activity::origins::inherit(
+                    db,
+                    user_id,
+                    (crate::activity::origins::RUN, &turn.run_id),
+                    (crate::activity::origins::CARD, &card.id),
+                )
+                .await?;
                 crate::notifications::outbox::publish_card(state, user_id, "card.updated", &card)
                     .await;
             }
@@ -1008,6 +1018,20 @@ async fn accept_proposal_at(
                 turn.outcome.lock().await.told_under_rule = true;
             }
             if card.kind == "briefing" {
+                // The briefing retells what was held back, so it rests on
+                // whatever those cards rest on.
+                sqlx::query!(
+                    "INSERT OR IGNORE INTO content_origins (user_id, what, row_id, provider_id)
+                     SELECT o.user_id, 'card', ?1, o.provider_id
+                     FROM cards held
+                     JOIN content_origins o ON o.what = 'card' AND o.row_id = held.id
+                     WHERE held.user_id = ?2 AND held.decision = 'digest' AND held.status = 'pending'
+                       AND held.digest_card_id IS NULL AND held.id <> ?1",
+                    card.id,
+                    user_id
+                )
+                .execute(db)
+                .await?;
                 // What was held back is now part of this briefing and is not
                 // brought up again tomorrow.
                 sqlx::query!(

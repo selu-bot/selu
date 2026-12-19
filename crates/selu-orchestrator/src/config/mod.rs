@@ -42,6 +42,12 @@ pub struct AppConfig {
     /// ceiling is 32.
     #[serde(default)]
     pub listeners_max: Option<i64>,
+    /// How many days what came from outside is kept: the items skills and
+    /// phones report, and the text of the cards, entries of "What I did",
+    /// questions and notifications made from them. Set via
+    /// `SELU__RETENTION_DAYS`; without it, 30.
+    #[serde(default)]
+    pub retention_days: Option<i64>,
     /// Push notification settings.
     #[serde(default)]
     pub push: PushConfig,
@@ -203,6 +209,7 @@ mod tests {
             updater_shared_secret: String::new(),
             updater_request_timeout_secs: 30,
             listeners_max: None,
+            retention_days: None,
             push: PushConfig {
                 apns_key_path: Some(String::new()),
                 apns_topic: Some("com.example.selu".into()),

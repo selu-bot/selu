@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE cards SET digest_card_id = NULL WHERE digest_card_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "88805984288ccc43f7956a833f481acdf904509608cd5900d881849dccdb30d5"
+}

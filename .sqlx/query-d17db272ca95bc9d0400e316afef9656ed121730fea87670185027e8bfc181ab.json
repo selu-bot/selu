@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE signals SET reason = NULL, recall_json = NULL\n         WHERE user_id = ?1 AND id IN (SELECT value FROM json_each(?2))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "d17db272ca95bc9d0400e316afef9656ed121730fea87670185027e8bfc181ab"
+}

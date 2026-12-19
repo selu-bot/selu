@@ -182,7 +182,7 @@ export const api = {
 }
 
 /** Every kind of event the stream sends that the web acts on. */
-export const EVENT_TYPES = ['run.created', 'run.updated', 'run.progress', 'message.created', 'message.text_delta', 'message.part_finished', 'message.artifacts', 'approval.requested', 'approval.decided', 'run.output_finished', 'run.error', 'conversation.changed', 'conversation.deleted', 'card.created', 'card.updated', 'activity.created', 'activity.updated'] as const
+export const EVENT_TYPES = ['run.created', 'run.updated', 'run.progress', 'message.created', 'message.text_delta', 'message.part_finished', 'message.artifacts', 'approval.requested', 'approval.decided', 'run.output_finished', 'run.error', 'conversation.changed', 'conversation.deleted', 'card.created', 'card.updated', 'card.removed', 'activity.created', 'activity.updated', 'activity.removed'] as const
 
 export function openEvents(after: number, onEvent: (event: ConversationEvent) => void, onGap: () => void): EventSource {
   const source = new EventSource(appPath(`/api/v1/events?after=${after}`), { withCredentials: true })

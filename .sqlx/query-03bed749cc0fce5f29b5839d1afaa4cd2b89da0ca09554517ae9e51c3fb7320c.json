@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.id as \"id!\", c.user_id FROM cards c\n           WHERE c.created_at < ?\n             AND EXISTS (SELECT 1 FROM content_origins o WHERE o.what = 'card' AND o.row_id = c.id)\n           ORDER BY c.created_at",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "user_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "user_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "03bed749cc0fce5f29b5839d1afaa4cd2b89da0ca09554517ae9e51c3fb7320c"
+}

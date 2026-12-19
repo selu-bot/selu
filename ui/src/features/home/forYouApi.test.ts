@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { afterEach, vi } from 'vitest'
-import { applyCard, cardFromEvent, forYouApi, inOrder, isOpenCard, oldestWaitingApproval, type Card } from './forYouApi'
+import { QueryClient } from '@tanstack/react-query'
+import { ALL_CARDS_KEY, HOME_KEY, applyCard, cardFromEvent, dropCardEverywhere, forYouApi, inOrder, isOpenCard, oldestWaitingApproval, removedIdFromEvent, type Card } from './forYouApi'
 import { askedInConversations, whereAsked } from './ForYou'
 import { EVENT_TYPES, api, type WaitingApproval } from '../../api'
 
@@ -54,6 +55,28 @@ describe('For you cards from the events stream', () => {
     expect(cardFromEvent(JSON.stringify({ payload: {} }))).toBeNull()
     expect(cardFromEvent('not json')).toBeNull()
     expect(cardFromEvent(undefined)).toBeNull()
+  })
+})
+
+describe('a card that is gone for good', () => {
+  it('reads which card or entry an event is about, and ignores anything else', () => {
+    expect(removedIdFromEvent(JSON.stringify({ payload: { card_id: 'a' } }), 'card_id')).toBe('a')
+    expect(removedIdFromEvent({ payload: { entry_id: 'e' } }, 'entry_id')).toBe('e')
+    expect(removedIdFromEvent({ payload: { entry_id: 'e' } }, 'card_id')).toBeNull()
+    expect(removedIdFromEvent('not json', 'card_id')).toBeNull()
+    expect(removedIdFromEvent(JSON.stringify({ payload: { card_id: '' } }), 'card_id')).toBeNull()
+    expect(EVENT_TYPES).toContain('card.removed')
+    expect(EVENT_TYPES).toContain('activity.removed')
+  })
+
+  it('leaves every list that is on screen, and only that card', () => {
+    const cache = new QueryClient()
+    const cards = [card('b', '2026-12-14T09:00:00.000Z'), card('a', '2026-12-14T08:00:00.000Z')]
+    cache.setQueryData(HOME_KEY, { cards, other: 'kept' })
+    cache.setQueryData(ALL_CARDS_KEY, { cards })
+    dropCardEverywhere(cache, 'a')
+    expect(cache.getQueryData<{ cards: Card[]; other: string }>(HOME_KEY)).toMatchObject({ cards: [{ id: 'b' }], other: 'kept' })
+    expect(cache.getQueryData<{ cards: Card[] }>(ALL_CARDS_KEY)?.cards.map((item) => item.id)).toEqual(['b'])
   })
 })
 

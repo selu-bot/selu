@@ -212,6 +212,7 @@ pub async fn test_app() -> TestApp {
         updater_shared_secret: String::new(),
         updater_request_timeout_secs: 1,
         listeners_max: None,
+        retention_days: None,
         // No test talks to the real relay: one that does not swap in its
         // own finds nobody at this address.
         push: crate::config::PushConfig {

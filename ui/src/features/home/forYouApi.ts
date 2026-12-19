@@ -45,6 +45,8 @@ export type ActivityEntry = {
   command_id?: string | null
   approval_id?: string | null
   /** What the entry says was done can be taken back. False once that was asked for. */
+  /** What it said in detail is no longer kept: `summary` only says what kind of thing happened. */
+  text_removed?: boolean
   can_undo?: boolean
   /** `underway`: taking it back was asked for and waits for the phone that has to do it. */
   undo?: 'underway' | (string & {}) | null
@@ -97,14 +99,20 @@ export const forYouApi = {
   /** `drafts`: with a yes, the person's own wording for questions on the card that have a draft, by the question's id. */
   performAction: (id: string, actionId: string, drafts?: Record<string, string>) =>
     apiRequest<ActionDone>(`/api/v1/cards/${encodeURIComponent(id)}/actions/${encodeURIComponent(actionId)}`, json('POST', { via: 'web', ...(drafts && Object.keys(drafts).length ? { drafts } : {}) })),
+  /** Remove a card for good: from every list, from the Selu chat, and what was stored to notify about it. */
+  removeCard: (id: string) => apiRequest<void>(`/api/v1/cards/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   doors: () => apiRequest<{ sources: InboundDoor[] }>('/api/v1/sources'),
   createDoor: (name: string) => apiRequest<CreatedDoor>('/api/v1/sources', json('POST', { name, mode: 'inbound' })),
   removeDoor: (id: string) => apiRequest<void>(`/api/v1/sources/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 }
 
 const CARD_EVENTS = ['card.created', 'card.updated']
+/** A card is gone for good — deleted, older than what is kept, or its skill went. */
+export const CARD_REMOVED_EVENT = 'card.removed'
 /** The Selu did something, or something it did reads differently now. */
 export const ACTIVITY_EVENTS = ['activity.created', 'activity.updated']
+/** An entry of what the Selu did was deleted. */
+export const ACTIVITY_REMOVED_EVENT = 'activity.removed'
 /** Something started or stopped waiting for a yes or no — here or on the phone. */
 const APPROVAL_EVENTS = ['approval.requested', 'approval.decided']
 
@@ -112,7 +120,7 @@ const APPROVAL_EVENTS = ['approval.requested', 'approval.decided']
  * Listen for cards on the events stream, starting after the cursor the cards
  * list was read at, so nothing is missed between the list and the stream.
  */
-export function openCardEvents(after: number, onCard: (card: Card) => void, onGap: () => void, onApprovalChanged?: () => void, onActivity?: () => void): EventSource {
+export function openCardEvents(after: number, onCard: (card: Card) => void, onGap: () => void, onApprovalChanged?: () => void, onActivity?: () => void, onRemoved?: (cardId: string) => void): EventSource {
   const source = new EventSource(appPath(`/api/v1/events?after=${after}`), { withCredentials: true })
   source.onerror = () => onGap()
   for (const type of CARD_EVENTS) {
@@ -122,8 +130,23 @@ export function openCardEvents(after: number, onCard: (card: Card) => void, onGa
     })
   }
   if (onApprovalChanged) for (const type of APPROVAL_EVENTS) source.addEventListener(type, () => onApprovalChanged())
-  if (onActivity) for (const type of ACTIVITY_EVENTS) source.addEventListener(type, () => onActivity())
+  if (onActivity) for (const type of [...ACTIVITY_EVENTS, ACTIVITY_REMOVED_EVENT]) source.addEventListener(type, () => onActivity())
+  if (onRemoved) source.addEventListener(CARD_REMOVED_EVENT, (raw) => {
+    const cardId = removedIdFromEvent((raw as MessageEvent).data, 'card_id')
+    if (cardId) onRemoved(cardId)
+  })
   return source
+}
+
+/** Which card or entry an event says is gone. */
+export function removedIdFromEvent(data: unknown, key: 'card_id' | 'entry_id'): string | null {
+  try {
+    const event = (typeof data === 'string' ? JSON.parse(data) : data) as { payload?: Record<string, unknown> } | null
+    const id = event?.payload?.[key]
+    return typeof id === 'string' && id !== '' ? id : null
+  } catch {
+    return null
+  }
 }
 
 export function cardFromEvent(data: unknown): Card | null {
@@ -197,6 +220,20 @@ export function readApprovalsAgain(cache: QueryClient) {
  * and the Selu chat (all of them). The status line and the activity are the
  * server's words, so those are read again.
  */
+/**
+ * Take a card that is gone for good out of every list that is on screen, and
+ * read again what rests on it: what waits for an answer, the Selu chat it
+ * stood in, and the line about what the Selu did.
+ */
+export function dropCardEverywhere(cache: QueryClient, cardId: string) {
+  cache.setQueryData<Home>(HOME_KEY, (old) => old ? { ...old, cards: old.cards.filter((card) => card.id !== cardId) } : old)
+  cache.setQueryData<CardList>(ALL_CARDS_KEY, (old) => old ? { ...old, cards: old.cards.filter((card) => card.id !== cardId) } : old)
+  void cache.invalidateQueries({ queryKey: HOME_KEY })
+  void cache.invalidateQueries({ queryKey: ['approvals'] })
+  void cache.invalidateQueries({ queryKey: ['conversation'] })
+  void cache.invalidateQueries({ queryKey: ['activity'] })
+}
+
 export function showCardEverywhere(cache: QueryClient, card: Card, refreshHome = true) {
   cache.setQueryData<Home>(HOME_KEY, (old) => old ? { ...old, cards: applyCard(old.cards, card) } : old)
   cache.setQueryData<CardList>(ALL_CARDS_KEY, (old) => old ? {

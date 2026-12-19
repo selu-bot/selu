@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT DISTINCT o.provider_id as \"provider_id!\" FROM signals g\n           JOIN content_origins o ON o.user_id = g.user_id AND (\n                (o.what = 'card' AND o.row_id = json_extract(g.payload_json, '$.card_id'))\n             OR (o.what = 'run' AND o.row_id = json_extract(g.payload_json, '$.asked_in_run'))\n             OR (o.what = 'run' AND o.row_id = (\n                    SELECT c.run_id FROM device_commands c\n                    WHERE c.id = json_extract(g.payload_json, '$.command_id'))))\n           WHERE g.user_id = ?1 AND g.id IN (SELECT value FROM json_each(?2))",
+  "describe": {
+    "columns": [
+      {
+        "name": "provider_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "content_origins",
+            "name": "provider_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "320e9ef77bd4eb389dcb91ca1fd493c6268d80eed47888792d9babfb120335a4"
+}

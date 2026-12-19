@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { AlertTriangle, Bell, BellOff, Check, Clock3, Eye, ShieldQuestion, Sparkles, Undo2, type LucideIcon } from 'lucide-react'
+import { AlertTriangle, Bell, BellOff, Check, Clock3, Eye, ShieldQuestion, Sparkles, Trash2, Undo2, type LucideIcon } from 'lucide-react'
 import { api } from '../../api'
 import { defineTranslations, useLanguage, useTranslations } from '../../i18n'
 import { useNotices } from '../../notices'
 import { dateKeyInTimeZone, formatInTimeZone } from '../../shared/dateTime'
-import { Button } from '../../shared/ui'
+import { Button, ConfirmDialog } from '../../shared/ui'
 import { HOME_KEY, type ActivityEntry } from '../home/forYouApi'
 import { ManagementSection } from '../management/Management'
 import { ACTIVITY_KEY, activityApi, openActivityEvents, type ActivityPage } from './activityApi'
@@ -31,6 +31,15 @@ const messages = defineTranslations(
     undoing: 'Being taken back…',
     undoQueued: 'I’ll take this back as soon as your phone can be reached',
     undoError: 'Couldn’t take this back',
+    textRemoved: 'The details are no longer kept.',
+    remove: 'Delete',
+    removeWhat: 'Delete: {what}',
+    removeTitle: 'Delete this entry for good?',
+    removeBody: 'It disappears from this list and can’t be brought back. What {name} did stays done.',
+    removeUndoable: 'After that it can no longer be taken back from here.',
+    removeCancel: 'Keep it',
+    removed: 'Deleted',
+    removeError: 'Couldn’t delete this',
   },
   {
     title: 'Aktivität',
@@ -50,6 +59,15 @@ const messages = defineTranslations(
     undoing: 'Wird zurückgenommen …',
     undoQueued: 'Ich nehme das zurück, sobald dein Handy erreichbar ist',
     undoError: 'Das konnte nicht zurückgenommen werden',
+    textRemoved: 'Die Einzelheiten werden nicht mehr aufbewahrt.',
+    remove: 'Löschen',
+    removeWhat: 'Löschen: {what}',
+    removeTitle: 'Diesen Eintrag endgültig löschen?',
+    removeBody: 'Er verschwindet aus dieser Liste und lässt sich nicht zurückholen. Was {name} getan hat, bleibt getan.',
+    removeUndoable: 'Danach lässt es sich von hier aus nicht mehr zurücknehmen.',
+    removeCancel: 'Behalten',
+    removed: 'Gelöscht',
+    removeError: 'Das konnte nicht gelöscht werden',
   },
 )
 
@@ -72,6 +90,12 @@ export function undoState(entry: Pick<ActivityEntry, 'can_undo' | 'undo' | 'undo
 export function withEntry(pages: InfiniteData<ActivityPage, string> | undefined, entry: ActivityEntry) {
   if (!pages) return pages
   return { ...pages, pages: pages.pages.map((page) => ({ ...page, entries: page.entries.map((current) => current.id === entry.id ? entry : current) })) }
+}
+
+/** The pages without an entry that was deleted. */
+export function withoutEntry(pages: InfiniteData<ActivityPage, string> | undefined, entryId: string) {
+  if (!pages) return pages
+  return { ...pages, pages: pages.pages.map((page) => ({ ...page, entries: page.entries.filter((current) => current.id !== entryId) })) }
 }
 
 /**
@@ -138,9 +162,29 @@ export function Activity({ name }: { name: string }) {
         void cache.invalidateQueries({ queryKey: HOME_KEY })
       },
       () => void cache.invalidateQueries({ queryKey: ACTIVITY_KEY }),
+      (entryId) => {
+        cache.setQueryData<InfiniteData<ActivityPage, string>>(ACTIVITY_KEY, (current) => withoutEntry(current, entryId))
+        void cache.invalidateQueries({ queryKey: HOME_KEY })
+      },
     )
     return () => source.close()
   }, [cache, cursor])
+  // Deleting is for good, so it is asked once more.
+  const [removing, setRemoving] = useState<ActivityEntry | null>(null)
+  const remove = useMutation({
+    mutationFn: (entry: ActivityEntry) => activityApi.remove(entry.id),
+    onSuccess: (_, entry) => {
+      cache.setQueryData<InfiniteData<ActivityPage, string>>(ACTIVITY_KEY, (current) => withoutEntry(current, entry.id))
+      notices.success(copy.removed)
+      void cache.invalidateQueries({ queryKey: HOME_KEY })
+    },
+    onError: (error) => {
+      // It may be gone already: show what is true now.
+      notices.error(error, copy.removeError)
+      void cache.invalidateQueries({ queryKey: ACTIVITY_KEY })
+    },
+    onSettled: () => setRemoving(null),
+  })
   const undo = useMutation({
     mutationFn: (entry: ActivityEntry) => activityApi.undo(entry.id),
     onSuccess: (result) => {
@@ -195,13 +239,17 @@ export function Activity({ name }: { name: string }) {
                   <div className="activity-copy">
                     <p>{entry.summary}</p>
                     {entry.why && <small>{entry.why}</small>}
+                    {entry.text_removed && <small className="activity-text-removed">{copy.textRemoved}</small>}
                     {entry.card_id && <Link to="/app/selu" search={{ card: entry.card_id }} className="text-link activity-card-link">{copy.showCard}</Link>}
                     {taking === 'offered' && <div className="activity-undo">
                       <Button size="sm" leadingIcon={<Undo2 />} loading={busy} disabled={undo.isPending} aria-label={copy.undoWhat.replace('{what}', entry.summary)} onClick={() => undo.mutate(entry)}>{copy.undo}</Button>
                     </div>}
                     {(taking === 'undone' || taking === 'underway') && <span className="activity-undone" role="status">{taking === 'undone' ? copy.undone : copy.undoing}</span>}
                   </div>
-                  <time dateTime={entry.created_at}>{formatInTimeZone(entry.created_at, locale, timezone, { hour: 'numeric', minute: '2-digit' })}</time>
+                  <span className="activity-when">
+                    <time dateTime={entry.created_at}>{formatInTimeZone(entry.created_at, locale, timezone, { hour: 'numeric', minute: '2-digit' })}</time>
+                    <button type="button" className="activity-remove" disabled={remove.isPending || busy} aria-label={copy.removeWhat.replace('{what}', entry.summary)} title={copy.remove} onClick={() => setRemoving(entry)}><Trash2 aria-hidden="true" /></button>
+                  </span>
                 </li>
               })}
             </ol>
@@ -212,5 +260,9 @@ export function Activity({ name }: { name: string }) {
         </div>}
       </div>
     </ManagementSection>
+    <ConfirmDialog open={Boolean(removing)} title={copy.removeTitle}
+      message={removing && undoState(removing) === 'offered' ? `${withName(copy.removeBody)} ${copy.removeUndoable}` : withName(copy.removeBody)}
+      confirmLabel={copy.remove} cancelLabel={copy.removeCancel} destructive busy={remove.isPending}
+      onCancel={() => setRemoving(null)} onConfirm={() => removing && remove.mutate(removing)} />
   </div>
 }

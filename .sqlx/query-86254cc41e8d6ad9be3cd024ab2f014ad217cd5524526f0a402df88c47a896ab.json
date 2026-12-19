@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM content_origins\n         WHERE what = 'run' AND row_id IN (\n             SELECT id FROM conversation_runs WHERE created_at < ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "86254cc41e8d6ad9be3cd024ab2f014ad217cd5524526f0a402df88c47a896ab"
+}

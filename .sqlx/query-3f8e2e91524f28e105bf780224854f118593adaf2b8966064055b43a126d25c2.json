@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM agent_memories\n         WHERE user_id = ? AND source = 'observed'\n           AND json_extract(origin_json, '$.provider_id') = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "3f8e2e91524f28e105bf780224854f118593adaf2b8966064055b43a126d25c2"
+}

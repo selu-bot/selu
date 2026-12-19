@@ -148,6 +148,16 @@ pub async fn offer(state: &AppState, user_id: &str, approval: &Approval) -> Resu
         &[("yes", t("trust.offer_yes")), ("no", t("trust.offer_no"))],
     )
     .await?;
+    // The question names someone the skill reaches: it goes with the skill.
+    let from = crate::activity::origins::of_capability(capability_id);
+    crate::activity::origins::tag(
+        db,
+        user_id,
+        crate::activity::origins::CARD,
+        &card.id,
+        std::slice::from_ref(&from),
+    )
+    .await?;
     sqlx::query!(
         "UPDATE recipient_trust SET card_id = ? WHERE id = ?",
         card.id,
@@ -195,6 +205,14 @@ pub async fn answered(
         .fetch_optional(db)
         .await?;
         let summary = crate::i18n::t(&language, "trust.activity_yes").to_string();
+        let from = sqlx::query_scalar!(
+            "SELECT capability_id FROM recipient_trust WHERE id = ? AND user_id = ?",
+            offer_id,
+            user_id
+        )
+        .fetch_optional(db)
+        .await?
+        .map(|capability_id| crate::activity::origins::of_capability(&capability_id));
         activity::record_or_log(
             state,
             user_id,
@@ -202,6 +220,7 @@ pub async fn answered(
                 kind: "learned",
                 summary: &summary,
                 why: said.as_deref(),
+                from: from.as_deref(),
                 ..Default::default()
             },
         )
@@ -337,7 +356,7 @@ pub async fn withdraw(state: &AppState, user_id: &str, id: &str) -> Result<bool>
     let Some(row) = sqlx::query!(
         "UPDATE recipient_trust SET answer = 'withdrawn', answered_at = ?
          WHERE id = ? AND user_id = ? AND answer = 'yes'
-         RETURNING recipient_name",
+         RETURNING recipient_name, capability_id",
         now,
         id,
         user_id
@@ -349,6 +368,7 @@ pub async fn withdraw(state: &AppState, user_id: &str, id: &str) -> Result<bool>
     };
     let language = crate::i18n::user_language(db, user_id).await;
     let summary = crate::i18n::t(&language, "trust.activity_withdrawn").to_string();
+    let from = crate::activity::origins::of_capability(&row.capability_id);
     activity::record_or_log(
         state,
         user_id,
@@ -356,6 +376,7 @@ pub async fn withdraw(state: &AppState, user_id: &str, id: &str) -> Result<bool>
             kind: "learned",
             summary: &summary,
             why: row.recipient_name.as_deref(),
+            from: Some(&from),
             ..Default::default()
         },
     )

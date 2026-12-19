@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM context_items\n         WHERE user_id = ?1 AND source_id IN (\n             SELECT id FROM sources WHERE user_id = ?1 AND provider_id = ?2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "e0613a288cbd7659515b8bc75c2a7f41f9f08b01ca0e424c2817baec93448c6d"
+}

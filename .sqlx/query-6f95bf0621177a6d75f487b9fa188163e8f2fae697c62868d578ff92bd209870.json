@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM content_origins WHERE what = 'activity' AND row_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "6f95bf0621177a6d75f487b9fa188163e8f2fae697c62868d578ff92bd209870"
+}

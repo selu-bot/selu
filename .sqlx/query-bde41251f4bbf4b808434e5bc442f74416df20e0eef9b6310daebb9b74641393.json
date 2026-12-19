@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE activity_log\n             SET summary = COALESCE(?, summary), why = NULL, undo_json = NULL, text_removed_at = ?\n             WHERE id = ? AND user_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "bde41251f4bbf4b808434e5bc442f74416df20e0eef9b6310daebb9b74641393"
+}

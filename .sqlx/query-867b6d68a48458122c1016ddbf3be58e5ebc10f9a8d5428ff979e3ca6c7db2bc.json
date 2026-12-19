@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT kind, plain FROM activity_log\n             WHERE id = ? AND user_id = ? AND text_removed_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "kind",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "activity_log",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "plain",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "activity_log",
+            "name": "plain"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "867b6d68a48458122c1016ddbf3be58e5ebc10f9a8d5428ff979e3ca6c7db2bc"
+}

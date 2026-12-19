@@ -375,6 +375,7 @@ async fn the_log_is_read_in_pages_newest_first_and_only_by_its_owner() {
             "kind",
             "run_id",
             "summary",
+            "text_removed",
             "undo",
             "undone_at",
             "why"
@@ -445,7 +446,9 @@ async fn old_signals_and_removed_items_go_but_nothing_unjudged_does() {
     }
 
     assert_eq!(
-        purge(db, now).await.unwrap(),
+        purge(db, now, crate::activity::retention::DEFAULT_DAYS)
+            .await
+            .unwrap(),
         Purged {
             signals: 3,
             context_items: 1
@@ -463,7 +466,12 @@ async fn old_signals_and_removed_items_go_but_nothing_unjudged_does() {
             .unwrap();
     assert_eq!(items, vec!["gone-just-now", "still-there"]);
     // A second pass finds nothing.
-    assert_eq!(purge(db, now).await.unwrap(), Purged::default());
+    assert_eq!(
+        purge(db, now, crate::activity::retention::DEFAULT_DAYS)
+            .await
+            .unwrap(),
+        Purged::default()
+    );
 }
 
 #[test]

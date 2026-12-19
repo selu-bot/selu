@@ -1897,6 +1897,7 @@ where
         risk,
         action: &asked,
         done: &done,
+        label: &localized_tool_label,
         asking,
     };
 
@@ -2089,6 +2090,7 @@ where
                 crate::activity::About {
                     run_id: asking.trail.run_id(),
                     approval_id: Some(&approval.id),
+                    plain: Some(&localized_tool_label),
                     ..Default::default()
                 },
             )
@@ -2272,6 +2274,9 @@ struct Report<'a> {
     action: &'a str,
     /// What was done, once it is.
     done: &'a str,
+    /// The tool in the user's words: what is left of the entry once its
+    /// text is no longer kept.
+    label: &'a str,
     asking: &'a Asking,
 }
 
@@ -2318,6 +2323,10 @@ impl Report<'_> {
             .as_ref()
             .ok()
             .and_then(|result| crate::activity::undo::tool_descriptor(self.capability_id, result));
+        // A skill's tool did it: the entry may quote what the skill deals
+        // with. Core's own tools quote the user.
+        let from = (self.capability_id != tool_policy::BUILTIN_CAPABILITY_ID)
+            .then(|| crate::activity::origins::of_capability(self.capability_id));
         crate::activity::acted(
             self.state,
             self.user_id,
@@ -2337,6 +2346,8 @@ impl Report<'_> {
                 command_id: None,
                 approval_id: approval_id.as_deref(),
                 undo: undo.as_ref(),
+                plain: Some(self.label),
+                from: from.as_deref(),
             },
         )
         .await;

@@ -926,6 +926,17 @@ pub async fn end(
             .stop_containers_of(user_id, &manifest.id)
             .await;
     }
+    // What its content left in the person's cards, "What I did" and
+    // notifications goes with what it kept.
+    left_behind(state, user_id, &manifest.id).await;
+}
+
+/// Remove what a capability's content left behind for one person.
+pub async fn left_behind(state: &AppState, user_id: &str, capability_id: &str) {
+    let provider_id = crate::activity::origins::of_capability(capability_id);
+    if let Err(error) = crate::activity::retention::wipe(state, user_id, &provider_id).await {
+        tracing::error!(capability = %capability_id, "Could not remove what a skill left behind: {error:#}");
+    }
 }
 
 /// A skill is about to be uninstalled: for everyone who linked something

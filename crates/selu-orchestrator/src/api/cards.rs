@@ -17,7 +17,7 @@ use crate::state::AppState;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/cards", get(list))
-        .route("/api/v1/cards/{id}", get(read))
+        .route("/api/v1/cards/{id}", get(read).delete(remove))
         .route("/api/v1/cards/{id}/state", post(set_state))
         .route("/api/v1/cards/{id}/feedback", post(give_feedback))
         .route(
@@ -138,6 +138,23 @@ fn not_found(language: &str) -> Response {
         "This card is no longer there.",
         "Diese Karte gibt es nicht mehr.",
     )
+}
+
+/// `DELETE /api/v1/cards/{id}` — remove one of the caller's cards for good:
+/// the card, its place in the Selu chat and what was stored to notify
+/// about it. A question that waited on it is closed unanswered. Entries of
+/// "What I did" about it stay and no longer say what it was. Answers 204;
+/// every client hears `card.removed`.
+async fn remove(
+    principal: ApiPrincipal,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    match crate::activity::retention::remove_card(&state, &principal.user_id, &id).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => not_found(&principal.language),
+        Err(error) => failed("Could not remove the card", error),
+    }
 }
 
 /// `GET /api/v1/cards?status=open|all|<state>[,<state>…]` — newest first.

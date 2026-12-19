@@ -15,6 +15,12 @@
 .for-you-card-copy > header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .for-you-card-copy h3 { margin: 0; color: var(--ink); font-size: 15px; letter-spacing: -.02em; line-height: 1.35; overflow-wrap: anywhere; }
 .for-you-card-copy time { flex: none; color: var(--muted); font-size: 11px; font-weight: 620; }
+.for-you-card-when { display: inline-flex; flex: none; align-items: center; gap: 4px; }
+.for-you-card-remove { display: grid; width: 28px; height: 28px; margin: -6px -6px -6px 0; padding: 0; place-items: center; border: 0; border-radius: 8px; color: var(--muted); background: transparent; cursor: pointer; }
+.for-you-card-remove svg { width: 14px; height: 14px; }
+.for-you-card-remove:hover:not(:disabled) { color: var(--ink); background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.for-you-card-remove:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; }
+.for-you-card-remove:disabled { cursor: default; opacity: .5; }
 .for-you-card-body { color: var(--ink-soft); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
 .for-you-card-body > :first-child { margin-top: 0; }
 .for-you-card-body > :last-child { margin-bottom: 0; }

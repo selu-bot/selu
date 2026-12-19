@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT signal_ids FROM cards WHERE id = ? AND user_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "signal_ids",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "signal_ids"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ae48a35d19d14f946670ceea6a20376cd9209fab9756025809e34abe23e26fdc"
+}

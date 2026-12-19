@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO activity_log\n            (id, user_id, kind, summary, why, run_id, card_id, command_id, approval_id,\n             undo_json, created_at, plain)\n         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 12
+    },
+    "nullable": []
+  },
+  "hash": "b97f0d37a011f11a37acbb4128b716615e6da02a2e9ed41fab09ada85a73bb62"
+}

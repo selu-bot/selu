@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE approvals\n             SET args_json = '{}', summary = tool_label, result_json = NULL,\n                 draft_field = NULL, draft_answers = NULL, draft_max_chars = NULL,\n                 recipient_key = NULL, recipient_name = NULL, text_removed_at = ?\n             WHERE id = ? AND user_id = ? AND status <> 'pending' AND text_removed_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "7e9a94995e12f87d38612ac04d199efb723e9693d89f870d598d457a163fcd57"
+}

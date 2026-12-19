@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE notification_outbox SET payload_enc = ''\n         WHERE created_at < ? AND status <> 'queued' AND payload_enc <> ''",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "54a9b74b7a86a23def6c347962a7534b55c3e2607eb34db23532a0009f62e46c"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO content_origins (user_id, what, row_id, provider_id)\n                     SELECT o.user_id, 'card', ?1, o.provider_id\n                     FROM cards held\n                     JOIN content_origins o ON o.what = 'card' AND o.row_id = held.id\n                     WHERE held.user_id = ?2 AND held.decision = 'digest' AND held.status = 'pending'\n                       AND held.digest_card_id IS NULL AND held.id <> ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "23a36a337db2a189d347b21759a4813f688acc511a75ef4b1f64b57f5d81f10f"
+}

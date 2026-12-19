@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE notification_outbox\n             SET payload_enc = '',\n                 status = CASE status WHEN 'queued' THEN 'dropped' ELSE status END\n             WHERE user_id = ? AND collapse_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "0341b091c123f08fbb14ccdfa04b976c1e66055bc82e1822f292c2ac68182a68"
+}

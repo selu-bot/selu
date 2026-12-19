@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM conversation_events\n         WHERE user_id = ?1\n           AND ((event_type IN ('card.created', 'card.updated') AND entity_id = ?2)\n             OR (event_type = 'conversation.changed'\n                 AND json_extract(payload_json, '$.card_id') = ?2))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "d7c43e1fa4a3f0107d08cae804c3d1338769fe8a5d7c8190892ff26e82cdf379"
+}

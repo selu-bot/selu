@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id as \"id!\", kind, summary, why, run_id, card_id, command_id, approval_id,\n                  undo_json IS NOT NULL AND undone_at IS NULL as \"undoable!: bool\",\n                  EXISTS (SELECT 1 FROM device_commands c\n                          WHERE c.undo_of = activity_log.id\n                            AND c.state IN ('pending', 'sent', 'needs_user')) as \"underway!: bool\",\n                  undone_at, created_at\n           FROM activity_log WHERE user_id = ? AND created_at < ?\n           ORDER BY created_at DESC, id LIMIT ?",
+  "query": "SELECT id as \"id!\", kind, summary, why, run_id, card_id, command_id, approval_id,\n                  undo_json IS NOT NULL AND undone_at IS NULL as \"undoable!: bool\",\n                  EXISTS (SELECT 1 FROM device_commands c\n                          WHERE c.undo_of = activity_log.id\n                            AND c.state IN ('pending', 'sent', 'needs_user')) as \"underway!: bool\",\n                  undone_at, text_removed_at IS NOT NULL as \"text_removed!: bool\", created_at\n           FROM activity_log WHERE user_id = ? AND created_at < ?\n           ORDER BY created_at DESC, id LIMIT ?",
   "describe": {
     "columns": [
       {
@@ -115,8 +115,14 @@
         }
       },
       {
-        "name": "created_at",
+        "name": "text_removed!: bool",
         "ordinal": 11,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "created_at",
+        "ordinal": 12,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -141,8 +147,9 @@
       false,
       false,
       true,
+      false,
       false
     ]
   },
-  "hash": "6dacda202c989e4f6482c66d8879ca79c0efa310cb62964e4e203f0b08557422"
+  "hash": "313f7bab0aab8476d46f6edf184bdec8eecd898758f72bfaa62357a8aed3af64"
 }

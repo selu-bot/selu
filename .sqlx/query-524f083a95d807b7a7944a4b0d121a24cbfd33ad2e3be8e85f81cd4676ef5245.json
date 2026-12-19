@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE device_commands\n         SET args_json = '{}', summary = '', result_json = NULL, undo_json = NULL\n         WHERE created_at < ? AND state IN ('done', 'failed', 'expired', 'cancelled')\n           AND args_json <> '{}'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "524f083a95d807b7a7944a4b0d121a24cbfd33ad2e3be8e85f81cd4676ef5245"
+}

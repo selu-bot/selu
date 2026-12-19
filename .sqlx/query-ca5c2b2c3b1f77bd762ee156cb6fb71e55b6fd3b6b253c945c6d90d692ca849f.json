@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE activity_log SET card_id = NULL WHERE user_id = ? AND card_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "ca5c2b2c3b1f77bd762ee156cb6fb71e55b6fd3b6b253c945c6d90d692ca849f"
+}

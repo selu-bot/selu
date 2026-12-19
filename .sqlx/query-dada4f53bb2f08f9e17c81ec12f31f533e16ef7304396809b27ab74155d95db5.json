@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM content_origins WHERE what = 'card' AND row_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "dada4f53bb2f08f9e17c81ec12f31f533e16ef7304396809b27ab74155d95db5"
+}
