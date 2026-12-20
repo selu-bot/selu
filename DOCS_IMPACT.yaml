@@ -12640,3 +12640,54 @@ entries:
     table), user-guide/selu/today ("Reply") and user-guide/selu/chat
     ("Reply continues right here"). user-guide/channels/ios is the
     iPhone session's to write.
+
+- id: 2026-12-20-ios-small-top-clear-composer
+  date: 2026-12-20
+  pr:
+  area: ui
+  type: changed
+  audience: users
+  summary: "iPhone app: Today and the chat with the Selu have a small top, the composer stays clear of the keyboard on its side, and the end of a conversation moves up with the keyboard"
+  affected_files:
+    - ../selu-ios/Selu/Views/Chat/ConversationRootView.swift
+    - ../selu-ios/Selu/Views/SeluChat/SeluChatView.swift
+    - ../selu-ios/Selu/Views/Components/ComposerControls.swift
+    - ../selu-ios/Selu/Views/Components/KeyboardDismissal.swift
+    - ../selu-ios/Selu/Models/SeluTime.swift
+  docs_sections:
+    - user-guide/channels/ios
+  details: |
+    iPhone app only; nothing on the server changed.
+
+    THE TOP OF TODAY. The large heading ("Today", the date, the "Saved"
+    button) no longer has a row of its own under the bar. The bar is the
+    whole top: the Selu's face, the day ("Today", or the weekday of
+    another day) with its date under it in short form ("Wed, Sep 9";
+    "Sep 8, 2026" for another day), then three buttons — the calendar
+    (another day), the bookmark (only saved conversations; the row then
+    says "Saved") and the pencil (a new, empty conversation) — and the
+    magnifying glass at the right. "For you" begins right under it.
+    While searching, the search field has the row. On the saved list the
+    sentence "Pick up where you left off." stands above the list.
+
+    THE TOP OF THE CHAT WITH THE SELU. No bar any more: the Selu, its
+    name and its status line stand on a small piece of glass at the top
+    left, name and line side by side where they fit, the line under the
+    name where it is long. The conversation passes under it. A tap on the
+    line still goes to what is waiting.
+
+    THE FOOT is unchanged in size (the field with the voice button, and
+    the tabs); it now has the bar's material behind it down to the edge
+    of the screen.
+
+    THE KEYBOARD. With the iPhone on its side the composer (field, the
+    arrow that sends, the buttons) is above the whole keyboard, the strip
+    of suggestions included; before, that strip covered the typed text on
+    every iPhone but the largest. When the keyboard comes up, or a card is
+    put on the composer, somebody at the end of a conversation keeps the
+    last messages in view; somebody who scrolled up stays where they are.
+    At rest the chat with the Selu ends right above the field (an empty
+    band used to be left there).
+
+    Docs updated in selu-site, both languages: user-guide/channels/ios
+    ("Today and the chat on the phone").
