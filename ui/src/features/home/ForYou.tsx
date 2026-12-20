@@ -110,7 +110,13 @@ const DOORS_KEY = ['inbound-doors'] as const
 const EXAMPLE_BODY = '{ "kind": "appliance.finished", "title": "The washing machine has finished" }'
 
 /** "For you": what Selu noticed on its own, live from the events stream. */
-export function ForYou({ timezone, onReply }: { timezone: string; onReply: (cardId: string) => void }) {
+export function ForYou({ timezone, onReply, onShow }: {
+  timezone: string
+  /** Go to the Selu chat to answer this card. */
+  onReply: (cardId: string) => void
+  /** Go to the Selu chat where this card is, to see what the Selu does with it. */
+  onShow: (cardId: string) => void
+}) {
   const copy = useTranslations(messages)
   const language = useLanguage()
   const cache = useQueryClient()
@@ -134,8 +140,8 @@ export function ForYou({ timezone, onReply }: { timezone: string; onReply: (card
     return () => source.close()
   }, [cache, cursor])
 
-  // A button the Selu carries out continues in the Selu chat, like a reply.
-  const controls = useCardControls({ timezone, inChat: false, onReply, onStarted: (done) => onReply(done.card.id) })
+  // A button the Selu carries out continues in the Selu chat, at the card.
+  const controls = useCardControls({ timezone, inChat: false, onReply, onStarted: (done) => onShow(done.card.id) })
   const items = inOrder(home.data?.cards ?? [])
   const locale = language === 'de' ? 'de-DE' : 'en-US'
 

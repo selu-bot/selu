@@ -184,7 +184,7 @@ export function useCardControls({ timezone, inChat, onReply, onStarted }: {
   timezone: string
   /** In the Selu chat a card stays where it arrived, so what happened to it is on screen. */
   inChat: boolean
-  /** Take the person to the Selu chat at this card, ready to write. */
+  /** Take the person to the Selu chat, answering this card. */
   onReply: (cardId: string) => void
   /** The Selu has started doing what a button said. */
   onStarted: (done: ActionDone) => void
@@ -228,9 +228,9 @@ export function useCardControls({ timezone, inChat, onReply, onStarted }: {
         // The answer is given; what the Selu makes of it follows by itself.
         void cache.invalidateQueries({ queryKey: ['approvals'] })
         notices.info(action.kind === 'approve' ? copy.allowed : copy.notAllowed)
-      } else if (action.kind === 'reply') onReply(done.card.id)
-      // `connect`: the steps are opened by the card itself; nothing starts in the chat.
-      else if (action.kind !== 'connect') onStarted(done)
+      }
+      // `reply`: the composer is open already. `connect`: the steps are opened by the card itself; nothing starts in the chat.
+      else if (action.kind !== 'reply' && action.kind !== 'connect') onStarted(done)
     },
     onError: (error, { action }) => { notices.error(error, action.kind === 'approve' || action.kind === 'deny' ? copy.answerError : copy.actionError); readAgain() },
   })
@@ -253,7 +253,11 @@ export function useCardControls({ timezone, inChat, onReply, onStarted }: {
     remove: (card: Card) => remove.mutate({ card }),
     snooze: (card: Card, until: Date) => snooze.mutate({ card, until }),
     feedback: (card: Card, value: CardFeedback) => feedback.mutate({ card, value }),
-    act: (card: Card, action: CardAction, drafts?: Record<string, string>) => act.mutate({ card, action, drafts }),
+    act: (card: Card, action: CardAction, drafts?: Record<string, string>) => {
+      // A button that leads to an answer sends nothing; the server only notes the card was opened, and the composer does not wait for that.
+      if (action.kind === 'reply') onReply(card.id)
+      act.mutate({ card, action, drafts })
+    },
     /** The questions on a card whose text the person may change before saying yes. */
     draftsOn: (card: Card) => draftsOnCard(waiting.data?.approvals, card),
     reply: onReply,

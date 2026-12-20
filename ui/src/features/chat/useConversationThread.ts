@@ -6,6 +6,7 @@ import { useNotices } from '../../notices'
 import { isToolCallPlaceholder } from '../../components/ConversationMessage'
 import { removeConversation, type ConversationPages } from '../../shared/conversations'
 import { photoUploadPayload, preparePhotoFiles, type SelectedPhoto } from '../../shared/photoUploads'
+import { composeCardQuote, type CardReply } from '../../shared/cardQuote'
 import { failedSendQueryKey, messageIdForSend, type RetryableSend } from '../../shared/sendRetry'
 import { HOME_KEY, cardFromEvent, dropCardEverywhere, readApprovalsAgain, removedIdFromEvent, showCardEverywhere } from '../home/forYouApi'
 
@@ -25,6 +26,8 @@ export function useConversationThread(selected: string | null) {
   const [draft, setDraft] = useState('')
   const [photos, setPhotos] = useState<SelectedPhoto[]>([])
   const [retryMessageId, setRetryMessageId] = useState<string | null>(null)
+  // The card being answered: what is sent next says it is about it.
+  const [reply, setReply] = useState<CardReply | null>(null)
   const [photoSelectionBusy, setPhotoSelectionBusy] = useState(false)
   const [streamedParts, setStreamedParts] = useState<Record<string, string[]>>({})
   const [streamedText, setStreamedText] = useState<Record<string, string>>({})
@@ -92,14 +95,14 @@ export function useConversationThread(selected: string | null) {
   }, [justCompleted])
 
   const send = useMutation({
-    mutationFn: ({ text, messageId, selectedPhotos }: { text: string; messageId: string; selectedPhotos: SelectedPhoto[] }) => api.send(selected!, text, messageId, photoUploadPayload(selectedPhotos)),
-    onMutate: ({ text, messageId, selectedPhotos }) => {
+    mutationFn: ({ text, about, messageId, selectedPhotos }: { text: string; about: CardReply | null; messageId: string; selectedPhotos: SelectedPhoto[] }) => api.send(selected!, saidAbout(text, about), messageId, photoUploadPayload(selectedPhotos)),
+    onMutate: ({ text, about, messageId, selectedPhotos }) => {
       cache.setQueryData<Snapshot>(['conversation', selected], (old) => old ? {
         ...old,
         messages: old.messages.some((message) => message.id === messageId) ? old.messages : [...old.messages, {
           id: messageId,
           role: 'user',
-          content: text,
+          content: saidAbout(text, about),
           created_at: new Date().toISOString(),
           compacted: false,
           attachments: selectedPhotos.map(({ filename, mime_type, preview_url, size_bytes }) => ({ filename, mime_type, preview_url, size_bytes })),
@@ -108,10 +111,13 @@ export function useConversationThread(selected: string | null) {
       setDraft('')
       setPhotos([])
       setRetryMessageId(null)
+      setReply(null)
       setFailed(false)
     },
     onError: (error, variables) => {
+      // It goes back as it was typed, with the card on the composer again.
       setDraft(variables.text)
+      setReply(variables.about)
       setPhotos(variables.selectedPhotos)
       setRetryMessageId(variables.messageId)
       setFailed(true)
@@ -161,7 +167,7 @@ export function useConversationThread(selected: string | null) {
   const submit = () => {
     const text = draft.trim()
     if (!selected || (!text && photos.length === 0) || active || send.isPending) return
-    send.mutate({ text, messageId: messageIdForSend(retryMessageId), selectedPhotos: photos })
+    send.mutate({ text, about: reply, messageId: messageIdForSend(retryMessageId), selectedPhotos: photos })
   }
 
   return {
@@ -183,6 +189,9 @@ export function useConversationThread(selected: string | null) {
     sending: send.isPending,
     changeDraft: (value: string) => { setDraft(value); setRetryMessageId(null) },
     addPhotos,
+    reply,
+    /** Start answering a card, or another one instead; `null` backs out. */
+    answer: (card: CardReply | null) => { setReply(card); setRetryMessageId(null) },
     removePhoto: (id: string) => { setRetryMessageId(null); setPhotos((current) => current.filter((photo) => photo.id !== id)) },
     submit,
     decideApproval,
@@ -191,6 +200,14 @@ export function useConversationThread(selected: string | null) {
 }
 
 export type ConversationThread = ReturnType<typeof useConversationThread>
+
+/**
+ * What is sent when a card is being answered: the words and, quoted, the
+ * card they are about. A command stays a command.
+ */
+export function saidAbout(text: string, about: CardReply | null): string {
+  return about && !text.startsWith('/') ? composeCardQuote(text, about.title) : text
+}
 
 /**
  * A new message goes to the end — except in a voice conversation, where it

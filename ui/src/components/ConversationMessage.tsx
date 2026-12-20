@@ -1,10 +1,11 @@
-import { AudioLines, Check, ChevronDown, Copy, ShieldCheck, Sparkles, ThumbsDown, ThumbsUp, Wrench } from 'lucide-react'
+import { AudioLines, Check, ChevronDown, Copy, Reply, ShieldCheck, Sparkles, ThumbsDown, ThumbsUp, Wrench } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Approval, Message, MessageAttachment, TurnRating } from '../api'
 import { ApprovalDraftView, changedDraft, draftProblem } from './ApprovalDraft'
 import { defineTranslations, t, useTranslations } from '../i18n'
+import { splitCardQuote } from '../shared/cardQuote'
 import { formatInTimeZone } from '../shared/dateTime'
 import { appPath } from '../shared/paths'
 import { BrandMark } from './BrandMark'
@@ -64,9 +65,11 @@ export function ConversationMessage({ message, entering = false, feedback, langu
   if (message.role === 'tool') return <ToolMessage message={message} />
   if (message.role === 'system') return null
   const photos = displayablePhotos(message.attachments)
-  const content = displayContent(message)
+  // What the person said about a card names the card in a line of its own.
+  const said = message.role === 'user' ? splitCardQuote(displayContent(message)) : { text: displayContent(message), about: null }
+  const content = said.text
   const hasText = Boolean(content.trim())
-  if (!hasText && photos.length === 0) return null
+  if (!hasText && !said.about && photos.length === 0) return null
   return <article className={`message-row is-${message.role}${photos.length ? ' has-attachments' : ''}${entering ? ' is-entering' : ''}`}>
     {message.role === 'assistant' && <div className="message-avatar"><BrandMark compact /></div>}
     <div className="message-content">
@@ -76,8 +79,9 @@ export function ConversationMessage({ message, entering = false, feedback, langu
         {message.spoken && <AudioLines className="spoken-mark" role="img" aria-label={t('spoken')} />}
       </div>
       <PhotoAttachments photos={photos} />
-      {hasText && <div className="message-surface">
-        <Markdown>{content}</Markdown>
+      {(hasText || said.about) && <div className="message-surface">
+        {said.about && <p className="message-about" aria-label={t('saidAbout').replace('{title}', said.about)}><Reply aria-hidden="true" /><span>{said.about}</span></p>}
+        {hasText && <Markdown>{content}</Markdown>}
       </div>}
       {message.role === 'assistant' && <div className="message-actions">
         {hasText && <CopyButton text={content} />}

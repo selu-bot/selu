@@ -92,6 +92,8 @@ export function ConversationThreadView({ thread, language, timezone, supportsPho
       busy={active}
       commands={commands}
       onTalk={canTalk ? () => void voice.controller?.start(thread.id!) : undefined}
+      reply={thread.reply}
+      onCancelReply={() => thread.answer(null)}
     />}
   </>
 }

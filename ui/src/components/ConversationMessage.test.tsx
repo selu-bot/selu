@@ -142,3 +142,42 @@ describe('ConversationMessage localized tool activity', () => {
     }
   })
 })
+
+describe('a message said about a card', () => {
+  it('names the card in a small line above the words, not as a quotation', () => {
+    const html = render({ content: 'Tell her Friday works\n\n> Karin asks about Friday' })
+    expect(html).toContain('<p class="message-about" aria-label="About: Karin asks about Friday">')
+    expect(html).toContain('<span>Karin asks about Friday</span>')
+    expect(html).toContain('<p>Tell her Friday works</p>')
+    expect(html).not.toContain('<blockquote>')
+    expect(html.indexOf('message-about')).toBeLessThan(html.indexOf('Tell her Friday works'))
+  })
+
+  it('shows the words of a card button the Selu carried out the same way', () => {
+    const html = render({ content: 'Move it to 11:00\n\n> Dentist clashes' })
+    expect(html).toContain('aria-label="About: Dentist clashes"')
+    expect(html).toContain('<p>Move it to 11:00</p>')
+  })
+
+  it('shows photos sent about a card with the card alone', () => {
+    const html = render({
+      content: '> Karin asks about Friday\n\nAttached image artifacts:\n- garden.jpg',
+      attachments: [{ artifact_id: 'photo-1', filename: 'garden.jpg', mime_type: 'image/jpeg', size_bytes: 42 }],
+    })
+    expect(html).toContain('aria-label="About: Karin asks about Friday"')
+    expect(html).not.toContain('<blockquote>')
+    expect(html).not.toContain('Attached image artifacts')
+  })
+
+  it('leaves a quotation in the Selu’s own words a quotation', () => {
+    const html = render({ role: 'assistant', content: 'She wrote\n\n> See you Friday' })
+    expect(html).toContain('<blockquote>')
+    expect(html).not.toContain('message-about')
+  })
+
+  it('leaves a longer quotation of the person’s own alone', () => {
+    const html = render({ content: 'He said\n\n> one\n> two' })
+    expect(html).toContain('<blockquote>')
+    expect(html).not.toContain('message-about')
+  })
+})

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isSomethingToSee, pageIsInFront, placeMessage } from './useConversationThread'
+import { isSomethingToSee, pageIsInFront, placeMessage, saidAbout } from './useConversationThread'
 
 describe('telling the server that a conversation is on screen', () => {
   it('is for what the phone would otherwise be notified of', () => {
@@ -49,5 +49,19 @@ describe('a message that is announced', () => {
   it('goes to the end when a time cannot be read', () => {
     const before = [message('a', '2026-12-19T21:17:01.000Z')]
     expect(placeMessage(before, message('b', 'soon')).map((entry) => entry.id)).toEqual(['a', 'b'])
+  })
+})
+
+describe('what is sent while a card is being answered', () => {
+  const about = { cardId: 'card-1', title: 'Karin asks about Friday' }
+
+  it('says which card the words are about, in the form the server writes for a card button', () => {
+    expect(saidAbout('Tell her Friday works', about)).toBe('Tell her Friday works\n\n> Karin asks about Friday')
+    expect(saidAbout('', about)).toBe('> Karin asks about Friday')
+  })
+
+  it('is the words alone when no card is being answered, and a command stays a command', () => {
+    expect(saidAbout('Tell her Friday works', null)).toBe('Tell her Friday works')
+    expect(saidAbout('/new', about)).toBe('/new')
   })
 })

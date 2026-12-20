@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import { Menu } from 'lucide-react'
 import { api, type Message } from '../../api'
 import { SeluCharacter } from '../../components/SeluCharacter'
@@ -95,8 +95,15 @@ export function statusLine(state: SeluState, facts: { openCards: number; streamD
 
 const cardElementId = (cardId: string) => `selu-card-${cardId}`
 
-/** The Selu chat: one continuous conversation, led by the animated Selu. */
-export function SeluChatPage({ cardId }: { cardId: string | null }) {
+/** A card that has not been opened yet; answering it, or arriving at it, opens it. */
+const isUnopened = (card: Card) => ['pending', 'delivered', 'seen'].includes(card.status)
+
+/**
+ * The Selu chat: one continuous conversation, led by the animated Selu.
+ * `cardId` is the card to arrive at; with `answering` the person arrives
+ * answering it ("Reply" on Today).
+ */
+export function SeluChatPage({ cardId, answering = false }: { cardId: string | null; answering?: boolean }) {
   const copy = useTranslations(messages)
   const cache = useQueryClient()
   const { navigation, navCollapsed, language, openMobileNavigation, session, persona } = useAppChrome('selu')
@@ -114,24 +121,47 @@ export function SeluChatPage({ cardId }: { cardId: string | null }) {
   const allCards = useMemo(() => cards.data?.cards ?? [], [cards.data])
   const openCards = useMemo(() => allCards.filter(isOpenCard), [allCards])
 
-  const [replyTo, setReplyTo] = useState<string | null>(cardId)
-  useEffect(() => setReplyTo(cardId), [cardId])
+  // The card that was asked to be answered. It is named on the composer as
+  // soon as it is known here; `turn` tells one press from the next.
+  const [asked, setAsked] = useState<{ cardId: string; turn: number } | null>(answering && cardId ? { cardId, turn: 0 } : null)
   const controls = useCardControls({
     timezone,
     inChat: true,
-    onReply: setReplyTo,
+    onReply: (id) => setAsked((before) => ({ cardId: id, turn: (before?.turn ?? 0) + 1 })),
     // The Selu does what the button said right here; its reply follows on the stream.
     onStarted: (done) => void cache.invalidateQueries({ queryKey: ['conversation', done.conversation_id] }),
   })
   // Arriving from "Reply" or a notification counts as having opened the card.
   const arrivedAt = allCards.find((card) => card.id === cardId)
-  const arrivedUnopened = arrivedAt && ['pending', 'delivered', 'seen'].includes(arrivedAt.status) ? arrivedAt : null
+  const arrivedUnopened = arrivedAt && isUnopened(arrivedAt) ? arrivedAt : null
   const markedOpened = useRef<string | null>(null)
   useEffect(() => {
     if (!arrivedUnopened || markedOpened.current === arrivedUnopened.id) return
     markedOpened.current = arrivedUnopened.id
     controls.opened(arrivedUnopened)
   })
+  // Answering: the bar on the composer names the card, and another card's
+  // "Reply" takes the bar over. Answering a card opens it.
+  const answered = useRef<typeof asked>(null)
+  useEffect(() => {
+    if (!asked || answered.current === asked) return
+    const card = allCards.find((candidate) => candidate.id === asked.cardId)
+    if (!card) return
+    answered.current = asked
+    thread.answer({ cardId: card.id, title: card.title })
+    // A button of the card that leads here has the server note that itself.
+    if (isUnopened(card) && markedOpened.current !== card.id && controls.busyId !== card.id) { markedOpened.current = card.id; controls.opened(card) }
+  })
+  // A card that is gone for good cannot be answered any more.
+  const replyingTo = thread.reply?.cardId ?? null
+  const replyGone = replyingTo !== null && cards.isSuccess && !allCards.some((card) => card.id === replyingTo)
+  useEffect(() => { if (replyGone) thread.answer(null) })
+  // The address says "answering" only on the way in: reloading the page, or
+  // coming back to it, does not start an answer again.
+  const navigate = useNavigate()
+  useEffect(() => {
+    if (answering && cardId) void navigate({ to: '/app/selu', search: { card: cardId }, replace: true })
+  }, [answering, cardId, navigate])
 
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
@@ -170,7 +200,8 @@ export function SeluChatPage({ cardId }: { cardId: string | null }) {
         card={card}
         controls={controls}
         time={formatInTimeZone(card.created_at, locale, timezone, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}
-        highlighted={replyTo === card.id}
+        // The card being answered stays framed; otherwise the one arrived at.
+        highlighted={(replyingTo ?? cardId) === card.id}
         // While the question is kept above the composer, it is answered there and only there.
         answeredBelow={!pendingApproval && waitingCard?.id === card.id}
       />
@@ -217,7 +248,7 @@ export function SeluChatPage({ cardId }: { cardId: string | null }) {
           pinApproval
           pinned={waitingCard && <PinnedApprovalCard card={waitingCard} controls={controls}
             onShow={() => document.getElementById(cardElementId(waitingCard.id))?.scrollIntoView({ behavior: 'smooth', block: 'center' })} />}
-          focusComposerKey={replyTo}
+          focusComposerKey={asked ? `${asked.cardId}:${asked.turn}` : cardId}
           openAtId={cardId ? cardElementId(cardId) : null}
         />}
     </section>

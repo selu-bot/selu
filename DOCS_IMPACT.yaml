@@ -12377,3 +12377,80 @@ entries:
     Docs updated in selu-site, both languages: user-guide/channels/ios
     ("Where to start", "While you talk", "The panel, if you want it",
     new "Answering a card") and user-guide/selu/today ("Reply").
+
+- id: 2026-12-20-web-answering-a-card
+  date: 2026-12-20
+  pr:
+  area: ui
+  type: changed
+  audience: both
+  summary: "Web app: answering a card shows a bar that names it, the message carries the card's title as a quoted line, and that line is shown as a small reference instead of a quotation"
+  affected_files:
+    - ui/src/shared/cardQuote.ts
+    - ui/src/components/Composer.tsx
+    - ui/src/components/ConversationMessage.tsx
+    - ui/src/features/chat/useConversationThread.ts
+    - ui/src/features/chat/ConversationThreadView.tsx
+    - ui/src/features/seluchat/SeluChatPage.tsx
+    - ui/src/features/home/CardView.tsx
+    - ui/src/features/home/ForYou.tsx
+    - ui/src/features/home/TodayPage.tsx
+    - ui/src/app/router.tsx
+  docs_sections:
+    - user-guide/selu/today
+    - user-guide/selu/chat
+    - reference/api
+  details: |
+    Web app only; nothing on the server changed. This closes "NOT YET THE
+    SAME ON THE WEB" of 2026-12-20-ios-input-row-reply-bar-today.
+
+    ANSWERING A CARD. A card button of kind `reply` and "Reply" on a card
+    (on Today and in the chat with the Selu) now do on the web what they
+    do on the iPhone. A bar above the message field says "You're
+    answering" / "Du antwortest auf", the card's title, and "You're
+    telling <name> what to do about this. Nothing goes to anyone else
+    yet." / "Du sagst <name>, was damit geschehen soll. An andere geht
+    noch nichts." The card keeps its coloured frame while the bar is
+    there, and the cursor is in the field. The X on the bar ("Don't
+    answer this after all" / "Doch nicht darauf antworten") and the
+    Escape key take it back; Escape first closes the list of commands
+    when that is open. "Reply" on another card moves the bar to it.
+    Sending clears it; a message that could not be sent comes back with
+    its words and its bar. A card that is deleted while it is being
+    answered takes the bar with it. A `reply` button no longer waits for
+    the server before the field opens. Answering a card in the chat
+    marks it opened, as arriving at it from Today always did.
+
+    From Today the address is `/app/selu?card=<id>&reply=true`; the
+    `reply` part is removed once the page is open, so reloading does not
+    start an answer again. `/app/selu?card=<id>` alone (a button the
+    Selu carries out, "Show the card" in the activity list) arrives at
+    the card without the bar, as before.
+
+    WHAT IS SENT. The message text is the words, a blank line, and
+    "> <card title>" (line breaks in the title become spaces; photos
+    with no words: the quoted line alone) — the form the server writes
+    for a `tool` button and the iPhone app writes for an answer. A
+    message that begins with "/" is sent as it is, so a command stays a
+    command.
+
+    WHAT IS SHOWN. In every conversation, a user message that ends with a
+    blank line and one quoted line shows that line as a small reference
+    above the words (reply arrow, title, at most two lines; read out as
+    "About: <title>" / "Zu: <title>") instead of a block quote. This
+    holds for messages from the web, from the iPhone and for the words
+    of a `tool` button. Longer quotations and the Selu's own messages
+    are unchanged.
+
+    THE CARRIER STAYS TEXT. `messages.card_id` exists but means "this
+    message is the card's own place in the chat": clients draw the card
+    there and the daily retention pass deletes those rows with the card.
+    It cannot also mean "said about this card". A real link would be a
+    new nullable column and field, e.g. `about_card_id`, accepted by
+    `POST /api/v1/conversations/{id}/messages`, returned on messages,
+    and set by the server for `tool` buttons; not built.
+
+    Docs updated in selu-site, both languages: user-guide/selu/today
+    ("Reply", and the button that asks for an answer), user-guide/selu/chat
+    ("Reply continues right here") and reference/api ("A message about a
+    card", under the card button kinds).

@@ -236,6 +236,11 @@
   .message-surface code { padding: .15em .35em; border-radius: 5px; background: var(--hover); font: .9em ui-monospace, SFMono-Regular, Menlo, monospace; }
   .message-surface pre { overflow-x: auto; padding: 15px; border: 1px solid var(--line); border-radius: 12px; background: var(--sidebar); }
   .message-surface pre code { padding: 0; background: transparent; }
+  /* Said about a card: which one, small, above the words. */
+  .message-about { display: flex; align-items: flex-start; gap: 6px; margin: 0 0 4px; color: var(--ink-soft); font-size: 12px; line-height: 1.45; }
+  .message-surface .message-about { margin: 0 0 4px; }
+  .message-about svg { flex: none; width: 13px; height: 13px; margin-top: 2px; }
+  .message-about span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: anywhere; }
   .message-surface blockquote { margin-left: 0; padding-left: 15px; border-left: 3px solid color-mix(in srgb, var(--coral) 55%, transparent); color: var(--ink-soft); }
   .message-surface .table-scroll { max-width: 100%; margin: .8em 0; overflow-x: auto; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); box-shadow: var(--shadow-soft); scrollbar-width: thin; }
   .message-surface table { min-width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; line-height: 1.45; }
@@ -313,6 +318,16 @@
   /* One line is exactly the send button's height (38px = 21px line + 2 × 8.5px), so a single line sits centered beside it; longer drafts grow from there. */
   .composer textarea { z-index: 1; display: block; width: 100%; height: 38px; min-height: 38px; max-height: 180px; padding: 8.5px 0; border: 0; outline: 0; overflow-y: auto; resize: none; field-sizing: content; color: var(--ink); background: transparent; font: 14px/1.5 Inter, ui-sans-serif, system-ui, sans-serif; }
   .composer textarea::placeholder { color: var(--muted); }
+  /* Answering a card: which one, what happens with the words, and the way out. */
+  .reply-bar { display: flex; align-items: flex-start; gap: 10px; margin: 0 0 8px; padding: 10px 8px 10px 14px; border: 1px solid color-mix(in srgb, var(--coral) 30%, var(--line-strong)); border-radius: 17px; background: color-mix(in srgb, var(--canvas-elevated) 92%, transparent); box-shadow: var(--shadow-soft); backdrop-filter: blur(24px); }
+  .reply-bar-icon { flex: none; width: 15px; height: 15px; margin-top: 2px; color: var(--coral-deep); }
+  .reply-bar-words { display: grid; flex: 1; min-width: 0; gap: 2px; margin: 0; }
+  .reply-bar-label { color: var(--coral-deep); font-size: 11px; font-weight: 650; }
+  .reply-bar-words strong { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: anywhere; color: var(--ink); font-size: 13px; font-weight: 600; line-height: 1.4; }
+  .reply-bar-words small { color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+  .reply-bar-close { display: grid; flex: none; place-items: center; width: 32px; height: 32px; margin: -4px 0 0; border: 0; border-radius: 50%; color: var(--muted); background: transparent; cursor: pointer; transition: background .18s, color .18s; }
+  .reply-bar-close:hover, .reply-bar-close:focus-visible { color: var(--ink); background: var(--hover); }
+  .reply-bar-close svg { width: 15px; height: 15px; }
   .composer-elsewhere { margin: 0; padding: 14px 16px; align-items: center; color: var(--muted); font-size: 14px; line-height: 1.5; }
   .composer textarea:focus, .composer textarea:focus-visible { outline: none; box-shadow: none; -webkit-appearance: none; appearance: none; }
   .composer textarea:disabled { cursor: wait; }

@@ -1,7 +1,8 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { Composer } from './Composer'
+import { backsOutOfReply, Composer } from './Composer'
+import { setLanguage } from '../i18n'
 import type { SelectedPhoto } from '../shared/photoUploads'
 
 const photo: SelectedPhoto = {
@@ -13,7 +14,7 @@ const photo: SelectedPhoto = {
   size_bytes: 3,
 }
 
-function render(supportsPhotoUploads: boolean, photos: SelectedPhoto[] = [], onTalk?: () => void) {
+function render(supportsPhotoUploads: boolean, photos: SelectedPhoto[] = [], onTalk?: () => void, reply: { cardId: string; title: string } | null = null) {
   return renderToStaticMarkup(createElement(Composer, {
     value: '',
     disabled: false,
@@ -26,6 +27,8 @@ function render(supportsPhotoUploads: boolean, photos: SelectedPhoto[] = [], onT
     onRemovePhoto: vi.fn(),
     onSend: vi.fn(),
     onTalk,
+    reply,
+    onCancelReply: vi.fn(),
   }))
 }
 
@@ -64,5 +67,51 @@ describe('Composer voice control', () => {
     const html = render(false, [], vi.fn())
     expect(html).toContain('aria-label="Start talking"')
     expect(html).toMatch(/<button type="button" class="composer-tool is-voice"/)
+  })
+})
+
+describe('answering a card', () => {
+  const reply = { cardId: 'card-1', title: 'Karin asks whether Friday works' }
+
+  it('has no bar while no card is being answered', () => {
+    const html = render(false)
+    expect(html).not.toContain('reply-bar')
+    expect(html).not.toContain('aria-describedby')
+  })
+
+  it('names the card and says where the words go, and to whom they do not', () => {
+    const html = render(false, [], undefined, reply)
+    expect(html).toContain('You’re answering')
+    expect(html).toContain('<strong>Karin asks whether Friday works</strong>')
+    expect(html).toContain('You’re telling Selu what to do about this. Nothing goes to anyone else yet.')
+    // Read out when it appears, and again with the field it belongs to.
+    expect(html).toContain('id="reply-bar-words" role="status"')
+    expect(html).toContain('aria-describedby="reply-bar-words"')
+    // Above the field, not in it.
+    expect(html.indexOf('reply-bar')).toBeLessThan(html.indexOf('<form'))
+  })
+
+  it('offers a way out that says what it does', () => {
+    const html = render(false, [], undefined, reply)
+    expect(html).toMatch(/<button type="button" class="reply-bar-close" aria-label="Don’t answer this after all"/)
+  })
+
+  it('says the same in German', () => {
+    setLanguage('de')
+    try {
+      const html = render(false, [], undefined, reply)
+      expect(html).toContain('Du antwortest auf')
+      expect(html).toContain('Du sagst Selu, was damit geschehen soll. An andere geht noch nichts.')
+      expect(html).toContain('aria-label="Doch nicht darauf antworten"')
+    } finally {
+      setLanguage('en')
+    }
+  })
+
+  it('is given up with Escape, unless Escape just closed something nearer', () => {
+    expect(backsOutOfReply({ key: 'Escape', defaultPrevented: false }, true)).toBe(true)
+    expect(backsOutOfReply({ key: 'Escape', defaultPrevented: true }, true)).toBe(false)
+    expect(backsOutOfReply({ key: 'Escape', defaultPrevented: false }, false)).toBe(false)
+    expect(backsOutOfReply({ key: 'Enter', defaultPrevented: false }, true)).toBe(false)
   })
 })

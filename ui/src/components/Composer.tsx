@@ -1,8 +1,9 @@
-import { ArrowUp, AudioLines, CornerDownLeft, ImagePlus, LockKeyhole, Slash, X } from 'lucide-react'
+import { ArrowUp, AudioLines, CornerDownLeft, ImagePlus, LockKeyhole, Reply, Slash, X } from 'lucide-react'
 import { FormEvent, KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { SlashCommand } from '../api'
 import { t } from '../i18n'
 import { useSeluIdentity } from './SeluIdentity'
+import type { CardReply } from '../shared/cardQuote'
 import { PHOTO_ACCEPT, type SelectedPhoto } from '../shared/photoUploads'
 
 type ComposerProps = {
@@ -19,11 +20,15 @@ type ComposerProps = {
   onSend: () => void
   /** Start a voice conversation here. Only given when this Selu holds voice conversations itself: without it there is no voice control at all. */
   onTalk?: () => void
+  /** The card being answered: named above the field until it is sent or given up. */
+  reply?: CardReply | null
+  onCancelReply?: () => void
 }
 
-export function Composer({ value, disabled, busy, commands, photos, supportsPhotoUploads, photoSelectionBusy = false, onChange, onAddPhotos, onRemovePhoto, onSend, onTalk }: ComposerProps) {
+export function Composer({ value, disabled, busy, commands, photos, supportsPhotoUploads, photoSelectionBusy = false, onChange, onAddPhotos, onRemovePhoto, onSend, onTalk, reply = null, onCancelReply }: ComposerProps) {
   const field = useRef<HTMLTextAreaElement>(null)
-  const placeholder = t('placeholder').replace('{name}', useSeluIdentity().name)
+  const name = useSeluIdentity().name
+  const placeholder = t('placeholder').replace('{name}', name)
   const [highlight, setHighlight] = useState(0)
   const [dismissed, setDismissed] = useState(false)
   // Grow with the draft in browsers without `field-sizing: content` (Safari).
@@ -59,10 +64,13 @@ export function Composer({ value, disabled, busy, commands, photos, supportsPhot
       submit()
     }
   }
+  // The way out of answering a card. The field keeps the keyboard.
+  const cancelReply = () => { onCancelReply?.(); field.current?.focus() }
   const menuOpen = suggestions.length > 0
   const canSend = Boolean(value.trim() || photos.length)
 
-  return <div className="composer-wrap">
+  return <div className="composer-wrap" onKeyDown={(event) => { if (backsOutOfReply(event, reply !== null)) { event.preventDefault(); cancelReply() } }}>
+    {reply && <ReplyBar reply={reply} name={name} onClose={cancelReply} />}
     <form className="composer" onSubmit={submit}>
       <PhotoPreviewStrip photos={photos} disabled={disabled} onRemove={onRemovePhoto} />
       {supportsPhotoUploads && <PhotoPickerButton
@@ -90,6 +98,7 @@ export function Composer({ value, disabled, busy, commands, photos, supportsPhot
         aria-controls="command-menu"
         aria-expanded={menuOpen}
         aria-activedescendant={menuOpen ? `command-option-${highlight}` : undefined}
+        aria-describedby={reply ? REPLY_BAR_WORDS_ID : undefined}
         disabled={disabled}
       />
       {onTalk && <button type="button" className="composer-tool is-voice" aria-label={t('startTalking')} title={t('startTalking')} disabled={disabled} onClick={onTalk}><AudioLines aria-hidden="true" /></button>}
@@ -121,6 +130,33 @@ export function Composer({ value, disabled, busy, commands, photos, supportsPhot
       {commands.length > 0 && <span><Slash />{t('commandsHint')}</span>}
       <span><LockKeyhole />{t('privateByDesign')}</span>
     </div>
+  </div>
+}
+
+const REPLY_BAR_WORDS_ID = 'reply-bar-words'
+
+/**
+ * Escape gives up answering a card — unless the key was already used for
+ * something nearer, like closing the list of commands.
+ */
+export function backsOutOfReply(event: { key: string; defaultPrevented: boolean }, replying: boolean): boolean {
+  return replying && event.key === 'Escape' && !event.defaultPrevented
+}
+
+/**
+ * What stands on the composer while a card is being answered: which card,
+ * what happens with what is typed — it goes to the Selu, about this card,
+ * and to nobody else — and the way out.
+ */
+export function ReplyBar({ reply, name, onClose }: { reply: CardReply; name: string; onClose: () => void }) {
+  return <div className="reply-bar">
+    <Reply className="reply-bar-icon" aria-hidden="true" />
+    <p className="reply-bar-words" id={REPLY_BAR_WORDS_ID} role="status">
+      <span className="reply-bar-label">{t('replyAnswering')}</span>
+      <strong>{reply.title}</strong>
+      <small>{t('replyExplanation').replace('{name}', name)}</small>
+    </p>
+    <button type="button" className="reply-bar-close" aria-label={t('replyCancel')} title={t('replyCancel')} onClick={onClose}><X aria-hidden="true" /></button>
   </div>
 }
 

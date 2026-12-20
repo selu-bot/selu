@@ -47,7 +47,7 @@ const loginRoute = createRoute({ getParentRoute: () => appRoute, path: 'login', 
 const setupRoute = createRoute({ getParentRoute: () => appRoute, path: 'setup', component: SetupPage })
 // The first minutes after the account exists: AI service, the Selu's name, a phone. Reachable again by address.
 const welcomeRoute = createRoute({ getParentRoute: () => appRoute, path: 'welcome', component: lazyRouteComponent(() => import('../features/welcome/WelcomePage'), 'WelcomePage') })
-const seluRoute = createRoute({ getParentRoute: () => appRoute, path: 'selu', validateSearch: (search: Record<string, unknown>): { card?: string } => typeof search.card === 'string' && search.card ? { card: search.card } : {}, component: SeluChatRoute })
+const seluRoute = createRoute({ getParentRoute: () => appRoute, path: 'selu', validateSearch: seluSearch, component: SeluChatRoute })
 const todayRoute = createRoute({ getParentRoute: () => appRoute, path: 'today', component: TodayPage })
 const conversationsRoute = createRoute({ getParentRoute: () => appRoute, path: 'conversations', component: () => <ChatPage conversationId={null} /> })
 const yourSeluRoute = createRoute({ getParentRoute: () => appRoute, path: 'your-selu', component: lazyRouteComponent(() => import('../features/selu/YourSeluPage'), 'YourSeluPage') })
@@ -70,9 +70,15 @@ function ConversationRoute() {
   return <ChatPage conversationId={conversationId} />
 }
 
+/** `card`: the card to arrive at. `reply`: arrive answering it. */
+export function seluSearch(search: Record<string, unknown>): { card?: string; reply?: true } {
+  if (typeof search.card !== 'string' || !search.card) return {}
+  return search.reply === true || search.reply === 'true' ? { card: search.card, reply: true } : { card: search.card }
+}
+
 function SeluChatRoute() {
-  const { card } = seluRoute.useSearch()
-  return <SeluChatPage cardId={card ?? null} />
+  const { card, reply } = seluRoute.useSearch()
+  return <SeluChatPage cardId={card ?? null} answering={reply === true} />
 }
 
 export const routeTree = rootRoute.addChildren([

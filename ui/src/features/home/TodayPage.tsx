@@ -203,7 +203,9 @@ export function TodayPage() {
       </header>
       <div className="home-scroll">
         <div className="home-content today-content">
-          <ForYou timezone={timezone} onReply={(cardId) => void navigate({ to: '/app/selu', search: { card: cardId } })} />
+          <ForYou timezone={timezone}
+            onReply={(cardId) => void navigate({ to: '/app/selu', search: { card: cardId, reply: true } })}
+            onShow={(cardId) => void navigate({ to: '/app/selu', search: { card: cardId } })} />
           <section className="today-timeline dayline" aria-labelledby="today-timeline-title">
             <header className="today-section-heading">
               <div className="today-heading-copy">
