@@ -12454,3 +12454,57 @@ entries:
     ("Reply", and the button that asks for an answer), user-guide/selu/chat
     ("Reply continues right here") and reference/api ("A message about a
     card", under the card button kinds).
+- id: 2026-12-20-a-request-in-a-group-addressed-to-the-user
+  date: 2026-12-20
+  pr:
+  area: proactive
+  type: changed
+  audience: both
+  summary: "A request addressed to the user in a group is told the same day like one in a direct chat; what counts is whether the user in particular is the one asked, not where the message was written"
+  affected_files:
+    - crates/selu-orchestrator/src/proactive/triage.rs
+    - crates/selu-orchestrator/src/agents/context.rs
+    - crates/selu-orchestrator/src/proactive/deliberate.rs
+    - crates/selu-orchestrator/src/proactive/delivery.rs
+  docs_sections:
+    - user-guide/selu/notifications
+    - developer-guide/capabilities/proactivity
+  details: |
+    Both pages were updated in selu-site in the same session (English and
+    German): "When someone asks you for something" on the notifications
+    page and "Messages from people" on the proactivity page.
+
+    WHAT CHANGED FOR PEOPLE.
+    - Until now anything written in a group was judged like everything
+      else, also when it asked the user something. Now a message counts
+      as a request when its meaning is that the user in particular has
+      to do, decide or answer something concrete. In a chat between two
+      people that is whoever is written to. In a message to several
+      people it holds only when the message is addressed to the user
+      (it mentions them or answers one of their messages) and they, not
+      the group at large, are asked.
+    - Such a request from a person with a name is passed on by rule and
+      told exactly like a direct one: a card the day it arrives, on the
+      phone without a sound, kept for the morning in quiet hours, for
+      the summary on Quiet. The card says who asks, what, by when if
+      they said, and in which group, so the user knows where to answer.
+    - Still judged like everything else: a question put to everyone
+      ("who brings the barbecue?"), talk among the others, a mention
+      that only tells the user something, and any request from a bare
+      number or address or from an organisation, in a group too.
+
+    FOR SKILL AUTHORS.
+    - Core does not know a group from a direct chat; it reads the kind's
+      `description`. Report group messages as a kind of their own whose
+      description says the message went to several people and what makes
+      it addressed to the user, and report only those.
+    - Put the group's name in the item (best in `title`, next to the
+      writer) so the card can say where the request was asked. The
+      writer goes under `item.people` with identifier, `name` and
+      `role: sender`, as before.
+    - A description that tells when such a message is worth telling
+      should go by what it needs from the user (do, decide, answer), not
+      by "the phone has already notified them".
+    - Nothing in the contract changed: no new field, no new value. The
+      reason stored on a signal passed on this way now reads "someone
+      with a name asks you in particular for something".

@@ -4,7 +4,8 @@
 //! The skill is a fixture core has never heard of; every name of it is read
 //! from its own files. Its kind for a note to the user alone says, as a real
 //! messenger skill does, that the user's phone has shown it already and that
-//! repeating it is not useful.
+//! repeating it is not useful. Its kind for a board many read says that such
+//! a note names the user; that is all core knows about where it was written.
 
 use std::time::{Duration as StdDuration, Instant};
 
@@ -294,7 +295,8 @@ async fn a_named_person_who_asks_for_something_is_on_the_phone_within_minutes() 
     let calls = app.model.calls().await;
     let look = calls[1].text();
     for part in [
-        "what the message means is that the user has to do, decide or answer something concrete",
+        "the user in particular has to do, decide or answer something concrete",
+        "what does the writer want, from whom, and does anything depend on it",
         "Judge the sense of the message yourself, whatever a first check made of it",
         "A message whose sense is only contact or politeness wants nothing",
         "who asks, what they ask for, and by when if they said",
@@ -349,7 +351,8 @@ async fn a_named_person_who_asks_for_something_is_on_the_phone_within_minutes() 
 }
 
 /// What does not make it to the phone: a first note from an unknown number
-/// without its text, talk on a board, a request from a bare number, a note
+/// without its text, a mention on a board that only tells the user
+/// something, a request from a bare number, a note
 /// that only tells something — and any note once the user said they want
 /// those in briefings only.
 #[tokio::test]
@@ -373,7 +376,7 @@ async fn board_talk_strangers_and_what_only_tells_something_stay_out() {
         "b-1",
         "Bertil",
         "+4915550003",
-        "@you are you coming on Friday?",
+        "@you the hall is booked for Friday",
     );
     on_board["board"] = json!("Choir");
     arrive(&app, &notes, &notes.board_tool, vec![on_board]).await;
@@ -412,7 +415,7 @@ async fn board_talk_strangers_and_what_only_tells_something_stay_out() {
     // number through; the other two it judges as what they are.
     app.model
         .push(cheap_reply(&[
-            ("hold", false, "talk on a board"),
+            ("hold", false, "a mention that only tells something"),
             ("hold", true, "asks for a call"),
             ("drop", false, "only says thanks"),
         ]))
@@ -424,7 +427,7 @@ async fn board_talk_strangers_and_what_only_tells_something_stay_out() {
     let shown = app.model.calls().await[0].text();
     assert!(shown.contains("+4915550004 (a number or address without a name)"));
     assert_eq!(
-        became(&app, "Bertil (Choir): @you are you coming on Friday?")
+        became(&app, "Bertil (Choir): @you the hall is booked for Friday")
             .await
             .0,
         "held"
@@ -536,7 +539,7 @@ async fn a_message_that_only_keeps_in_touch_stays_kept_and_one_that_wants_someth
     // message that keeps it, not who wrote it.
     let calls = app.model.calls().await;
     let system = calls[0].messages[0].content.as_text();
-    assert!(system.contains("what does the writer want from this person"));
+    assert!(system.contains("what does the writer want, from whom"));
     assert!(system.contains("does anything depend on it"));
     assert!(
         calls[0]
@@ -711,4 +714,235 @@ async fn a_request_at_night_or_on_a_quiet_selu_waits_for_the_briefing() {
         assert_eq!(decision, "digest", "{proactivity} at {hour}");
         assert!(relay.all.lock().await.is_empty(), "{proactivity} at {hour}");
     }
+}
+
+/// A note on a board many read, addressed to the user.
+fn on_board(id: &str, from_name: &str, from_number: &str, board: &str, excerpt: &str) -> Value {
+    let mut item = note(id, from_name, from_number, excerpt);
+    item["board"] = json!(board);
+    item
+}
+
+/// Where a request was written does not decide: what does is whether the
+/// user in particular is the one asked. Four notes arrive on boards many
+/// read, all of a kind whose description says they name the user. A named
+/// person asks the user to bring something on Friday; the first check
+/// keeps it at a low score but says the user is asked, and it is passed on
+/// by rule, looked at alone, told on a card that says who asks, what, by
+/// when and on which board, and reaches the phone without a sound. A
+/// question put to everyone, talk among the others and the same kind of
+/// request from a bare number stay kept — the last one even though the
+/// first check says of it, too, that the user is asked.
+#[tokio::test]
+async fn a_named_persons_request_on_a_board_is_told_and_what_asks_everyone_stays_kept() {
+    let mut app = test_app().await;
+    let relay = RecordingRelay::failing(0);
+    app.state.push_relay = relay.clone();
+    pair_phone(&app, "push-token").await;
+    set_local_hour(&app, 14).await;
+    let notes = listening(&app).await;
+    let db = &app.state.db;
+
+    const BRING: &str = "@you kannst du am Freitag die Noten mitbringen?";
+    const GRILL: &str = "Wer bringt den Grill mit?";
+    const TALK: &str = "@you hatte recht, der Saal ist viel zu klein, haha";
+    const CALL: &str = "@you can you call the caretaker today?";
+    arrive(
+        &app,
+        &notes,
+        &notes.board_tool,
+        vec![
+            on_board("b-1", "Bertil", "+4915550003", "Choir", BRING),
+            on_board("b-2", "Bertil", "+4915550003", "Choir", GRILL),
+            on_board("b-3", "Solveig", "+4915550005", "Choir", TALK),
+            on_board("b-4", "+4915550006", "+4915550006", "Choir", CALL),
+        ],
+    )
+    .await;
+    let title = |who: &str, text: &str| format!("{who} (Choir): {text}");
+    triage::run_tier0(db, Utc::now()).await.unwrap();
+    age_signals(&app).await;
+    app.model
+        .push(cheap_reply(&[
+            ("hold", true, "asks him to bring the sheet music Friday"),
+            ("hold", false, "question to everyone on the board"),
+            (
+                "hold",
+                false,
+                "talk among the others, tells him nothing to do",
+            ),
+            ("hold", true, "asks him to call someone today"),
+        ]))
+        .await;
+    let report = triage::run_tier1_for_user(&app.state, &app.user_id, Utc::now())
+        .await
+        .unwrap();
+    assert_eq!((report.escalated, report.held, report.dropped), (1, 3, 0));
+
+    // The first check saw the kind in its source's own words, each writer
+    // as what they are, and was asked who in particular is asked.
+    let calls = app.model.calls().await;
+    let system = calls[0].messages[0].content.as_text();
+    assert!(
+        system.contains("this person in particular is the one who has to do, decide or answer")
+    );
+    assert!(system.contains("not everyone who reads it"));
+    let shown = calls[0].text();
+    assert!(shown.contains("A note on a board that many people read, which names the user."));
+    assert!(shown.contains("Bertil (known to its source, not in the person's contacts)"));
+    assert!(shown.contains("+4915550006 (a number or address without a name)"));
+
+    assert_eq!(
+        became(&app, &title("Bertil", BRING)).await,
+        (
+            "escalated".into(),
+            Some(1),
+            Some(triage::ASKED_DIRECTLY.to_string())
+        )
+    );
+    for (who, text, reason) in [
+        ("Bertil", GRILL, "question to everyone on the board"),
+        (
+            "Solveig",
+            TALK,
+            "talk among the others, tells him nothing to do",
+        ),
+        ("+4915550006", CALL, "asks him to call someone today"),
+    ] {
+        assert_eq!(
+            became(&app, &title(who, text)).await,
+            ("held".into(), Some(1), Some(reason.to_string()))
+        );
+    }
+
+    // The look: only the request, with the board it was asked on, and
+    // told to say where.
+    age_signals(&app).await;
+    app.model
+        .push_tool_call(
+            PROPOSE_CARD,
+            json!({
+                "title": "Bertil asks you to bring the sheet music on Friday",
+                "body_md": "In Choir, Bertil asks whether you can bring the sheet music on Friday.",
+                "why": "He asks you for something.",
+                "topic_key": "note:b-1", "importance": 30, "urgency": "today"
+            }),
+        )
+        .await;
+    deliberate::run_for_user(&app.state, &app.user_id)
+        .await
+        .unwrap()
+        .unwrap();
+    crate::notifications::outbox::drain(&app.state).await;
+
+    let calls = app.model.calls().await;
+    let look = calls[1].text();
+    for part in [
+        "the user is the one asked only when it is addressed to them in particular",
+        "not everyone who reads it, are to do, decide or answer the thing",
+        "A question put to everyone, talk among the others and a mention that only tells the user something want nothing from them",
+        "also say where it was asked, by the name the item gives for that place, so the user knows where to answer",
+        "what this kind is: A note on a board that many people read, which names the user.",
+        "Bertil (Choir)",
+        BRING,
+        &format!("passed on because: {}", triage::ASKED_DIRECTLY),
+    ] {
+        assert!(look.contains(part), "the look is shown: {part}\n{look}");
+    }
+    assert!(!look.contains("group talk"));
+    for kept in [GRILL, TALK, CALL] {
+        assert!(!look.contains(kept), "{look}");
+    }
+
+    // One card, told now and without a sound, on the phone.
+    let cards: Vec<(String, String, String, Option<String>)> =
+        sqlx::query_as("SELECT title, body_md, decision, decision_note FROM cards")
+            .fetch_all(db)
+            .await
+            .unwrap();
+    assert_eq!(
+        cards,
+        [(
+            "Bertil asks you to bring the sheet music on Friday".to_string(),
+            "In Choir, Bertil asks whether you can bring the sheet music on Friday.".to_string(),
+            "notify".to_string(),
+            Some("delivered without a sound: someone asks you for something".to_string()),
+        )]
+    );
+    let pushes: Vec<String> = sqlx::query_scalar(
+        "SELECT interruption FROM notification_outbox WHERE card_id IS NOT NULL",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap();
+    assert_eq!(pushes, ["passive"]);
+    assert_eq!(relay.all.lock().await.len(), 1);
+    for (who, text) in [("Bertil", GRILL), ("Solveig", TALK), ("+4915550006", CALL)] {
+        assert_eq!(became(&app, &title(who, text)).await.0, "held");
+    }
+}
+
+/// On a board, too, quiet hours hold: at night the card waits for the
+/// morning and nothing reaches the phone.
+#[tokio::test]
+async fn a_request_on_a_board_at_night_waits_for_the_morning() {
+    let mut app = test_app().await;
+    let relay = RecordingRelay::failing(0);
+    app.state.push_relay = relay.clone();
+    pair_phone(&app, "push-token").await;
+    set_local_hour(&app, 2).await;
+    let notes = listening(&app).await;
+    arrive(
+        &app,
+        &notes,
+        &notes.board_tool,
+        vec![on_board(
+            "b-1",
+            "Bertil",
+            "+4915550003",
+            "Choir",
+            "@you can you bring the sheet music on Friday?",
+        )],
+    )
+    .await;
+    triage::run_tier0(&app.state.db, Utc::now()).await.unwrap();
+    age_signals(&app).await;
+    app.model
+        .push(cheap_reply(&[(
+            "hold",
+            true,
+            "asks him to bring something",
+        )]))
+        .await;
+    triage::run_tier1_for_user(&app.state, &app.user_id, Utc::now())
+        .await
+        .unwrap();
+    age_signals(&app).await;
+    app.model
+        .push_tool_call(
+            PROPOSE_CARD,
+            json!({
+                "title": "Bertil asks you to bring the sheet music on Friday",
+                "body_md": "In Choir, Bertil asks whether you can bring the sheet music on Friday.",
+                "why": "He asks you for something.",
+                "topic_key": "note:b-1", "importance": 30, "urgency": "today"
+            }),
+        )
+        .await;
+    deliberate::run_for_user(&app.state, &app.user_id)
+        .await
+        .unwrap()
+        .unwrap();
+    crate::notifications::outbox::drain(&app.state).await;
+    let (decision, note): (String, Option<String>) =
+        sqlx::query_as("SELECT decision, decision_note FROM cards")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(decision, "digest");
+    assert_eq!(
+        note.as_deref(),
+        Some(crate::proactive::delivery::ASKED_HELD)
+    );
+    assert!(relay.all.lock().await.is_empty());
 }

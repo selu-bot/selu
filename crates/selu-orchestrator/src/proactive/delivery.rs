@@ -140,7 +140,8 @@ pub struct DeliveryState {
     /// about. Set by core from the rule that passed the signal on, never by
     /// a model.
     pub stated: Option<Stated>,
-    /// The card is about something a person asked the user for directly.
+    /// The card is about something a person asked the user in particular
+    /// for, in a message to them alone or one addressed to them in a group.
     /// Set by core from why the signal was passed on, never by a model.
     pub asked_directly: bool,
 }
@@ -244,7 +245,7 @@ pub fn route(proposal: &Proposal, state: &DeliveryState, policy: &Policy) -> Rou
             card(Decision::Notify, None)
         };
     }
-    // Someone asked the user for something directly: they hear of it the
+    // Someone asked the user in particular for something: they hear of it the
     // day it arrives, once and without a sound, whatever number a model
     // put on it and whether what is asked is due today, later or never.
     // It rings only where anything rings — urgent and important enough,
