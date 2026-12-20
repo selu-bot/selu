@@ -498,4 +498,49 @@ mod tests {
         );
         assert_eq!(seen[1].1["apns-priority"], "5");
     }
+
+    /// The push that asks a phone to take notifications down
+    /// (`withdraw.rs`), as the push service is handed it.
+    #[tokio::test]
+    async fn the_push_that_wakes_the_app_is_a_background_push_when_convenient() {
+        let seen: Seen = Arc::default();
+        let app = Router::new()
+            .route("/3/device/{token}", post(fake_push_service))
+            .with_state(seen.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut sender = sender();
+        sender.production_url = address;
+
+        let payload = crate::notifications::withdraw::payload(
+            &["card-1".to_string()],
+            chrono::DateTime::from_timestamp(1_797_764_400, 0).unwrap(),
+        );
+        let wake = Push::V2(SignedPush {
+            device_token: "abc123".into(),
+            environment: "production".into(),
+            push_type: PushType::Background,
+            category: None,
+            interruption: None,
+            collapse_id: Some("cards".into()),
+            urgent: false,
+            payload,
+        });
+        assert_eq!(sender.send(&wake).await, RelayOutcome::Delivered);
+
+        let seen = seen.lock().await;
+        let (_, headers, body) = &seen[0];
+        assert_eq!(headers["apns-push-type"], "background");
+        assert_eq!(headers["apns-priority"], "5");
+        assert_eq!(headers["apns-topic"], "com.example.selu");
+        assert_eq!(headers["apns-collapse-id"], "cards");
+        assert_eq!(
+            body,
+            &json!({
+                "aps": { "content-available": 1 },
+                "selu": { "settled": { "cards": ["card-1"], "as_of": 1_797_764_400 } },
+            })
+        );
+    }
 }

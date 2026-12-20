@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT o.card_id as \"card_id!\" FROM notification_outbox o\n           WHERE o.device_id = ? AND o.channel = 'apns_alert' AND o.status = 'sent'\n             AND o.card_id IS NOT NULL AND o.taken_down_at IS NULL AND o.sent_at >= ?\n             AND NOT EXISTS (\n               SELECT 1 FROM cards c\n               WHERE c.id = o.card_id\n                 AND c.status IN ('pending', 'delivered', 'seen', 'opened')\n                 AND (c.expires_at IS NULL OR c.expires_at > ?))\n           GROUP BY o.card_id\n           ORDER BY MAX(o.sent_at) DESC, o.card_id\n           LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "card_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "notification_outbox",
+            "name": "card_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "108ce6c92e1994f26807bcd0b7d3f0a21aec99a30ce42937a18773370ecb8f31"
+}

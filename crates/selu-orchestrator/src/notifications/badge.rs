@@ -9,6 +9,10 @@
 //! nothing but the number. It shows nothing, makes no sound and needs
 //! neither the app nor its extension to run.
 //!
+//! The notification of a card that stopped waiting is another matter: only
+//! the app can take it down. The phone is asked to with a push of its own
+//! (`withdraw.rs`), sent from here, at the same moments.
+//!
 //! The number is `cards::count_waiting`, the same one the sealed part of a
 //! notification carries and the app counts when it is open.
 
@@ -16,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
 use crate::devices::registry as devices;
@@ -35,6 +40,12 @@ struct Memory {
     planned: HashSet<String>,
     /// The number each phone was last told, by its token.
     told: HashMap<String, i64>,
+    /// When each phone was last woken to take notifications down
+    /// (`withdraw.rs`), by its token: only so many an hour.
+    woken: HashMap<String, Vec<DateTime<Utc>>>,
+    /// How often a change was reported (`changed`), by user.
+    #[cfg(test)]
+    asked: HashMap<String, usize>,
 }
 
 /// What one Selu remembers about the numbers it told. It belongs to the
@@ -42,6 +53,35 @@ struct Memory {
 /// process (tests) never share it.
 #[derive(Clone, Default)]
 pub struct Remembered(Arc<Mutex<Memory>>);
+
+impl Remembered {
+    /// Whether this phone may be woken once more within the hour.
+    pub(crate) fn may_wake(&self, phone: &str, now: DateTime<Utc>, limit: usize) -> bool {
+        let Ok(mut memory) = self.0.lock() else {
+            return false;
+        };
+        let Some(woken) = memory.woken.get_mut(phone) else {
+            return limit > 0;
+        };
+        // A clock that went back (a replay) forgets nothing it should keep.
+        woken.retain(|at| (now - *at).abs() < chrono::Duration::hours(1));
+        woken.len() < limit
+    }
+
+    pub(crate) fn woke(&self, phone: &str, now: DateTime<Utc>) {
+        if let Ok(mut memory) = self.0.lock() {
+            memory.woken.entry(phone.to_string()).or_default().push(now);
+        }
+    }
+
+    /// How often `changed` was called for this user. The tests tell for
+    /// themselves; this is how they see that a path asked for it.
+    #[cfg(test)]
+    pub(crate) fn asked(&self, user_id: &str) -> usize {
+        let memory = self.0.lock().unwrap();
+        memory.asked.get(user_id).copied().unwrap_or(0)
+    }
+}
 
 /// The push: nothing but the number.
 pub fn payload(waiting: i64) -> Value {
@@ -52,6 +92,10 @@ pub fn payload(waiting: i64) -> Value {
 /// never fails: a phone that was not told is told by the next round
 /// (`tell_everyone`), and counts for itself when the app is opened.
 pub fn changed(state: &AppState, user_id: &str) {
+    #[cfg(test)]
+    if let Ok(mut memory) = state.badge.0.lock() {
+        *memory.asked.entry(user_id.to_string()).or_default() += 1;
+    }
     // The tests tell when they mean to (`tell`), so that a push that comes
     // a moment later is not found among the ones they look at.
     if cfg!(test) || state.push_relay.protocol() != Protocol::V2 {
@@ -73,6 +117,7 @@ pub fn changed(state: &AppState, user_id: &str) {
             memory.planned.remove(&planned);
         }
         tell(&state, &user_id).await;
+        crate::notifications::withdraw::tell(&state, &user_id).await;
     });
 }
 
@@ -147,6 +192,7 @@ pub async fn tell_everyone(state: &AppState) {
     };
     for user_id in users {
         tell(state, &user_id).await;
+        crate::notifications::withdraw::tell(state, &user_id).await;
     }
 }
 
@@ -157,7 +203,6 @@ mod tests {
     use crate::permissions::approvals::{self, Mode, NewApproval};
     use crate::proactive::cards::{self, UserState};
     use crate::proactive::test_support::{TestApp, test_app};
-    use chrono::Utc;
 
     async fn card(app: &TestApp, title: &str) -> cards::Card {
         cards::insert(

@@ -12845,3 +12845,157 @@ entries:
     user-guide/selu/activity (the new entry and its Undo),
     developer-guide/capabilities/proactivity ("Saying that the user has
     dealt with an item"), reference/manifest-yaml-schema, reference/api.
+
+- id: 2026-12-20-ios-card-the-selu-put-away
+  date: 2026-12-20
+  pr:
+  area: ios
+  type: changed
+  audience: users
+  summary: "iPhone app: a card the Selu put away shows as settled in the chat, leaves For you live, its reply bar goes quietly, and the notification of any card that stops waiting is taken down while the app runs"
+  affected_files:
+    - ../selu-ios/SeluKit/Sources/SeluKit/Models/Models.swift
+    - ../selu-ios/SeluKit/Sources/SeluKit/Notifications/DeliveredCards.swift
+    - ../selu-ios/Selu/Views/Cards/CardStore.swift
+    - ../selu-ios/Selu/Views/Cards/ForYouSection.swift
+    - ../selu-ios/Selu/Views/SeluChat/SeluChatView.swift
+    - ../selu-ios/Selu/Views/Chat/ConversationStore.swift
+  docs_sections:
+    - user-guide/channels/ios
+  details: |
+    Entry for work done in the iPhone app (selu-ios `cd2a6b4`), which has
+    no DOCS_IMPACT file of its own. Nothing changed on the server for it;
+    it reads what `2026-12-20-card-put-away-when-dealt-with` added.
+
+    - The card model reads `put_away_because` (String?, absent on older
+      servers). In the chat with the Selu a card it put away stays where
+      it arrived as a settled card: an outline, no buttons, one line at
+      its foot — "Taken care of" / "Erledigt" for `carried_out` and
+      `dealt_with_elsewhere`, "Dismissed" / "Zur Seite gelegt" for
+      `not_needed`. "Delete" is still offered on a long press. With a
+      Selu that was not updated, a put-away card reads as plain text as
+      before.
+    - Under "For you" the card goes without a reload on `card.updated`
+      with a status that is not open; when the list is on screen it stays
+      about a second, greyed, with "Taken care of" in place of its
+      buttons. The number on the Today tab drops at the same moment. Undo
+      (in the app or on the web) brings it back as it was.
+    - The bar above the message field that names the card being answered
+      goes when that card stops being open. What was typed stays; no
+      notice.
+    - The delivered notification of any card that stops waiting — put
+      away by the Selu, dismissed or answered on the web or another
+      device, run out, removed — is taken down whenever the app runs:
+      live on `card.updated` / `card.removed`, and each time it reads what
+      the Selu has (app opened, silent push, background refresh). A tap on
+      one that stayed opens the chat at the card or says "Already taken
+      care of".
+    - At that commit the app could not be woken for it: with the app
+      closed the notification stayed until the app next ran. See
+      `2026-12-20-notification-taken-down-with-the-app-closed`.
+
+    Docs: selu-site `01b90d6` wrote user-guide/channels/ios ("When your
+    Selu puts a card away itself" on the iPhone), English and German.
+
+- id: 2026-12-20-notification-taken-down-with-the-app-closed
+  date: 2026-12-20
+  pr:
+  area: notifications
+  type: added
+  audience: both
+  summary: "When a card stops waiting, the phone is sent a silent push that wakes the app so it takes that card's notification down, also with the app closed"
+  affected_files:
+    - crates/selu-orchestrator/migrations/0136_notification_taken_down.sql
+    - crates/selu-orchestrator/src/notifications/withdraw.rs
+    - crates/selu-orchestrator/src/notifications/badge.rs
+    - ../selu-ios/SeluKit/Sources/SeluKit/Notifications/NotificationWire.swift
+    - ../selu-ios/SeluKit/Sources/SeluKit/Notifications/DeliveredCards.swift
+    - ../selu-ios/Selu/App/AppDelegate.swift
+    - ../selu-ios/docs/DEVICE_TESTS.md
+  docs_sections:
+    - reference/push-relay
+    - reference/environment-variables
+    - user-guide/self-hosting/environment-variables
+    - user-guide/channels/ios
+    - user-guide/selu/notifications
+  details: |
+    WHAT WAS WRONG. When a card stopped waiting, the only push was the
+    number for the icon (`{"aps":{"badge":n}}`, push type `alert`). It
+    starts neither the app nor its notification extension, so with the
+    app closed the number dropped and the card's notification stayed on
+    the Lock Screen until the app next ran.
+
+    WHAT IS SENT NOW. Beside the number, as a second push to the phone's
+    `push_token` (relay v2 or an own push key; nothing with v1):
+
+      push_type: "background", priority: 5, collapse_id: "cards"
+      { "aps": { "content-available": 1 },
+        "selu": { "settled": { "cards": ["<card id>", …], "as_of": <int> } } }
+
+    - `cards` ([String], 1–20, newest first): cards this phone was sent a
+      notification for in the last 30 days (`notification_outbox`,
+      `apns_alert`, `sent`) that no longer wait — status not
+      pending/delivered/seen/opened, past `expires_at`, or gone.
+    - `as_of` (integer, seconds since 1970 UTC): when that was true.
+    - The number push is unchanged (`alert`, priority 10, `collapse_id:
+      "badge"`, `aps.badge` only).
+
+    WHY TWO PUSHES. Apple's rules, read on 2026-12-20 ("Pushing
+    background updates to your App", "Sending notification requests to
+    APNs"): a background notification's `aps` holds only
+    `content-available` and "must not contain any keys that would trigger
+    user interactions"; push type `background` is for notifications that
+    "don't trigger any user interactions", always at priority 5; a badge
+    is listed among what the `alert` type is for. So a number and a
+    wake-up cannot reliably be one push.
+
+    WHEN. On the one path every change takes (`badge::changed`, about 2 s
+    after the change) and in the round once a minute. Every way a card
+    stops waiting goes through it: dismissed or opened-and-done on any
+    client, a button used, a question on it answered, put away by the
+    Selu (the `put_card_away` tool and the re-check), put off with
+    "Later", run out (swept, or merely past its time), deleted, removed
+    by retention or with a skill. No path had to be fixed.
+
+    ONCE, AND WITHIN A LIMIT. New column `notification_outbox.
+    taken_down_at` (TEXT, NULL): set for a phone's rows about a card once
+    the relay took the push. Rows of cards that had already stopped
+    waiting are marked by the migration, so an update does not wake every
+    phone. A phone gets at most `SELU__PUSH__SYNC_HINTS_PER_HOUR` of
+    these an hour (default 2, `0` = none), counted apart from sync hints
+    and kept in memory; over the limit a later round sends one push with
+    everything that gathered. Only phones that allow notifications, and
+    only while notifications are on for this Selu.
+
+    UNDO. A card brought back (Undo under "What I did") waits again and
+    is not named. If the phone was already asked, nothing more is sent —
+    bringing a card back shows nothing new on a phone. If the card is
+    told again later (a new notification), it is asked about again when
+    it goes. `as_of` keeps a late push from removing a notification that
+    was delivered after it. Not covered: a push the phone had not
+    received yet when Undo was pressed still takes the old notification
+    down when it arrives; the card itself is under "For you" and counted.
+
+    LIMITS (state them, do not promise): iOS lets only a few background
+    pushes through per hour, holds back all but the newest, delays them
+    in Low Power Mode, does not deliver them with Background App Refresh
+    off, and delivers none to an app the person swiped away in the app
+    switcher until it is opened again. In those cases the number still
+    drops and the notification stays until the app next runs.
+
+    IPHONE APP (selu-ios, same day): `NotificationWire.settled(in:)`
+    reads the payload; `didReceiveRemoteNotification` removes the
+    delivered notifications of the named cards that were delivered up to
+    `as_of`, before its sync and without reading anything from the Selu
+    (so it also works where the phone cannot reach it). The app already
+    tidied on any background push when it could read the Selu; that
+    stays. `docs/DEVICE_TESTS.md` U7/U8 say what to expect on a real
+    phone. No change to `/api/v1`.
+
+    Docs updated in selu-site, both languages: reference/push-relay (new
+    section "Taking a notification down", the setting, the sending
+    rules), reference/environment-variables and user-guide/self-hosting/
+    environment-variables (`SELU__PUSH__SYNC_HINTS_PER_HOUR`),
+    user-guide/channels/ios ("Notifications while the app is closed" and
+    the put-away list), user-guide/selu/notifications (what the relay can
+    read).

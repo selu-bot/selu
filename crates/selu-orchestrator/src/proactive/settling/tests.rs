@@ -11,8 +11,8 @@ use crate::agents::engine::{
     AboutCard, ChannelKind, TurnExtras, TurnParams, noop_sender, run_turn,
 };
 use crate::llm::provider::LlmResponse;
-use crate::notifications::badge;
 use crate::notifications::outbox::tests::{pair_phone, proposal, with_relay_v2};
+use crate::notifications::{badge, withdraw};
 use crate::proactive::cards::{Card, UserState};
 use crate::proactive::test_support::{Fixture, TestApp, answering, install_fixture, test_app};
 
@@ -212,6 +212,18 @@ async fn a_reply_that_is_carried_out_after_a_yes_puts_the_card_away() {
     let karin = card(&app, "Karin: Kommst du Samstag?", &[]).await;
     let other = card(&app, "Stromzähler ablesen", &[]).await;
     assert_eq!(waiting(&app).await, 2);
+    // The phone showed a notification for each.
+    for told in [&karin, &other] {
+        crate::notifications::outbox::announce_again(
+            &app.state,
+            &app.user_id,
+            told,
+            crate::proactive::delivery::Decision::Notify,
+        )
+        .await;
+    }
+    crate::notifications::outbox::drain(&app.state).await;
+    let reported = app.state.badge.asked(&app.user_id);
     badge::tell(&app.state, &app.user_id).await;
     let mut stream = app.state.conversation_events.subscribe();
 
@@ -252,7 +264,7 @@ async fn a_reply_that_is_carried_out_after_a_yes_puts_the_card_away() {
 
     // The state a person's own "done" uses; the other card is untouched.
     assert_eq!(status(&app, &karin).await, "dismissed");
-    assert_eq!(status(&app, &other).await, "pending");
+    assert_eq!(status(&app, &other).await, "delivered");
     assert_eq!(waiting(&app).await, 1);
     // Every open client is told — the web and the phone drop the card
     // without a reload — and the phone's icon gets the new number.
@@ -266,6 +278,16 @@ async fn a_reply_that_is_carried_out_after_a_yes_puts_the_card_away() {
     assert_eq!(badge::tell(&app.state, &app.user_id).await, 1);
     let pushed = relay.accepted.lock().await.last().unwrap().body["payload"].clone();
     assert_eq!(pushed, json!({ "aps": { "badge": 1 } }));
+    // And in a push of its own the app is woken to take down the
+    // notification of the card that went — not the other one's.
+    assert!(app.state.badge.asked(&app.user_id) > reported);
+    assert_eq!(withdraw::tell(&app.state, &app.user_id).await, 1);
+    let wake = withdraw::tests::silent(&relay).await.pop().unwrap();
+    assert_eq!(wake["payload"]["aps"], json!({ "content-available": 1 }));
+    assert_eq!(
+        wake["payload"]["selu"]["settled"]["cards"],
+        json!([karin.id.as_str()])
+    );
 
     // "What I did": a sentence with the reason, and a way back.
     let written = entries(&app).await;
@@ -295,6 +317,8 @@ async fn a_reply_that_is_carried_out_after_a_yes_puts_the_card_away() {
     assert_eq!(status(&app, &karin).await, "opened");
     assert_eq!(waiting(&app).await, 2);
     assert_eq!(badge::tell(&app.state, &app.user_id).await, 1);
+    // Nothing more is said about its notification.
+    assert_eq!(withdraw::tell(&app.state, &app.user_id).await, 0);
     let acted: i64 =
         sqlx::query_scalar("SELECT acted FROM attention_stats WHERE user_id = ? AND topic_key = ?")
             .bind(&app.user_id)
@@ -714,8 +738,12 @@ async fn a_card_dealt_with_elsewhere_is_put_away_by_the_recheck_and_read_alone_i
         )
         .await;
     let fourth = third + Duration::minutes(21);
+    let reported = app.state.badge.asked(&app.user_id);
     assert_eq!(check_due(&app.state, fourth).await.unwrap(), 1);
     assert_eq!(status(&app, &karin).await, "dismissed");
+    // Reported on the path that tells the phones: the number, and the
+    // notification to take down.
+    assert!(app.state.badge.asked(&app.user_id) > reported);
     assert_eq!(waiting(&app).await, 0);
     let written = entries(&app).await;
     let (entry_id, _, summary, can_undo) = written.last().unwrap().clone();

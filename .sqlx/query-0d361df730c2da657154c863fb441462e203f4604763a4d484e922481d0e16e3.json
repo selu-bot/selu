@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE notification_outbox\n         SET taken_down_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')\n         WHERE device_id = ? AND taken_down_at IS NULL\n           AND card_id IN (SELECT value FROM json_each(?))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "0d361df730c2da657154c863fb441462e203f4604763a4d484e922481d0e16e3"
+}

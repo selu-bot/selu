@@ -17,3 +17,4 @@ pub mod settings;
 pub mod signing;
 pub mod sync_hint;
 pub mod widgets;
+pub mod withdraw;
