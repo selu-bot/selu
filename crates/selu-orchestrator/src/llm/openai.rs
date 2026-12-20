@@ -222,6 +222,8 @@ fn strip_think_blocks(text: &str) -> String {
 }
 
 fn messages_to_openai(messages: &[ChatMessage]) -> Vec<Value> {
+    // Whatever the caller hands in, a result follows its call.
+    let messages = super::pairing::for_request(messages, "openai");
     messages
         .iter()
         .map(|m| {
@@ -448,6 +450,62 @@ impl LlmProvider for OpenAiProvider {
     }
 }
 
+/// What OpenAI and the servers that speak its protocol would refuse in a
+/// request, for tests: the rules for tool calls and their results.
+#[cfg(test)]
+pub(crate) mod wire_check {
+    use super::*;
+
+    pub fn fault_in(messages: &[Value]) -> Option<String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut i = 0;
+        while i < messages.len() {
+            let message = &messages[i];
+            if message["role"] == "tool" {
+                return Some(format!(
+                    "messages.[{i}].role: messages with role 'tool' must be a response to a preceeding message with 'tool_calls'"
+                ));
+            }
+            let mut open: Vec<String> = message["tool_calls"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|call| call["id"].as_str().map(str::to_string))
+                .collect();
+            for id in &open {
+                if !seen.insert(id.clone()) {
+                    return Some(format!("messages.[{i}]: tool call id {id} is used twice"));
+                }
+            }
+            i += 1;
+            while !open.is_empty() {
+                let answered = messages
+                    .get(i)
+                    .filter(|next| next["role"] == "tool")
+                    .and_then(|next| next["tool_call_id"].as_str())
+                    .and_then(|id| open.iter().position(|open| open == id));
+                match answered {
+                    Some(at) => {
+                        open.remove(at);
+                    }
+                    None => {
+                        return Some(format!(
+                            "An assistant message with 'tool_calls' must be followed by tool messages responding to each 'tool_call_id'. The following tool_call_ids did not have response messages: {open:?}"
+                        ));
+                    }
+                }
+                i += 1;
+            }
+        }
+        None
+    }
+
+    /// The fault in the request the adapter builds from these messages.
+    pub fn request_fault(messages: &[ChatMessage]) -> Option<String> {
+        fault_in(&messages_to_openai(messages))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -573,5 +631,27 @@ mod tests {
             true,
         );
         assert!(grok.get("stream_options").is_none());
+    }
+
+    #[test]
+    fn every_malformed_history_becomes_a_request_openai_accepts() {
+        for (name, messages) in crate::llm::pairing::shapes::all() {
+            assert_eq!(wire_check::request_fault(&messages), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_checker_refuses_what_openai_refuses() {
+        let stray = json!([
+            {"role": "user", "content": "Hi"},
+            {"role": "tool", "tool_call_id": "a", "content": "A"},
+        ]);
+        assert!(wire_check::fault_in(stray.as_array().unwrap()).is_some());
+        let apart = json!([
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "a"}]},
+            {"role": "user", "content": "Well?"},
+            {"role": "tool", "tool_call_id": "a", "content": "A"},
+        ]);
+        assert!(wire_check::fault_in(apart.as_array().unwrap()).is_some());
     }
 }

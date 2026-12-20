@@ -236,37 +236,10 @@ fn stream_event_chunks(
     }
 }
 
-/// Build the Bedrock Converse request body from our internal message types.
-fn build_converse_body(
-    messages: &[ChatMessage],
-    tools: &[ToolSpec],
-    temperature: Option<f32>,
-    cache_points: bool,
-) -> Value {
-    // System prompts: the stable ones first, then the ones that change every
-    // turn, so a cache point can sit between them.
-    let system_texts = |volatile: bool| {
-        messages
-            .iter()
-            .filter(move |m| m.role == "system" && m.volatile == volatile)
-            .map(|m| json!({"text": m.content.as_text()}))
-    };
-    let stable: Vec<Value> = system_texts(false).collect();
-    let mut system: Vec<Value> = Vec::new();
-    let stable_count = stable.len();
-    for (index, block) in stable.into_iter().enumerate() {
-        system.push(block);
-        // After the base prompt and after the last stable block (profile and
-        // lessons included): a changed profile still reuses the base prompt.
-        if cache_points && (index == 0 || index + 1 == stable_count) {
-            system.push(cache_point());
-        }
-    }
-    system.extend(system_texts(true));
-
-    // Convert messages to Bedrock format, merging consecutive tool-result
-    // messages into a single "user" message (Bedrock requires all toolResult
-    // blocks for one turn to live in one message).
+/// The messages in Bedrock's format, as they are: consecutive tool results
+/// become one "user" message, and nothing else is put right here (see
+/// `pairing` for that).
+fn converse_messages(messages: &[ChatMessage]) -> Vec<Value> {
     let non_system: Vec<&ChatMessage> = messages.iter().filter(|m| m.role != "system").collect();
 
     let mut bedrock_messages: Vec<Value> = Vec::new();
@@ -351,6 +324,43 @@ fn build_converse_body(
 
         i += 1;
     }
+    bedrock_messages
+}
+
+/// Build the Bedrock Converse request body from our internal message types.
+fn build_converse_body(
+    messages: &[ChatMessage],
+    tools: &[ToolSpec],
+    temperature: Option<f32>,
+    cache_points: bool,
+) -> Value {
+    // Whatever the caller hands in, a result follows its call.
+    let messages = super::pairing::for_request(messages, "bedrock");
+    let messages = messages.as_ref();
+    // System prompts: the stable ones first, then the ones that change every
+    // turn, so a cache point can sit between them.
+    let system_texts = |volatile: bool| {
+        messages
+            .iter()
+            .filter(move |m| m.role == "system" && m.volatile == volatile)
+            .map(|m| json!({"text": m.content.as_text()}))
+    };
+    let stable: Vec<Value> = system_texts(false).collect();
+    let mut system: Vec<Value> = Vec::new();
+    let stable_count = stable.len();
+    for (index, block) in stable.into_iter().enumerate() {
+        system.push(block);
+        // After the base prompt and after the last stable block (profile and
+        // lessons included): a changed profile still reuses the base prompt.
+        if cache_points && (index == 0 || index + 1 == stable_count) {
+            system.push(cache_point());
+        }
+    }
+    system.extend(system_texts(true));
+
+    let bedrock_messages = converse_messages(messages);
+    let bedrock_messages =
+        super::pairing::merge_same_role(bedrock_messages, |text| json!({"text": text}));
 
     let mut body = json!({
         "messages": bedrock_messages,
@@ -391,10 +401,95 @@ fn build_converse_body(
     body
 }
 
+/// What Bedrock would refuse in a request, for tests: the rules it applies
+/// to tool calls and their results, in its own words where it has some.
+#[cfg(test)]
+pub(crate) mod wire_check {
+    use super::*;
+
+    fn ids(message: &Value, block: &str) -> Vec<String> {
+        message["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|part| part[block]["toolUseId"].as_str().map(str::to_string))
+            .collect()
+    }
+
+    pub fn fault_in(messages: &[Value]) -> Option<String> {
+        let uses_before = |i: usize| match i.checked_sub(1) {
+            Some(before) => ids(&messages[before], "toolUse"),
+            None => Vec::new(),
+        };
+        // The rule Bedrock named when it refused a conversation; it is
+        // looked for first, as that refusal shows it is.
+        for (i, message) in messages.iter().enumerate() {
+            if ids(message, "toolResult").len() > uses_before(i).len() {
+                return Some(format!(
+                    "The number of toolResult blocks at messages.{i}.content exceeds the number of toolUse blocks of previous turn."
+                ));
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        for (i, message) in messages.iter().enumerate() {
+            let results = ids(message, "toolResult");
+            let uses_before = uses_before(i);
+            let mut missing: Vec<&String> = uses_before
+                .iter()
+                .filter(|id| !results.contains(id))
+                .collect();
+            missing.sort();
+            if !missing.is_empty() {
+                return Some(format!(
+                    "Expected toolResult blocks at messages.{i}.content for the following Ids: {missing:?}"
+                ));
+            }
+            if !results.is_empty() && message["role"] != "user" {
+                return Some(format!("messages.{i}: toolResult outside a user message"));
+            }
+            let uses = ids(message, "toolUse");
+            if !uses.is_empty() && message["role"] != "assistant" {
+                return Some(format!(
+                    "messages.{i}: toolUse outside an assistant message"
+                ));
+            }
+            for id in &uses {
+                if !seen.insert(id.clone()) {
+                    return Some(format!("messages.{i}: toolUse id {id} is used twice"));
+                }
+            }
+            if !uses.is_empty() && i + 1 == messages.len() {
+                return Some(format!("messages.{i}: toolUse without a following turn"));
+            }
+            if i > 0 && messages[i - 1]["role"] == message["role"] {
+                return Some(format!(
+                    "messages.{i}: two {} turns in a row",
+                    message["role"]
+                ));
+            }
+        }
+        None
+    }
+
+    /// The fault in the request the adapter builds from these messages.
+    pub fn request_fault(messages: &[ChatMessage]) -> Option<String> {
+        let body = build_converse_body(messages, &[], None, false);
+        fault_in(body["messages"].as_array().unwrap())
+    }
+
+    /// The fault in the request as it was built before anything was put
+    /// right: the messages one to one in Bedrock's format.
+    pub fn unrepaired_request_fault(messages: &[ChatMessage]) -> Option<String> {
+        fault_in(&converse_messages(messages))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::llm::provider::{ChatMessage, ContentPart, MessageContent, ReasoningEffort};
+    use crate::llm::provider::{
+        ChatMessage, ContentPart, MessageContent, ReasoningEffort, ToolCall,
+    };
 
     #[test]
     fn estimates_base64_length() {
@@ -585,6 +680,83 @@ mod tests {
             .as_f64()
             .expect("temperature should be numeric");
         assert!((temperature - 0.7).abs() < 1e-6);
+    }
+
+    #[test]
+    fn every_malformed_history_becomes_a_request_bedrock_accepts() {
+        for (name, messages) in crate::llm::pairing::shapes::all() {
+            // (Bedrock is not sent system messages among the others.)
+            assert!(
+                name.starts_with("a system message")
+                    || wire_check::unrepaired_request_fault(&messages).is_some(),
+                "{name}: the checker would not have refused it"
+            );
+            assert_eq!(wire_check::request_fault(&messages), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn two_calls_stored_apart_are_what_bedrock_refused_and_are_sent_valid_now() {
+        let call = |id: &str| ToolCall {
+            id: id.into(),
+            name: "look".into(),
+            arguments: json!({}),
+        };
+        let mut messages = Vec::new();
+        for turn in 0..5 {
+            messages.push(ChatMessage::user(format!("Question {turn}")));
+            messages.push(ChatMessage::assistant(format!("Answer {turn}")));
+        }
+        messages.extend([
+            ChatMessage::user("Look both up"),
+            ChatMessage::assistant_with_tool_calls("", vec![call("a")]),
+            ChatMessage::assistant_with_tool_calls("", vec![call("b")]),
+            ChatMessage::tool_result("a", "A"),
+            ChatMessage::tool_result("b", "B"),
+            ChatMessage::assistant("Both are fine."),
+            ChatMessage::user("And now?"),
+        ]);
+        assert_eq!(
+            wire_check::unrepaired_request_fault(&messages).as_deref(),
+            Some(
+                "The number of toolResult blocks at messages.13.content exceeds the number of toolUse blocks of previous turn."
+            )
+        );
+
+        let body = build_converse_body(&messages, &[], None, false);
+        let sent = body["messages"].as_array().unwrap();
+        assert_eq!(wire_check::fault_in(sent), None);
+        // Each result directly behind its call, and nothing lost.
+        assert_eq!(sent[11]["content"][0]["toolUse"]["toolUseId"], "a");
+        assert_eq!(sent[12]["content"][0]["toolResult"]["toolUseId"], "a");
+        assert_eq!(
+            sent[12]["content"][0]["toolResult"]["content"][0]["text"],
+            "A"
+        );
+        assert_eq!(sent[13]["content"][0]["toolUse"]["toolUseId"], "b");
+        assert_eq!(
+            sent[14]["content"][0]["toolResult"]["content"][0]["text"],
+            "B"
+        );
+    }
+
+    #[test]
+    fn two_messages_of_one_side_in_a_row_are_one_turn() {
+        let body = build_converse_body(
+            &[
+                ChatMessage::user("Hello?"),
+                ChatMessage::user("Are you there?"),
+                ChatMessage::assistant("Yes."),
+                ChatMessage::assistant("I am."),
+            ],
+            &[],
+            None,
+            false,
+        );
+        let sent = body["messages"].as_array().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0]["content"][1]["text"], "Are you there?");
+        assert_eq!(sent[1]["content"][1]["text"], "I am.");
     }
 }
 

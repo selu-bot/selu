@@ -1088,6 +1088,57 @@ mod tests {
         );
     }
 
+    /// A conversation whose turns failed is not left worse by them: each
+    /// attempt leaves the message the person wrote, once, and nothing half
+    /// done; the turn that works again reads all of them and answers.
+    #[tokio::test]
+    async fn turns_that_failed_leave_only_what_the_person_wrote_and_the_next_one_answers() {
+        let app = test_app().await;
+        let (pipe_id, thread_id) = thread_on_home_pipe(&app).await;
+        app.model.fail_next(2).await;
+        for text in ["Are you there?", "Hello?"] {
+            let failed = start_run(&app.state, chat_request(&app, &pipe_id, &thread_id, text));
+            assert!(failed.await.is_err());
+        }
+        assert_eq!(
+            messages(&app, &thread_id).await,
+            [
+                ("user".to_string(), "Are you there?".to_string()),
+                ("user".to_string(), "Hello?".to_string()),
+            ]
+        );
+
+        app.model
+            .push(LlmResponse::Text("Yes, I am here.".into()))
+            .await;
+        let output = start_run(
+            &app.state,
+            chat_request(&app, &pipe_id, &thread_id, "Can you hear me?"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(output.reply_text, "Yes, I am here.");
+        let stored = messages(&app, &thread_id).await;
+        let roles: Vec<&str> = stored.iter().map(|(role, _)| role.as_str()).collect();
+        assert_eq!(roles, ["user", "user", "user", "assistant"]);
+
+        // The model read all three, and a provider whose conversations take
+        // turns gets them as one turn of the person.
+        let calls = app.model.calls().await;
+        let sent = &calls.last().unwrap().messages;
+        let all = sent
+            .iter()
+            .map(|message| message.content.as_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        for text in ["Are you there?", "Hello?", "Can you hear me?"] {
+            assert!(all.contains(text), "{text}");
+        }
+        assert_eq!(crate::llm::bedrock::wire_check::request_fault(sent), None);
+        assert_eq!(crate::llm::anthropic::wire_check::request_fault(sent), None);
+        assert_eq!(crate::llm::openai::wire_check::request_fault(sent), None);
+    }
+
     #[tokio::test]
     async fn a_run_that_is_told_to_stop_ends_cancelled_and_frees_the_conversation() {
         let app = test_app().await;

@@ -12249,3 +12249,65 @@ entries:
     stand-ins. Not known from real use: how often a real client's
     `output.cleared` arrives before the service reports that the person
     stopped speaking (if it is later, the answer is stored in full).
+
+- id: 2026-12-20-tool-calls-stay-with-their-results
+  date: 2026-12-20
+  pr:
+  area: conversations
+  type: changed
+  audience: developers
+  summary: "A tool call is stored together with its results, and a conversation whose stored history has them apart works again"
+  affected_files:
+    - crates/selu-orchestrator/src/llm/pairing.rs
+    - crates/selu-orchestrator/src/agents/context.rs
+    - crates/selu-orchestrator/src/agents/engine.rs
+    - crates/selu-orchestrator/src/llm/tool_loop.rs
+    - crates/selu-orchestrator/src/llm/bedrock.rs
+    - crates/selu-orchestrator/src/llm/anthropic.rs
+    - crates/selu-orchestrator/src/llm/openai.rs
+    - crates/selu-orchestrator/src/voice/session.rs
+    - crates/selu-orchestrator/src/services/conversations.rs
+  docs_sections:
+    - reference/api
+  details: |
+    Found on 2026-12-20: after a voice conversation with lookups, every
+    further message in that conversation failed (Bedrock: "The number of
+    toolResult blocks at messages.N.content exceeds the number of toolUse
+    blocks of previous turn"). Voice stored each call when it was made and
+    each result when it came, so other calls of the same answer, what the
+    person said meanwhile, their spoken yes and what was put in the chat
+    stood between a call and its result. Nothing a person does or sees in
+    the apps changes; nothing has to be done to an installation beyond
+    updating.
+
+    WHAT A CLIENT OF `GET /api/v1/conversations/{id}` SEES (message
+    objects, `tool_calls` / `tool_call_id`):
+    - An assistant message with `tool_calls` and the `tool` messages that
+      answer it are stored as one block, once the last result is in — in
+      written turns and in voice conversations. They carry the same
+      `created_at` and stand in the order call, then results, with nothing
+      between them. Before, the call appeared when it was made and each
+      result when it arrived, each with its own time.
+    - In a voice conversation (speech to speech) each call is still its own
+      assistant message, now directly followed by its result. No
+      `conversation.changed` is published when a call starts any more, only
+      when call and result are stored.
+    - Every call has exactly one result. A call that was cut off (the
+      conversation ended, the turn was stopped) has the result "[No result
+      was stored for this call: it was cut off before it answered. Whether
+      it was carried out is not known.]". A tool with
+      `terminal_on_success` now has a stored result too ("Done. What it
+      answered was given to the user as the reply that follows."); the
+      answer itself is the reply, as before.
+    - Messages with the same `created_at` are returned in the order they
+      were stored (before: by id, which is random).
+    No field was added, removed or renamed.
+
+    NOT VISIBLE TO CLIENTS, for completeness: history is put right every
+    time it is read for a model (results moved behind their call, a result
+    without a call kept as a note of the assistant, a call without a result
+    given the cut-off result), stored rows are never rewritten, and a
+    repair is logged once per turn as a warning with the conversation id
+    and counts. Every provider adapter repairs again before it sends, and
+    Bedrock and Anthropic are sent consecutive messages of one side as one
+    turn.

@@ -797,6 +797,14 @@ pub async fn run_loop(
                     }
                     ToolDispatchResult::DoneAndReturn(result) => {
                         info!(tool = %call.name, "Tool call completed (terminal)");
+                        // The call is in the history: so is a result.
+                        messages.push(ChatMessage::tool_result(
+                            &call.id,
+                            terminal_result_note(&result),
+                        ));
+                        let _ = tx
+                            .send(LoopEvent::ToolMessage(messages.last().unwrap().clone()))
+                            .await;
                         if terminal_reply.is_none() {
                             terminal_reply = Some(result);
                         }
@@ -925,6 +933,10 @@ pub async fn run_loop(
                         tool = %call.name,
                         "Tool call completed after async approval (terminal)"
                     );
+                    messages.push(ChatMessage::tool_result(&call.id, terminal_result_note(&r)));
+                    let _ = tx
+                        .send(LoopEvent::ToolMessage(messages.last().unwrap().clone()))
+                        .await;
                     if terminal_reply.is_none() {
                         terminal_reply = Some(r);
                     }
@@ -968,6 +980,17 @@ pub async fn run_loop(
         );
         iteration += 1;
         // Continue loop — next iteration will stream the post-tool response
+    }
+}
+
+/// What is kept as the result of a call whose answer ended the loop and
+/// went to the user as the reply. The answer itself is stored as that
+/// reply; a call without any result would make the history unusable.
+fn terminal_result_note(result: &str) -> &'static str {
+    if result.trim().is_empty() {
+        "Done."
+    } else {
+        "Done. What it answered was given to the user as the reply that follows."
     }
 }
 

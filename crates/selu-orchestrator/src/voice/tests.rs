@@ -2259,3 +2259,260 @@ async fn in_front_two_bits_of_small_talk_are_stored_as_they_were_said() {
     );
     talk.end().await;
 }
+
+// ── Tool calls and their results stay together ────────────────────────────
+
+/// The conversation as a written turn reads it, before anything is put
+/// right: what is really stored, in the stored order.
+async fn stored_for_a_turn(voice: &Voice, talk: &Talk) -> Vec<crate::llm::provider::ChatMessage> {
+    let db = &voice.app.state.db;
+    let (pipe_id, _) = crate::agents::main_thread::get_or_create(db, &talk.user_id)
+        .await
+        .unwrap();
+    crate::agents::context::stored_history(
+        db,
+        &pipe_id,
+        &talk.thread_id,
+        &talk.user_id,
+        false,
+        chrono_tz::UTC,
+    )
+    .await
+    .unwrap()
+    .1
+}
+
+/// A voice conversation as the ones that left a conversation unusable: two
+/// lookups in one answer, the person speaking while one is at work, an
+/// objection, an answer talked over, a spoken yes, something put in the
+/// chat, and the end while a tool is still at work.
+async fn a_lively_voice_conversation(voice: &Voice, ledger: &Fixture) -> Talk {
+    let mut talk = talk(voice).await;
+    let conn = voice.fake.conn(0).await;
+    let stored = async |talk: &Talk, text: &str| {
+        let text = text.to_string();
+        eventually("it is stored", async || {
+            said_in_order(talk, voice)
+                .await
+                .iter()
+                .any(|(_, said)| said.contains(&text))
+        })
+        .await;
+    };
+
+    // Two lookups in one answer; the person speaks while the slow one is
+    // still at work.
+    conn.user_says("What is new in my ledger?").await;
+    conn.begins_answer().await;
+    conn.says_in_answer("One moment, I'll look.").await;
+    ledger.fake.hold_next("list_bookings").await;
+    conn.calls_in_answer("call_slow", LIST, json!({})).await;
+    eventually("the slow lookup is at work", async || {
+        ledger.fake.calls_of("list_bookings").await.len() == 1
+    })
+    .await;
+    conn.calls_in_answer("call_quick", LIST, json!({})).await;
+    conn.wait_for("the quick lookup's answer", output_of("call_quick"))
+        .await;
+    conn.ends_answer().await;
+    let impatient = conn.user_speaks();
+    talk.until("input.speech_stopped").await;
+    conn.recognises(&impatient, "Are you still there?");
+    stored(&talk, "Are you still there?").await;
+    ledger.fake.let_go();
+    conn.wait_for("the slow lookup's answer", output_of("call_slow"))
+        .await;
+    talk.during(Duration::from_millis(150)).await;
+    conn.selu_says("Your rent was booked.").await;
+    stored(&talk, "Your rent was booked.").await;
+
+    // An objection whose words are recognised late, and a second lookup.
+    let objection = conn.user_speaks();
+    talk.until("input.speech_stopped").await;
+    conn.calls_tool("call_again", LIST, json!({})).await;
+    conn.wait_for("the second look", output_of("call_again"))
+        .await;
+    talk.during(Duration::from_millis(150)).await;
+    conn.selu_says("Sorry, I was wrong. It was booked this evening.")
+        .await;
+    conn.recognises(&objection, "That's not right, look again.");
+    stored(&talk, "That's not right, look again.").await;
+    stored(&talk, "It was booked this evening.").await;
+
+    // An answer the person talks over.
+    conn.user_says("What is on next week?").await;
+    let item = conn.selu_says_at_length(
+        "On Monday you fetch the fryer at four and then there is the meeting at half past four",
+        30,
+    );
+    talk.until_state("speaking").await;
+    conn.speech_started();
+    talk.until("input.speech_started").await;
+    talk.from
+        .send(FromClient::Cleared {
+            item_id: item,
+            played_ms: 1000,
+        })
+        .await
+        .unwrap();
+    let enough = conn.user_speaks();
+    conn.recognises(&enough, "Stop, that's enough.");
+    stored(&talk, "Stop, that's enough.").await;
+
+    // Something that asks first, and the person's spoken yes.
+    ask_for_a_booking(&mut talk, &conn, "call_add").await;
+    talk.until("approval.waiting").await;
+    conn.user_says("Yes, go ahead.").await;
+    talk.until("approval.resolved").await;
+    eventually("the booking is made", async || {
+        ledger.fake.calls_of("add_booking").await.len() == 1
+    })
+    .await;
+    talk.during(Duration::from_millis(150)).await;
+    conn.selu_says("Done, the bread is booked.").await;
+    stored(&talk, "Done, the bread is booked.").await;
+
+    // Something put in the chat.
+    conn.user_says("Put the rent in the chat.").await;
+    conn.calls_tool(
+        "call_put",
+        "put_in_chat",
+        json!({ "content": "Rent: booked this evening." }),
+    )
+    .await;
+    conn.wait_for("word that it is written", output_of("call_put"))
+        .await;
+    conn.selu_says("It is in the chat now.").await;
+    stored(&talk, "It is in the chat now.").await;
+
+    // The person hangs up while a lookup is still at work.
+    conn.user_says("And last month?").await;
+    ledger.fake.hold_next("list_bookings").await;
+    conn.calls_tool("call_open", LIST, json!({})).await;
+    eventually("the last lookup is at work", async || {
+        ledger.fake.calls_of("list_bookings").await.len() == 4
+    })
+    .await;
+    let _ = talk.from.send(FromClient::End).await;
+    talk.until_state("ended").await;
+    ledger.fake.let_go();
+    talk
+}
+
+#[tokio::test]
+async fn a_voice_conversation_stores_every_tool_call_together_with_its_result() {
+    let voice = voice_app(Kind::SpeechToSpeech, Speaks::Realtime).await;
+    let ledger = ledger(&voice).await;
+    let talk = a_lively_voice_conversation(&voice, &ledger).await;
+
+    let stored = stored_for_a_turn(&voice, &talk).await;
+    let shape: Vec<String> = stored
+        .iter()
+        .map(|message| {
+            let calls: Vec<&str> = message
+                .tool_calls
+                .iter()
+                .map(|call| call.id.as_str())
+                .collect();
+            format!(
+                "{} {} {}",
+                message.role,
+                message.tool_call_id.as_deref().unwrap_or_default(),
+                calls.join(",")
+            )
+        })
+        .collect();
+    assert_eq!(
+        crate::llm::pairing::first_fault(&stored),
+        None,
+        "stored: {shape:#?}"
+    );
+    // Every call that was made is there, each with its one result.
+    for call_id in [
+        "call_slow",
+        "call_quick",
+        "call_again",
+        "call_add",
+        "call_put",
+        "call_open",
+    ] {
+        let calls = stored
+            .iter()
+            .filter(|message| message.tool_calls.iter().any(|call| call.id == call_id))
+            .count();
+        let results = stored
+            .iter()
+            .filter(|message| message.tool_call_id.as_deref() == Some(call_id))
+            .count();
+        assert_eq!((calls, results), (1, 1), "{call_id}: {shape:#?}");
+    }
+    // What was put in the chat is there, and so is what both sides said.
+    assert!(
+        stored
+            .iter()
+            .any(|message| message.content.as_text() == "Rent: booked this evening.")
+    );
+    // As it is stored, without any repair, it is a history a provider takes.
+    assert_eq!(
+        crate::llm::bedrock::wire_check::request_fault(&stored),
+        None
+    );
+    assert_eq!(crate::llm::openai::wire_check::request_fault(&stored), None);
+}
+
+#[tokio::test]
+async fn after_a_voice_conversation_with_lookups_and_talk_over_a_written_turn_works() {
+    let voice = voice_app(Kind::SpeechToSpeech, Speaks::Realtime).await;
+    let ledger = ledger(&voice).await;
+    let talk = a_lively_voice_conversation(&voice, &ledger).await;
+    let db = &voice.app.state.db;
+    let (pipe_id, _) = crate::agents::main_thread::get_or_create(db, &talk.user_id)
+        .await
+        .unwrap();
+
+    voice
+        .app
+        .model
+        .push(LlmResponse::Text("Nothing is booked for tomorrow.".into()))
+        .await;
+    let request = crate::services::runs::RunRequest {
+        user_id: talk.user_id.clone(),
+        thread_id: talk.thread_id.clone(),
+        pipe_id,
+        trigger: crate::services::runs::RunTrigger::UserMessage,
+        trigger_ref: None,
+        mode: crate::services::runs::RunMode::Chat,
+        input: crate::services::runs::RunInput::text("And what is booked for tomorrow?"),
+        channel_kind: crate::agents::engine::ChannelKind::Interactive,
+        watch: crate::services::runs::RunWatch::Live,
+    };
+    let run = crate::services::runs::open_run(&voice.app.state, &request)
+        .await
+        .unwrap();
+    let output = run.drive(&voice.app.state, request.input).await.unwrap();
+    assert_eq!(output.reply_text, "Nothing is booked for tomorrow.");
+
+    // What the model was sent is what every provider accepts.
+    let calls = voice.app.model.calls().await;
+    let sent = &calls.last().unwrap().messages;
+    assert_eq!(crate::llm::pairing::first_fault(sent), None);
+    assert_eq!(crate::llm::bedrock::wire_check::request_fault(sent), None);
+    assert_eq!(crate::llm::anthropic::wire_check::request_fault(sent), None);
+    assert_eq!(crate::llm::openai::wire_check::request_fault(sent), None);
+    // And it still knows what was looked up and said.
+    let all = sent
+        .iter()
+        .map(|message| message.content.as_text())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for kept in [
+        "Rent. IMPORTANT",
+        "Are you still there?",
+        "Your rent was booked.",
+        "That's not right, look again.",
+        "Rent: booked this evening.",
+        "And what is booked for tomorrow?",
+    ] {
+        assert!(all.contains(kept), "the turn no longer reads {kept:?}");
+    }
+}

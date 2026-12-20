@@ -726,8 +726,10 @@ async fn run_loop(
     let status_selu = turn.selu.clone();
     let user_language_for_status = turn.user_language.clone();
 
-    // ── Interceptor channel for incremental persistence ──────────────────────
-    // Intercept ToolMessage events to persist them to the DB as they happen.
+    // ── Interceptor channel for persistence ──────────────────────────────────
+    // Intercept ToolMessage events and persist them while the loop runs: an
+    // assistant message with tool calls and all of its results as one block,
+    // once the last result is in (see `ToolExchange`).
     let (loop_tx, interceptor_handle) = {
         let (intercept_tx, mut intercept_rx) = mpsc::channel::<LoopEvent>(64);
         let fwd_tx = tx.clone();
@@ -735,17 +737,20 @@ async fn run_loop(
         let int_pipe_id = turn.pipe_id.clone();
         let int_thread_id = turn.thread_id.clone();
         let handle = tokio::spawn(async move {
+            let mut exchange = ToolExchange::default();
             while let Some(event) = intercept_rx.recv().await {
-                match &event {
+                match event {
                     LoopEvent::ToolMessage(msg) => {
-                        // Persist immediately, do NOT forward to SSE
-                        persist_tool_message_incremental(
-                            &int_state.db,
-                            &int_pipe_id,
-                            &int_thread_id,
-                            msg,
-                        )
-                        .await;
+                        // Persist, do NOT forward to SSE
+                        if let Some(block) = exchange.add(msg) {
+                            store_tool_exchange_now(
+                                &int_state.db,
+                                &int_pipe_id,
+                                &int_thread_id,
+                                &block,
+                            )
+                            .await;
+                        }
                         // A tool message closes the preceding model response.
                         // Forward a structural boundary to v1 consumers while
                         // legacy stream adapters continue to ignore it.
@@ -756,6 +761,11 @@ async fn run_loop(
                         let _ = fwd_tx.send(event).await;
                     }
                 }
+            }
+            // The loop is over. Calls it left without a result (it was cut
+            // off) are stored with one that says so.
+            if let Some(block) = exchange.close() {
+                store_tool_exchange_now(&int_state.db, &int_pipe_id, &int_thread_id, &block).await;
             }
         });
         (intercept_tx, handle)
@@ -1550,8 +1560,8 @@ async fn persist(
         "Tool loop complete, persisting reply"
     );
 
-    // The interceptor already persisted the tool interaction messages one by
-    // one, as they happened.
+    // The interceptor already persisted the tool interaction messages, each
+    // batch of calls together with its results.
     let persist_start = Instant::now();
     let reply_msg_id = store_reply(state, &turn, &reply).await;
     start_post_turn_steps(
@@ -1875,44 +1885,127 @@ pub(crate) async fn store_new_artifacts(
     merged_attachments
 }
 
-// ── Incremental tool message persistence ─────────────────────────────────────
+// ── Tool message persistence ─────────────────────────────────────────────────
 
-/// Persist a single tool interaction message to the database immediately.
-/// Used by the forwarder task to write tool messages as they happen during
-/// the loop, rather than waiting for the turn to complete.
-pub(crate) async fn persist_tool_message_incremental(
+/// The tool messages of a running loop, collected into blocks that are
+/// stored whole: the assistant message that holds the calls, then every
+/// result. Stored one by one as they happen, anything else written to the
+/// conversation meanwhile — a card, words spoken over a lookup, a second
+/// message — would stand between a call and its result, and no provider
+/// accepts that history again.
+#[derive(Default)]
+pub(crate) struct ToolExchange {
+    held: Vec<ChatMessage>,
+    open: Vec<String>,
+}
+
+impl ToolExchange {
+    /// Take the next tool message of the loop. Returns the block to store
+    /// when this message completes one.
+    pub(crate) fn add(&mut self, message: ChatMessage) -> Option<Vec<ChatMessage>> {
+        if !message.tool_calls.is_empty() {
+            // A new batch begins; one that was still open is closed first.
+            let before = self.close();
+            self.open = message
+                .tool_calls
+                .iter()
+                .map(|call| call.id.clone())
+                .collect();
+            self.held = vec![message];
+            return before;
+        }
+        let id = message.tool_call_id.clone().unwrap_or_default();
+        match self.open.iter().position(|open| *open == id) {
+            Some(at) => {
+                self.open.remove(at);
+                self.held.push(message);
+                self.open.is_empty().then(|| std::mem::take(&mut self.held))
+            }
+            // A result nobody asked for is not stored: no history could
+            // hold it.
+            None => {
+                warn!(tool_call_id = %id, "A tool result without an open call was not stored");
+                None
+            }
+        }
+    }
+
+    /// The loop is over: the block that was still open, with a result for
+    /// each call that never got one.
+    pub(crate) fn close(&mut self) -> Option<Vec<ChatMessage>> {
+        if self.held.is_empty() {
+            return None;
+        }
+        let mut block = std::mem::take(&mut self.held);
+        for id in self.open.drain(..) {
+            block.push(ChatMessage::tool_result(
+                id,
+                crate::llm::pairing::CUT_OFF_RESULT,
+            ));
+        }
+        Some(block)
+    }
+}
+
+/// Store a tool exchange — the assistant message with the calls, then each
+/// result — as one block: in one transaction and with one time, so that
+/// nothing else in the conversation can ever stand between them, whatever
+/// is written before, after or meanwhile, and whatever time it is given.
+pub(crate) async fn store_tool_exchange(
     db: &sqlx::SqlitePool,
     pipe_id: &str,
     thread_id: &str,
-    msg: &ChatMessage,
+    created_at: &str,
+    block: &[ChatMessage],
+) -> Result<()> {
+    debug_assert!(
+        crate::llm::pairing::first_fault(block).is_none(),
+        "a tool exchange is stored whole: {:?}",
+        crate::llm::pairing::first_fault(block)
+    );
+    let mut tx = db.begin().await.context("begin storing a tool exchange")?;
+    for msg in block {
+        let msg_id = Uuid::new_v4().to_string();
+        let role_str = msg.role.as_str();
+        let content_str = msg.content.as_text();
+        let tool_call_id = msg.tool_call_id.as_deref();
+        let tool_calls_json = if msg.tool_calls.is_empty() {
+            None
+        } else {
+            serde_json::to_string(&msg.tool_calls).ok()
+        };
+        sqlx::query!(
+            "INSERT INTO messages (id, pipe_id, thread_id, role, content, tool_call_id, tool_calls_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            msg_id,
+            pipe_id,
+            thread_id,
+            role_str,
+            content_str,
+            tool_call_id,
+            tool_calls_json,
+            created_at,
+        )
+        .execute(&mut *tx)
+        .await
+        .context("store a tool message")?;
+    }
+    tx.commit().await.context("commit a tool exchange")?;
+    Ok(())
+}
+
+/// [`store_tool_exchange`] with the time it is now. A failure is logged:
+/// the turn goes on, and the history is put right when it is read.
+async fn store_tool_exchange_now(
+    db: &sqlx::SqlitePool,
+    pipe_id: &str,
+    thread_id: &str,
+    block: &[ChatMessage],
 ) {
-    let msg_id = Uuid::new_v4().to_string();
-    let role_str = msg.role.as_str();
-    let content_str = msg.content.as_text();
-    let tool_call_id = msg.tool_call_id.as_deref();
-    let tool_calls_json = if msg.tool_calls.is_empty() {
-        None
-    } else {
-        serde_json::to_string(&msg.tool_calls).ok()
-    };
     let now_ms = chrono::Utc::now()
         .format("%Y-%m-%dT%H:%M:%S%.3f")
         .to_string();
-    if let Err(e) = sqlx::query!(
-        "INSERT INTO messages (id, pipe_id, thread_id, role, content, tool_call_id, tool_calls_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        msg_id,
-        pipe_id,
-        thread_id,
-        role_str,
-        content_str,
-        tool_call_id,
-        tool_calls_json,
-        now_ms,
-    )
-    .execute(db)
-    .await
-    {
-        error!("Failed to incrementally persist tool message: {e}");
+    if let Err(e) = store_tool_exchange(db, pipe_id, thread_id, &now_ms, block).await {
+        error!("Failed to persist a tool exchange: {e:#}");
     }
 }
 
@@ -3154,6 +3247,174 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    // ── A call and its results are stored together ────────────────────────
+
+    fn a_call(id: &str) -> crate::llm::provider::ToolCall {
+        crate::llm::provider::ToolCall {
+            id: id.to_string(),
+            name: "look".to_string(),
+            arguments: json!({}),
+        }
+    }
+
+    #[test]
+    fn a_batch_of_calls_is_handed_on_whole_when_its_last_result_is_in() {
+        let mut exchange = ToolExchange::default();
+        let calls = ChatMessage::assistant_with_tool_calls("", vec![a_call("a"), a_call("b")]);
+        assert!(exchange.add(calls).is_none());
+        assert!(exchange.add(ChatMessage::tool_result("b", "B")).is_none());
+        let block = exchange.add(ChatMessage::tool_result("a", "A")).unwrap();
+        assert_eq!(block.len(), 3);
+        assert_eq!(crate::llm::pairing::first_fault(&block), None);
+        assert!(exchange.close().is_none(), "nothing is left over");
+    }
+
+    #[test]
+    fn a_batch_that_was_cut_off_is_stored_with_a_result_for_every_call() {
+        let mut exchange = ToolExchange::default();
+        let calls = ChatMessage::assistant_with_tool_calls("", vec![a_call("a"), a_call("b")]);
+        exchange.add(calls);
+        exchange.add(ChatMessage::tool_result("b", "B"));
+        // Some tools had answered, others not, when the loop ended.
+        let block = exchange.close().unwrap();
+        assert_eq!(crate::llm::pairing::first_fault(&block), None);
+        assert_eq!(block[1].content.as_text(), "B");
+        assert_eq!(block[2].tool_call_id.as_deref(), Some("a"));
+        assert_eq!(
+            block[2].content.as_text(),
+            crate::llm::pairing::CUT_OFF_RESULT
+        );
+        // A result nobody asked for is never stored.
+        assert!(exchange.add(ChatMessage::tool_result("x", "X")).is_none());
+        assert!(exchange.close().is_none());
+    }
+
+    /// What reaches a conversation while a tool is at work — a card, words
+    /// spoken over it — and what is stored afterwards with an earlier time
+    /// never stands between the call and its result.
+    #[tokio::test]
+    async fn nothing_stored_meanwhile_or_with_an_earlier_time_parts_a_call_from_its_result() {
+        let app = test_app().await;
+        let ledger = crate::proactive::test_support::install_fixture(&app, "ledger").await;
+        ledger.set_up(&app).await;
+        ledger
+            .fake
+            .respond("list_bookings", json!({ "bookings": [] }))
+            .await;
+        let db = app.state.db.clone();
+        let (pipe_id, thread_id) = crate::agents::main_thread::get_or_create(&db, &app.user_id)
+            .await
+            .unwrap();
+        let insert = async |role: &str, content: &str, at: String| {
+            sqlx::query(
+                "INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?)",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(&pipe_id)
+            .bind(&thread_id)
+            .bind(role)
+            .bind(content)
+            .bind(at)
+            .execute(&db)
+            .await
+            .unwrap();
+        };
+        let now = || {
+            chrono::Utc::now()
+                .format("%Y-%m-%dT%H:%M:%S%.3f")
+                .to_string()
+        };
+
+        ledger.fake.hold_next("list_bookings").await;
+        app.model
+            .push_tool_call("tallybook-ledger__list_bookings", json!({}))
+            .await;
+        app.model
+            .push(LlmResponse::Text("Nothing was booked.".into()))
+            .await;
+        let turn = {
+            let (app_state, user_id) = (app.state.clone(), app.user_id.clone());
+            let (pipe_id, thread_id) = (pipe_id.clone(), thread_id.clone());
+            tokio::spawn(async move {
+                run_turn(
+                    &app_state,
+                    TurnParams {
+                        pipe_id,
+                        user_id,
+                        message: "What was booked?".to_string(),
+                        thread_id,
+                        channel_kind: ChannelKind::Interactive,
+                        skip_user_persist: false,
+                        client_message_id: None,
+                        enable_streaming: false,
+                        inbound_attachments: Vec::new(),
+                        location_context: None,
+                        proactive: None,
+                        run_id: None,
+                        trail: Default::default(),
+                        extras: Default::default(),
+                    },
+                    noop_sender(),
+                )
+                .await
+                .unwrap()
+            })
+        };
+        for _ in 0..400 {
+            if ledger.fake.calls_of("list_bookings").await.len() == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(ledger.fake.calls_of("list_bookings").await.len(), 1);
+        // The tool is at work: a card arrives, and the person says something.
+        insert("assistant", "**A card**", now()).await;
+        insert("user", "Are you still there?", now()).await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        ledger.fake.let_go();
+        turn.await.unwrap();
+
+        let block_at: String = sqlx::query_scalar(
+            "SELECT created_at FROM messages WHERE thread_id = ? AND role = 'tool'",
+        )
+        .bind(&thread_id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        // Something said earlier is written down late, with the very time
+        // the call and its result carry.
+        insert("assistant", "One moment.", block_at).await;
+
+        let stored = crate::agents::context::stored_history(
+            &db,
+            &pipe_id,
+            &thread_id,
+            &app.user_id,
+            false,
+            chrono_tz::UTC,
+        )
+        .await
+        .unwrap()
+        .1;
+        assert_eq!(crate::llm::pairing::first_fault(&stored), None);
+        let roles: Vec<&str> = stored.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(
+            roles,
+            [
+                "user",
+                "assistant",
+                "user",
+                "assistant",
+                "tool",
+                "assistant",
+                "assistant"
+            ],
+            "the call and its result stand together, behind what came meanwhile"
+        );
+        assert_eq!(stored[3].tool_calls.len(), 1);
     }
 
     /// The thread is all a turn needs: what was said is stored on it, tool

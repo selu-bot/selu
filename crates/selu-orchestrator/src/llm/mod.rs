@@ -6,6 +6,7 @@ pub mod image_provider;
 pub mod model_capabilities;
 pub mod models;
 pub mod openai;
+pub mod pairing;
 pub mod provider;
 pub mod registry;
 pub mod tool_loop;

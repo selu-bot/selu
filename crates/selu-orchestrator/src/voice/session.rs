@@ -283,6 +283,9 @@ struct Session {
     /// The time of the newest message this conversation has stored.
     newest_stored: String,
     exchange: Exchange,
+    /// Calls being carried out right now, by their id. Each is stored
+    /// together with its result, when that is known.
+    in_flight: HashMap<String, Call>,
     /// A reply whose question had not been recognised yet when it ended.
     unlearned: Option<(String, Vec<ChatMessage>)>,
     asking: Option<Asking>,
@@ -520,6 +523,7 @@ pub async fn run(
         last_stamp: chrono::Utc::now(),
         newest_stored: String::new(),
         exchange: Exchange::default(),
+        in_flight: HashMap::new(),
         unlearned: None,
         asking: None,
         waiting: VecDeque::new(),
@@ -851,35 +855,46 @@ impl Session {
         Some(id)
     }
 
-    async fn store_tool_message(&mut self, message: ChatMessage) {
-        // Written here, with this conversation's own clock: a call made
-        // in the same instant as something said must still stand in the
-        // order it happened.
-        let id = uuid::Uuid::new_v4().to_string();
-        let (role, content) = (message.role.as_str(), message.content.as_text());
-        let tool_call_id = message.tool_call_id.as_deref();
-        let tool_calls = (!message.tool_calls.is_empty())
-            .then(|| serde_json::to_string(&message.tool_calls).ok())
-            .flatten();
+    /// Store a call the voice model made together with what came of it,
+    /// as one block, once the result is known. Stored when it is made and
+    /// again when it is answered, the two would stand apart: other calls of
+    /// the same answer, what the person says meanwhile, their yes, or what
+    /// is put in the chat would be stored between them — and a history
+    /// with anything between a call and its result is refused by every
+    /// model that is given it afterwards.
+    async fn store_tool_exchange(&mut self, call: &Call, result: ChatMessage) {
+        self.in_flight.remove(&call.call_id);
+        // Only the server names the yes a call is made for.
+        let mut arguments = call.arguments.clone();
+        if let Some(arguments) = arguments.as_object_mut() {
+            arguments.remove(APPROVAL_ID_ARGUMENT);
+        }
+        let asked = ChatMessage::assistant_with_tool_calls(
+            "",
+            vec![ToolCall {
+                id: call.call_id.clone(),
+                name: call.name.clone(),
+                arguments,
+            }],
+        );
+        // Written with this conversation's own clock, both under one time:
+        // nothing said before or after, whatever time it is given, can
+        // come to stand between the two.
         let created_at = self.stamp();
         self.newest_stored = created_at.clone();
-        let stored = sqlx::query!(
-            "INSERT INTO messages (id, pipe_id, thread_id, role, content, tool_call_id, tool_calls_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            id,
-            self.who.pipe_id,
-            self.who.thread_id,
-            role,
-            content,
-            tool_call_id,
-            tool_calls,
-            created_at
+        let block = [asked, result];
+        let stored = engine::store_tool_exchange(
+            &self.state.db,
+            &self.who.pipe_id,
+            &self.who.thread_id,
+            &created_at,
+            &block,
         )
-        .execute(&self.state.db)
         .await;
         if let Err(error) = stored {
-            tracing::error!("Could not store a tool call of a voice conversation: {error}");
+            tracing::error!("Could not store a tool call of a voice conversation: {error:#}");
         }
-        self.exchange.tool_messages.push(message);
+        self.exchange.tool_messages.extend(block);
         let run_id = self.exchange.run.as_ref().map(|(run_id, _)| run_id.clone());
         let _ = self
             .state
@@ -1312,15 +1327,8 @@ impl Session {
             self.answered_a_call().await;
             return;
         };
-        self.store_tool_message(ChatMessage::assistant_with_tool_calls(
-            "",
-            vec![ToolCall {
-                id: call_id.clone(),
-                name: name.clone(),
-                arguments: arguments.clone(),
-            }],
-        ))
-        .await;
+        // The call is stored with its result, when that is known (see
+        // `store_tool_exchange`).
         let label = self.desk.label(&name);
         self.set_working(&label).await;
         self.exchange.open_calls += 1;
@@ -1330,6 +1338,7 @@ impl Session {
             arguments,
             trail,
         };
+        self.in_flight.insert(call.call_id.clone(), call.clone());
         self.dispatch(call, false);
     }
 
@@ -1394,6 +1403,7 @@ impl Session {
                 receiver,
             }) => {
                 self.exchange.open_calls = self.exchange.open_calls.saturating_sub(1);
+                self.in_flight.remove(&call.call_id);
                 self.queue_question(approval_id, Some(call.clone()), Some(receiver))
                     .await;
                 // The model is told at once that the person is being asked,
@@ -1442,7 +1452,7 @@ impl Session {
                 (ChatMessage::tool_error(&call.call_id, text.clone()), text)
             }
         };
-        self.store_tool_message(stored).await;
+        self.store_tool_exchange(&call, stored).await;
         self.exchange.open_calls = self.exchange.open_calls.saturating_sub(1);
         if after_yes || link_no != self.link_no {
             // The call the model made has its answer already, or was made
@@ -1805,11 +1815,12 @@ impl Session {
                 self.exchange.open_calls += 1;
                 let label = self.desk.label(&call.name);
                 self.set_working(&label).await;
+                self.in_flight.insert(call.call_id.clone(), call.clone());
                 self.dispatch(call, true);
             } else {
                 let text = "The user denied this action. Do NOT retry it. Acknowledge the \
                             denial and ask how they'd like to proceed.";
-                self.store_tool_message(ChatMessage::tool_error(&call.call_id, text))
+                self.store_tool_exchange(&call, ChatMessage::tool_error(&call.call_id, text))
                     .await;
                 let respond = self.waiting.is_empty();
                 self.up(Up::Context {
@@ -1849,7 +1860,7 @@ impl Session {
                     open for them in the app: if they say yes later, it is carried out then \
                     and they are told. Do NOT retry it, and say that it waits for their yes.";
         if let Some(call) = asking.call {
-            self.store_tool_message(ChatMessage::tool_result(&call.call_id, text))
+            self.store_tool_exchange(&call, ChatMessage::tool_result(&call.call_id, text))
                 .await;
             let respond = self.waiting.is_empty();
             self.up(Up::Context {
@@ -2578,10 +2589,20 @@ impl Session {
                 if let Some(call) = &asking.call {
                     let text = "The user has not answered yet, so this was not done. The \
                                 question stays open for them.";
-                    self.store_tool_message(ChatMessage::tool_result(&call.call_id, text))
+                    self.store_tool_exchange(call, ChatMessage::tool_result(&call.call_id, text))
                         .await;
                 }
             }
+        }
+        // Calls still being carried out: whatever comes of them is not
+        // heard here any more. They are stored as cut off, never as a call
+        // without a result.
+        let mut cut_off: Vec<Call> = self.in_flight.drain().map(|(_, call)| call).collect();
+        cut_off.sort_by(|a, b| a.call_id.cmp(&b.call_id));
+        for call in cut_off {
+            let result =
+                ChatMessage::tool_result(&call.call_id, crate::llm::pairing::CUT_OFF_RESULT);
+            self.store_tool_exchange(&call, result).await;
         }
         if self.kind == Kind::SpeechToSpeech {
             if self.exchange.run.is_some() || !self.exchange.reply.is_empty() {

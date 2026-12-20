@@ -476,7 +476,7 @@ pub async fn list_messages(
     limit: i64,
 ) -> Result<Vec<ConversationMessage>> {
     let rows = sqlx::query_as::<_, (String, String, String, String, Option<String>, Option<String>, Option<String>, i64, Option<String>, i64)>(
-        "SELECT id, role, content, created_at, tool_calls_json, tool_call_id, attachments_json, compacted, card_id, spoken FROM messages WHERE thread_id = ? ORDER BY julianday(created_at) DESC, id DESC LIMIT ?",
+        "SELECT id, role, content, created_at, tool_calls_json, tool_call_id, attachments_json, compacted, card_id, spoken FROM messages WHERE thread_id = ? ORDER BY julianday(created_at) DESC, rowid DESC LIMIT ?",
     )
     .bind(conversation_id)
     .bind(limit.clamp(1, 200))

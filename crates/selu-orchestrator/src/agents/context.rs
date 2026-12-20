@@ -2,10 +2,11 @@ use anyhow::Result;
 use chrono::{Duration, Utc};
 use chrono_tz::Tz;
 use sqlx::SqlitePool;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::agents::loader::SkillDefinition;
 use crate::agents::toolbox::Toolbox;
+use crate::llm::pairing;
 use crate::llm::provider::{ChatMessage, ToolCall};
 
 fn current_time_context_block(
@@ -366,10 +367,68 @@ pub async fn build(
     messages.push(ChatMessage::volatile_system(volatile));
 
     // ── Conversation history ──────────────────────────────────────────────────
-    // Each thread has its own isolated conversation history; what the Selu
-    // knows about the user (profile, lessons) is shared across all of them.
-    // The notebook only needs enough of the past to avoid repeating itself.
-    let history_limit = if proactive { 12_i64 } else { 50_i64 };
+    let history_tz: Tz = user_timezone.parse().unwrap_or(chrono_tz::UTC);
+    let (summary, history) =
+        history(db, pipe_id, thread_id, user_id, proactive, history_tz).await?;
+    messages.extend(summary);
+    messages.extend(history);
+
+    Ok(messages)
+}
+
+/// How many of the newest messages a turn reads. The notebook only needs
+/// enough of the past to avoid repeating itself.
+fn history_limit(proactive: bool) -> i64 {
+    if proactive { 12 } else { 50 }
+}
+
+/// The stored history of a thread as a turn reads it: the summary of the
+/// Selu chat's older part (when there is one) and the newest messages after
+/// it — always a sequence a provider accepts, whatever is stored.
+///
+/// Each thread has its own isolated conversation history; what the Selu
+/// knows about the user (profile, lessons) is shared across all of them.
+pub(crate) async fn history(
+    db: &SqlitePool,
+    pipe_id: &str,
+    thread_id: &str,
+    user_id: &str,
+    proactive: bool,
+    history_tz: Tz,
+) -> Result<(Option<ChatMessage>, Vec<ChatMessage>)> {
+    let (summary, stored) =
+        stored_history(db, pipe_id, thread_id, user_id, proactive, history_tz).await?;
+    // A tool result must follow the message that holds its call, and a call
+    // must have its result: a provider refuses the whole request otherwise,
+    // and would refuse every later one of this conversation. What is stored
+    // can be malformed (a turn that was cut off, older history, messages
+    // that were stored between a call and its result), so it is put right
+    // here, every time, and said in the log when it had to be.
+    let (history, repairs) = pairing::repair(stored);
+    if repairs.any() {
+        warn!(
+            conversation_id = %thread_id,
+            moved_results = repairs.moved_results,
+            unanswered_calls = repairs.unanswered_calls,
+            orphaned_results = repairs.orphaned_results,
+            repeated = repairs.repeated,
+            "Stored tool calls and results of a conversation did not match; repaired for this turn"
+        );
+    }
+    Ok((summary, history))
+}
+
+/// The history as it is stored, in the order a turn reads it, without the
+/// repair of [`history`].
+pub(crate) async fn stored_history(
+    db: &SqlitePool,
+    pipe_id: &str,
+    thread_id: &str,
+    user_id: &str,
+    proactive: bool,
+    history_tz: Tz,
+) -> Result<(Option<ChatMessage>, Vec<ChatMessage>)> {
+    let history_limit = history_limit(proactive);
     // The Selu chat never ends: its older part travels as a summary, and only
     // the messages after it are loaded. Every other thread has no summary. If
     // it cannot be read, the plain history is used.
@@ -380,9 +439,7 @@ pub async fn build(
             None
         }
     };
-    if let Some(block) = summary.as_ref().and_then(|scope| scope.prompt_block()) {
-        messages.push(block);
-    }
+    let summary_block = summary.as_ref().and_then(|scope| scope.prompt_block());
     let after_created_at = summary
         .as_ref()
         .map(|scope| scope.after_created_at.as_str());
@@ -403,11 +460,12 @@ pub async fn build(
     )
     .fetch_all(db)
     .await?;
+    // Older messages exist that this turn does not read.
+    let cut = summary.is_some() || history.len() as i64 >= history_limit;
 
-    // First pass: collect history messages in chronological order.
+    // Collect history messages in chronological order.
     // In a chat, the model also reads when each message of the user was sent,
     // and for a card of its own: when, why and on what it rested (`told`).
-    let history_tz: Tz = user_timezone.parse().unwrap_or(chrono_tz::UTC);
     let mut history_msgs: Vec<ChatMessage> = Vec::new();
     for row in history.into_iter().rev() {
         let role = row.role.as_str();
@@ -442,76 +500,36 @@ pub async fn build(
                 }
                 history_msgs.push(ChatMessage::assistant(content));
             }
-            "tool" => {
-                if let Some(tc_id) = tool_call_id {
-                    history_msgs.push(ChatMessage::tool_result(tc_id, content));
-                }
-            }
+            // A result whose id was lost still says what a tool answered.
+            "tool" => history_msgs.push(ChatMessage::tool_result(
+                tool_call_id.unwrap_or_default(),
+                content,
+            )),
             _ => {}
         }
     }
 
-    // Second pass: sanitize tool_use / tool_result pairing.
-    // The LLM API requires every tool_use block to be followed by a matching
-    // tool_result. Orphaned entries arise when:
-    //   - A turn was interrupted after its tool_use was persisted (they are
-    //     written incrementally) and before the result existed.
-    //   - Older history has incomplete interactions.
-    //
-    // Strategy: two scans.
-    //   1. Collect all tool_result IDs present in the history.
-    //   2. Keep assistant+tool_calls only if ALL their call IDs have a result.
-    //      Keep tool_results only if a matching tool_use was kept.
-
-    // Scan 1: gather every tool_result ID in the history.
-    let result_ids: std::collections::HashSet<String> = history_msgs
-        .iter()
-        .filter_map(|m| m.tool_call_id.clone())
-        .collect();
-
-    // Scan 2: filter messages, tracking which tool_call IDs we actually kept.
-    let mut kept_tool_call_ids: std::collections::HashSet<String> =
-        std::collections::HashSet::new();
-    let mut sanitized: Vec<ChatMessage> = Vec::with_capacity(history_msgs.len());
-    for msg in history_msgs {
-        if !msg.tool_calls.is_empty() {
-            // Assistant message with tool calls — keep only if every call
-            // has a corresponding result in the history.
-            let all_have_results = msg.tool_calls.iter().all(|tc| result_ids.contains(&tc.id));
-            if all_have_results {
-                for tc in &msg.tool_calls {
-                    kept_tool_call_ids.insert(tc.id.clone());
-                }
-                sanitized.push(msg);
-            } else {
-                debug!(
-                    tool_ids = ?msg.tool_calls.iter().map(|tc| &tc.id).collect::<Vec<_>>(),
-                    "Dropped assistant message with orphaned tool_use(s) from history (missing tool_result)"
-                );
-            }
-        } else if let Some(ref tc_id) = msg.tool_call_id {
-            // Tool result — only keep if we kept the matching tool_use.
-            if kept_tool_call_ids.contains(tc_id) {
-                sanitized.push(msg);
-            } else {
-                debug!(
-                    tool_call_id = %tc_id,
-                    "Dropped orphaned tool_result from history (no matching tool_use)"
-                );
-            }
-        } else {
-            sanitized.push(msg);
-        }
+    // Where the window begins in the middle of a tool exchange, the results
+    // at its start belong to a call the turn does not read: they go the way
+    // of everything else before the window.
+    if cut {
+        let begins = history_msgs
+            .iter()
+            .position(|message| message.role != "tool")
+            .unwrap_or(history_msgs.len());
+        history_msgs.drain(..begins);
     }
-    messages.extend(sanitized);
 
-    Ok(messages)
+    Ok((summary_block, history_msgs))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::current_time_context_block;
+    use super::*;
     use chrono::TimeZone;
+
+    use crate::llm::{anthropic, bedrock, openai};
+    use crate::proactive::test_support::{TestApp, test_app};
 
     #[test]
     fn current_time_block_uses_timezone_for_relative_dates() {
@@ -537,5 +555,424 @@ mod tests {
         assert!(block.contains("Today: 2026-03-26"));
         assert!(block.contains("Tomorrow: 2026-03-27"));
         assert!(block.contains("Yesterday: 2026-03-25"));
+    }
+
+    // ── Stored history that a provider would refuse ───────────────────────
+
+    /// One stored row: role, content, the call it answers, the calls it makes.
+    type Row = (
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        Option<&'static str>,
+    );
+
+    const fn said(role: &'static str, content: &'static str) -> Row {
+        (role, content, None, None)
+    }
+
+    /// An assistant row that holds one call, as a voice conversation stored
+    /// it when the call was made.
+    const fn call(calls_json: &'static str) -> Row {
+        ("assistant", "", None, Some(calls_json))
+    }
+
+    const fn result(id: &'static str, content: &'static str) -> Row {
+        ("tool", content, Some(id), None)
+    }
+
+    const SLOW: &str = r#"[{"id":"call_slow","name":"ledger__list","arguments":{}}]"#;
+    const QUICK: &str = r#"[{"id":"call_quick","name":"ledger__list","arguments":{}}]"#;
+    const ADD: &str = r#"[{"id":"call_add","name":"ledger__add","arguments":{"text":"Bread 10"}}]"#;
+    const PUT: &str =
+        r#"[{"id":"call_put","name":"put_in_chat","arguments":{"content":"Rent: 900"}}]"#;
+    const OPEN: &str = r#"[{"id":"call_open","name":"ledger__list","arguments":{}}]"#;
+
+    /// What a voice conversation left behind before calls and results were
+    /// stored together — the rows, in order, that the voice code of
+    /// 2026-12-19 wrote for: two lookups in one answer with the person
+    /// speaking while one was at work, an objection, a spoken yes,
+    /// something put in the chat, and hanging up during a lookup.
+    const LEFT_BY_VOICE: &[Row] = &[
+        said("user", "What is new in my ledger?"),
+        said("assistant", "One moment, I'll look."),
+        call(SLOW),
+        call(QUICK),
+        result("call_quick", "quick: rent"),
+        said("user", "Are you still there?"),
+        result("call_slow", "slow: rent"),
+        said("assistant", "Your rent was booked."),
+        said("user", "Book ten euros for bread."),
+        call(ADD),
+        said("user", "Yes, go ahead."),
+        result("call_add", "booked b2"),
+        said("assistant", "Done, the bread is booked."),
+        said("user", "Put the rent in the chat."),
+        call(PUT),
+        said("assistant", "Rent: 900"),
+        result("call_put", "It is in the conversation now."),
+        said("assistant", "It is in the chat now."),
+        said("user", "And last month?"),
+        call(OPEN),
+    ];
+
+    async fn thread(app: &TestApp) -> (String, String) {
+        let (pipe_id, thread_id) =
+            crate::agents::main_thread::get_or_create(&app.state.db, &app.user_id)
+                .await
+                .unwrap();
+        (pipe_id, thread_id.to_string())
+    }
+
+    /// Store the rows one millisecond apart, beginning at `minute`.
+    async fn seed(app: &TestApp, pipe_id: &str, thread_id: &str, minute: u32, rows: &[Row]) {
+        for (n, (role, content, tool_call_id, tool_calls)) in rows.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO messages (id, pipe_id, thread_id, role, content, tool_call_id, tool_calls_json, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(uuid::Uuid::new_v4().to_string())
+            .bind(pipe_id)
+            .bind(thread_id)
+            .bind(role)
+            .bind(content)
+            .bind(tool_call_id)
+            .bind(tool_calls)
+            .bind(format!("2026-12-19T21:{minute:02}:00.{n:03}"))
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        }
+    }
+
+    async fn stored(app: &TestApp, pipe_id: &str, thread_id: &str) -> Vec<ChatMessage> {
+        stored_history(
+            &app.state.db,
+            pipe_id,
+            thread_id,
+            &app.user_id,
+            false,
+            chrono_tz::UTC,
+        )
+        .await
+        .unwrap()
+        .1
+    }
+
+    async fn read(app: &TestApp, pipe_id: &str, thread_id: &str) -> Vec<ChatMessage> {
+        history(
+            &app.state.db,
+            pipe_id,
+            thread_id,
+            &app.user_id,
+            false,
+            chrono_tz::UTC,
+        )
+        .await
+        .unwrap()
+        .1
+    }
+
+    /// The check history went through until 2026-12-20, word for word in
+    /// what it did: an assistant message is kept when each of its calls has
+    /// a result anywhere in the history, a result when its call was kept.
+    /// Where the two stand was never looked at.
+    fn as_it_was_checked_before(history: Vec<ChatMessage>) -> Vec<ChatMessage> {
+        let result_ids: std::collections::HashSet<String> = history
+            .iter()
+            .filter_map(|m| m.tool_call_id.clone())
+            .collect();
+        let mut kept_ids = std::collections::HashSet::new();
+        let mut kept = Vec::new();
+        for message in history {
+            if !message.tool_calls.is_empty() {
+                if message
+                    .tool_calls
+                    .iter()
+                    .all(|call| result_ids.contains(&call.id))
+                {
+                    kept_ids.extend(message.tool_calls.iter().map(|call| call.id.clone()));
+                    kept.push(message);
+                }
+            } else if let Some(id) = &message.tool_call_id {
+                if kept_ids.contains(id) {
+                    kept.push(message);
+                }
+            } else {
+                kept.push(message);
+            }
+        }
+        kept
+    }
+
+    fn all_text(messages: &[ChatMessage]) -> String {
+        messages
+            .iter()
+            .map(|m| m.content.as_text())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The reproduction of the conversation that could not go on: what the
+    /// voice code stored, read the way a turn read it, built into the
+    /// request Bedrock got — and refused with exactly these words.
+    #[tokio::test]
+    async fn what_voice_left_behind_was_sent_to_bedrock_with_results_apart_from_their_calls() {
+        let app = test_app().await;
+        let (pipe_id, thread_id) = thread(&app).await;
+        seed(&app, &pipe_id, &thread_id, 0, LEFT_BY_VOICE).await;
+        seed(
+            &app,
+            &pipe_id,
+            &thread_id,
+            30,
+            &[said("user", "Good morning")],
+        )
+        .await;
+
+        let before = as_it_was_checked_before(stored(&app, &pipe_id, &thread_id).await);
+        // The old check found nothing wrong with the calls that had a
+        // result somewhere: all of them went out.
+        assert_eq!(
+            before.iter().filter(|m| m.role == "tool").count(),
+            4,
+            "every stored result was sent"
+        );
+        let refused = bedrock::wire_check::unrepaired_request_fault(&before);
+        assert_eq!(
+            refused.as_deref(),
+            Some(
+                "The number of toolResult blocks at messages.6.content exceeds the number of toolUse blocks of previous turn."
+            )
+        );
+        // Each way calls and results came apart is refused by itself.
+        for (name, rows) in [
+            (
+                "two lookups of one answer, each call a message of its own",
+                vec![
+                    said("user", "Look"),
+                    call(SLOW),
+                    call(QUICK),
+                    result("call_slow", "s"),
+                    result("call_quick", "q"),
+                ],
+            ),
+            (
+                "the person speaks while a lookup is at work",
+                vec![
+                    said("user", "Look"),
+                    call(SLOW),
+                    said("user", "Still there?"),
+                    result("call_slow", "s"),
+                ],
+            ),
+            (
+                "what the Selu had said so far, written down when the person spoke",
+                vec![
+                    said("user", "Look"),
+                    call(SLOW),
+                    said("assistant", "One moment."),
+                    result("call_slow", "s"),
+                ],
+            ),
+            (
+                "the spoken yes",
+                vec![
+                    said("user", "Book it"),
+                    call(ADD),
+                    said("user", "Yes."),
+                    result("call_add", "b"),
+                ],
+            ),
+            (
+                "something put in the chat",
+                vec![
+                    said("user", "Write it down"),
+                    call(PUT),
+                    said("assistant", "Rent: 900"),
+                    result("call_put", "p"),
+                ],
+            ),
+        ] {
+            let app = test_app().await;
+            let (pipe_id, thread_id) = thread(&app).await;
+            seed(&app, &pipe_id, &thread_id, 0, &rows).await;
+            let before = as_it_was_checked_before(stored(&app, &pipe_id, &thread_id).await);
+            assert!(
+                bedrock::wire_check::unrepaired_request_fault(&before).is_some(),
+                "{name}"
+            );
+            // Read as it is read now, every provider is sent a valid request.
+            let now = read(&app, &pipe_id, &thread_id).await;
+            assert_eq!(pairing::first_fault(&now), None, "{name}");
+            assert_eq!(bedrock::wire_check::request_fault(&now), None, "{name}");
+            assert_eq!(anthropic::wire_check::request_fault(&now), None, "{name}");
+            assert_eq!(openai::wire_check::request_fault(&now), None, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn what_voice_left_behind_is_read_as_a_valid_history_with_nothing_lost() {
+        let app = test_app().await;
+        let (pipe_id, thread_id) = thread(&app).await;
+        seed(&app, &pipe_id, &thread_id, 0, LEFT_BY_VOICE).await;
+        seed(
+            &app,
+            &pipe_id,
+            &thread_id,
+            30,
+            &[said("user", "Good morning")],
+        )
+        .await;
+
+        let history = read(&app, &pipe_id, &thread_id).await;
+        assert_eq!(pairing::first_fault(&history), None);
+        assert_eq!(bedrock::wire_check::request_fault(&history), None);
+        assert_eq!(anthropic::wire_check::request_fault(&history), None);
+        assert_eq!(openai::wire_check::request_fault(&history), None);
+
+        // Every result stands directly behind its call.
+        for id in [
+            "call_slow",
+            "call_quick",
+            "call_add",
+            "call_put",
+            "call_open",
+        ] {
+            let at = history
+                .iter()
+                .position(|m| m.tool_calls.iter().any(|call| call.id == id))
+                .unwrap_or_else(|| panic!("{id} is gone"));
+            assert_eq!(history[at + 1].tool_call_id.as_deref(), Some(id), "{id}");
+        }
+        // What was looked up and what was said is all still there, and the
+        // call that never answered says so.
+        let text = all_text(&history);
+        for kept in [
+            "quick: rent",
+            "slow: rent",
+            "booked b2",
+            "Are you still there?",
+            "Yes, go ahead.",
+            "Rent: 900",
+            "Good morning",
+            pairing::CUT_OFF_RESULT,
+        ] {
+            assert!(text.contains(kept), "lost: {kept}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_repair_is_said_once_in_the_log_with_the_conversation_and_what_was_done() {
+        let app = test_app().await;
+        let (pipe_id, thread_id) = thread(&app).await;
+        seed(&app, &pipe_id, &thread_id, 0, LEFT_BY_VOICE).await;
+        let (stored_summary, stored) = stored_history(
+            &app.state.db,
+            &pipe_id,
+            &thread_id,
+            &app.user_id,
+            false,
+            chrono_tz::UTC,
+        )
+        .await
+        .unwrap();
+        assert!(stored_summary.is_none());
+        let (_, repairs) = pairing::repair(stored);
+        assert_eq!(
+            repairs,
+            pairing::Repairs {
+                // call_slow, call_add and call_put had something between
+                // them and their result.
+                moved_results: 3,
+                // call_open never answered.
+                unanswered_calls: 1,
+                orphaned_results: 0,
+                repeated: 0,
+            }
+        );
+        // Reading it twice repairs it twice: nothing is written back.
+        assert_eq!(
+            read(&app, &pipe_id, &thread_id).await.len(),
+            read(&app, &pipe_id, &thread_id).await.len()
+        );
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE thread_id = ?")
+            .bind(&thread_id)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+        assert_eq!(rows as usize, LEFT_BY_VOICE.len());
+    }
+
+    #[tokio::test]
+    async fn a_window_that_begins_between_a_call_and_its_results_begins_behind_them() {
+        let app = test_app().await;
+        let (pipe_id, thread_id) = thread(&app).await;
+        // The call is the 51st newest message: the window begins with its
+        // two results.
+        seed(
+            &app,
+            &pipe_id,
+            &thread_id,
+            0,
+            &[
+                said("user", "Look both up"),
+                (
+                    "assistant",
+                    "",
+                    None,
+                    Some(
+                        r#"[{"id":"w1","name":"look","arguments":{}},{"id":"w2","name":"look","arguments":{}}]"#,
+                    ),
+                ),
+                result("w1", "first"),
+                result("w2", "second"),
+                said("assistant", "Both looked up."),
+            ],
+        )
+        .await;
+        for n in 0..23 {
+            seed(
+                &app,
+                &pipe_id,
+                &thread_id,
+                n + 1,
+                &[said("user", "And then?"), said("assistant", "Then this.")],
+            )
+            .await;
+        }
+        seed(&app, &pipe_id, &thread_id, 40, &[said("user", "Thanks")]).await;
+        let history = read(&app, &pipe_id, &thread_id).await;
+        assert_eq!(history.len(), 48, "the window without the two results");
+        assert_eq!(history[0].content.as_text(), "Both looked up.");
+        assert!(history.iter().all(|m| m.role != "tool"));
+        assert_eq!(bedrock::wire_check::request_fault(&history), None);
+    }
+
+    #[tokio::test]
+    async fn a_result_whose_call_was_never_stored_is_kept_as_a_note() {
+        let app = test_app().await;
+        let (pipe_id, thread_id) = thread(&app).await;
+        seed(
+            &app,
+            &pipe_id,
+            &thread_id,
+            0,
+            &[
+                said("user", "What does the mail say?"),
+                result("never_stored", "The invoice is due on the 3rd."),
+                said("assistant", "It is due on the 3rd."),
+            ],
+        )
+        .await;
+        let history = read(&app, &pipe_id, &thread_id).await;
+        assert_eq!(pairing::first_fault(&history), None);
+        assert_eq!(history[1].role, "assistant");
+        assert!(
+            history[1]
+                .content
+                .as_text()
+                .contains("The invoice is due on the 3rd.")
+        );
     }
 }

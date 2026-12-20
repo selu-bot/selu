@@ -171,6 +171,9 @@ fn build_request(
     temperature: f32,
     stream: bool,
 ) -> Value {
+    // Whatever the caller hands in, a result follows its call.
+    let messages = super::pairing::for_request(messages, "anthropic");
+    let messages = messages.as_ref();
     // Anthropic separates the system prompt from the messages array.
     let system_blocks = system_blocks(messages);
 
@@ -252,7 +255,7 @@ fn build_request(
 
             i += 1;
         }
-        result
+        super::pairing::merge_same_role(result, |text| json!({"type": "text", "text": text}))
     };
 
     let mut tools_json: Vec<Value> = tools
@@ -456,6 +459,78 @@ impl LlmProvider for AnthropicProvider {
     }
 }
 
+/// What Anthropic would refuse in a request, for tests: the rules it
+/// applies to tool calls and their results.
+#[cfg(test)]
+pub(crate) mod wire_check {
+    use super::*;
+
+    fn ids(message: &Value, kind: &str, field: &str) -> Vec<String> {
+        message["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|part| part["type"] == kind)
+            .filter_map(|part| part[field].as_str().map(str::to_string))
+            .collect()
+    }
+
+    pub fn fault_in(messages: &[Value]) -> Option<String> {
+        let mut seen = std::collections::HashSet::new();
+        for (i, message) in messages.iter().enumerate() {
+            let results = ids(message, "tool_result", "tool_use_id");
+            let uses_before = match i.checked_sub(1) {
+                Some(before) => ids(&messages[before], "tool_use", "id"),
+                None => Vec::new(),
+            };
+            if let Some(stray) = results.iter().find(|id| !uses_before.contains(id)) {
+                return Some(format!(
+                    "messages.{i}: unexpected tool_use_id {stray} in tool_result blocks"
+                ));
+            }
+            if results.len() != uses_before.len() {
+                return Some(format!(
+                    "messages.{i}: tool_use ids were found without tool_result blocks immediately after"
+                ));
+            }
+            if !results.is_empty() {
+                // Results stand first in the user's message.
+                let first_other = message["content"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .position(|part| part["type"] != "tool_result")
+                    .unwrap_or(usize::MAX);
+                if message["role"] != "user" || first_other < results.len() {
+                    return Some(format!("messages.{i}: tool_result blocks out of place"));
+                }
+            }
+            let uses = ids(message, "tool_use", "id");
+            if !uses.is_empty() && (message["role"] != "assistant" || i + 1 == messages.len()) {
+                return Some(format!("messages.{i}: tool_use out of place"));
+            }
+            for id in uses {
+                if !seen.insert(id.clone()) {
+                    return Some(format!("messages.{i}: tool_use ids must be unique ({id})"));
+                }
+            }
+            if i > 0 && messages[i - 1]["role"] == message["role"] {
+                return Some(format!(
+                    "messages.{i}: two {} turns in a row",
+                    message["role"]
+                ));
+            }
+        }
+        None
+    }
+
+    /// The fault in the request the adapter builds from these messages.
+    pub fn request_fault(messages: &[ChatMessage]) -> Option<String> {
+        let request = build_request(messages, &[], "claude-sonnet-4-6", 0.7, false);
+        fault_in(request["messages"].as_array().unwrap())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -611,5 +686,46 @@ mod tests {
             false,
         );
         assert!(!only_volatile.to_string().contains("cache_control"));
+    }
+
+    #[test]
+    fn every_malformed_history_becomes_a_request_anthropic_accepts() {
+        for (name, messages) in crate::llm::pairing::shapes::all() {
+            assert_eq!(wire_check::request_fault(&messages), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_checker_refuses_what_anthropic_refuses() {
+        let stray = json!([
+            {"role": "user", "content": "Hi"},
+            {"role": "assistant", "content": "One moment."},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "a", "content": "A"}]},
+        ]);
+        assert!(wire_check::fault_in(stray.as_array().unwrap()).is_some());
+        let open = json!([
+            {"role": "user", "content": "Hi"},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "a", "name": "look", "input": {}}]},
+            {"role": "user", "content": "Well?"},
+        ]);
+        assert!(wire_check::fault_in(open.as_array().unwrap()).is_some());
+    }
+
+    #[test]
+    fn a_plain_conversation_is_sent_as_it_was() {
+        let request = build_request(
+            &[ChatMessage::user("Hi"), ChatMessage::assistant("Hello.")],
+            &[],
+            "claude-sonnet-4-6",
+            0.7,
+            false,
+        );
+        assert_eq!(
+            request["messages"],
+            json!([
+                {"role": "user", "content": "Hi"},
+                {"role": "assistant", "content": "Hello."},
+            ])
+        );
     }
 }
