@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) as \"n!: i64\" FROM cards, json_each(cards.put_away_kept) kept\n           WHERE cards.id = ? AND cards.user_id = ? AND kept.value = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "n!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "05e710542c8df8fa0a3d22d0ee2c41ca0cf61359bb62023c1d6bfb504ff67e5a"
+}

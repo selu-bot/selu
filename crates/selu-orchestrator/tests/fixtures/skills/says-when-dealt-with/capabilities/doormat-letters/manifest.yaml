@@ -1,0 +1,83 @@
+# A skill whose detail tool says whether the person has dealt with an item
+# themselves since: `detail.dealt_with` points at that in the tool's result.
+# One of its kinds can say so, the other cannot.
+id: doormat-letters
+class: tool
+image: fixture/doormat-letters:1
+credentials:
+  - name: doormat_key
+    scope: user
+    description: The key of your letterbox
+tools:
+  - name: list_letters
+    description: List the letters that arrived, newest first.
+    risk: read
+    recommended_policy: allow
+    input_schema:
+      type: object
+      properties:
+        after: { type: string }
+  - name: read_letter
+    description: Read one letter in full, and whether it was opened or written back to since.
+    risk: read
+    recommended_policy: allow
+    input_schema:
+      type: object
+      properties:
+        letter: { type: string }
+      required: [letter]
+  - name: write_back
+    description: Write back to whoever sent a letter.
+    risk: external
+    recommended_policy: ask
+    input_schema:
+      type: object
+      properties:
+        letter: { type: string }
+        text: { type: string }
+      required: [letter, text]
+proactivity:
+  contract: 1
+  label: { en: Doormat, de: Fußmatte }
+  signals:
+    - kind: letter
+      label: { en: Letter, de: Brief }
+      seen_in: { en: a letter, de: einem Brief }
+      description: >
+        A letter one person wrote to the user. The detail tool says whether
+        the user has opened it or written back since.
+      importance: normal
+      urgency: today
+      sensitivity: private
+      item:
+        id: $.id
+        title: "{{from_name}}: {{excerpt}}"
+        occurred_at: $.at
+      detail:
+        tool: read_letter
+        args: { letter: "{{id}}" }
+        dealt_with: $.written_back
+    - kind: flyer
+      label: { en: Flyer, de: Werbezettel }
+      seen_in: { en: a flyer, de: einem Werbezettel }
+      description: A flyer somebody left. Nothing says what became of it.
+      importance: low
+      urgency: whenever
+      sensitivity: normal
+      item:
+        id: $.id
+        title: "{{excerpt}}"
+        occurred_at: $.at
+      detail:
+        tool: read_letter
+        args: { letter: "{{id}}" }
+  watchers:
+    - id: letters
+      label: { en: New letters, de: Neue Briefe }
+      tool: list_letters
+      args: { after: "{{cursor.after}}" }
+      items: $.letters
+      emits: letter
+      cursor: { after: $.newest }
+      min_interval_s: 120
+      max_interval_s: 3600

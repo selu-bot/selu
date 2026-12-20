@@ -31,6 +31,7 @@ pub mod replay;
 pub mod rule_tools;
 pub mod rules;
 pub mod rules_cel;
+pub mod settling;
 #[cfg(test)]
 mod stated_tests;
 #[cfg(test)]
@@ -218,6 +219,10 @@ pub async fn tick(state: &AppState) {
     if let Err(error) = crate::services::cards::expire_due(state, now).await {
         tracing::error!("Closing cards whose time has passed failed: {error:#}");
     }
+    // Where a card came from may say that the person has dealt with it
+    // themselves: asked now and then with the skill's own read-only tool,
+    // never with a model, and not waited for here.
+    settling::check_in_background(state, now);
     // What the user asked to be reminded of is told by core, on time.
     if let Err(error) = wakeups::deliver_due_reminders(state, now).await {
         tracing::error!("Delivering reminders failed: {error:#}");

@@ -76,6 +76,14 @@ describe('a card that is no longer open', () => {
     expect(closedLine(card({ status: 'snoozed', snoozed_until: '2026-12-15T07:00:00Z' }), copy, time)).toBe('back <2026-12-15T07:00:00Z>')
   })
 
+  it('says a card the Selu put away because it was dealt with is taken care of', () => {
+    expect(closedLine(card({ status: 'dismissed', put_away_because: 'carried_out' }), copy, time)).toBe('acted')
+    expect(closedLine(card({ status: 'dismissed', put_away_because: 'dealt_with_elsewhere' }), copy, time)).toBe('acted')
+    // The person said it needs nothing, or put it away themselves: set aside.
+    expect(closedLine(card({ status: 'dismissed', put_away_because: 'not_needed' }), copy, time)).toBe('dismissed')
+    expect(closedLine(card({ status: 'dismissed', put_away_because: null }), copy, time)).toBe('dismissed')
+  })
+
   it('says nothing while the card is open', () => {
     expect(closedLine(card({ status: 'seen' }), copy, time)).toBeNull()
     expect(closedLine(card({ status: 'snoozed' }), copy, time)).toBeNull()

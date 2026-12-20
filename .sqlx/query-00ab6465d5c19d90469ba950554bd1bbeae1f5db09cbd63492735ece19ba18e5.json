@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT put_away_because FROM cards\n         WHERE id = ? AND user_id = ? AND status = 'dismissed' AND put_away_by = 'selu'",
+  "describe": {
+    "columns": [
+      {
+        "name": "put_away_because",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "put_away_because"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "00ab6465d5c19d90469ba950554bd1bbeae1f5db09cbd63492735ece19ba18e5"
+}

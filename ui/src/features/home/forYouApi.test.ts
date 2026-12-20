@@ -30,6 +30,18 @@ describe('For you cards from the events stream', () => {
     expect(applyCard(before, card('c', '2026-12-14T10:00:00.000Z', 'expired'))).toEqual(before)
   })
 
+  it('drops a card live when the Selu puts it away, and shows it again when that is taken back', () => {
+    const before = [card('b', '2026-12-14T09:00:00.000Z'), card('a', '2026-12-14T08:00:00.000Z', 'opened')]
+    // What the server sends when the Selu has dealt with a card: `card.updated`, in the state the person's own done uses.
+    const putAway = cardFromEvent(JSON.stringify({ id: 7, conversation_id: 'main', type: 'card.updated', payload: { card: { ...card('a', '2026-12-14T08:00:00.000Z', 'dismissed'), put_away_because: 'carried_out' } } }))
+    expect(EVENT_TYPES).toContain('card.updated')
+    const after = applyCard(before, putAway!)
+    expect(after.map((item) => item.id)).toEqual(['b'])
+    // Undo under "What I did": the card is back as it was, in its place.
+    const back = cardFromEvent(JSON.stringify({ id: 8, conversation_id: 'main', type: 'card.updated', payload: { card: { ...card('a', '2026-12-14T08:00:00.000Z', 'opened'), put_away_because: null } } }))
+    expect(applyCard(after, back!).map((item) => [item.id, item.status])).toEqual([['b', 'pending'], ['a', 'opened']])
+  })
+
   it('keeps what needs an answer in front, as the server orders it', () => {
     const question = { ...card('q', '2026-12-14T07:00:00.000Z'), kind: 'question' }
     const cards = applyCard([card('b', '2026-12-14T09:00:00.000Z'), card('a', '2026-12-14T08:00:00.000Z')], question)

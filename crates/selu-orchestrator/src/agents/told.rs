@@ -36,7 +36,11 @@ When that line goes on with \"About your card\", the user wrote the message as a
 exactly that card, or pressed the button on it whose words the message is. The line names the \
 card by its id; a card that is still in this chat carries the same id in its own line. Take the \
 message as being about that card and no other, even when another card has the same title, and \
-do not ask which one is meant. The line also says what can still be done with the card.";
+do not ask which one is meant. The line also says what can still be done with the card. A card \
+that is still in front of the user waits for them and counts on their app's icon until it is \
+put away. When `put_card_away` is among your tools and what the card needed from the user has \
+been dealt with in this exchange, put it away as that tool describes; when you are not sure, \
+leave it.";
 
 /// A moment in the user's local time, the same way everywhere in the history.
 pub fn local_stamp(at: DateTime<Utc>, tz: Tz) -> String {
@@ -135,6 +139,16 @@ pub async fn about_card(
     }
     about.push_str(". ");
     if !crate::proactive::cards::OPEN_STATES.contains(&card.status.as_str()) {
+        if crate::proactive::cards::put_away_by_the_selu(db, user_id, card_id)
+            .await?
+            .is_some()
+        {
+            about.push_str(
+                "You have put it away yourself because it was dealt with; it no longer waits \
+                 for the user and its buttons are no longer open",
+            );
+            return Ok(about);
+        }
         about.push_str(match card.status.as_str() {
             "acted" => "A button on it has been used; none is open any more",
             "dismissed" => "The user has put it away; its buttons are no longer open",

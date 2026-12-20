@@ -170,6 +170,11 @@ pub struct Card {
     /// When the card stops being of use and leaves "For you" by itself.
     /// `None`: it stays until the user has dealt with it.
     pub expires_at: Option<String>,
+    /// Set when the Selu put the card away itself because what it needed
+    /// was dealt with: `carried_out`, `not_needed` or
+    /// `dealt_with_elsewhere`. `None` for every other card, also one the
+    /// person put away or brought back.
+    pub put_away_because: Option<String>,
 }
 
 /// The columns a `Card` is built from.
@@ -190,6 +195,8 @@ struct CardRow {
     feedback: Option<String>,
     deliver_after: Option<String>,
     expires_at: Option<String>,
+    put_away_by: Option<String>,
+    put_away_because: Option<String>,
 }
 
 impl From<CardRow> for Card {
@@ -210,6 +217,9 @@ impl From<CardRow> for Card {
             feedback: row.feedback,
             snoozed_until: row.deliver_after.filter(|_| row.status == "snoozed"),
             expires_at: row.expires_at,
+            put_away_because: row
+                .put_away_because
+                .filter(|_| row.status == "dismissed" && row.put_away_by.is_some()),
             status: row.status,
         }
     }
@@ -220,7 +230,7 @@ pub async fn get(db: &SqlitePool, user_id: &str, card_id: &str) -> Result<Option
         CardRow,
         r#"SELECT id as "id!", kind, title, body_md, why, importance, urgency, decision, status,
                   actions_json, created_at, delivered_at, seen_at, feedback, deliver_after,
-                  expires_at
+                  expires_at, put_away_by, put_away_because
            FROM cards WHERE id = ? AND user_id = ?"#,
         card_id,
         user_id
@@ -407,6 +417,17 @@ pub async fn insert(
             origins::inherit(db, user_id, (origins::RUN, run_id), (origins::CARD, &id)).await?;
         }
     }
+    // Where everything it came from can say whether the person has dealt
+    // with it themselves, core asks now and then.
+    crate::proactive::settling::plan_first_check(
+        db,
+        user_id,
+        &id,
+        &proposal.kind,
+        &signal_ids,
+        Utc::now(),
+    )
+    .await?;
     get(db, user_id, &id)
         .await?
         .ok_or_else(|| anyhow::anyhow!("card vanished after insert"))
@@ -527,7 +548,7 @@ pub async fn list(
         CardRow,
         r#"SELECT id as "id!", kind, title, body_md, why, importance, urgency, decision, status,
                   actions_json, created_at, delivered_at, seen_at, feedback, deliver_after,
-                  expires_at
+                  expires_at, put_away_by, put_away_because
            FROM cards WHERE user_id = ? AND status IN (SELECT value FROM json_each(?))
            ORDER BY created_at DESC, id LIMIT ?"#,
         user_id,
@@ -742,6 +763,123 @@ pub async fn mark_acted(db: &SqlitePool, user_id: &str, card_id: &str) -> Result
     .await?
     .rows_affected()
         > 0)
+}
+
+/// The person brought the card back after the Selu had put it away for
+/// this reason: it is not put away for it again.
+pub async fn kept_after(
+    db: &SqlitePool,
+    user_id: &str,
+    card_id: &str,
+    because: crate::proactive::settling::Because,
+) -> Result<bool> {
+    let code = because.code();
+    Ok(sqlx::query_scalar!(
+        r#"SELECT COUNT(*) as "n!: i64" FROM cards, json_each(cards.put_away_kept) kept
+           WHERE cards.id = ? AND cards.user_id = ? AND kept.value = ?"#,
+        card_id,
+        user_id,
+        code
+    )
+    .fetch_one(db)
+    .await?
+        > 0)
+}
+
+/// The Selu puts a card away because what it needed is dealt with. The
+/// state is the one a person's "done" uses; the card remembers who did it,
+/// why, and the state it was in, so it can be brought back as it was. Only
+/// a card still in front of the person, and never for a reason they took
+/// back before. `None` when nothing changed.
+pub async fn put_away(
+    db: &SqlitePool,
+    user_id: &str,
+    card_id: &str,
+    because: crate::proactive::settling::Because,
+) -> Result<Option<Card>> {
+    let open = serde_json::to_string(OPEN_STATES)?;
+    let code = because.code();
+    let changed = sqlx::query!(
+        "UPDATE cards SET put_away_from = status, status = 'dismissed', put_away_by = 'selu',
+                          put_away_because = ?, dealt_check_at = NULL,
+                          seen_at = COALESCE(seen_at, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+         WHERE id = ? AND user_id = ? AND status IN (SELECT value FROM json_each(?))
+           AND NOT EXISTS (SELECT 1 FROM json_each(cards.put_away_kept) kept WHERE kept.value = ?)",
+        code,
+        card_id,
+        user_id,
+        open,
+        code
+    )
+    .execute(db)
+    .await?
+    .rows_affected()
+        > 0;
+    if !changed {
+        return Ok(None);
+    }
+    get(db, user_id, card_id).await
+}
+
+/// The person takes back that the Selu put a card away: it is in front of
+/// them again in the state it was in, and the reason is kept so the Selu
+/// does not put it away for it a second time. Returns the card and the
+/// reason; `None` when the card is not one the Selu put away (any more).
+pub async fn bring_back(
+    db: &SqlitePool,
+    user_id: &str,
+    card_id: &str,
+) -> Result<Option<(Card, Option<crate::proactive::settling::Because>)>> {
+    let Some(because) = sqlx::query_scalar!(
+        "SELECT put_away_because FROM cards
+         WHERE id = ? AND user_id = ? AND status = 'dismissed' AND put_away_by = 'selu'",
+        card_id,
+        user_id
+    )
+    .fetch_optional(db)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let code = because.unwrap_or_default();
+    let changed = sqlx::query!(
+        "UPDATE cards SET status = COALESCE(put_away_from, 'opened'),
+                          put_away_kept = json_insert(put_away_kept, '$[#]', ?),
+                          put_away_by = NULL, put_away_because = NULL, put_away_from = NULL,
+                          dealt_check_at = NULL
+         WHERE id = ? AND user_id = ? AND status = 'dismissed' AND put_away_by = 'selu'",
+        code,
+        card_id,
+        user_id
+    )
+    .execute(db)
+    .await?
+    .rows_affected()
+        > 0;
+    if !changed {
+        return Ok(None);
+    }
+    Ok(get(db, user_id, card_id)
+        .await?
+        .map(|card| (card, crate::proactive::settling::Because::parse(&code))))
+}
+
+/// The reason the Selu put this card away itself, when it did.
+pub async fn put_away_by_the_selu(
+    db: &SqlitePool,
+    user_id: &str,
+    card_id: &str,
+) -> Result<Option<crate::proactive::settling::Because>> {
+    Ok(sqlx::query_scalar!(
+        "SELECT put_away_because FROM cards
+         WHERE id = ? AND user_id = ? AND status = 'dismissed' AND put_away_by = 'selu'",
+        card_id,
+        user_id
+    )
+    .fetch_optional(db)
+    .await?
+    .flatten()
+    .and_then(|code| crate::proactive::settling::Because::parse(&code)))
 }
 
 /// A card a rule of the user asked for that was kept without a

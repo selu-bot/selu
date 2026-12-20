@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id as \"id!\", kind, title, body_md, why, importance, urgency, decision, status,\n                  actions_json, created_at, delivered_at, seen_at, feedback, deliver_after,\n                  expires_at\n           FROM cards WHERE id = ? AND user_id = ?",
+  "query": "SELECT id as \"id!\", kind, title, body_md, why, importance, urgency, decision, status,\n                  actions_json, created_at, delivered_at, seen_at, feedback, deliver_after,\n                  expires_at, put_away_by, put_away_because\n           FROM cards WHERE id = ? AND user_id = ?",
   "describe": {
     "columns": [
       {
@@ -178,6 +178,28 @@
             "name": "expires_at"
           }
         }
+      },
+      {
+        "name": "put_away_by",
+        "ordinal": 16,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "put_away_by"
+          }
+        }
+      },
+      {
+        "name": "put_away_because",
+        "ordinal": 17,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "put_away_because"
+          }
+        }
       }
     ],
     "parameters": {
@@ -199,8 +221,10 @@
       true,
       true,
       true,
+      true,
+      true,
       true
     ]
   },
-  "hash": "b19ab87f6be1d7ccd66de753621cee813d22677dce2f159bf86c0c826cc8a51c"
+  "hash": "c51984ceac2ae5330e5c25e7bedf97016b26947930b312f5ed41a9b756e0facf"
 }

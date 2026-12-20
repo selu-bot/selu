@@ -23,6 +23,8 @@ export type Card = {
   feedback?: CardFeedback | null
   /** When a card that was put away comes back. */
   snoozed_until?: string | null
+  /** Set when the Selu put the card away itself because what it needed was dealt with; absent or null for every other card. */
+  put_away_because?: 'carried_out' | 'not_needed' | 'dealt_with_elsewhere' | null
 }
 
 /** `approve` / `deny`: the two answers of a card that asks for the person's okay. */

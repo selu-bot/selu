@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE cards SET put_away_from = status, status = 'dismissed', put_away_by = 'selu',\n                          put_away_because = ?, dealt_check_at = NULL,\n                          seen_at = COALESCE(seen_at, strftime('%Y-%m-%dT%H:%M:%fZ','now'))\n         WHERE id = ? AND user_id = ? AND status IN (SELECT value FROM json_each(?))\n           AND NOT EXISTS (SELECT 1 FROM json_each(cards.put_away_kept) kept WHERE kept.value = ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "7114ac4899609071cf3faa4d0bc6acaa6877b912bafb6406c1db4e473adcbcdd"
+}

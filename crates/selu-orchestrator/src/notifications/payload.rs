@@ -516,6 +516,7 @@ mod tests {
             feedback: None,
             snoozed_until: None,
             expires_at: None,
+            put_away_because: None,
         }
     }
 

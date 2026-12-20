@@ -1,0 +1,4 @@
+id: doormat
+name: Doormat
+capabilities:
+  - id: doormat-letters

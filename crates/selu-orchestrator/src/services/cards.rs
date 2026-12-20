@@ -10,6 +10,7 @@ use crate::notifications::outbox;
 use crate::proactive::attention::{self, Outcome};
 use crate::proactive::cards::{self, Card, OPEN_STATES, UserState};
 use crate::proactive::delivery::Decision;
+use crate::proactive::settling::{self, Because};
 use crate::services::conversations::ConversationRun;
 use crate::services::runs::{self, RunInput, RunMode, RunRequest, RunTrigger, RunWatch};
 use crate::state::AppState;
@@ -72,6 +73,78 @@ pub async fn set_state(
         outbox::publish_card(state, user_id, "card.updated", &card).await;
     }
     Ok(card)
+}
+
+/// What the Selu learns from a card it put away itself, the way it learns
+/// from what a person does with one. Carried out in a reply counts like a
+/// button that was used: the card led to something. "It needs nothing"
+/// counts like the person's own done. That they dealt with it somewhere
+/// else counts as nothing either way — the card may or may not have been
+/// what made them.
+fn learned_from(because: Because) -> Option<Outcome> {
+    match because {
+        Because::CarriedOut => Some(Outcome::Acted),
+        Because::NotNeeded => Some(Outcome::Dismissed),
+        Because::DealtWithElsewhere => None,
+    }
+}
+
+/// The Selu puts a card away because what it needed from the person is
+/// dealt with: the state a person's "done" uses, so every open client drops
+/// the card and the number on the app's icon goes down. It is written down
+/// under "What I did" in a sentence with the reason, and can be taken back
+/// there. `reason` completes "because …" in the person's language. `None`
+/// when the card was not in front of them (any more), or they brought it
+/// back after the same reason before.
+pub async fn put_away(
+    state: &AppState,
+    user_id: &str,
+    card_id: &str,
+    because: Because,
+    reason: Option<&str>,
+    run_id: Option<&str>,
+) -> Result<Option<Card>> {
+    let db = &state.db;
+    let Some(card) = cards::put_away(db, user_id, card_id, because).await? else {
+        return Ok(None);
+    };
+    if let Some(outcome) = learned_from(because) {
+        attention::note(db, user_id, card_id, outcome).await;
+    }
+    let language = crate::i18n::user_language(db, user_id).await;
+    let summary = settling::sentence(&language, &card.title, because, reason);
+    let undo = serde_json::json!({ "card": { "id": card_id } });
+    crate::activity::record_or_log(
+        state,
+        user_id,
+        &crate::activity::NewEntry {
+            kind: crate::activity::DID,
+            summary: &summary,
+            run_id,
+            card_id: Some(card_id),
+            undo: Some(&undo),
+            plain: Some(settling::plain(&language)),
+            ..Default::default()
+        },
+    )
+    .await;
+    outbox::publish_card(state, user_id, "card.updated", &card).await;
+    Ok(Some(card))
+}
+
+/// The person takes back that the Selu put a card away: it is in front of
+/// them again as it was, on every open client and in the number on the
+/// app's icon, and what was learned from putting it away is unlearned.
+/// `None` when the card is not one the Selu put away (any more).
+pub async fn bring_back(state: &AppState, user_id: &str, card_id: &str) -> Result<Option<Card>> {
+    let Some((card, because)) = cards::bring_back(&state.db, user_id, card_id).await? else {
+        return Ok(None);
+    };
+    if let Some(outcome) = because.and_then(learned_from) {
+        attention::take_back(&state.db, user_id, card_id, outcome).await;
+    }
+    outbox::publish_card(state, user_id, "card.updated", &card).await;
+    Ok(Some(card))
 }
 
 /// The card a message written in `conversation_id` may be about: one of the

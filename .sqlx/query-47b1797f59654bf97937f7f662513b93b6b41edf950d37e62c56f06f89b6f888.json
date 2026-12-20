@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT about_card_id, created_at FROM messages\n         WHERE thread_id = ? AND role = 'user'\n         ORDER BY created_at DESC, rowid DESC LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "about_card_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "about_card_id"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "47b1797f59654bf97937f7f662513b93b6b41edf950d37e62c56f06f89b6f888"
+}

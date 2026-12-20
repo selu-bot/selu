@@ -124,7 +124,8 @@ export function closedLine(card: Card, copy: Pick<Copy, 'comesBack' | 'statusAct
   }
   switch (card.status) {
     case 'acted': return copy.statusActed
-    case 'dismissed': return copy.statusDismissed
+    // Put away by the Selu because it was dealt with — in a reply, or by the person somewhere else: that is taken care of, not set aside.
+    case 'dismissed': return card.put_away_because === 'carried_out' || card.put_away_because === 'dealt_with_elsewhere' ? copy.statusActed : copy.statusDismissed
     case 'expired': return copy.statusExpired
     case 'snoozed': return card.snoozed_until ? copy.comesBack.replace('{time}', formatTime(card.snoozed_until)) : null
     default: return null

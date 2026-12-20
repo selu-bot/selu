@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE cards SET status = COALESCE(put_away_from, 'opened'),\n                          put_away_kept = json_insert(put_away_kept, '$[#]', ?),\n                          put_away_by = NULL, put_away_because = NULL, put_away_from = NULL,\n                          dealt_check_at = NULL\n         WHERE id = ? AND user_id = ? AND status = 'dismissed' AND put_away_by = 'selu'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "440ea6bd10da52589cec38f853cf580e04290817eec65a57fe4b57b31af319ca"
+}

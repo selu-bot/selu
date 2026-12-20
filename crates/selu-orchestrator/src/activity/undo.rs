@@ -6,6 +6,9 @@
 //! result, naming another of its own tools and the arguments for it. Core
 //! does not know what the reverse of anything is — it only runs what the
 //! provider handed back, and only for the provider that handed it back.
+//!
+//! One thing core does itself and so takes back itself: putting a card away
+//! because what it needed is dealt with (see `proactive::settling`).
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -113,6 +116,9 @@ pub async fn start(state: &AppState, user_id: &str, entry_id: &str) -> Result<Un
     if let Some(tool) = descriptor.get("tool") {
         return take_back_with_tool(state, user_id, entry_id, &row.summary, tool).await;
     }
+    if let Some(card) = descriptor.get("card") {
+        return bring_card_back(state, user_id, entry_id, &row.summary, card).await;
+    }
     let Some(reverse) = descriptor.get("command") else {
         return Err(UndoError::NothingToUndo);
     };
@@ -216,6 +222,69 @@ async fn take_back_with_tool(
     }
     activity::announce(state, user_id, entry_id, activity::EVENT_UPDATED).await;
     let undone = activity::acted(state, user_id, activity::UNDONE, summary, None, about).await;
+    activity::follows(db, user_id, undone.as_deref(), entry_id).await;
+    let entry = activity::get(db, user_id, entry_id)
+        .await?
+        .ok_or(UndoError::NotFound)?;
+    Ok(Undo {
+        status: "done",
+        entry,
+    })
+}
+
+/// Take back that the Selu put a card away: core did that itself, so core
+/// reverses it. The card is in front of the person again as it was, and is
+/// not put away for the same reason a second time. The entry is claimed
+/// first, so two taps bring it back once.
+async fn bring_card_back(
+    state: &AppState,
+    user_id: &str,
+    entry_id: &str,
+    summary: &str,
+    card: &Value,
+) -> Result<Undo, UndoError> {
+    let db = &state.db;
+    let Some(card_id) = card.get("id").and_then(Value::as_str) else {
+        return Err(UndoError::NothingToUndo);
+    };
+    let undone_at = to_rfc3339_utc(state.proactive.now());
+    let claimed = sqlx::query!(
+        "UPDATE activity_log SET undone_at = ? WHERE id = ? AND user_id = ? AND undone_at IS NULL",
+        undone_at,
+        entry_id,
+        user_id
+    )
+    .execute(db)
+    .await?
+    .rows_affected()
+        == 1;
+    if !claimed {
+        return Err(UndoError::AlreadyUndone);
+    }
+    let back = crate::services::cards::bring_back(state, user_id, card_id).await;
+    if !matches!(back, Ok(Some(_))) {
+        // The card is gone, or the person has dealt with it since: there is
+        // nothing to bring back, and the entry says what it said.
+        sqlx::query!(
+            "UPDATE activity_log SET undone_at = NULL WHERE id = ? AND user_id = ?",
+            entry_id,
+            user_id
+        )
+        .execute(db)
+        .await?;
+        back?;
+        return Err(UndoError::NothingToUndo);
+    }
+    activity::announce(state, user_id, entry_id, activity::EVENT_UPDATED).await;
+    let undone = activity::acted(
+        state,
+        user_id,
+        activity::UNDONE,
+        summary,
+        None,
+        activity::About::default(),
+    )
+    .await;
     activity::follows(db, user_id, undone.as_deref(), entry_id).await;
     let entry = activity::get(db, user_id, entry_id)
         .await?

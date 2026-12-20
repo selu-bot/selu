@@ -12691,3 +12691,157 @@ entries:
 
     Docs updated in selu-site, both languages: user-guide/channels/ios
     ("Today and the chat on the phone").
+
+- id: 2026-12-20-card-put-away-when-dealt-with
+  date: 2026-12-20
+  pr:
+  area: proactive
+  type: added
+  audience: both
+  summary: "The Selu puts a card away by itself once what it needed from the person is dealt with: after a reply to the card that was carried out, when the person says it needs nothing, or when the skill it came from says they dealt with it elsewhere (new optional detail.dealt_with in a skill's declaration). Recorded under What I did with Undo; new card field put_away_because."
+  affected_files:
+    - crates/selu-orchestrator/migrations/0135_card_put_away.sql
+    - crates/selu-orchestrator/src/proactive/settling.rs
+    - crates/selu-orchestrator/src/proactive/cards.rs
+    - crates/selu-orchestrator/src/proactive/attention.rs
+    - crates/selu-orchestrator/src/proactive/mod.rs
+    - crates/selu-orchestrator/src/services/cards.rs
+    - crates/selu-orchestrator/src/activity/undo.rs
+    - crates/selu-orchestrator/src/agents/engine.rs
+    - crates/selu-orchestrator/src/agents/noticed.rs
+    - crates/selu-orchestrator/src/agents/told.rs
+    - crates/selu-orchestrator/src/providers/declared.rs
+    - crates/selu-orchestrator/src/providers/watch.rs
+    - ui/src/features/home/forYouApi.ts
+    - ui/src/features/home/CardView.tsx
+  docs_sections:
+    - user-guide/selu/today
+    - user-guide/selu/chat
+    - user-guide/selu/activity
+    - developer-guide/capabilities/proactivity
+    - reference/manifest-yaml-schema
+    - reference/api
+  details: |
+    WHAT CHANGED FOR THE PERSON. A card they answered used to stay under
+    "For you", and in the number on the app's icon, until they tapped
+    done themselves. Now the Selu puts it away when what the card needed
+    from them is dealt with. Putting away is the state the person's own
+    done uses (`status: dismissed`), so nothing new has to be learned by
+    a client: the card leaves "For you" through `card.updated`, and the
+    badge push carries the lower number.
+
+    THREE WAYS IT HAPPENS
+    1. After a reply to the card (`carried_out`). The person answers the
+       card, the Selu does what it was about — the message went out after
+       their yes, the entry was made, the reminder was set — and then
+       puts the card away. It says so in one short clause inside the
+       answer it gives anyway, never as a message of its own.
+    2. The person says it needs nothing (`not_needed`): "das hat sich
+       erledigt", "ignore it".
+    3. Dealt with elsewhere (`dealt_with_elsewhere`): the person answered
+       on their phone, say. Core asks the skill the card came from, with
+       the skill's own read-only detail tool and without any model, and
+       puts the card away when the skill says so. Silent: no chat
+       message, no notification.
+
+    WHEN THE CARD STAYS. The person only asked something about it; the
+    Selu wrote a draft or made a suggestion that waits for their yes; a
+    question to them is open (on the card, in the chat, or asked in that
+    turn); they said no; what was tried failed or is only queued for the
+    phone; they said later; only part of what the card needs is done (a
+    card about several things goes only when all are done). When unsure
+    the Selu leaves the card.
+
+    HOW IT IS DECIDED (for the developer pages). In a chat turn that is
+    about a card the Selu has one more tool, `put_card_away` (`card_id`,
+    `because`: `carried_out` | `not_needed`, `reason`). It is offered
+    only when the person's message, or one of their two messages before
+    it within the hour, answers a card (`about_card_id`), and only in the
+    chat with the Selu. Core checks every call itself, whatever the model
+    says: the id must be exactly the card the exchange is about (not a
+    title, not another card); the card must be open; no question may be
+    pending on the card, in the conversation or from that turn; for
+    `carried_out` a tool that changes something (declared risk other than
+    `read`, a device command that answered `done`, or a planned reminder)
+    must have run and succeeded in that run, none may have failed last,
+    and no question of the turn may have ended without a yes. The tool is
+    not behind a tool policy: it changes nothing outside.
+
+    THE RE-CHECK AND ITS COST. A new card of kind `heads_up` or
+    `suggestion` whose every signal is of a kind that declares
+    `detail.dealt_with` is asked about: 2 minutes after it was made, then
+    after 5, 10, 20 and 40 minutes, then hourly, at most 72 times; at
+    most 20 cards per pass; it ends when the card is closed. One call of
+    the skill's `detail` tool per item of the card, no model call. The
+    card goes only when every item answers the JSON boolean `true` at the
+    declared path; a failed call, a timeout or any other value leaves it.
+
+    NEW IN THE SKILL CONTRACT. `proactivity.signals[].detail.dealt_with`
+    (optional, a path such as `$.answered_since` into the result of the
+    kind's `detail` tool): `true` there means the person has dealt with
+    the item themselves. "Read" is not dealt with; skill authors are told
+    to point at "answered", "paid" and the like, and not to declare it
+    when the tool only knows "read". An unreadable path is `bad_path`.
+    Older servers ignore the key.
+
+    WHAT I DID AND UNDO. Each time an entry of kind `did` is written,
+    with `card_id`, as one sentence with the reason: "Put away “Karin:
+    Kommst du Samstag?” because you answered her." / "„Karin: Kommst du
+    Samstag?“ weggelegt, weil du ihr geantwortet hast." For the silent
+    re-check the reason is "because you have dealt with it yourself" /
+    "weil du dich selbst darum gekümmert hast". The entry has Undo
+    (`can_undo: true`); `POST /api/v1/activity/{id}/undo` answers
+    `status: done`, the card is back in the state it was in (a
+    `card.updated` with it open again, the badge counts it again), and a
+    "Taken back: …" entry follows. After an Undo the Selu does not put
+    that card away for the same reason again, and the re-check stops for
+    it.
+
+    LEARNING. `carried_out` counts for the card's topic like a button
+    that was used (acted); `not_needed` like the person's own done
+    (dismissed); `dealt_with_elsewhere` counts neither way. Undo takes
+    the count back. A repeat of the same matter within the usual window
+    is merged into the put-away card and not raised again, as after a
+    person's own done.
+
+    API. The card object (`GET /api/v1/cards`, `/api/v1/home`, the
+    `card.created` / `card.updated` events, sync answers that carry
+    cards) has one new field:
+      `put_away_because`: string or null — `carried_out`, `not_needed`
+      or `dealt_with_elsewhere` while the card is `dismissed` because the
+      Selu put it away; null otherwise (also after Undo).
+    No endpoint was added or changed in shape; no new event type.
+
+    WEB. Nothing new to press. "For you" drops the card live, the chat
+    marks it "Taken care of" / "Erledigt" for `carried_out` and
+    `dealt_with_elsewhere`, and "Dismissed" / "Zur Seite gelegt" for
+    `not_needed`.
+
+    IPHONE APP (../selu-ios; not changed here). Nothing is required for
+    the card to leave "For you" and for the badge to drop, provided the
+    app already does what it does when a card is dismissed on another
+    device: apply `card.updated` with `status: dismissed`, and take the
+    badge from the count-only push. To be checked there:
+    - "For you" removes a card on `card.updated` → `dismissed` while the
+      list is open, and adds it back on `card.updated` → an open status
+      (Undo), without a reload.
+    - The card's delivered notification is taken down when the card is
+      dismissed by the server, as for a card dismissed on the web.
+    - The bar that names the card being answered is cleared when that
+      card stops being open while the bar is up.
+    - "What I did" shows the new entry like any `did` entry with
+      `can_undo`, and Undo on it expects `status: done`.
+    Optional, small: decode `put_away_because` (String?, absent on older
+    servers) on the card model and show "Taken care of" / "Erledigt"
+    instead of the dismissed label for `carried_out` and
+    `dealt_with_elsewhere`.
+
+    A SKILL THAT WANTS THIS has to declare `dealt_with`; a messenger
+    skill whose detail tool already returns whether the person answered
+    since needs that one line per kind and a new release.
+
+    Docs updated in selu-site, both languages: user-guide/selu/today
+    ("When your Selu puts a card away itself"), user-guide/selu/chat,
+    user-guide/selu/activity (the new entry and its Undo),
+    developer-guide/capabilities/proactivity ("Saying that the user has
+    dealt with an item"), reference/manifest-yaml-schema, reference/api.

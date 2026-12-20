@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE cards SET dealt_check_at = ?, dealt_checks = ? WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "0394ee95cb8a6332a31d348609761d11d16689b3ce5b81d9e62022bc5ec7b723"
+}

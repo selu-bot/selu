@@ -352,13 +352,29 @@ async fn prepare(
         run_id,
     )
     .await?;
-    let tool_specs = offered_tool_specs(
+    let mut tool_specs = offered_tool_specs(
         state,
         &turn.toolbox,
         &turn.user_id,
         turn.proactive.is_some(),
     )
     .await;
+    // An exchange about a card can end in that card being dealt with; no
+    // other turn can put one away.
+    if turn.proactive.is_none()
+        && (turn.extras.about_card.is_some()
+            || crate::proactive::settling::card_in_reach(
+                &state.db,
+                &turn.user_id,
+                &turn.thread_id,
+                state.proactive.now(),
+            )
+            .await
+            .unwrap_or(None)
+            .is_some())
+    {
+        tool_specs.push(crate::proactive::settling::tool_spec());
+    }
 
     debug!(
         setup_ms = turn.started.elapsed().as_millis(),
@@ -952,6 +968,28 @@ async fn dispatch_tool(
         }
     }
 
+    // ── The card this exchange is about is dealt with ────────
+    // Not behind a tool policy: it changes nothing outside, only what waits
+    // for the user, and they can take it back. What it may do is narrower
+    // than any policy: exactly one card, and only when core itself saw
+    // that nothing is open or failed.
+    if offered && proactive_turn.is_none() && name == crate::proactive::settling::PUT_CARD_AWAY {
+        let asked_now = asking
+            .asked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        return crate::proactive::settling::dispatch(
+            &state,
+            &user,
+            &thread,
+            &trail,
+            &asked_now,
+            &invoke_args,
+        )
+        .await;
+    }
+
     // ── Wake-ups, open loops and recent cards: the Selu's own notebook ──
     if offered && crate::proactive::loop_tools::is_loop_tool(&name) {
         if let Some(result) = crate::proactive::loop_tools::dispatch(
@@ -964,6 +1002,17 @@ async fn dispatch_tool(
         )
         .await
         {
+            // A reminder or a look that was planned is something the run
+            // carried out; one that could not be planned is not.
+            if name == crate::proactive::loop_tools::SCHEDULE_WAKEUP {
+                let planned = matches!(
+                    &result,
+                    Ok(ToolDispatchResult::Done(said))
+                        if serde_json::from_str::<serde_json::Value>(said)
+                            .is_ok_and(|said| said.get("error").is_none())
+                );
+                trail.note_change(&name, planned);
+            }
             return result;
         }
     }
@@ -1062,14 +1111,23 @@ async fn dispatch_tool(
                         let user = user.clone();
                         let run_id = trail.run_id().map(str::to_string);
                         let call = call.clone();
+                        let trail = trail.clone();
                         Box::pin(async move {
-                            crate::providers::tools::run_command(
+                            let said = crate::providers::tools::run_command(
                                 &state,
                                 &user,
                                 run_id.as_deref(),
                                 &call,
                             )
-                            .await
+                            .await;
+                            // Done on the device, or not (yet): the run
+                            // knows which, whatever is said about it later.
+                            let done = said.as_ref().is_ok_and(|said| {
+                                serde_json::from_str::<serde_json::Value>(said)
+                                    .is_ok_and(|said| said["status"] == "done")
+                            });
+                            trail.note_change(&call.action, done);
+                            said
                         })
                     },
                 )
@@ -2641,6 +2699,12 @@ impl Report<'_> {
         if !changes_something || on_a_device || self.asking.takes_back {
             return outcome;
         }
+        // The run itself knows what it changed and whether that worked:
+        // nothing a model says afterwards can stand in for it.
+        self.asking.trail.note_change(
+            &format!("{}__{}", self.capability_id, self.tool_name),
+            outcome.is_ok(),
+        );
         let db = &self.state.db;
         let run_id = self.asking.trail.run_id();
         let approval_id = match (&self.asking.approval_id, approved, run_id) {

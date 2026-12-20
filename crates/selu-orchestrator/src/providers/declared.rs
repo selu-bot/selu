@@ -79,6 +79,12 @@ pub struct Detail {
     pub tool: String,
     #[serde(default)]
     pub args: Value,
+    /// Where the tool's result says that the person has dealt with the item
+    /// themselves since — answered the message, paid the bill: a path to a
+    /// boolean. Having seen or read it is not having dealt with it. When
+    /// every item a card came from says so, the card is put away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dealt_with: Option<String>,
 }
 
 /// One kind of thing a provider can report.
@@ -481,9 +487,23 @@ pub fn validate_kind(
             check_read_tool(tools, tool, &format!("{detail_at}.tool"))?;
             let args = detail.get("args").cloned().unwrap_or(Value::Null);
             check_args(&args, &format!("{detail_at}.args"))?;
+            let dealt_with = match detail.get("dealt_with") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(
+                    value
+                        .as_str()
+                        .filter(|path| Path::parse(path).is_ok())
+                        .ok_or_else(|| {
+                            problem(codes::BAD_PATH, &format!("{detail_at}.dealt_with"))
+                        })?
+                        .trim()
+                        .to_string(),
+                ),
+            };
             Some(Detail {
                 tool: tool.to_string(),
                 args,
+                dealt_with,
             })
         }
     };

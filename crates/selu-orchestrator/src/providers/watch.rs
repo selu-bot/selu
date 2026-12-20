@@ -954,6 +954,31 @@ async fn call_skill_tool(
     }
 }
 
+/// Core reads one thing with a skill's own read-only tool, for a person who
+/// has the skill: the same checks as a poll, and no model. `None` when it
+/// cannot be read — not installed for them, no longer declared read-only,
+/// blocked, not set up, failed or timed out. Why is not kept: the error may
+/// quote what the tool said.
+pub(crate) async fn read_for_core(
+    state: &AppState,
+    user_id: &str,
+    provider_id: &str,
+    tool: &str,
+    args: Value,
+) -> Option<String> {
+    let row = Polled {
+        user_id: user_id.to_string(),
+        provider_id: provider_id.to_string(),
+        decl_id: String::new(),
+        config_json: String::new(),
+        cursor_json: None,
+        pace: String::new(),
+        poll_every_s: None,
+        failures: 0,
+    };
+    call_skill_tool(state, &row, tool, args).await.ok()
+}
+
 /// The items of a result: at the declared path, or under `items`.
 fn items_at(result: &Value, declared: Option<&str>) -> Option<Vec<Value>> {
     let path = Path::parse(declared.unwrap_or("$.items")).ok()?;

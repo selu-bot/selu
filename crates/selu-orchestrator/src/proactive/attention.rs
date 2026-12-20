@@ -111,6 +111,21 @@ pub async fn note(db: &SqlitePool, user_id: &str, card_id: &str, outcome: Outcom
     }
 }
 
+/// What was counted for a card no longer holds: the person took back what
+/// the count stood for.
+pub async fn take_back(db: &SqlitePool, user_id: &str, card_id: &str, outcome: Outcome) {
+    let column = match outcome {
+        Outcome::Delivered => "delivered",
+        Outcome::Opened => "opened",
+        Outcome::Acted => "acted",
+        Outcome::Dismissed => "dismissed",
+        Outcome::Ignored => "ignored",
+    };
+    if let Err(error) = bump(db, user_id, card_id, column, -1).await {
+        tracing::warn!(card_id, "Could not take back a card outcome: {error:#}");
+    }
+}
+
 fn feedback_column(feedback: &str) -> Option<&'static str> {
     match feedback {
         "useful" | "more_like_this" => Some("useful"),

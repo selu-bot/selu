@@ -49,6 +49,9 @@ struct TrailState {
     last_provider: Option<SeenProvider>,
     /// Noticed notes the run was shown.
     received: Vec<String>,
+    /// The calls of this run that change something, by tool: whether the
+    /// last one of each worked.
+    changes: Vec<(String, bool)>,
 }
 
 /// What core knows about one run that the model cannot change: which signals
@@ -131,6 +134,26 @@ impl RunTrail {
         self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// A call that changes something ended: it worked, or it did not. Core
+    /// writes this down itself, where the call is carried out.
+    pub fn note_change(&self, tool: &str, worked: bool) {
+        let mut state = self.state();
+        match state.changes.iter_mut().find(|(known, _)| known == tool) {
+            Some(change) => change.1 = worked,
+            None => state.changes.push((tool.to_string(), worked)),
+        }
+    }
+
+    /// How many kinds of call changed something in this run and worked, and
+    /// whether one of them did not work the last time it was made.
+    pub fn changes(&self) -> (usize, bool) {
+        let state = self.state();
+        (
+            state.changes.iter().filter(|(_, worked)| *worked).count(),
+            state.changes.iter().any(|(_, worked)| !*worked),
+        )
     }
 
     /// The run's input contained source content.
