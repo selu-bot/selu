@@ -1443,19 +1443,28 @@ fn a_reply_says_whether_someone_asks_and_an_older_reply_without_it_says_no() {
 }
 
 #[test]
-fn the_cheap_tier_is_told_what_a_direct_request_is_and_that_it_is_passed_on() {
+fn the_cheap_tier_is_asked_whether_this_person_in_particular_is_the_one_asked() {
     for part in [
-        "or one person wrote to them directly and needs them to do, decide or answer something",
+        "or a person asks them in particular to do, decide or answer something",
+        // The question is who is asked, wherever the message was written.
+        "this person in particular is the one who has to do, decide or answer something concrete",
+        "what does the writer want, from whom, and does anything depend on it",
+        "Who is asked depends on whom the message went to, which the kind's description says",
+        "In a message one person wrote to this person alone, the one written to is the one asked",
+        "the kind's description says the message is addressed to them in particular, for example because it mentions them or answers one of their messages",
+        "its sense is that they, not everyone who reads it, are to do, decide or answer the thing",
+        "A question put to everyone, talk among the others, and a mention that only tells this person something want nothing from them",
+        "asks whoever feels like answering and so nobody in particular",
+        "a message to several people that is not addressed to this person in particular or that asks all of them, newsletters, shops, services and anything automatic",
+        "asks is true only for a request to this person as described above",
         // It is asked what the message means, not what it looks like.
         "Judge the sense of the message, not its form, in whatever language it is written",
-        "what does the writer want from this person, and does anything depend on it",
         "if this person did not learn of it today",
         "A message whose sense is only contact or politeness wants nothing",
         "to show the judgement and not as wording to look for",
         "however small what is asked",
         "messages that want nothing from this person",
         "also when the kind's description says the person was already notified elsewhere or that repeating it is not useful",
-        "anything sent to a group or to many, newsletters, shops, services and anything automatic",
         "a notice that someone new wrote without what they wrote",
         "\"asks\":false",
     ] {
@@ -1463,6 +1472,12 @@ fn the_cheap_tier_is_told_what_a_direct_request_is_and_that_it_is_passed_on() {
     }
     // Small is no longer said in a way that takes politeness with it.
     assert!(!TIER1_SYSTEM.contains("small and friendly"));
+    // Where a message was written no longer rules it out by itself, and
+    // no skill is named: what a kind is, its description says.
+    assert!(!TIER1_SYSTEM.contains("anything sent to a group or to many"));
+    assert!(!TIER1_SYSTEM.contains("wrote to this person alone, and"));
+    assert!(!TIER1_SYSTEM.to_lowercase().contains("whatsapp"));
+    assert_eq!(TIER1_SYSTEM.matches("Wer bringt").count(), 1);
     // How a writer stands is said so the model can tell a name from a number.
     let batch = [
         Tier1Signal {

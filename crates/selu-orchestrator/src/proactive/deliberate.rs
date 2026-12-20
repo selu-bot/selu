@@ -382,7 +382,8 @@ async fn load_signals(
         .iter()
         .find(|row| row.rule_id.is_some())
         .map(|row| row.id.clone());
-    // And so do the things a person asks the user for directly: what the
+    // And so do the things a person asks the user in particular for, in a
+    // message to them alone or one addressed to them among several: what the
     // look tells about them reaches the user the same day, which must not
     // rub off on anything else that happened to wait.
     let any_request = stated.is_none()
@@ -972,7 +973,7 @@ async fn accept_proposal_at(
     };
     moment.stated = stated.as_ref().map(|rule| rule.how);
     let under_rule = stated.is_some();
-    // The look is about what people ask the user for directly (such looks
+    // The look is about what people ask the user in particular for (such looks
     // share a run with nothing else). Set from why core passed the signals
     // on, never by a model.
     let requests = sqlx::query_scalar!(
