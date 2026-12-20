@@ -12311,3 +12311,69 @@ entries:
     and counts. Every provider adapter repairs again before it sends, and
     Bedrock and Anthropic are sent consecutive messages of one side as one
     turn.
+
+- id: 2026-12-20-ios-input-row-reply-bar-today
+  date: 2026-12-20
+  pr:
+  area: ui
+  type: changed
+  audience: users
+  summary: "iPhone app: voice starts from the message field, answering a card shows a bar that names it, and the chat and Today were laid out anew"
+  affected_files:
+    - ../selu-ios/Selu/Views/Components/ComposerControls.swift
+    - ../selu-ios/Selu/Views/Chat/ChatComposer.swift
+    - ../selu-ios/Selu/Views/Chat/VoiceBar.swift
+    - ../selu-ios/Selu/Views/Chat/ConversationRootView.swift
+    - ../selu-ios/Selu/Views/Chat/ConversationStore.swift
+    - ../selu-ios/Selu/Views/Cards/CardStore.swift
+    - ../selu-ios/Selu/Views/SeluChat/SeluChatView.swift
+    - ../selu-ios/SeluKit/Sources/SeluKit/Models/Models.swift
+  docs_sections:
+    - user-guide/channels/ios
+    - user-guide/selu/today
+  details: |
+    iPhone app only; nothing on the server changed.
+
+    WHERE TALKING STARTS. The voice button (the waveform) is no longer at
+    the top right. It sits at the right end of the message field in the
+    chat with the Selu, in a conversation and next to the field on Today.
+    While a voice conversation runs, the field gives way to one line that
+    says what is happening ("I'm listening", "Selu is working", "Selu is
+    speaking"); a tap on those words opens the panel. In front of it is
+    the microphone (Mute / Unmute; "Send now" with the iPhone's own
+    voice), in it "Stop the answer" while the Selu speaks, and a keyboard
+    button that brings the field back to type while the conversation goes
+    on. The moving picture that ends the conversation is where the
+    waveform was. The row under "Your Selu" is unchanged.
+
+    ANSWERING A CARD. A card button of kind `reply` (for example "Reply
+    to Karin") and "Reply" on an opened card send nothing: the server
+    only marks the card as opened. The app now says so. It goes to the
+    chat with the Selu and puts a bar on the message field: "You're
+    answering", the card's title, and "You're telling <name> what to do
+    about this. Nothing goes to anyone else yet." The card stays in view,
+    framed; the keyboard comes up; the X on the bar takes it back. What
+    is sent is an ordinary message to the Selu whose text ends with a
+    blank line and "> <card title>" — the same form the server writes
+    when a card button of kind `tool` is pressed. The app shows that
+    quote as a small line above the words. The reply button no longer
+    waits for the server before the composer opens.
+
+    NOT YET THE SAME ON THE WEB: the web app still only moves the cursor
+    into the message field and sends the words without the quote. A
+    message sent from the phone therefore shows its "> title" line as a
+    quotation in the web chat. Worth bringing the web in line.
+
+    THE REST. The top of the chat with the Selu is one row (face, name,
+    status). Inside a conversation on the iPhone the tabs are hidden;
+    back leads to them. The send arrow is inside the field and only there
+    when there is something to send. An empty chat offers three things
+    to begin with. On Today the day is a grouped list: what waits under
+    "For you", then "Coming up", then now with the time, then what has
+    been; each line has a tile for its kind (conversation, calendar,
+    reminder, something the Selu did), and a day with nothing on it says
+    so.
+
+    Docs updated in selu-site, both languages: user-guide/channels/ios
+    ("Where to start", "While you talk", "The panel, if you want it",
+    new "Answering a card") and user-guide/selu/today ("Reply").
