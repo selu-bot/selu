@@ -178,6 +178,13 @@ pub struct ConversationMessage {
     /// person's voice, or said aloud by the Selu.
     #[serde(default)]
     pub spoken: bool,
+    /// The card this message is about: an answer the person typed to it, or
+    /// the words of a button the Selu carried out. Not the card's own place
+    /// in the chat — that is `card_id`. Always present; `null` when the
+    /// message is about no card. Kept as stored after the card is gone.
+    pub about_card_id: Option<String>,
+    /// That card's title when the message was stored. Always present.
+    pub about_card_title: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -475,8 +482,8 @@ pub async fn list_messages(
     conversation_id: &str,
     limit: i64,
 ) -> Result<Vec<ConversationMessage>> {
-    let rows = sqlx::query_as::<_, (String, String, String, String, Option<String>, Option<String>, Option<String>, i64, Option<String>, i64)>(
-        "SELECT id, role, content, created_at, tool_calls_json, tool_call_id, attachments_json, compacted, card_id, spoken FROM messages WHERE thread_id = ? ORDER BY julianday(created_at) DESC, rowid DESC LIMIT ?",
+    let rows = sqlx::query_as::<_, (String, String, String, String, Option<String>, Option<String>, Option<String>, i64, Option<String>, i64, Option<String>, Option<String>)>(
+        "SELECT id, role, content, created_at, tool_calls_json, tool_call_id, attachments_json, compacted, card_id, spoken, about_card_id, about_card_title FROM messages WHERE thread_id = ? ORDER BY julianday(created_at) DESC, rowid DESC LIMIT ?",
     )
     .bind(conversation_id)
     .bind(limit.clamp(1, 200))
@@ -498,6 +505,8 @@ pub async fn list_messages(
                 compacted: r.7 != 0,
                 card_id: r.8,
                 spoken: r.9 != 0,
+                about_card_id: r.10,
+                about_card_title: r.11,
             }
             .canonicalized()
         })

@@ -292,16 +292,58 @@ async fn a_tool_action_asks_the_selu_in_its_chat_with_the_words_on_the_button() 
         said,
         vec![
             ("assistant", "**Dentist clashes**\n\nDetails."),
-            (
-                "user",
-                "Move the dentist to Friday 10:00\n\n> Dentist clashes"
-            ),
+            ("user", "Move the dentist to Friday 10:00"),
             ("assistant", "Done — Friday at ten."),
         ]
     );
+    // Which card the words belong to is stored beside them, not in them.
+    let about: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT about_card_id, about_card_title FROM messages WHERE thread_id = ?
+         ORDER BY created_at, rowid",
+    )
+    .bind(&thread_id)
+    .fetch_all(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        about,
+        vec![
+            (None, None),
+            (Some(card.id.clone()), Some("Dentist clashes".to_string())),
+            (None, None),
+        ]
+    );
+    // Everybody watching the chat is told the same.
+    let announced: String = sqlx::query_scalar(
+        "SELECT payload_json FROM conversation_events
+         WHERE event_type = 'message.created' AND run_id = ? ORDER BY rowid LIMIT 1",
+    )
+    .bind(&run.id)
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    let announced: Value = serde_json::from_str(&announced).unwrap();
+    assert_eq!(
+        announced["message"]["content"],
+        "Move the dentist to Friday 10:00"
+    );
+    assert_eq!(announced["message"]["about_card_id"], card.id.as_str());
+    assert_eq!(announced["message"]["about_card_title"], "Dentist clashes");
     // It was an ordinary chat turn: the user's permissions decide what runs.
     let calls = app.model.calls().await;
     assert_eq!(calls.len(), calls_before + 1);
+    // The Selu reads which card the button was on, by its id.
+    let asked = calls[calls_before]
+        .messages
+        .last()
+        .unwrap()
+        .content
+        .as_text();
+    assert!(
+        asked.contains(&format!("About your card {}, titled \"Dentist clashes\", which is in this chat above. A button on it has been used", card.id))
+            && asked.ends_with("]\nMove the dentist to Friday 10:00"),
+        "{asked}"
+    );
     assert!(
         !calls[calls_before]
             .tool_names

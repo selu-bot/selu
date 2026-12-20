@@ -204,6 +204,8 @@ struct Unsummarised {
     content: String,
     /// A card: something the Selu told on its own, not a reply.
     card: bool,
+    /// The title of the card a message of the user is about, if any.
+    about: Option<String>,
 }
 
 /// One pass: if the messages after the mark exceed the budget, ask the
@@ -242,7 +244,7 @@ pub async fn fold_older_messages(
     let window = budget.fold_max_messages.max(budget.trigger_messages + 1) + keep_recent;
     let window_limit = window as i64;
     let rows = sqlx::query!(
-        r#"SELECT id AS "id!", role, content, card_id FROM messages
+        r#"SELECT id AS "id!", role, content, card_id, about_card_title FROM messages
            WHERE thread_id = ? AND compacted = 0
              AND (? IS NULL OR created_at > ? OR (created_at = ? AND rowid > ?))
            ORDER BY created_at ASC, rowid ASC
@@ -262,6 +264,7 @@ pub async fn fold_older_messages(
         role: row.role,
         content: row.content,
         card: row.card_id.is_some(),
+        about: row.about_card_title,
     })
     .collect::<Vec<_>>();
 
@@ -362,6 +365,10 @@ fn transcript_of(rows: &[Unsummarised]) -> String {
             text.push_str(" […]");
         }
         out.push_str(speaker);
+        // What the user answered a card with keeps which card it was.
+        if let ("user", Some(title)) = (row.role.as_str(), row.about.as_deref()) {
+            out.push_str(&format!(" (about the card \"{}\")", title.trim()));
+        }
         out.push_str(": ");
         out.push_str(&text);
         out.push_str("\n\n");

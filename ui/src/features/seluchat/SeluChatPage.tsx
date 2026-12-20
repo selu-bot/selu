@@ -76,6 +76,17 @@ export function cardForMessage(message: Message, cards: Card[]): Card | null {
 }
 
 /**
+ * The card a message about it can go to: one that is still there and has
+ * its place among the messages on screen. A card that is gone, or whose
+ * place is further back than the chat shows, has nowhere to go to.
+ */
+export function cardToShow(cardId: string, cards: Card[], messages: Message[]): Card | null {
+  const card = cards.find((candidate) => candidate.id === cardId)
+  if (!card) return null
+  return messages.some((message) => cardForMessage(message, [card])) ? card : null
+}
+
+/**
  * The one line under the Selu's name: what it is doing, or what it has. What
  * is waiting is said in the server's own sentence when there is one, so the
  * web, the phone and its widgets use the same words.
@@ -192,16 +203,26 @@ export function SeluChatPage({ cardId, answering = false }: { cardId: string | n
   // The quiet line: while nothing is going on, the last thing it looked at and left alone.
   const quiet = (state === 'resting' || (state === 'asleep' && !thread.streamDown)) && openCards.length === 0 ? quietEntry(home.data?.activity) : null
 
+  // From a message about a card to the card: it is brought into view,
+  // framed, and the keyboard is on it.
+  const [shown, setShown] = useState<string | null>(null)
+  const showCard = (id: string) => cardToShow(id, allCards, thread.visibleMessages) ? () => {
+    setShown(id)
+    const place = document.getElementById(cardElementId(id))
+    place?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' })
+    place?.focus({ preventScroll: true })
+  } : undefined
+
   const renderMessage = (message: Message) => {
     const card = cardForMessage(message, allCards)
     if (!card) return null
-    return <div key={message.id} id={cardElementId(card.id)} className="selu-chat-card">
+    return <div key={message.id} id={cardElementId(card.id)} className="selu-chat-card" tabIndex={-1}>
       <CardView
         card={card}
         controls={controls}
         time={formatInTimeZone(card.created_at, locale, timezone, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}
         // The card being answered stays framed; otherwise the one arrived at.
-        highlighted={(replyingTo ?? cardId) === card.id}
+        highlighted={(replyingTo ?? shown ?? cardId) === card.id}
         // While the question is kept above the composer, it is answered there and only there.
         answeredBelow={!pendingApproval && waitingCard?.id === card.id}
       />
@@ -245,6 +266,7 @@ export function SeluChatPage({ cardId, answering = false }: { cardId: string | n
             <p>{copy.welcomeBody.replace('{name}', name)}</p>
           </div>}
           renderMessage={renderMessage}
+          showCard={showCard}
           pinApproval
           pinned={waitingCard && <PinnedApprovalCard card={waitingCard} controls={controls}
             onShow={() => document.getElementById(cardElementId(waitingCard.id))?.scrollIntoView({ behavior: 'smooth', block: 'center' })} />}

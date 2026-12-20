@@ -113,6 +113,26 @@ pub struct TurnExtras {
     /// The message was spoken and recognised, and the reply will be read
     /// aloud by a voice in front (see `voice`).
     pub spoken: bool,
+    /// The card the message is about, when it answers one (see
+    /// `messages.about_card_id`). Stored beside the words, never in them.
+    pub about_card: Option<AboutCard>,
+}
+
+/// The card a message is about: its id, and its title at that moment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AboutCard {
+    pub id: String,
+    pub title: String,
+}
+
+impl AboutCard {
+    /// The card as a message names it. The title is one line.
+    pub fn of(card: &crate::proactive::cards::Card) -> Self {
+        Self {
+            id: card.id.clone(),
+            title: card.title.split_whitespace().collect::<Vec<_>>().join(" "),
+        }
+    }
 }
 
 /// What may happen after a turn's reply is stored.
@@ -458,9 +478,15 @@ async fn store_inbound_message(
         let now_ms = chrono::Utc::now()
             .format("%Y-%m-%dT%H:%M:%S%.3f")
             .to_string();
+        let about = turn.extras.about_card.as_ref();
+        let (about_card_id, about_card_title) = (
+            about.map(|about| about.id.as_str()),
+            about.map(|about| about.title.as_str()),
+        );
         match sqlx::query!(
-            "INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at, spoken) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            msg_id, pipe_id, thread_id, user_role, effective_user_text, now_ms, turn.extras.spoken
+            "INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at, spoken, about_card_id, about_card_title) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            msg_id, pipe_id, thread_id, user_role, effective_user_text, now_ms, turn.extras.spoken,
+            about_card_id, about_card_title
         )
         .execute(&state.db)
         .await
@@ -481,6 +507,7 @@ async fn store_inbound_message(
                             content: effective_text.clone(),
                             created_at: now_ms,
                             attachments: inbound_attachment_refs.clone(),
+                            about_card: turn.extras.about_card.clone(),
                         })
                         .await;
                 }

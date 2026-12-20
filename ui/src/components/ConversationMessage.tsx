@@ -57,16 +57,30 @@ type ConversationMessageProps = {
   feedback?: TurnFeedback
   language?: string
   timezone?: string
+  /** Goes to the card the message is about. Left out when that card has no place to go to (any more). */
+  onShowAbout?: () => void
 }
 
-export function ConversationMessage({ message, entering = false, feedback, language = 'en', timezone = 'UTC' }: ConversationMessageProps) {
+/**
+ * What a message says and the card it is about. The card is named by the
+ * message's own fields; a message without them that ends in one quoted line
+ * (stored before the fields existed, or sent by an app that has not been
+ * updated) names it there.
+ */
+export function saidAndAbout(message: Message): { text: string; about: string | null } {
+  const content = displayContent(message)
+  if (message.about_card_id) return { text: content, about: message.about_card_title?.trim() || null }
+  return message.role === 'user' ? splitCardQuote(content) : { text: content, about: null }
+}
+
+export function ConversationMessage({ message, entering = false, feedback, language = 'en', timezone = 'UTC', onShowAbout }: ConversationMessageProps) {
   const activities = toolActivityNames(message)
   if (activities) return <ToolActivities names={activities} />
   if (message.role === 'tool') return <ToolMessage message={message} />
   if (message.role === 'system') return null
   const photos = displayablePhotos(message.attachments)
   // What the person said about a card names the card in a line of its own.
-  const said = message.role === 'user' ? splitCardQuote(displayContent(message)) : { text: displayContent(message), about: null }
+  const said = saidAndAbout(message)
   const content = said.text
   const hasText = Boolean(content.trim())
   if (!hasText && !said.about && photos.length === 0) return null
@@ -80,7 +94,9 @@ export function ConversationMessage({ message, entering = false, feedback, langu
       </div>
       <PhotoAttachments photos={photos} />
       {(hasText || said.about) && <div className="message-surface">
-        {said.about && <p className="message-about" aria-label={t('saidAbout').replace('{title}', said.about)}><Reply aria-hidden="true" /><span>{said.about}</span></p>}
+        {said.about && (onShowAbout
+          ? <button type="button" className="message-about is-link" aria-label={t('saidAbout').replace('{title}', said.about)} title={t('showAboutCard')} onClick={onShowAbout}><Reply aria-hidden="true" /><span>{said.about}</span></button>
+          : <p className="message-about" aria-label={t('saidAbout').replace('{title}', said.about)}><Reply aria-hidden="true" /><span>{said.about}</span></p>)}
         {hasText && <Markdown>{content}</Markdown>}
       </div>}
       {message.role === 'assistant' && <div className="message-actions">

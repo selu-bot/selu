@@ -239,6 +239,9 @@
   /* Said about a card: which one, small, above the words. */
   .message-about { display: flex; align-items: flex-start; gap: 6px; margin: 0 0 4px; color: var(--ink-soft); font-size: 12px; line-height: 1.45; }
   .message-surface .message-about { margin: 0 0 4px; }
+  button.message-about { padding: 0; border: 0; background: none; font: inherit; font-size: 12px; text-align: left; cursor: pointer; border-radius: 6px; }
+  button.message-about:hover span { text-decoration: underline; }
+  button.message-about:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; }
   .message-about svg { flex: none; width: 13px; height: 13px; margin-top: 2px; }
   .message-about span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: anywhere; }
   .message-surface blockquote { margin-left: 0; padding-left: 15px; border-left: 3px solid color-mix(in srgb, var(--coral) 55%, transparent); color: var(--ink-soft); }

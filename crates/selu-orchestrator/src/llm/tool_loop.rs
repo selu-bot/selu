@@ -111,6 +111,8 @@ pub enum LoopEvent {
         content: String,
         created_at: String,
         attachments: Vec<crate::agents::artifacts::ArtifactRef>,
+        /// The card the message is about, when it answers one.
+        about_card: Option<crate::agents::engine::AboutCard>,
     },
     /// A tool interaction message was added to the conversation.
     /// Used for incremental persistence so reconnecting clients see

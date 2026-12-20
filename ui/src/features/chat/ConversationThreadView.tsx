@@ -19,6 +19,8 @@ type ThreadViewProps = {
   intro?: ReactNode
   /** Draws a message differently (a card in the Selu chat). Return null for the ordinary message. */
   renderMessage?: (message: Message) => ReactNode
+  /** For a message about a card: how to go to that card, or nothing when it has no place here (any more). */
+  showCard?: (cardId: string) => (() => void) | undefined
   /** Keep an open approval pinned above the composer instead of at the end of the messages. */
   pinApproval?: boolean
   /** Something else that stays above the composer until it is dealt with (a card that asks for the person's okay). */
@@ -32,7 +34,7 @@ type ThreadViewProps = {
 }
 
 /** The messages of a conversation, what is happening right now, and the composer. */
-export function ConversationThreadView({ thread, language, timezone, supportsPhotoUploads, commands, intro, renderMessage, pinApproval = false, pinned, focusComposerKey, openAtId, readOnlyNote }: ThreadViewProps) {
+export function ConversationThreadView({ thread, language, timezone, supportsPhotoUploads, commands, intro, renderMessage, showCard, pinApproval = false, pinned, focusComposerKey, openAtId, readOnlyNote }: ThreadViewProps) {
   const viewport = useRef<HTMLDivElement>(null)
   const openedAt = useRef<string | null>(null)
   const [showJump, setShowJump] = useState(false)
@@ -70,7 +72,7 @@ export function ConversationThreadView({ thread, language, timezone, supportsPho
     }}><div className="message-column">
       {intro}
       {snapshot.isLoading && <MessageSkeleton />}
-      {visibleMessages.map((message) => renderMessage?.(message) ?? <ConversationMessage key={message.id} message={message} language={language} timezone={timezone} feedback={message.id === thread.latestReplyId && thread.id ? { rating: snapshot.data?.latest_turn_rating ?? null, busy: thread.rateTurn.isPending, onRate: (rating) => thread.rateTurn.mutate({ id: thread.id!, rating }) } : undefined} />)}
+      {visibleMessages.map((message) => renderMessage?.(message) ?? <ConversationMessage key={message.id} message={message} language={language} timezone={timezone} onShowAbout={message.about_card_id ? showCard?.(message.about_card_id) : undefined} feedback={message.id === thread.latestReplyId && thread.id ? { rating: snapshot.data?.latest_turn_rating ?? null, busy: thread.rateTurn.isPending, onRate: (rating) => thread.rateTurn.mutate({ id: thread.id!, rating }) } : undefined} />)}
       <ActivityTrail items={thread.progress} active={active} />
       {!pinApproval && approvalCard}
       <StreamingMessage parts={thread.streamedParts} text={thread.streamedText} />

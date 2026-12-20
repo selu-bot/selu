@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at, spoken, about_card_id, about_card_title) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 9
+    },
+    "nullable": []
+  },
+  "hash": "a1006d683d535603be0323e69cc50bc050781378e8d2842a141299344775e8b6"
+}

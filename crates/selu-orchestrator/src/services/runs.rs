@@ -408,6 +408,7 @@ pub async fn open_run(state: &AppState, request: &RunRequest) -> Result<Run> {
         && !request.input.skip_user_persist
     {
         if let Some(message_id) = &request.input.client_message_id {
+            let about = request.input.extras.about_card.as_ref();
             let message = ConversationMessage {
                 id: message_id.clone(),
                 role: "user".to_owned(),
@@ -419,6 +420,8 @@ pub async fn open_run(state: &AppState, request: &RunRequest) -> Result<Run> {
                 compacted: false,
                 card_id: None,
                 spoken: false,
+                about_card_id: about.map(|about| about.id.clone()),
+                about_card_title: about.map(|about| about.title.clone()),
             };
             run.publish(
                 state,
@@ -749,9 +752,11 @@ impl Run {
                 content,
                 created_at,
                 attachments,
+                about_card,
             } => {
                 let entity_id = id.clone();
-                let message = persisted_user_message(id, content, created_at, attachments);
+                let message =
+                    persisted_user_message(id, content, created_at, attachments, about_card);
                 (
                     "message.created",
                     entity_id,
@@ -809,7 +814,9 @@ fn persisted_user_message(
     content: String,
     created_at: String,
     attachments: Vec<ArtifactRef>,
+    about_card: Option<crate::agents::engine::AboutCard>,
 ) -> ConversationMessage {
+    let (about_card_id, about_card_title) = about_card.map(|about| (about.id, about.title)).unzip();
     ConversationMessage {
         id,
         role: "user".to_owned(),
@@ -821,6 +828,8 @@ fn persisted_user_message(
         compacted: false,
         card_id: None,
         spoken: false,
+        about_card_id,
+        about_card_title,
     }
 }
 
@@ -903,8 +912,14 @@ mod tests {
                 mime_type: "image/jpeg".into(),
                 size_bytes: 4,
             }],
+            Some(crate::agents::engine::AboutCard {
+                id: "card-1".into(),
+                title: "The roofer wrote".into(),
+            }),
         );
         let payload = serde_json::json!({ "message": message });
+        assert_eq!(payload["message"]["about_card_id"], "card-1");
+        assert_eq!(payload["message"]["about_card_title"], "The roofer wrote");
 
         assert_eq!(payload["message"]["id"], "message-1");
         assert_eq!(payload["message"]["content"], "");

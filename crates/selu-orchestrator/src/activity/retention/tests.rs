@@ -100,6 +100,7 @@ by_day_and_at_night!(
     a_skill_that_is_uninstalled_leaves_nothing_of_its_content_with_anybody,
     a_person_removes_their_own_card_or_entry_and_nobody_elses,
     removing_a_card_that_still_asks_closes_its_question_unanswered,
+    what_a_person_answered_to_a_card_stays_when_the_card_goes,
 );
 
 struct Post {
@@ -846,6 +847,103 @@ async fn call(
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     )
+}
+
+/// A message about a card is the person's own: when the card goes — after
+/// the period, or because they removed it — the message stays, still naming
+/// the card it was about. Only the card's own place in the chat goes.
+async fn what_a_person_answered_to_a_card_stays_when_the_card_goes(when: When) {
+    let app = test_app_at(when).await;
+    let post = post(&app).await;
+    let me = app.user_id.clone();
+    post.link(&app, &me).await;
+    let (pipe_id, thread_id) = crate::notifications::outbox::main_thread(&app.state.db, &me)
+        .await
+        .unwrap();
+    let answer = |id: &'static str, card_id: String| {
+        let (db, pipe_id, thread_id) = (app.state.db.clone(), pipe_id.clone(), thread_id.clone());
+        async move {
+            sqlx::query(
+                "INSERT INTO messages (id, pipe_id, thread_id, role, content, about_card_id, about_card_title)
+                 VALUES (?, ?, ?, 'user', 'Tell her yes', ?, 'Mara asks')",
+            )
+            .bind(id)
+            .bind(pipe_id)
+            .bind(thread_id)
+            .bind(card_id)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+    };
+    let kept = |id: &'static str| {
+        let db = app.state.db.clone();
+        async move {
+            sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
+                "SELECT content, about_card_id, about_card_title FROM messages WHERE id = ?",
+            )
+            .bind(id)
+            .fetch_optional(&db)
+            .await
+            .unwrap()
+        }
+    };
+
+    // After the period.
+    let aged = told_about_a_letter(&app, &post, &me, "sesame-aged").await;
+    settle_signals(&app).await;
+    answer("answer-aged", aged.clone()).await;
+    let later = Utc::now() + Duration::days(31);
+    purge(&app.state.db, later, days(&app.state.config))
+        .await
+        .unwrap();
+    assert_eq!(purge_derived(&app.state, later).await.unwrap().cards, 1);
+    assert!(
+        cards::get(&app.state.db, &me, &aged)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        kept("answer-aged").await,
+        Some((
+            "Tell her yes".to_string(),
+            Some(aged.clone()),
+            Some("Mara asks".to_string())
+        ))
+    );
+
+    // Removed by the person.
+    let removed = told_about_a_letter(&app, &post, &me, "sesame-removed").await;
+    settle_signals(&app).await;
+    answer("answer-removed", removed.clone()).await;
+    assert!(remove_card(&app.state, &me, &removed).await.unwrap());
+    assert_eq!(
+        kept("answer-removed").await,
+        Some((
+            "Tell her yes".to_string(),
+            Some(removed.clone()),
+            Some("Mara asks".to_string())
+        ))
+    );
+    // The card's own place in the chat is what went.
+    let places: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE card_id IN (?, ?)")
+        .bind(&aged)
+        .bind(&removed)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(places, 0);
+    // And the conversation still lists the answers, as they were.
+    let listed = crate::services::conversations::list_messages(&app.state.db, &thread_id, 50)
+        .await
+        .unwrap();
+    let about: Vec<Option<&str>> = listed
+        .iter()
+        .filter(|message| message.role == "user")
+        .map(|message| message.about_card_id.as_deref())
+        .collect();
+    assert_eq!(about, [Some(aged.as_str()), Some(removed.as_str())]);
 }
 
 async fn a_person_removes_their_own_card_or_entry_and_nobody_elses(when: When) {

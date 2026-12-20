@@ -10,8 +10,9 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals())
 
-function render(message: Partial<Message>) {
+function render(message: Partial<Message>, onShowAbout?: () => void) {
   return renderToStaticMarkup(createElement(ConversationMessage, {
+    onShowAbout,
     message: {
       id: 'message-1',
       role: 'user',
@@ -143,7 +144,63 @@ describe('ConversationMessage localized tool activity', () => {
   })
 })
 
-describe('a message said about a card', () => {
+describe('a message that names the card it is about', () => {
+  const answer = { content: 'Tell her Friday works', about_card_id: 'card-1', about_card_title: 'Karin asks about Friday' }
+
+  it('shows the card from its fields, above the words as they were typed', () => {
+    const html = render(answer)
+    expect(html).toContain('<p class="message-about" aria-label="About: Karin asks about Friday">')
+    expect(html).toContain('<span>Karin asks about Friday</span>')
+    expect(html).toContain('<p>Tell her Friday works</p>')
+    expect(html.indexOf('message-about')).toBeLessThan(html.indexOf('Tell her Friday works'))
+  })
+
+  it('goes to the card when there is one to go to', () => {
+    const html = render(answer, () => undefined)
+    expect(html).toContain('<button type="button" class="message-about is-link" aria-label="About: Karin asks about Friday" title="Show this card">')
+    expect(html).not.toContain('<p class="message-about"')
+  })
+
+  it('still says what it was about when the card is gone, without leading anywhere', () => {
+    // The page hands in no way to the card: it is not there any more.
+    const html = render(answer, undefined)
+    expect(html).toContain('<p class="message-about" aria-label="About: Karin asks about Friday">')
+    expect(html).not.toContain('<button')
+  })
+
+  it('shows the words of a card button the Selu carried out the same way', () => {
+    const html = render({ content: 'Move it to 11:00', about_card_id: 'card-2', about_card_title: 'Dentist clashes' })
+    expect(html).toContain('aria-label="About: Dentist clashes"')
+    expect(html).toContain('<p>Move it to 11:00</p>')
+  })
+
+  it('shows photos sent about a card with the card alone', () => {
+    const html = render({
+      ...answer,
+      // What the server stores for photos that came with no words.
+      content: 'User sent image attachment(s) without accompanying text. Interpret what is visible and respond helpfully.\n\nAttached image artifacts:\n- garden.jpg',
+      attachments: [{ artifact_id: 'photo-1', filename: 'garden.jpg', mime_type: 'image/jpeg', size_bytes: 42 }],
+    })
+    expect(html).toContain('aria-label="About: Karin asks about Friday"')
+    expect(html).not.toContain('Attached image artifacts')
+    expect(html).not.toContain('without accompanying text')
+  })
+
+  it('leaves a quoted line the person typed themselves a quotation', () => {
+    const html = render({ ...answer, content: 'She wrote\n\n> See you Friday' })
+    expect(html).toContain('<span>Karin asks about Friday</span>')
+    expect(html).toContain('<blockquote>')
+    expect(html.match(/message-about/g)).toHaveLength(1)
+  })
+
+  it('names nothing when the title was not kept', () => {
+    const html = render({ content: 'Fine', about_card_id: 'card-1', about_card_title: null })
+    expect(html).not.toContain('message-about')
+    expect(html).toContain('<p>Fine</p>')
+  })
+})
+
+describe('a message that names its card in its text, as older ones do', () => {
   it('names the card in a small line above the words, not as a quotation', () => {
     const html = render({ content: 'Tell her Friday works\n\n> Karin asks about Friday' })
     expect(html).toContain('<p class="message-about" aria-label="About: Karin asks about Friday">')
@@ -153,7 +210,12 @@ describe('a message said about a card', () => {
     expect(html.indexOf('message-about')).toBeLessThan(html.indexOf('Tell her Friday works'))
   })
 
-  it('shows the words of a card button the Selu carried out the same way', () => {
+  it('has nowhere to go to: the text does not say which card it was', () => {
+    const html = render({ content: 'Tell her Friday works\n\n> Karin asks about Friday' }, undefined)
+    expect(html).not.toContain('<button')
+  })
+
+  it('shows the words of a card button from before the same way', () => {
     const html = render({ content: 'Move it to 11:00\n\n> Dentist clashes' })
     expect(html).toContain('aria-label="About: Dentist clashes"')
     expect(html).toContain('<p>Move it to 11:00</p>')

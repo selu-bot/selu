@@ -16,6 +16,8 @@
   .selu-chat-welcome p { margin: 0; color: var(--ink-soft); font-size: 14px; line-height: 1.6; }
   .selu-chat-unavailable { display: grid; place-items: center; padding: 32px; }
   .selu-chat-card { width: min(650px, calc(100% - 46px)); margin-left: 46px; scroll-margin: 24px; }
+  /* Arrived at from a message about it: the card's own frame shows where the keyboard is. */
+  .selu-chat-card:focus { outline: none; }
   .pinned-approval { width: min(830px, calc(100% - 48px)); margin: 0 auto; padding-top: 8px; }
   .pinned-approval .approval-card { width: 100%; margin-left: 0; }
   .approval-body { max-height: 132px; margin-top: 4px; overflow-y: auto; color: var(--ink-soft); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }

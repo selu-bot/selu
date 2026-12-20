@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { api, type ConversationEvent, type Message, type Run, type Snapshot, type TurnRating } from '../../api'
+import { ApiError, api, type ConversationEvent, type Message, type Run, type Snapshot, type TurnRating } from '../../api'
 import { t } from '../../i18n'
 import { useNotices } from '../../notices'
 import { isToolCallPlaceholder } from '../../components/ConversationMessage'
 import { removeConversation, type ConversationPages } from '../../shared/conversations'
 import { photoUploadPayload, preparePhotoFiles, type SelectedPhoto } from '../../shared/photoUploads'
-import { composeCardQuote, type CardReply } from '../../shared/cardQuote'
+import type { CardReply } from '../../shared/cardQuote'
 import { failedSendQueryKey, messageIdForSend, type RetryableSend } from '../../shared/sendRetry'
 import { HOME_KEY, cardFromEvent, dropCardEverywhere, readApprovalsAgain, removedIdFromEvent, showCardEverywhere } from '../home/forYouApi'
 
@@ -26,7 +26,7 @@ export function useConversationThread(selected: string | null) {
   const [draft, setDraft] = useState('')
   const [photos, setPhotos] = useState<SelectedPhoto[]>([])
   const [retryMessageId, setRetryMessageId] = useState<string | null>(null)
-  // The card being answered: what is sent next says it is about it.
+  // The card being answered: what is sent next is about it.
   const [reply, setReply] = useState<CardReply | null>(null)
   const [photoSelectionBusy, setPhotoSelectionBusy] = useState(false)
   const [streamedParts, setStreamedParts] = useState<Record<string, string[]>>({})
@@ -95,16 +95,17 @@ export function useConversationThread(selected: string | null) {
   }, [justCompleted])
 
   const send = useMutation({
-    mutationFn: ({ text, about, messageId, selectedPhotos }: { text: string; about: CardReply | null; messageId: string; selectedPhotos: SelectedPhoto[] }) => api.send(selected!, saidAbout(text, about), messageId, photoUploadPayload(selectedPhotos)),
+    mutationFn: ({ text, about, messageId, selectedPhotos }: { text: string; about: CardReply | null; messageId: string; selectedPhotos: SelectedPhoto[] }) => api.send(selected!, text, messageId, photoUploadPayload(selectedPhotos), cardSentWith(text, about)?.cardId ?? null),
     onMutate: ({ text, about, messageId, selectedPhotos }) => {
       cache.setQueryData<Snapshot>(['conversation', selected], (old) => old ? {
         ...old,
         messages: old.messages.some((message) => message.id === messageId) ? old.messages : [...old.messages, {
           id: messageId,
           role: 'user',
-          content: saidAbout(text, about),
+          content: text,
           created_at: new Date().toISOString(),
           compacted: false,
+          ...aboutFields(cardSentWith(text, about)),
           attachments: selectedPhotos.map(({ filename, mime_type, preview_url, size_bytes }) => ({ filename, mime_type, preview_url, size_bytes })),
         }],
       } : old)
@@ -115,9 +116,11 @@ export function useConversationThread(selected: string | null) {
       setFailed(false)
     },
     onError: (error, variables) => {
-      // It goes back as it was typed, with the card on the composer again.
+      // It goes back as it was typed, with the card on the composer again —
+      // unless the card itself is what is gone: then only the words.
       setDraft(variables.text)
-      setReply(variables.about)
+      setReply(cardIsGone(error) ? null : variables.about)
+      if (cardIsGone(error)) void cache.invalidateQueries({ queryKey: ['cards'] })
       setPhotos(variables.selectedPhotos)
       setRetryMessageId(variables.messageId)
       setFailed(true)
@@ -202,11 +205,22 @@ export function useConversationThread(selected: string | null) {
 export type ConversationThread = ReturnType<typeof useConversationThread>
 
 /**
- * What is sent when a card is being answered: the words and, quoted, the
- * card they are about. A command stays a command.
+ * The card a message is sent with while one is being answered. The words go
+ * as they were typed; the card travels beside them. A message that begins
+ * with "/" is a command for the Selu itself and is about no card.
  */
-export function saidAbout(text: string, about: CardReply | null): string {
-  return about && !text.startsWith('/') ? composeCardQuote(text, about.title) : text
+export function cardSentWith(text: string, about: CardReply | null): CardReply | null {
+  return about && !text.startsWith('/') ? about : null
+}
+
+/** How a message names the card it is about, as the server returns it. */
+export function aboutFields(about: CardReply | null): Pick<Message, 'about_card_id' | 'about_card_title'> {
+  return { about_card_id: about?.cardId ?? null, about_card_title: about ? about.title.split(/\s+/).filter(Boolean).join(' ') : null }
+}
+
+/** The server refused a message because the card it was about is not there (any more). */
+export function cardIsGone(error: unknown): boolean {
+  return error instanceof ApiError && error.code === 'conversation.about_card_not_found'
 }
 
 /**

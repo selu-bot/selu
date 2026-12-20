@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT role, content, tool_call_id, tool_calls_json, card_id, created_at FROM messages\n         WHERE thread_id = ? AND pipe_id = ? AND compacted = 0\n           AND (? IS NULL OR created_at > ? OR (created_at = ? AND rowid > ?))\n         ORDER BY created_at DESC, rowid DESC\n         LIMIT ?",
+  "query": "SELECT role, content, tool_call_id, tool_calls_json, card_id, created_at, about_card_id, about_card_title FROM messages\n         WHERE thread_id = ? AND pipe_id = ? AND compacted = 0\n           AND (? IS NULL OR created_at > ? OR (created_at = ? AND rowid > ?))\n         ORDER BY created_at DESC, rowid DESC\n         LIMIT ?",
   "describe": {
     "columns": [
       {
@@ -68,6 +68,28 @@
             "name": "created_at"
           }
         }
+      },
+      {
+        "name": "about_card_id",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "about_card_id"
+          }
+        }
+      },
+      {
+        "name": "about_card_title",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "about_card_title"
+          }
+        }
       }
     ],
     "parameters": {
@@ -79,8 +101,10 @@
       true,
       true,
       true,
-      false
+      false,
+      true,
+      true
     ]
   },
-  "hash": "3b8ca30f4ee71b6697e3a04f0299fce7d5bd9820c12ec4722f04dfaa29642fc8"
+  "hash": "fc386f96d16c1d2b3aec4ddc750669bdf73f2d0f2d354bcf138b21b03db1a1da"
 }

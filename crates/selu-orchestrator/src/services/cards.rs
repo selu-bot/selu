@@ -74,6 +74,23 @@ pub async fn set_state(
     Ok(card)
 }
 
+/// The card a message written in `conversation_id` may be about: one of the
+/// person's own, and only in the conversation their cards live in (the chat
+/// with their Selu). `None` for anything else — a card of somebody else is
+/// answered like one that does not exist.
+pub async fn answerable(
+    state: &AppState,
+    user_id: &str,
+    conversation_id: &str,
+    card_id: &str,
+) -> Result<Option<Card>> {
+    let Some(card) = cards::get(&state.db, user_id, card_id).await? else {
+        return Ok(None);
+    };
+    let (_, thread_id) = outbox::main_thread(&state.db, user_id).await?;
+    Ok((thread_id == conversation_id).then_some(card))
+}
+
 /// Put a card away until `until`; it comes back by itself.
 pub async fn snooze(
     state: &AppState,
@@ -408,8 +425,9 @@ pub async fn perform_action_with(
         .ok_or(CardError::NotFound)?;
     outbox::publish_card(state, user_id, "card.updated", &card).await;
 
-    // The words on the button, and which card they belong to.
-    let text = format!("{label}\n\n> {}", card.title);
+    // The words on the button. Which card they belong to is stored beside
+    // them (`about_card_id`), not written into them.
+    let text = label.to_string();
     let request = RunRequest {
         user_id: user_id.to_string(),
         thread_id: thread_id.clone(),
@@ -423,7 +441,10 @@ pub async fn perform_action_with(
             location_context: None,
             client_message_id: Some(Uuid::new_v4().to_string()),
             skip_user_persist: false,
-            extras: Default::default(),
+            extras: crate::agents::engine::TurnExtras {
+                about_card: Some(crate::agents::engine::AboutCard::of(&card)),
+                ..Default::default()
+            },
         },
         channel_kind: ChannelKind::Interactive,
         watch: RunWatch::Live,

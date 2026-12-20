@@ -12454,3 +12454,135 @@ entries:
     ("Reply", and the button that asks for an answer), user-guide/selu/chat
     ("Reply continues right here") and reference/api ("A message about a
     card", under the card button kinds).
+
+- id: 2026-12-20-message-about-a-card-field
+  date: 2026-12-20
+  pr:
+  area: api
+  type: changed
+  audience: both
+  summary: "A message names the card it is about in fields of its own (about_card_id, about_card_title) instead of a quoted line in its text; the Selu is told which card by id; the web app sends the field, shows the reference from it and goes to the card on a click"
+  affected_files:
+    - crates/selu-orchestrator/migrations/0134_about_card.sql
+    - crates/selu-orchestrator/src/api/conversations.rs
+    - crates/selu-orchestrator/src/services/conversations.rs
+    - crates/selu-orchestrator/src/services/cards.rs
+    - crates/selu-orchestrator/src/services/runs.rs
+    - crates/selu-orchestrator/src/agents/engine.rs
+    - crates/selu-orchestrator/src/agents/context.rs
+    - crates/selu-orchestrator/src/agents/told.rs
+    - crates/selu-orchestrator/src/agents/main_thread.rs
+    - ui/src/api.ts
+    - ui/src/shared/cardQuote.ts
+    - ui/src/components/ConversationMessage.tsx
+    - ui/src/features/chat/useConversationThread.ts
+    - ui/src/features/chat/ConversationThreadView.tsx
+    - ui/src/features/seluchat/SeluChatPage.tsx
+  docs_sections:
+    - reference/api
+    - user-guide/selu/today
+    - user-guide/selu/chat
+    - user-guide/channels/ios
+  details: |
+    Replaces "THE CARRIER STAYS TEXT" of 2026-12-20-web-answering-a-card.
+    Decided by Jan on 2026-12-20.
+
+    THE FIELDS. `messages` has two new nullable columns (migration 0134).
+    Every message object — in a conversation's `messages`, in
+    `message.created`, and the card's own message inside
+    `conversation.changed` — carries `about_card_id` (string or null) and
+    `about_card_title` (string or null). Both keys are always present,
+    explicit `null` when empty, so a client can tell from any message
+    that this server knows the field. The title is a copy taken when the
+    message is stored (whitespace and line breaks collapsed to single
+    spaces); it does not follow later changes of the card. Neither field
+    is cleared when the card is removed — by the daily retention pass, by
+    the person, or with a skill — so a client treats a card it cannot
+    find as gone: reference shown, no way to the card. `card_id` keeps
+    its meaning (the card's own place in the chat) and such rows still go
+    with the card; a message about a card never does. Consequence to
+    state in the retention section: the title of a removed card stays
+    readable on the messages that answered it.
+
+    SENDING. `POST /api/v1/conversations/{id}/messages` accepts optional
+    `about_card_id` (string; empty or blank counts as not sent). The card
+    must be the caller's own and the conversation must be the Selu chat
+    (the one `GET /api/v1/conversations/main` returns). Otherwise:
+    `404 conversation.about_card_not_found`, nothing stored, no run. The
+    words are "What you were answering is no longer there. Your message
+    was not sent." / "Das, worauf du antworten wolltest, gibt es nicht
+    mehr. Deine Nachricht wurde nicht gesendet." The card's status does
+    not matter as long as the card exists. The client sends the person's
+    words only, no quoted line; photos with no words: empty `text`. The
+    card becomes `opened` if it was pending, delivered or seen (counted
+    as opened, `card.updated` published), as with a `reply` button. A
+    message that starts with "/" is a command: the server ignores the
+    field for it (after still refusing an unknown card), and the web app
+    does not send it. A repeated `client_message_id` returns the first
+    run; the field is not checked again.
+
+    A `tool` BUTTON. The message the server writes is now the button's
+    label alone, with both fields set — no blank line and quoted title
+    any more. The run's `trigger_ref` still holds the card id.
+
+    WHAT THE SELU READS. Each user message already begins with a line the
+    system adds ("[Sent: Sat 2026-12-20 09:10]"). For a message about a
+    card that line goes on: "About your card <id>, titled "<title>"",
+    then either "which is in this chat above" (the card's own message is
+    among the messages the turn reads; that message's line then names
+    the same id: "[Card <id> — you sent this …") or, when it is not,
+    when the card was sent, what it said (up to 400 characters) and what
+    it rested on. Then what can be done with it: the labels of its
+    buttons while it is open, or that a button was used / it was put
+    away / its time has passed. A card that is gone: its id, the title
+    the message kept, and that nothing can be done with it. The system
+    prompt explains the line and tells the Selu to take the message as
+    being about exactly that card. The line is built on every read and
+    never stored: `content` stays the person's words. A voice
+    conversation reads the same history. The summary of the older part
+    of the Selu chat is written from a transcript that says "User (about
+    the card "<title>")" for such a message.
+
+    OLD MESSAGES AND OLD CLIENTS. Stored rows are not rewritten. A user
+    message with `about_card_id` null that ends with a blank line and one
+    quoted line is still shown as a small reference (no way to the card:
+    the text does not say which one). An app that still sends the quoted
+    line and no field keeps working as before; the Selu then reads the
+    title as text. With the field set, `content` is shown as it is — a
+    quoted line the person typed stays a quotation.
+
+    WEB APP. The reply bar sends `about_card_id` and the words alone. The
+    bubble shows the reference from the fields ("About: <title>" /
+    "Zu: <title>" for screen readers). When the card still exists and
+    has its place among the messages on screen, the reference is a
+    button ("Show this card" / "Diese Karte zeigen"): the chat scrolls to
+    the card (no animation with reduced motion), frames it and moves the
+    keyboard focus to it. Otherwise the reference is plain text. A send
+    refused with `conversation.about_card_not_found` puts the words back
+    in the field without the bar; every other failed send puts back
+    words and bar as before.
+
+    WHAT THE IPHONE APP HAS TO DO (not built here; ../selu-ios).
+    - Send `about_card_id` (in the app: `CardReply.cardID`) with the
+      person's words only; stop calling `CardQuote.compose` when the
+      server knows the field (the two keys are present on the messages it
+      reads). Against a server without the keys, keep the old form.
+    - Do not send the field with a message that starts with "/".
+    - Decode `about_card_id` and `about_card_title` on messages (snapshot
+      and `message.created`), show the reference from them, and jump to
+      the card when it is still there; a card it cannot find is gone:
+      reference, no jump.
+    - Keep `CardQuote.split` for messages whose `about_card_id` is null.
+      Do not split a message whose `about_card_id` is set.
+    - Handle `404 conversation.about_card_not_found`: bar goes, words go
+      back into the field.
+    - The words of a `tool` button now arrive without the quoted line and
+      with the fields.
+
+    Docs updated in selu-site, both languages: reference/api (message
+    object, send, error codes, new section "A message about a card" —
+    which also moves that text out of the middle of the button-kinds
+    table, where it had cut off the `connect` row — and the retention
+    table), user-guide/selu/today ("Reply") and user-guide/selu/chat
+    ("Reply continues right here"). user-guide/channels/ios is the
+    iPhone session's to write.

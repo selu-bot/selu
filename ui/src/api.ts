@@ -32,6 +32,14 @@ export type Message = {
   compacted: boolean
   /** Set when the message is a card Selu put into the Selu chat. */
   card_id?: string | null
+  /**
+   * The card this message is about — an answer typed to it, or the words of
+   * a button the Selu carried out. Not the card's own place in the chat
+   * (`card_id`). Stays as stored when the card is gone.
+   */
+  about_card_id?: string | null
+  /** That card's title when the message was stored. */
+  about_card_title?: string | null
   /** Said in a voice conversation: recognised from the person's voice, or said aloud by the Selu. */
   spoken?: boolean
   tool_calls?: unknown
@@ -160,9 +168,10 @@ export const api = {
   createConversation: () => apiRequest<Conversation>('/api/v1/conversations', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}),
   }),
-  send: (id: string, text: string, clientMessageId: string, attachments: PhotoUpload[] = []) => apiRequest<{ run: Run }>(
+  /** `aboutCardId`: the card the words are about; they are then sent as they were typed, with nothing naming the card. */
+  send: (id: string, text: string, clientMessageId: string, attachments: PhotoUpload[] = [], aboutCardId: string | null = null) => apiRequest<{ run: Run }>(
     `/api/v1/conversations/${id}/messages`,
-    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, client_message_id: clientMessageId, ...(attachments.length ? { attachments } : {}) }) },
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, client_message_id: clientMessageId, ...(attachments.length ? { attachments } : {}), ...(aboutCardId ? { about_card_id: aboutCardId } : {}) }) },
   ),
   /** `draft`: with a yes, the text as the person wants it sent instead of the one that was drafted. */
   decideApproval: (id: string, approved: boolean, draft?: string) => apiRequest<void>(`/api/v1/approvals/${id}/decision`, {

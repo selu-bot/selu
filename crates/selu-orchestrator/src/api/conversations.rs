@@ -16,12 +16,14 @@ use uuid::Uuid;
 
 use crate::{
     agents::{
-        engine::{ChannelKind, InboundAttachmentInput},
+        engine::{AboutCard, ChannelKind, InboundAttachmentInput, TurnExtras},
         improvement,
     },
     api::auth::{ApiPrincipal, json_error},
     commands,
     permissions::approvals,
+    proactive::cards::UserState,
+    services::cards as card_service,
     services::conversations::{self, ConversationRun},
     services::runs::{self, Run, RunInput, RunMode, RunRequest, RunStatus, RunTrigger, RunWatch},
     state::AppState,
@@ -495,6 +497,10 @@ struct SendMessageRequest {
     /// this one instead of refusing it.
     #[serde(default)]
     interrupt: bool,
+    /// The card the message is about, when it answers one. The words then
+    /// come without any line naming the card. Empty counts as not sent.
+    #[serde(default)]
+    about_card_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -634,6 +640,30 @@ async fn send_message(
     if let Err(code) = validate_photo_command(&text, &attachments) {
         return refused(&user, StatusCode::BAD_REQUEST, code);
     }
+    // A message about a card names one of the person's own cards, in the
+    // conversation their cards live in. Anything else is refused: a link
+    // that was dropped quietly would leave the Selu guessing which card.
+    let about_card = match request
+        .about_card_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        None => None,
+        Some(card_id) => {
+            match card_service::answerable(&state, &user.user_id, &conversation_id, card_id).await {
+                Ok(Some(card)) => Some(card),
+                Ok(None) => {
+                    return refused(
+                        &user,
+                        StatusCode::NOT_FOUND,
+                        "conversation.about_card_not_found",
+                    );
+                }
+                Err(error) => return internal_error(&user, error),
+            }
+        }
+    };
     let active: i64 = match sqlx::query_scalar(
         "SELECT COUNT(*) FROM conversation_runs WHERE thread_id = ? AND status IN ('queued','running','waiting_for_approval','cancelling')",
     ).bind(&conversation_id).fetch_one(&state.db).await {
@@ -655,6 +685,8 @@ async fn send_message(
     }
 
     let is_command = commands::is_command(&text);
+    // A command is for the Selu itself, not about a card: it carries none.
+    let about_card = about_card.filter(|_| !is_command);
     let request = RunRequest {
         user_id: user.user_id.clone(),
         thread_id: conversation_id,
@@ -668,7 +700,10 @@ async fn send_message(
             location_context: None,
             client_message_id: Some(request.client_message_id),
             skip_user_persist: false,
-            extras: Default::default(),
+            extras: TurnExtras {
+                about_card: about_card.as_ref().map(AboutCard::of),
+                ..Default::default()
+            },
         },
         channel_kind: ChannelKind::Interactive,
         watch: RunWatch::Live,
@@ -680,6 +715,14 @@ async fn send_message(
         Err(error) => return internal_error(&user, error),
     };
     let response = SendMessageResponse { run: run.record() };
+    // Answering a card is having opened it, wherever the answer was typed.
+    if let Some(card) = &about_card {
+        if let Err(error) =
+            card_service::set_state(&state, &user.user_id, &card.id, UserState::Opened).await
+        {
+            tracing::warn!(card_id = %card.id, "Could not mark an answered card as opened: {error:?}");
+        }
+    }
     if is_command {
         tokio::spawn(execute_command_run(state, run, request.input.text));
     } else {
@@ -730,6 +773,8 @@ async fn execute_command_run(state: AppState, run: Run, text: String) {
         compacted: false,
         card_id: None,
         spoken: false,
+        about_card_id: None,
+        about_card_title: None,
     };
     if let Err(error) = run
         .publish(
@@ -1060,6 +1105,10 @@ fn error_message(language: &str, code: &str) -> &'static str {
             "This conversation was held over a connection that is no longer there. You can still read it.",
             "Diese Unterhaltung lief über eine Verbindung, die es nicht mehr gibt. Du kannst sie weiterhin lesen.",
         ),
+        "conversation.about_card_not_found" => (
+            "What you were answering is no longer there. Your message was not sent.",
+            "Das, worauf du antworten wolltest, gibt es nicht mehr. Deine Nachricht wurde nicht gesendet.",
+        ),
         "conversation.invalid_message" => (
             "The message was empty or could not be read. Try sending it again.",
             "Die Nachricht war leer oder nicht lesbar. Schick sie bitte noch einmal.",
@@ -1253,6 +1302,24 @@ mod main_conversation_tests {
         crate::services::auth::create_session(&app.state.db, user_id)
             .await
             .unwrap()
+    }
+
+    /// Wait until a run has ended, and expect it to have gone well.
+    async fn finished(app: &TestApp, run_id: &str) {
+        for _ in 0..400 {
+            let status: String =
+                sqlx::query_scalar("SELECT status FROM conversation_runs WHERE id = ?")
+                    .bind(run_id)
+                    .fetch_one(&app.state.db)
+                    .await
+                    .unwrap();
+            if !matches!(status.as_str(), "queued" | "running") {
+                assert_eq!(status, "completed");
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the run did not finish");
     }
 
     fn keys(value: &Value) -> Vec<String> {
@@ -1584,6 +1651,199 @@ mod main_conversation_tests {
         assert!(app.state.looking.since(&app.user_id, &id, before));
     }
 
+    /// An answer to a card names it by id, beside the words. Only the
+    /// person's own card, in the chat their cards live in, is taken; the
+    /// message, the feed and the Selu all say which card it is.
+    #[tokio::test]
+    async fn a_message_about_a_card_is_stored_with_the_card_and_refused_for_any_other() {
+        use crate::proactive::cards::{self, Proposal};
+        let app = test_app().await;
+        let me = session(&app, &app.user_id).await;
+        let (_, main) = call(&app, "GET", "/api/v1/conversations/main", Some(&me), None).await;
+        let main_id = main["conversation"]["id"].as_str().unwrap().to_string();
+        let messages = format!("/api/v1/conversations/{main_id}/messages");
+        let card = cards::insert(
+            &app.state.db,
+            &app.user_id,
+            &Proposal {
+                kind: "heads_up".into(),
+                title: "The roofer\nwrote".into(),
+                body_md: "He can come on Thursday.".into(),
+                why: "You asked him.".into(),
+                topic_key: "roof".into(),
+                importance: 80,
+                urgency: "today".into(),
+                actions: Vec::new(),
+            },
+            "notify",
+            None,
+            Some("run-1"),
+            &[],
+        )
+        .await
+        .unwrap();
+        let send = |text: &str, about: Value| {
+            json!({ "text": text, "client_message_id": Uuid::new_v4().to_string(),
+                    "about_card_id": about })
+        };
+        let stored = || async {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM messages")
+                .fetch_one(&app.state.db)
+                .await
+                .unwrap()
+        };
+
+        // A card that does not exist, somebody else's card, and the
+        // person's own card in a conversation it does not live in.
+        let stranger = crate::devices::registry::tests::seed_user(&app.state.db).await;
+        let them = session(&app, &stranger).await;
+        let (_, theirs) = call(&app, "GET", "/api/v1/conversations/main", Some(&them), None).await;
+        let their_messages = format!(
+            "/api/v1/conversations/{}/messages",
+            theirs["conversation"]["id"].as_str().unwrap()
+        );
+        let (_, aside) = call(
+            &app,
+            "POST",
+            "/api/v1/conversations",
+            Some(&me),
+            Some(json!({})),
+        )
+        .await;
+        let aside_messages = format!(
+            "/api/v1/conversations/{}/messages",
+            aside["id"].as_str().unwrap()
+        );
+        for (path, who, about) in [
+            (&messages, &me, json!("no-such-card")),
+            (&their_messages, &them, json!(card.id)),
+            (&aside_messages, &me, json!(card.id)),
+        ] {
+            let (status, body) = call(
+                &app,
+                "POST",
+                path,
+                Some(who),
+                Some(send("Thursday is fine", about)),
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+            assert_eq!(body["error"]["code"], "conversation.about_card_not_found");
+            assert_eq!(keys(&body["error"]), ["code", "message"]);
+        }
+        assert_eq!(stored().await, 0, "nothing is stored for a refused message");
+        let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM conversation_runs")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+        assert_eq!(runs, 0);
+        assert_eq!(
+            cards::get(&app.state.db, &app.user_id, &card.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            card.status
+        );
+
+        // The person's own card: the words only, the card beside them.
+        app.model
+            .push(crate::llm::provider::LlmResponse::Text(
+                "I will tell him.".into(),
+            ))
+            .await;
+        let (status, sent) = call(
+            &app,
+            "POST",
+            &messages,
+            Some(&me),
+            Some(send("Thursday is fine", json!(card.id))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{sent}");
+        let run_id = sent["run"]["id"].as_str().unwrap().to_string();
+        finished(&app, &run_id).await;
+        let (_, snapshot) = call(&app, "GET", "/api/v1/conversations/main", Some(&me), None).await;
+        let listed = snapshot["messages"].as_array().unwrap();
+        assert_eq!(listed.len(), 2, "{listed:#?}");
+        assert_eq!(listed[0]["content"], "Thursday is fine");
+        assert_eq!(listed[0]["about_card_id"], card.id.as_str());
+        assert_eq!(listed[0]["about_card_title"], "The roofer wrote");
+        // It is not the card's own place in the chat.
+        assert_eq!(listed[0]["card_id"], Value::Null);
+        // Every message says so, also when it is about no card.
+        for message in listed {
+            let keys = keys(message);
+            assert!(
+                keys.contains(&"about_card_id".to_string())
+                    && keys.contains(&"about_card_title".to_string()),
+                "{message}"
+            );
+        }
+        assert_eq!(listed[1]["about_card_id"], Value::Null);
+        assert_eq!(listed[1]["about_card_title"], Value::Null);
+        // The feed announces the same message.
+        let announced: String = sqlx::query_scalar(
+            "SELECT payload_json FROM conversation_events
+             WHERE event_type = 'message.created' AND run_id = ? ORDER BY rowid LIMIT 1",
+        )
+        .bind(&run_id)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+        let announced: Value = serde_json::from_str(&announced).unwrap();
+        assert_eq!(announced["message"]["content"], "Thursday is fine");
+        assert_eq!(announced["message"]["about_card_id"], card.id.as_str());
+        assert_eq!(announced["message"]["about_card_title"], "The roofer wrote");
+        // Answering it is having opened it.
+        assert_eq!(
+            cards::get(&app.state.db, &app.user_id, &card.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            "opened"
+        );
+        // The Selu read which card, by id, and what it said: the card has
+        // no place in the chat it reads.
+        let calls = app.model.calls().await;
+        let read = calls
+            .iter()
+            .filter_map(|call| call.messages.last())
+            .map(|last| last.content.as_text().to_string())
+            .find(|text| text.ends_with("]\nThursday is fine"))
+            .expect("the chat call of the turn");
+        assert!(
+            read.contains(&format!(
+                "About your card {}, titled \"The roofer wrote\"",
+                card.id
+            )) && read.contains("it said: \"He can come on Thursday.\""),
+            "{read}"
+        );
+
+        // Sent without the field, or with an empty one: about no card.
+        app.model
+            .push(crate::llm::provider::LlmResponse::Text("Good.".into()))
+            .await;
+        let (status, sent) = call(
+            &app,
+            "POST",
+            &messages,
+            Some(&me),
+            Some(send("And otherwise?", json!("  "))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{sent}");
+        finished(&app, sent["run"]["id"].as_str().unwrap()).await;
+        let about: Option<String> = sqlx::query_scalar(
+            "SELECT about_card_id FROM messages WHERE content = 'And otherwise?'",
+        )
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+        assert_eq!(about, None);
+    }
+
     #[tokio::test]
     async fn errors_use_the_shared_envelope_in_the_callers_language() {
         let app = test_app().await;
@@ -1763,6 +2023,7 @@ mod main_conversation_tests {
     fn every_code_has_plain_words_in_both_languages() {
         const CODES: &[&str] = &[
             "conversation.not_found",
+            "conversation.about_card_not_found",
             "conversation.invalid_cursor",
             "conversation.invalid_title",
             "conversation.no_changes",

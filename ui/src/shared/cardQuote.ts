@@ -1,23 +1,16 @@
 /**
- * How a message says which card it is about: the words, a blank line, and
- * the card's title as one quoted line. The server writes this form when it
- * carries out a card's button ("Move it to 11:00", then the title), and the
- * iPhone app writes it for an answer typed to a card — so both clients and
- * the Selu read the same thing. Nothing but the title is added.
+ * How a message used to say which card it is about: the words, a blank
+ * line, and the card's title as one quoted line. Nothing writes this form
+ * any more — a message names its card in a field of its own
+ * (`about_card_id`) — but messages stored before that, and those of an app
+ * that has not been updated, still come in it and are read here.
  */
 const MARK = '\n\n> '
 
 /** The card a person is answering: what is typed next is about it. */
 export type CardReply = { cardId: string; title: string }
 
-/** `text` as a message about the card called `title`. */
-export function composeCardQuote(text: string, title: string): string {
-  const line = title.split(/[\r\n]+/).join(' ').trim()
-  if (!line) return text
-  return text ? `${text}${MARK}${line}` : `> ${line}`
-}
-
-/** What was said, and the card it was said about, if the message names one. */
+/** What was said, and the card it was said about, if the message names one in its text. */
 export function splitCardQuote(content: string): { text: string; about: string | null } {
   if (content.startsWith('> ') && !/[\r\n]/.test(content)) return { text: '', about: content.slice(2) }
   const found = content.lastIndexOf(MARK)

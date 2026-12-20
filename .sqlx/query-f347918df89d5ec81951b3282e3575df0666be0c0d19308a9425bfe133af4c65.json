@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", role, content, card_id FROM messages\n           WHERE thread_id = ? AND compacted = 0\n             AND (? IS NULL OR created_at > ? OR (created_at = ? AND rowid > ?))\n           ORDER BY created_at ASC, rowid ASC\n           LIMIT ?",
+  "query": "SELECT id AS \"id!\", role, content, card_id, about_card_title FROM messages\n           WHERE thread_id = ? AND compacted = 0\n             AND (? IS NULL OR created_at > ? OR (created_at = ? AND rowid > ?))\n           ORDER BY created_at ASC, rowid ASC\n           LIMIT ?",
   "describe": {
     "columns": [
       {
@@ -46,6 +46,17 @@
             "name": "card_id"
           }
         }
+      },
+      {
+        "name": "about_card_title",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "about_card_title"
+          }
+        }
       }
     ],
     "parameters": {
@@ -55,8 +66,9 @@
       true,
       false,
       false,
+      true,
       true
     ]
   },
-  "hash": "3ee3dba07fb3de3c39151833a0cff6ba5c1c9ef79d899d8157fa34d3256a3148"
+  "hash": "f347918df89d5ec81951b3282e3575df0666be0c0d19308a9425bfe133af4c65"
 }

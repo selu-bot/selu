@@ -445,7 +445,7 @@ pub(crate) async fn stored_history(
         .map(|scope| scope.after_created_at.as_str());
     let after_rowid = summary.as_ref().map_or(0, |scope| scope.after_rowid);
     let history = sqlx::query!(
-        "SELECT role, content, tool_call_id, tool_calls_json, card_id, created_at FROM messages
+        "SELECT role, content, tool_call_id, tool_calls_json, card_id, created_at, about_card_id, about_card_title FROM messages
          WHERE thread_id = ? AND pipe_id = ? AND compacted = 0
            AND (? IS NULL OR created_at > ? OR (created_at = ? AND rowid > ?))
          ORDER BY created_at DESC, rowid DESC
@@ -466,6 +466,17 @@ pub(crate) async fn stored_history(
     // Collect history messages in chronological order.
     // In a chat, the model also reads when each message of the user was sent,
     // and for a card of its own: when, why and on what it rested (`told`).
+    // A message about a card says which one, by id (`told::about_card`); the
+    // card's own message, when the turn reads it too, carries the same id.
+    let shown_cards: Vec<String> = history
+        .iter()
+        .filter_map(|row| row.card_id.clone())
+        .collect();
+    let answered_cards: Vec<String> = history
+        .iter()
+        .filter(|row| row.role == "user")
+        .filter_map(|row| row.about_card_id.clone())
+        .collect();
     let mut history_msgs: Vec<ChatMessage> = Vec::new();
     for row in history.into_iter().rev() {
         let role = row.role.as_str();
@@ -474,19 +485,50 @@ pub(crate) async fn stored_history(
         let tool_calls_json = row.tool_calls_json.as_deref();
 
         match role {
+            "user" if !proactive && row.about_card_id.is_some() => {
+                let card_id = row.about_card_id.as_deref().unwrap_or_default();
+                let about = super::told::about_card(
+                    db,
+                    user_id,
+                    card_id,
+                    row.about_card_title.as_deref(),
+                    shown_cards.iter().any(|shown| shown == card_id),
+                    history_tz,
+                )
+                .await;
+                history_msgs.push(ChatMessage::user(match about {
+                    Ok(about) => super::told::with_sent_line_about(
+                        content,
+                        &row.created_at,
+                        history_tz,
+                        &about,
+                    ),
+                    Err(e) => {
+                        debug!("Reading the card a message is about failed (non-fatal): {e}");
+                        super::told::with_sent_line(content, &row.created_at, history_tz)
+                    }
+                }));
+            }
             "user" if !proactive => history_msgs.push(ChatMessage::user(
                 super::told::with_sent_line(content, &row.created_at, history_tz),
             )),
             "user" => history_msgs.push(ChatMessage::user(content)),
             "assistant" => {
                 if let (false, Some(card_id)) = (proactive, row.card_id.as_deref()) {
-                    let line =
-                        super::told::card_line(db, user_id, card_id, &row.created_at, history_tz)
-                            .await
-                            .unwrap_or_else(|e| {
-                                debug!("Reading what a card rested on failed (non-fatal): {e}");
-                                None
-                            });
+                    let answered = answered_cards.iter().any(|answered| answered == card_id);
+                    let line = super::told::card_line(
+                        db,
+                        user_id,
+                        card_id,
+                        &row.created_at,
+                        history_tz,
+                        answered,
+                    )
+                    .await
+                    .unwrap_or_else(|e| {
+                        debug!("Reading what a card rested on failed (non-fatal): {e}");
+                        None
+                    });
                     if let Some(line) = line {
                         history_msgs.push(ChatMessage::assistant(format!("{line}\n{content}")));
                         continue;

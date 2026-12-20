@@ -31,7 +31,12 @@ Every message of the user begins with a line in square brackets saying when it w
 replies followed right after the message before them. A time you named in an earlier reply was \
 right when you said it — \"I will remind you at 09:11\", said at 09:10, is not a mistake \
 because it is 09:13 now. Only \"Current date and time\" is now. The lines in square brackets \
-are added for you: never write one yourself and do not mention them.";
+are added for you: never write one yourself and do not mention them.\n\n\
+When that line goes on with \"About your card\", the user wrote the message as an answer to \
+exactly that card, or pressed the button on it whose words the message is. The line names the \
+card by its id; a card that is still in this chat carries the same id in its own line. Take the \
+message as being about that card and no other, even when another card has the same title, and \
+do not ask which one is meant. The line also says what can still be done with the card.";
 
 /// A moment in the user's local time, the same way everywhere in the history.
 pub fn local_stamp(at: DateTime<Utc>, tz: Tz) -> String {
@@ -54,6 +59,108 @@ pub fn with_sent_line(content: &str, created_at: &str, tz: Tz) -> String {
         Some(line) => format!("{line}\n{content}"),
         None => content.to_string(),
     }
+}
+
+/// A user message that is about a card, with its line in front: when it was
+/// sent, and which card it answers (`about`, from [`about_card`]). One line,
+/// so [`split_sent_line`] takes it off like any other.
+pub fn with_sent_line_about(content: &str, created_at: &str, tz: Tz, about: &str) -> String {
+    let sent = parse_utc(created_at)
+        .map(|at| local_stamp(at, tz))
+        .unwrap_or_else(|_| "at a time that was not kept".to_string());
+    format!("{SENT_PREFIX}{sent}. {about}]\n{content}")
+}
+
+/// How much of a card's text travels with a message about it when the card
+/// itself is not among the messages the turn reads.
+const ABOUT_BODY_MAX_CHARS: usize = 400;
+
+/// Which card a message of the user is about, as the model reads it inside
+/// the message's own line: the card by id, and what can still be done with
+/// it. `in_window`: the card's own message is among the messages this turn
+/// reads — then it is only pointed at; otherwise what the card said and
+/// what it rested on come along, because the turn cannot see them.
+/// `stored_title` is what the message kept of the card, for one that is
+/// gone.
+///
+/// Built from the stored card every time and never written into the
+/// message, so the message stays the person's words.
+pub async fn about_card(
+    db: &SqlitePool,
+    user_id: &str,
+    card_id: &str,
+    stored_title: Option<&str>,
+    in_window: bool,
+    tz: Tz,
+) -> Result<String> {
+    let Some(card) = crate::proactive::cards::get(db, user_id, card_id).await? else {
+        let title = short(stored_title.unwrap_or_default(), 160);
+        return Ok(format!(
+            "About your card {card_id}, titled \"{title}\". That card is no longer kept: you \
+             cannot read it any more and nothing can be done with it"
+        ));
+    };
+    let mut about = format!(
+        "About your card {card_id}, titled \"{}\"",
+        short(&card.title, 160)
+    );
+    if in_window {
+        about.push_str(", which is in this chat above");
+    } else {
+        about.push_str(", which is not among the messages you can read here");
+        if let Some(at) = card
+            .delivered_at
+            .as_deref()
+            .or(Some(card.created_at.as_str()))
+            .and_then(|at| parse_utc(at).ok())
+        {
+            about.push_str(&format!("; you sent it on {}", local_stamp(at, tz)));
+        }
+        let body = short(&card.body_md, ABOUT_BODY_MAX_CHARS);
+        if !body.is_empty() {
+            about.push_str(&format!("; it said: \"{body}\""));
+        }
+        let signal_ids = sqlx::query_scalar!(
+            "SELECT signal_ids FROM cards WHERE id = ? AND user_id = ?",
+            card_id,
+            user_id
+        )
+        .fetch_optional(db)
+        .await?
+        .unwrap_or_default();
+        let basis = basis_of(db, user_id, &signal_ids).await?;
+        if !basis.is_empty() {
+            about.push_str(&format!("; it rested on: {}", basis_text(&basis, tz)));
+        }
+    }
+    about.push_str(". ");
+    if !crate::proactive::cards::OPEN_STATES.contains(&card.status.as_str()) {
+        about.push_str(match card.status.as_str() {
+            "acted" => "A button on it has been used; none is open any more",
+            "dismissed" => "The user has put it away; its buttons are no longer open",
+            "expired" => "Its time has passed; its buttons are no longer open",
+            "snoozed" => "The user has put it away until later",
+            _ => "Its buttons are no longer open",
+        });
+        return Ok(about);
+    }
+    let labels: Vec<String> = card
+        .actions
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|action| action.get("label").and_then(|label| label.as_str()))
+        .map(|label| format!("\"{}\"", short(label, 60)))
+        .collect();
+    if labels.is_empty() {
+        about.push_str("It is still in front of the user and has no buttons");
+    } else {
+        about.push_str(&format!(
+            "It is still in front of the user, with these buttons they can use: {}",
+            labels.join(", ")
+        ));
+    }
+    Ok(about)
 }
 
 /// A user message as it was typed, and the line that was put in front of it.
@@ -165,13 +272,23 @@ fn basis_text(basis: &[Basis], tz: Tz) -> String {
 /// The line in front of a card in the chat history: that it is the Selu's
 /// own, when it was sent, why, and what it rested on. `None` when the card
 /// is gone — the message then stands as it is.
+///
+/// `answered`: a message of the user in the same window is about this very
+/// card. The line then names the card by its id, the way that message's line
+/// does, so the two are matched exactly and not by title.
 pub async fn card_line(
     db: &SqlitePool,
     user_id: &str,
     card_id: &str,
     sent_at: &str,
     tz: Tz,
+    answered: bool,
 ) -> Result<Option<String>> {
+    let named = if answered {
+        format!(" {card_id}")
+    } else {
+        String::new()
+    };
     let Some(card) = sqlx::query!(
         "SELECT kind, why, topic_key, decision, signal_ids, run_id, rule_id FROM cards
          WHERE id = ? AND user_id = ?",
@@ -190,7 +307,7 @@ pub async fn card_line(
     // A reminder is told by core, in the user's words, at the time they chose.
     if card.topic_key.starts_with("reminder:") {
         return Ok(Some(format!(
-            "[Reminder — told to the user{when}, at the time they had asked to be reminded. \
+            "[Reminder{named} — told to the user{when}, at the time they had asked to be reminded. \
              It has been told.]"
         )));
     }
@@ -200,7 +317,7 @@ pub async fn card_line(
         "digest" => "kept for the user's next briefing",
         _ => "shown to the user without a notification",
     };
-    let mut line = format!("[Card — you sent this on your own{when}; {told}.");
+    let mut line = format!("[Card{named} — you sent this on your own{when}; {told}.");
     let why = short(&card.why, 300);
     if !why.is_empty() {
         line.push_str(&format!(" Why you spoke up: \"{why}\"."));

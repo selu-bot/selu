@@ -390,7 +390,7 @@ async fn a_card_without_signals_says_where_it_came_from_and_a_lost_card_says_not
     .await
     .unwrap();
     assert_eq!(
-        card_line(&db, &app.user_id, &looked.id, at, tz)
+        card_line(&db, &app.user_id, &looked.id, at, tz, false)
             .await
             .unwrap()
             .unwrap(),
@@ -420,7 +420,7 @@ async fn a_card_without_signals_says_where_it_came_from_and_a_lost_card_says_not
     .await
     .unwrap();
     assert_eq!(
-        card_line(&db, &app.user_id, &undeclared.id, "not a time", tz)
+        card_line(&db, &app.user_id, &undeclared.id, "not a time", tz, false)
             .await
             .unwrap()
             .unwrap(),
@@ -431,12 +431,251 @@ async fn a_card_without_signals_says_where_it_came_from_and_a_lost_card_says_not
 
     // Somebody else's card, or one that is gone.
     assert_eq!(
-        card_line(&db, "nobody", &looked.id, at, tz).await.unwrap(),
+        card_line(&db, "nobody", &looked.id, at, tz, false)
+            .await
+            .unwrap(),
         None
     );
     assert_eq!(
-        card_line(&db, &app.user_id, "gone", at, tz).await.unwrap(),
+        card_line(&db, &app.user_id, "gone", at, tz, false)
+            .await
+            .unwrap(),
         None
+    );
+}
+
+/// A message of the user that is stored as being about a card.
+async fn seed_answer(app: &TestApp, content: &str, card_id: &str, title: &str, at: &str) {
+    let (pipe_id, thread_id) = main_thread::get_or_create(&app.state.db, &app.user_id)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO messages (id, pipe_id, thread_id, role, content, about_card_id, about_card_title, created_at)
+         VALUES (?, ?, ?, 'user', ?, ?, ?, ?)",
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(pipe_id)
+    .bind(thread_id)
+    .bind(content)
+    .bind(card_id)
+    .bind(title)
+    .bind(at)
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+}
+
+/// Two cards with the same title, and an answer to one of them: the Selu
+/// reads which one by its id. A card the turn cannot see comes along with
+/// what it said; one that is gone is named as gone. The stored words stay
+/// the person's.
+#[tokio::test]
+async fn an_answer_to_a_card_says_exactly_which_card_it_is_about() {
+    let app = test_app().await;
+    let db = app.state.db.clone();
+    let offer = |topic: &str, body: &str, actions: Vec<cards::ProposedAction>| Proposal {
+        topic_key: topic.to_string(),
+        actions,
+        ..proposal("Dentist clashes", body, "It matters this week.")
+    };
+    let button = |kind: &str, label: &str| cards::ProposedAction {
+        kind: kind.into(),
+        label: label.into(),
+    };
+    let first = cards::insert(
+        &db,
+        &app.user_id,
+        &offer(
+            "dentist:monday",
+            "Monday 9:00 meets the stand-up.",
+            Vec::new(),
+        ),
+        "notify",
+        None,
+        Some("run-1"),
+        &[],
+    )
+    .await
+    .unwrap();
+    let second = cards::insert(
+        &db,
+        &app.user_id,
+        &offer(
+            "dentist:friday",
+            "Friday 10:00 meets the review.",
+            vec![
+                button("tool", "Move the dentist to Friday 11:00"),
+                button("reply", "Something else"),
+            ],
+        ),
+        "notify",
+        None,
+        Some("run-2"),
+        &[],
+    )
+    .await
+    .unwrap();
+    // A card that never had a place in the chat the turn reads.
+    let elsewhere = cards::insert(
+        &db,
+        &app.user_id,
+        &Proposal {
+            topic_key: "roof".into(),
+            ..proposal(
+                "The roofer wrote",
+                "He can come\non Thursday.",
+                "You asked him.",
+            )
+        },
+        "silent",
+        None,
+        Some("run-3"),
+        &[],
+    )
+    .await
+    .unwrap();
+    seed(
+        &app,
+        "assistant",
+        "**Dentist clashes**\n\nMonday 9:00 meets the stand-up.",
+        Some(&first.id),
+        "2026-03-04 08:00:00",
+    )
+    .await;
+    seed(
+        &app,
+        "assistant",
+        "**Dentist clashes**\n\nFriday 10:00 meets the review.",
+        Some(&second.id),
+        "2026-03-04 08:01:00",
+    )
+    .await;
+    seed_answer(
+        &app,
+        "Take the later one",
+        &second.id,
+        "Dentist clashes",
+        "2026-03-04 08:05:00",
+    )
+    .await;
+    seed(&app, "assistant", "Will do.", None, "2026-03-04 08:05:01").await;
+    seed_answer(
+        &app,
+        "Thursday is fine",
+        &elsewhere.id,
+        "The roofer wrote",
+        "2026-03-04 08:06:00",
+    )
+    .await;
+    seed(
+        &app,
+        "assistant",
+        "I will tell him.",
+        None,
+        "2026-03-04 08:06:01",
+    )
+    .await;
+    seed_answer(
+        &app,
+        "Was that all?",
+        "a-card-long-gone",
+        "Parcel at the door",
+        "2026-03-04 08:07:00",
+    )
+    .await;
+    seed(&app, "assistant", "Yes.", None, "2026-03-04 08:07:01").await;
+
+    let call = selu_chat_turn(&app, "Thanks").await;
+    let said = history(&call);
+    let texts: Vec<&str> = said.iter().map(|(_, text)| text.as_str()).collect();
+
+    // The card that was answered carries its id; the other one does not.
+    assert!(
+        texts[0].starts_with("[Card — you sent this on your own on "),
+        "{}",
+        texts[0]
+    );
+    assert!(
+        texts[1].starts_with(&format!(
+            "[Card {} — you sent this on your own on ",
+            second.id
+        )),
+        "{}",
+        texts[1]
+    );
+    // In the window: pointed at, not repeated.
+    assert_eq!(
+        texts[2],
+        format!(
+            "[Sent: Wed 2026-03-04 08:05. About your card {}, titled \"Dentist clashes\", which \
+             is in this chat above. It is still in front of the user, with these buttons they \
+             can use: \"Move the dentist to Friday 11:00\", \"Something else\"]\nTake the later one",
+            second.id
+        )
+    );
+    assert!(!texts[2].contains("Friday 10:00 meets the review"));
+    // Not in the window: what it said comes along, on one line.
+    assert!(
+        texts[4].starts_with(&format!(
+            "[Sent: Wed 2026-03-04 08:06. About your card {}, titled \"The roofer wrote\", which \
+             is not among the messages you can read here; you sent it on ",
+            elsewhere.id
+        )),
+        "{}",
+        texts[4]
+    );
+    assert!(
+        texts[4].ends_with(
+            "; it said: \"He can come on Thursday.\". It is still in front of the user and \
+             has no buttons]\nThursday is fine"
+        ),
+        "{}",
+        texts[4]
+    );
+    // Gone: the title the message kept, and that nothing can be done with it.
+    assert_eq!(
+        texts[6],
+        "[Sent: Wed 2026-03-04 08:07. About your card a-card-long-gone, titled \"Parcel at the \
+         door\". That card is no longer kept: you cannot read it any more and nothing can be \
+         done with it]\nWas that all?"
+    );
+    // The line comes off like any other, leaving the person's words.
+    for (index, words) in [
+        (2, "Take the later one"),
+        (4, "Thursday is fine"),
+        (6, "Was that all?"),
+    ] {
+        assert_eq!(split_sent_line(texts[index]).1, words);
+    }
+    assert!(system_text(&call).contains("When that line goes on with \"About your card\""));
+
+    // Somebody else's card is never described.
+    let other = crate::devices::registry::tests::seed_user(&db).await;
+    let about = about_card(
+        &db,
+        &other,
+        &second.id,
+        Some("Dentist clashes"),
+        false,
+        chrono_tz::UTC,
+    )
+    .await
+    .unwrap();
+    assert!(
+        about.contains("That card is no longer kept") && !about.contains("Friday"),
+        "{about}"
+    );
+
+    // What the summary of the older chat is made from keeps which card.
+    let stored: Vec<String> = sqlx::query_scalar(
+        "SELECT content FROM messages WHERE about_card_id IS NOT NULL ORDER BY created_at",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(
+        stored,
+        ["Take the later one", "Thursday is fine", "Was that all?"]
     );
 }
 

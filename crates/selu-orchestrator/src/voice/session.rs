@@ -814,6 +814,8 @@ impl Session {
             compacted: false,
             card_id: None,
             spoken,
+            about_card_id: None,
+            about_card_title: None,
         };
         let run_id = self.exchange.run.as_ref().map(|(run_id, _)| run_id.clone());
         let _ = self
@@ -2086,6 +2088,7 @@ impl Session {
                     stop: stop.clone(),
                     model,
                     spoken: true,
+                    about_card: None,
                 },
                 ..RunInput::default()
             },
