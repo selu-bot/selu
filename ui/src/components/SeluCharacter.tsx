@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { defineTranslations, useLanguage, type Language } from '../i18n'
 import {
-  ANNOUNCED_STATES, anchorPoint, blendedPose, isSeluState, resolveLook, seluCatalogue, settlingOf, springProgress, SELU_STATES,
+  ANNOUNCED_STATES, anchorPoint, blendedPose, isRimmed, isSeluState, resolveLook, seluCatalogue, settlingOf, springProgress, SELU_STATES,
   type AccessoryLayer, type AccessoryPart, type AccessoryShape, type Paint, type ResolvedLook, type SeluPose, type SeluState, type StateWeights,
 } from './seluCharacterModel'
 
@@ -261,58 +261,79 @@ function applyGeometry(svg: SVGSVGElement, geometry: FigureGeometry) {
 
 // ── One drawn frame: a look in a pose ────────────────────────────────────────
 
-/** Drawing order, as in the file: accessories at the back, both ears, the
- *  body, cheeks, eyes, mouth, accessories in front. Knows the face; everything
- *  else comes from the catalogue. */
+/** Drawing order, as in the file: the rim, accessories at the back, both
+ *  ears, the body, cheeks, eyes, mouth, accessories in front. Knows the face;
+ *  everything else comes from the catalogue. */
 function Figure({ look, pose, id }: { look: ResolvedLook; pose: SeluPose; id: string }) {
-  const { face, fill, viewbox } = seluCatalogue
+  const { face, fill, viewbox, rim } = seluCatalogue
   const geometry = figureGeometry(pose, look)
   const gradient = `url(#${id}-fill)`
-  const paint = (value: Paint | null): string | undefined => {
+  // The body's gradient is laid out in the figure's own coordinates. A shape
+  // that is moved or scaled into place takes the gradient through the inverse
+  // of that, so it is painted with the colours the body has where it lies.
+  const moved: { key: string; inverse: string }[] = []
+  const bodyPaint = (inverse: string | null) => {
+    if (!inverse) return gradient
+    let index = moved.findIndex((each) => each.inverse === inverse)
+    if (index < 0) index = moved.push({ key: `${id}-fill-${moved.length}`, inverse }) - 1
+    return `url(#${moved[index].key})`
+  }
+  const paint = (value: Paint | null, inverse: string | null = null): string | undefined => {
     if (!value) return undefined
     if (value === 'ink') return face.ink
     if (value === 'white') return face.white
     if (value === 'blush') return look.blush ?? face.blush
-    if (value === 'body') return gradient
+    if (value === 'body') return bodyPaint(inverse)
     return value
   }
   const sideLeft = anchorPoint(look, 'side_left')
   const sideRight = anchorPoint(look, 'side_right')
   const middle = sideLeft && sideRight && sideRight.x > sideLeft.x ? { x: (sideLeft.x + sideRight.x) / 2, y: (sideLeft.y + sideRight.y) / 2, half: (sideRight.x - sideLeft.x) / 2 } : null
 
-  const shapeElement = (shape: AccessoryShape, key: number) => {
-    const common = {
-      fill: paint(shape.fill) ?? 'none',
-      fillOpacity: shape.fill && shape.fillOpacity !== 1 ? shape.fillOpacity : undefined,
-      stroke: paint(shape.stroke),
-      strokeLinecap: 'round' as const,
-      strokeLinejoin: 'round' as const,
-    }
+  // `asRim`: not the shape itself but the pale edge behind it.
+  const shapeElement = (shape: AccessoryShape, key: number, asRim = false) => {
+    const edge = asRim && rim ? Math.round(((shape.stroke ? shape.strokeWidth : 0) + 2 * rim.width) * 1000) / 1000 : shape.strokeWidth
+    const painted = (inverse: string) => asRim && rim
+      ? { fill: 'none', stroke: rim.color }
+      : {
+        fill: paint(shape.fill, inverse) ?? 'none',
+        fillOpacity: shape.fill && shape.fillOpacity !== 1 ? shape.fillOpacity : undefined,
+        stroke: paint(shape.stroke, inverse),
+      }
+    const round = { strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const }
     // A shape that fits the outline is the body's own outline, grown a
     // little, whatever body wears it: above its sides, or the whole of it.
     if (shape.fit) {
       if (!middle) return null
       const grown = 1 + shape.grow / middle.half
-      const outline = <path key={key} d={look.body.d} transform={`translate(${middle.x} ${middle.y}) scale(${n(grown)}) translate(${-middle.x} ${-middle.y})`} {...common} strokeWidth={n(shape.strokeWidth / grown)} />
+      const around = (factor: number) => `translate(${middle.x} ${middle.y}) scale(${n(factor)}) translate(${-middle.x} ${-middle.y})`
+      const outline = <path key={key} d={look.body.d} transform={around(grown)} {...painted(around(1 / grown))} {...round} strokeWidth={n(edge / grown)} />
       return shape.fit === 'outline' ? <g key={key} clipPath={`url(#${id}-above)`}>{outline}</g> : outline
     }
     // A shape whose anchor this body does not have is left out.
     const at = anchorPoint(look, shape.anchor)
     if (!at) return null
-    const path = <path key={key} d={shape.d} transform={`translate(${at.x} ${at.y})`} {...common} strokeWidth={shape.strokeWidth} />
+    const path = <path key={key} d={shape.d} transform={`translate(${at.x} ${at.y})`} {...painted(`translate(${-at.x} ${-at.y})`)} {...round} strokeWidth={edge} />
     return shape.clip ? <g key={key} clipPath={`url(#${id}-body)`}>{path}</g> : path
   }
   // What every accessory has on one layer, in the order the look resolved
   // them to. On the skin they are inside the head already.
-  const layer = (name: AccessoryLayer) => look.accessories.map((part: AccessoryPart) => {
-    const drawn = part.shapes.filter((shape) => shape.layer === name)
+  const layer = (name: AccessoryLayer | 'rim') => look.accessories.map((part: AccessoryPart) => {
+    const drawn = part.shapes.filter((shape) => name === 'rim' ? isRimmed(shape) : shape.layer === name)
     if (drawn.length === 0) return null
-    const shapes = <g className="selu-accessory" data-slot={part.slot} data-part={part.id} data-layer={name}>{drawn.map(shapeElement)}</g>
+    const shapes = name === 'rim'
+      ? <g className="selu-rim" data-rim-of={part.id}>{drawn.map((shape, key) => shapeElement(shape, key, true))}</g>
+      : <g className="selu-accessory" data-slot={part.slot} data-part={part.id} data-layer={name}>{drawn.map((shape, key) => shapeElement(shape, key))}</g>
     const lifted = part.follows === 'ears' ? <g data-k="lift" transform={geometry.lift}>{shapes}</g> : shapes
     if (name === 'skin') return <g key={part.id}>{lifted}</g>
     if (part.follows === 'none') return <g key={part.id}>{shapes}</g>
     return <g key={part.id} data-k="head" transform={geometry.head}>{lifted}</g>
   })
+  // Made before the definitions are written, so every moved gradient is known by then.
+  const rims = rim ? layer('rim') : []
+  const back = layer('back')
+  const skin = layer('skin')
+  const front = layer('front')
   const usesBodyClip = look.accessories.some((part) => part.shapes.some((shape) => shape.clip))
   const usesOutline = middle && look.accessories.some((part) => part.shapes.some((shape) => shape.fit === 'outline'))
   const inner = look.ears.inner
@@ -323,6 +344,10 @@ function Figure({ look, pose, id }: { look: ResolvedLook; pose: SeluPose; id: st
         <stop stopColor={look.from} />
         <stop offset="1" stopColor={look.to} />
       </linearGradient>
+      {moved.map(({ key, inverse }) => <linearGradient key={key} id={key} x1={fill.gradientFrom.x} y1={fill.gradientFrom.y} x2={fill.gradientTo.x} y2={fill.gradientTo.y} gradientUnits="userSpaceOnUse" gradientTransform={inverse}>
+        <stop stopColor={look.from} />
+        <stop offset="1" stopColor={look.to} />
+      </linearGradient>)}
       {/* Ears and body are one layer, so they cast a single shadow. */}
       <filter id={`${id}-shadow`} x={-viewbox} y={-viewbox} width={viewbox * 3} height={viewbox * 3} filterUnits="userSpaceOnUse">
         <feDropShadow dx="0" dy={fill.shadowDy} stdDeviation={fill.shadowRadius / 2} floodColor={look.shadow} floodOpacity={fill.shadowOpacity} />
@@ -331,7 +356,9 @@ function Figure({ look, pose, id }: { look: ResolvedLook; pose: SeluPose; id: st
       {usesBodyClip && <clipPath id={`${id}-body`}><path d={look.body.d} /></clipPath>}
       {usesOutline && <clipPath id={`${id}-above`}><rect x={-viewbox} y={-viewbox} width={viewbox * 3} height={viewbox + middle.y} /></clipPath>}
     </defs>
-    {layer('back')}
+    {/* One layer, so rims that overlap are not brighter where they do. */}
+    {rim && rims.some(Boolean) && <g className="selu-rims" opacity={rim.opacity}>{rims}</g>}
+    {back}
     <g data-k="head" transform={geometry.head}>
       <g filter={`url(#${id}-shadow)`}>
         {look.ears.d && <>
@@ -344,7 +371,7 @@ function Figure({ look, pose, id }: { look: ResolvedLook; pose: SeluPose; id: st
         </>}
         <path className="selu-body" d={look.body.d} fill={gradient} />
       </g>
-      {layer('skin')}
+      {skin}
       {look.blush && (['cheek_left', 'cheek_right'] as const).map((name) => {
         const at = look.body.anchors[name]
         return <ellipse key={name} data-k="cheek" className="selu-cheek" cx={at.x} cy={at.y} rx={face.cheek.rx} ry={face.cheek.ry} fill={look.blush!} opacity={geometry.cheekOpacity} />
@@ -367,6 +394,6 @@ function Figure({ look, pose, id }: { look: ResolvedLook; pose: SeluPose; id: st
       })}
       <path data-k="mouth" className="selu-smile" d={geometry.mouth} fill={geometry.mouthFill} stroke={face.ink} strokeWidth={face.smile.stroke} strokeLinecap="round" strokeLinejoin="round" />
     </g>
-    {layer('front')}
+    {front}
   </g>
 }

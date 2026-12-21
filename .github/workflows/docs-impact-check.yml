@@ -3,6 +3,9 @@ name: Docs Impact Check
 on:
   pull_request:
     branches: [main]
+  push:
+    branches: [main]
+    paths: ["DOCS_IMPACT.yaml"]
 
 jobs:
   docs-impact-check:
@@ -13,7 +16,21 @@ jobs:
         with:
           fetch-depth: 0
 
+      # The file is written by hand; an entry at the wrong indentation breaks
+      # it for every reader. `cargo test` holds the same (src/docs_impact.rs).
+      - name: DOCS_IMPACT.yaml is valid YAML
+        run: |
+          ruby -ryaml -e '
+            file = YAML.load_file("DOCS_IMPACT.yaml")
+            entries = file["entries"]
+            abort "DOCS_IMPACT.yaml has no list under entries:" unless entries.is_a?(Array)
+            bad = entries.reject { |entry| entry.is_a?(Hash) && entry["id"] }
+            abort "DOCS_IMPACT.yaml: #{bad.size} entries are not a mapping with an id" unless bad.empty?
+            puts "DOCS_IMPACT.yaml: #{entries.size} entries"
+          '
+
       - name: Check for docs impact
+        if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

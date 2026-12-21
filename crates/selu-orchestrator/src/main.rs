@@ -22,6 +22,8 @@ mod services;
 mod state;
 mod telemetry;
 #[cfg(test)]
+mod docs_impact;
+#[cfg(test)]
 mod test_scratch;
 mod updater;
 mod voice;

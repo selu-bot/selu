@@ -7,7 +7,8 @@
     "A look ('look_json') picks ids from 'bodies', 'ears', 'palettes' and 'accessories'; unknown ids fall back to 'defaults' (unknown accessories are dropped). A look has no other keys: an app from before a part existed keeps the id it does not know, draws the default in its place and saves the id back untouched, but it would drop a key it does not know.",
     "Drawing order: shapes with layer 'back', both ears (with their 'inner'), the body, shapes with layer 'skin', cheeks, eyes, mouth, shapes with layer 'front'. Within a layer the accessories are drawn in 'draw_order' of their slots, whatever order the look names them in.",
     "Adding a body, ear shape, palette or accessory means adding an entry here. No renderer changes.",
-    "Version 2 added: six slots, 'draw_order', the layer 'skin', 'layer' on a single shape, 'fit': 'body', 'inner' on ears, the 'tail' anchor, 'since' on palettes, 'characters' and 'surprise' - and many parts. Nothing that was in version 1 is drawn differently."
+    "Version 2 added: six slots, 'draw_order', the layer 'skin', 'layer' on a single shape, 'fit': 'body', 'inner' on ears, the 'tail' anchor, 'since' on palettes, 'characters' and 'surprise' - and many parts. Nothing that was in version 1 is drawn differently.",
+    "Later, still version 2: 'rim'; the optional body anchors 'lobe_left' and 'lobe_right' (where earrings hang; a shape whose anchor a body lacks is left out); white parts are shaded so they read as solid on a light page. The parts of version 1 are as they were."
   ],
   "viewbox": 64,
   "defaults": { "body": "round", "ears": "round", "palette": "coral" },
@@ -44,6 +45,11 @@
     "gradient_from": [3.2, 3.2],
     "gradient_to": [60.8, 60.8],
     "shadow_opacity": 0.2, "shadow_radius": 5.5, "shadow_dy": 7
+  },
+
+  "rim": {
+    "_doc": "Dark outlines fade on a dark page. Before anything else is drawn, every shape on the layers 'back' and 'front' that is not clipped to the body and whose edge is ink (its stroke, or its fill when it has no stroke) is stroked once in this colour, 'width' wider than its edge on every side - all of them together as one layer at 'opacity'. Everything else is drawn over it, so it only ever shows against the page: nothing on a light page, a pale edge on a dark one. The body's own outline is not rimmed. A file without 'rim' is drawn without one.",
+    "color": "#ffffff", "opacity": 0.75, "width": 0.55
   },
 
   "pose_defaults": {
@@ -164,6 +170,7 @@
         "ear_left": [21, 14], "ear_right": [43, 14],
         "head_top": [32, 11], "crown": [32, 11],
         "side_left": [8.5, 34], "side_right": [55.5, 34],
+        "lobe_left": [8.5, 34], "lobe_right": [55.5, 34],
         "neck": [32, 51], "tail": [51.5, 48.5]
       }
     },
@@ -178,6 +185,7 @@
         "ear_left": [20, 14.5], "ear_right": [44, 14.5],
         "head_top": [32, 12], "crown": [32, 12],
         "side_left": [9.5, 34], "side_right": [54.5, 34],
+        "lobe_left": [9.5, 34], "lobe_right": [54.5, 34],
         "neck": [32, 51], "tail": [52, 50]
       }
     },
@@ -192,6 +200,7 @@
         "ear_left": [22, 11.5], "ear_right": [42, 11.5],
         "head_top": [32, 9], "crown": [32, 9],
         "side_left": [11.5, 33], "side_right": [52.5, 33],
+        "lobe_left": [11.5, 33], "lobe_right": [52.5, 33],
         "neck": [32, 51], "tail": [48.8, 49.5]
       }
     },
@@ -206,6 +215,7 @@
         "ear_left": [20.5, 19], "ear_right": [43.5, 19],
         "head_top": [32, 7], "crown": [32, 13],
         "side_left": [11.5, 37], "side_right": [52.5, 37],
+        "lobe_left": [11.5, 37], "lobe_right": [52.5, 37],
         "neck": [32, 52.5], "tail": [48.8, 49.5]
       }
     },
@@ -221,6 +231,7 @@
         "ear_left": [20.5, 15], "ear_right": [43.5, 15],
         "head_top": [32, 9], "crown": [32, 9.5],
         "side_left": [10.4, 35], "side_right": [53.6, 35],
+        "lobe_left": [10.4, 35], "lobe_right": [53.6, 35],
         "neck": [32, 52], "tail": [48.5, 51.5]
       }
     },
@@ -234,7 +245,8 @@
         "face": [32, 34.5],
         "ear_left": [24, 14.5], "ear_right": [40, 14.5],
         "head_top": [32, 10], "crown": [32, 10.5],
-        "side_left": [16.9, 29], "side_right": [47.1, 29],
+        "side_left": [13.9, 33], "side_right": [50.1, 33],
+        "lobe_left": [7.2, 33], "lobe_right": [56.8, 33],
         "neck": [32, 54], "tail": [53.5, 53]
       }
     },
@@ -249,6 +261,7 @@
         "ear_left": [19.5, 19.5], "ear_right": [44.5, 19.5],
         "head_top": [32, 16], "crown": [32, 16],
         "side_left": [5.5, 36], "side_right": [58.5, 36],
+        "lobe_left": [5.5, 36], "lobe_right": [58.5, 36],
         "neck": [32, 53], "tail": [53, 48.5]
       }
     },
@@ -263,6 +276,7 @@
         "ear_left": [20, 20], "ear_right": [44, 20],
         "head_top": [32, 11.5], "crown": [32, 12.5],
         "side_left": [5, 38], "side_right": [59, 38],
+        "lobe_left": [5, 38], "lobe_right": [59, 38],
         "neck": [32, 52.5], "tail": [53, 51.5]
       }
     },
@@ -277,6 +291,7 @@
         "ear_left": [22, 12.5], "ear_right": [42, 12.5],
         "head_top": [32, 10], "crown": [32, 10],
         "side_left": [11.5, 33], "side_right": [52.5, 33],
+        "lobe_left": [11.5, 33], "lobe_right": [52.5, 33],
         "neck": [32, 48], "tail": [51, 46.5]
       }
     },
@@ -291,6 +306,7 @@
         "ear_left": [21, 14.5], "ear_right": [43, 14.5],
         "head_top": [32, 12], "crown": [32, 12],
         "side_left": [6.5, 35], "side_right": [57.5, 35],
+        "lobe_left": [6.5, 35], "lobe_right": [57.5, 35],
         "neck": [32, 51], "tail": [51, 48]
       }
     },
@@ -305,6 +321,7 @@
         "ear_left": [18.5, 14.5], "ear_right": [45.5, 14.5],
         "head_top": [32, 12], "crown": [32, 17.5],
         "side_left": [7.5, 28], "side_right": [56.5, 28],
+        "lobe_left": [7.5, 28], "lobe_right": [56.5, 28],
         "neck": [32, 47.5], "tail": [48, 45]
       }
     },
@@ -318,7 +335,8 @@
         "face": [32, 32.5],
         "ear_left": [21, 20.5], "ear_right": [43, 20.5],
         "head_top": [32, 10.6], "crown": [32, 13],
-        "side_left": [9, 27], "side_right": [55, 27],
+        "side_left": [8.2, 30], "side_right": [55.8, 30],
+        "lobe_left": [8.2, 30], "lobe_right": [55.8, 30],
         "neck": [32, 50], "tail": [49.5, 46]
       }
     }
@@ -342,7 +360,7 @@
       "id": "floppy",
       "d": "M0.7 -2.6 A14 6.5 123.5 1 0 -14.7 20.6 A14 6.5 123.5 1 0 0.7 -2.6 Z",
       "pivot": [0, 0],
-      "offsets": { "crown": [0, 0], "side_left": [0, 4], "side_right": [0, 4] }
+      "offsets": { "crown": [0, 0], "side_left": [0, 4], "side_right": [0, 4], "lobe_left": [0, 4], "lobe_right": [0, 4] }
     },
     {
       "id": "none",
@@ -610,7 +628,11 @@
       "follows": "head",
       "layer": "front",
       "shapes": [
-        { "anchor": "crown", "d": "M-7.5 2 V-3.6 C-12 -4.2 -12.4 -10.6 -7 -11 C-6 -14.6 2 -15 3.6 -12 C8.4 -14 12.8 -8.6 7.5 -3.6 V2 Q0 -0.6 -7.5 2 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.9 },
+        { "anchor": "crown", "d": "M-7.5 2 V-3.6 C-12 -4.2 -12.4 -10.6 -7 -11 C-6 -14.6 2 -15 3.6 -12 C8.4 -14 12.8 -8.6 7.5 -3.6 V2 Q0 -0.6 -7.5 2 Z", "fill": "white" },
+        { "anchor": "crown", "d": "M-7.5 -2 Q0 -4.4 7.5 -2 V2 Q0 -0.6 -7.5 2 Z", "fill": "#cfd8ea" },
+        { "anchor": "crown", "d": "M7.5 -2 V-3.6 C12.8 -8.6 8.4 -14 3.6 -12 C7.2 -10.4 7.6 -7.2 5 -5.4 C2.4 -4.2 -3 -5 -7.5 -3.9 V-2 Q0 -4.4 7.5 -2 Z", "fill": "#cfd8ea" },
+        { "anchor": "crown", "d": "M-3.2 -4.8 Q-3.9 -7.4 -3.1 -9.6 M2.7 -5 Q3.5 -7.2 2.9 -9.2", "stroke": "#9eabc4", "stroke_width": 0.7 },
+        { "anchor": "crown", "d": "M-7.5 2 V-3.6 C-12 -4.2 -12.4 -10.6 -7 -11 C-6 -14.6 2 -15 3.6 -12 C8.4 -14 12.8 -8.6 7.5 -3.6 V2 Q0 -0.6 -7.5 2 Z", "stroke": "ink", "stroke_width": 0.9 },
         { "anchor": "crown", "d": "M-7.5 -2 Q0 -4.4 7.5 -2", "stroke": "ink", "stroke_width": 0.7 }
       ]
     },
@@ -680,7 +702,7 @@
       "layer": "front",
       "shapes": [
         { "anchor": "face", "fit": "body", "grow": 3.4, "d": "M-27 4 A27 27 0 1 1 27 4 A27 27 0 1 1 -27 4 Z", "fill": "white", "fill_opacity": 0.16, "stroke": "#9fb4d0", "stroke_width": 1.5 },
-        { "anchor": "face", "d": "M-17 -15 Q-10.5 -21.5 -2 -22.6", "stroke": "white", "stroke_width": 1.6 }
+        { "anchor": "eye_left", "d": "M-7 -7.6 Q-5.4 -10.6 -2 -11.8", "stroke": "white", "stroke_width": 1.5, "clip": true }
       ]
     },
     {
@@ -703,7 +725,10 @@
         { "anchor": "crown", "d": "M-10.5 2.6 C-9 -6.4 -3 -12 3 -11.4 C8.4 -10.8 12.8 -6.6 14.8 -1.4 C10.6 -4.6 8.6 -3 9.8 2.4 Q0 -2 -10.5 2.6 Z", "fill": "#e5484d", "stroke": "ink", "stroke_width": 0.9 },
         { "anchor": "crown", "d": "M-11.6 3.5 Q0 -1.8 11.6 3.5", "stroke": "ink", "stroke_width": 4.9 },
         { "anchor": "crown", "d": "M-11.6 3.5 Q0 -1.8 11.6 3.5", "stroke": "white", "stroke_width": 3.3 },
-        { "anchor": "crown", "d": "M12.3 -0.4 A2.7 2.7 0 1 1 17.7 -0.4 A2.7 2.7 0 1 1 12.3 -0.4 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.9 }
+        { "anchor": "crown", "d": "M-11.3 4.4 Q0 -0.8 11.3 4.4", "stroke": "#cfd8ea", "stroke_width": 1.2 },
+        { "anchor": "crown", "d": "M12.3 -0.4 A2.7 2.7 0 1 1 17.7 -0.4 A2.7 2.7 0 1 1 12.3 -0.4 Z", "fill": "white" },
+        { "anchor": "crown", "d": "M16.65 -2.54 A2.7 2.7 0 1 1 12.55 0.74 A2.7 2.7 0 0 0 16.65 -2.54 Z", "fill": "#cfd8ea" },
+        { "anchor": "crown", "d": "M12.3 -0.4 A2.7 2.7 0 1 1 17.7 -0.4 A2.7 2.7 0 1 1 12.3 -0.4 Z", "stroke": "ink", "stroke_width": 0.9 }
       ]
     },
     {
@@ -754,12 +779,14 @@
     },
     {
       "id": "mask",
-      "_doc": "A mask under the eyes ('layer': 'skin'), so the eyes stay as they are.",
+      "_doc": "A mask under the eyes ('layer': 'skin'), so the eyes stay as they are. Around each eye it is open and shows the body, so closed eyes are seen.",
       "slot": "face",
       "follows": "head",
       "layer": "skin",
       "shapes": [
-        { "anchor": "face", "d": "M-17.5 -2.6 C-17.5 -10 -9 -10 0 -6.8 C9 -10 17.5 -10 17.5 -2.6 C17.5 5 9 9 3.6 5.4 Q0 3.4 -3.6 5.4 C-9 9 -17.5 5 -17.5 -2.6 Z", "fill": "ink", "clip": true }
+        { "anchor": "face", "d": "M-17.5 -2.6 C-17.5 -10 -9 -10 0 -6.8 C9 -10 17.5 -10 17.5 -2.6 C17.5 5 9 9 3.6 5.4 Q0 3.4 -3.6 5.4 C-9 9 -17.5 5 -17.5 -2.6 Z", "fill": "ink", "clip": true },
+        { "anchor": "eye_left", "d": "M-5.5 0 A5.5 6.2 0 1 1 5.5 0 A5.5 6.2 0 1 1 -5.5 0 Z", "fill": "body", "clip": true },
+        { "anchor": "eye_right", "d": "M-5.5 0 A5.5 6.2 0 1 1 5.5 0 A5.5 6.2 0 1 1 -5.5 0 Z", "fill": "body", "clip": true }
       ]
     },
     {
@@ -864,7 +891,9 @@
       "follows": "head",
       "layer": "front",
       "shapes": [
-        { "anchor": "smile", "d": "M-12.4 -2.4 C-13.4 6 -7 13.6 0 15.4 C7 13.6 13.4 6 12.4 -2.4 C10.4 1.8 7.6 4.2 6 1.4 Q0 9.8 -6 1.4 C-7.6 4.2 -10.4 1.8 -12.4 -2.4 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.9 }
+        { "anchor": "smile", "d": "M-12.4 -2.4 C-13.4 6 -7 13.6 0 15.4 C7 13.6 13.4 6 12.4 -2.4 C10.4 1.8 7.6 4.2 6 1.4 Q0 9.8 -6 1.4 C-7.6 4.2 -10.4 1.8 -12.4 -2.4 Z", "fill": "white" },
+        { "anchor": "smile", "d": "M-9.2 8.98 C-6.85 12.15 -3.5 14.5 0 15.4 C3.5 14.5 6.85 12.15 9.2 8.98 Q0 14.2 -9.2 8.98 Z", "fill": "#cfd8ea" },
+        { "anchor": "smile", "d": "M-12.4 -2.4 C-13.4 6 -7 13.6 0 15.4 C7 13.6 13.4 6 12.4 -2.4 C10.4 1.8 7.6 4.2 6 1.4 Q0 9.8 -6 1.4 C-7.6 4.2 -10.4 1.8 -12.4 -2.4 Z", "stroke": "ink", "stroke_width": 0.9 }
       ]
     },
     {
@@ -903,8 +932,8 @@
       "follows": "head",
       "layer": "front",
       "shapes": [
-        { "anchor": "smile", "d": "M-2.5 -3.6 A2.5 2.5 0 1 1 2.5 -3.6 A2.5 2.5 0 1 1 -2.5 -3.6 Z", "fill": "#e5484d", "stroke": "ink", "stroke_width": 0.7 },
-        { "anchor": "smile", "d": "M-1.4 -4.4 A0.6 0.6 0 1 1 -0.2 -4.4 A0.6 0.6 0 1 1 -1.4 -4.4 Z", "fill": "white" }
+        { "anchor": "smile", "d": "M-2.5 -4.2 A2.5 2.5 0 1 1 2.5 -4.2 A2.5 2.5 0 1 1 -2.5 -4.2 Z", "fill": "#e5484d", "stroke": "ink", "stroke_width": 0.7 },
+        { "anchor": "smile", "d": "M-1.4 -5 A0.6 0.6 0 1 1 -0.2 -5 A0.6 0.6 0 1 1 -1.4 -5 Z", "fill": "white" }
       ]
     },
     {
@@ -959,10 +988,10 @@
       "follows": "head",
       "layer": "front",
       "shapes": [
-        { "anchor": "side_left", "d": "M-0.8 7.4 A2.4 2.4 0 1 1 4 7.4 A2.4 2.4 0 1 1 -0.8 7.4 Z", "stroke": "ink", "stroke_width": 2 },
-        { "anchor": "side_left", "d": "M-0.8 7.4 A2.4 2.4 0 1 1 4 7.4 A2.4 2.4 0 1 1 -0.8 7.4 Z", "stroke": "#ffd166", "stroke_width": 1 },
-        { "anchor": "side_right", "d": "M-4 7.4 A2.4 2.4 0 1 1 0.8 7.4 A2.4 2.4 0 1 1 -4 7.4 Z", "stroke": "ink", "stroke_width": 2 },
-        { "anchor": "side_right", "d": "M-4 7.4 A2.4 2.4 0 1 1 0.8 7.4 A2.4 2.4 0 1 1 -4 7.4 Z", "stroke": "#ffd166", "stroke_width": 1 }
+        { "anchor": "lobe_left", "d": "M-0.8 7.4 A2.4 2.4 0 1 1 4 7.4 A2.4 2.4 0 1 1 -0.8 7.4 Z", "stroke": "ink", "stroke_width": 2 },
+        { "anchor": "lobe_left", "d": "M-0.8 7.4 A2.4 2.4 0 1 1 4 7.4 A2.4 2.4 0 1 1 -0.8 7.4 Z", "stroke": "#ffd166", "stroke_width": 1 },
+        { "anchor": "lobe_right", "d": "M-4 7.4 A2.4 2.4 0 1 1 0.8 7.4 A2.4 2.4 0 1 1 -4 7.4 Z", "stroke": "ink", "stroke_width": 2 },
+        { "anchor": "lobe_right", "d": "M-4 7.4 A2.4 2.4 0 1 1 0.8 7.4 A2.4 2.4 0 1 1 -4 7.4 Z", "stroke": "#ffd166", "stroke_width": 1 }
       ]
     },
     {
@@ -971,10 +1000,14 @@
       "follows": "head",
       "layer": "back",
       "shapes": [
-        { "anchor": "head_top", "fit": "outline", "grow": 0.9, "d": "M-24.9 23 A24.92 24.92 0 0 1 24.9 23", "stroke": "ink", "stroke_width": 3.4 },
-        { "anchor": "head_top", "fit": "outline", "grow": 0.9, "d": "M-24.9 23 A24.92 24.92 0 0 1 24.9 23", "stroke": "#ff7eb3", "stroke_width": 1.9 },
-        { "anchor": "side_left", "d": "M-7.7 0 A6.3 6.3 0 1 1 4.9 0 A6.3 6.3 0 1 1 -7.7 0 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.9 },
-        { "anchor": "side_right", "d": "M-4.9 0 A6.3 6.3 0 1 1 7.7 0 A6.3 6.3 0 1 1 -4.9 0 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.9 }
+        { "anchor": "head_top", "d": "M-24.9 23 A24.92 24.92 0 0 1 24.9 23", "fit": "outline", "grow": 0.9, "stroke": "ink", "stroke_width": 3.4 },
+        { "anchor": "head_top", "d": "M-24.9 23 A24.92 24.92 0 0 1 24.9 23", "fit": "outline", "grow": 0.9, "stroke": "#ff7eb3", "stroke_width": 1.9 },
+        { "anchor": "side_left", "d": "M-7.7 0 A6.3 6.3 0 1 1 4.9 0 A6.3 6.3 0 1 1 -7.7 0 Z", "fill": "white" },
+        { "anchor": "side_left", "d": "M2.37 -5.05 A6.3 6.3 0 1 1 -7.07 2.75 A6.3 6.3 0 0 0 2.37 -5.05 Z", "fill": "#cfd8ea" },
+        { "anchor": "side_left", "d": "M-7.7 0 A6.3 6.3 0 1 1 4.9 0 A6.3 6.3 0 1 1 -7.7 0 Z", "stroke": "ink", "stroke_width": 0.9 },
+        { "anchor": "side_right", "d": "M-4.9 0 A6.3 6.3 0 1 1 7.7 0 A6.3 6.3 0 1 1 -4.9 0 Z", "fill": "white" },
+        { "anchor": "side_right", "d": "M5.17 -5.05 A6.3 6.3 0 1 1 -4.27 2.75 A6.3 6.3 0 0 0 5.17 -5.05 Z", "fill": "#cfd8ea" },
+        { "anchor": "side_right", "d": "M-4.9 0 A6.3 6.3 0 1 1 7.7 0 A6.3 6.3 0 1 1 -4.9 0 Z", "stroke": "ink", "stroke_width": 0.9 }
       ]
     },
     {
@@ -992,10 +1025,14 @@
       "follows": "head",
       "layer": "back",
       "shapes": [
-        { "anchor": "side_left", "d": "M5 -6 C-1 -13.5 -8.6 -12.6 -9.8 -6.4 C-10.4 -2.4 -8 -0.2 -8.6 3 C-9 6.6 -6 8.2 -3.4 6.6 C-2.4 9.8 2 9.8 5 6 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.9 },
-        { "anchor": "side_right", "d": "M-5 -6 C1 -13.5 8.6 -12.6 9.8 -6.4 C10.4 -2.4 8 -0.2 8.6 3 C9 6.6 6 8.2 3.4 6.6 C2.4 9.8 -2 9.8 -5 6 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.9 },
-        { "anchor": "side_left", "d": "M-6.4 -4.4 Q-3.4 -3 -0.4 -4.6 M-5.6 1.2 Q-3 2.4 -0.2 1", "stroke": "#b9c4d6", "stroke_width": 0.7 },
-        { "anchor": "side_right", "d": "M6.4 -4.4 Q3.4 -3 0.4 -4.6 M5.6 1.2 Q3 2.4 0.2 1", "stroke": "#b9c4d6", "stroke_width": 0.7 }
+        { "anchor": "side_left", "d": "M5 -6 C-1 -13.5 -8.6 -12.6 -9.8 -6.4 C-10.4 -2.4 -8 -0.2 -8.6 3 C-9 6.6 -6 8.2 -3.4 6.6 C-2.4 9.8 2 9.8 5 6 Z", "fill": "white" },
+        { "anchor": "side_right", "d": "M-5 -6 C1 -13.5 8.6 -12.6 9.8 -6.4 C10.4 -2.4 8 -0.2 8.6 3 C9 6.6 6 8.2 3.4 6.6 C2.4 9.8 -2 9.8 -5 6 Z", "fill": "white" },
+        { "anchor": "side_left", "d": "M-9.2 -1.4 C-8.75 0.05 -8.3 1.4 -8.6 3 C-9 6.6 -6 8.2 -3.4 6.6 C-2.4 9.8 2 9.8 5 6 V2 Q-3 3.6 -9.2 -1.4 Z", "fill": "#cfd8ea" },
+        { "anchor": "side_right", "d": "M9.2 -1.4 C8.75 0.05 8.3 1.4 8.6 3 C9 6.6 6 8.2 3.4 6.6 C2.4 9.8 -2 9.8 -5 6 V2 Q3 3.6 9.2 -1.4 Z", "fill": "#cfd8ea" },
+        { "anchor": "side_left", "d": "M-6.4 -4.4 Q-3.4 -3 -0.4 -4.6 M-5.6 1.2 Q-3 2.4 -0.2 1", "stroke": "#9eabc4", "stroke_width": 0.7 },
+        { "anchor": "side_right", "d": "M6.4 -4.4 Q3.4 -3 0.4 -4.6 M5.6 1.2 Q3 2.4 0.2 1", "stroke": "#9eabc4", "stroke_width": 0.7 },
+        { "anchor": "side_left", "d": "M5 -6 C-1 -13.5 -8.6 -12.6 -9.8 -6.4 C-10.4 -2.4 -8 -0.2 -8.6 3 C-9 6.6 -6 8.2 -3.4 6.6 C-2.4 9.8 2 9.8 5 6 Z", "stroke": "ink", "stroke_width": 0.9 },
+        { "anchor": "side_right", "d": "M-5 -6 C1 -13.5 8.6 -12.6 9.8 -6.4 C10.4 -2.4 8 -0.2 8.6 3 C9 6.6 6 8.2 3.4 6.6 C2.4 9.8 -2 9.8 -5 6 Z", "stroke": "ink", "stroke_width": 0.9 }
       ]
     },
     {
@@ -1070,7 +1107,7 @@
       "layer": "back",
       "shapes": [
         { "anchor": "tail", "d": "M-3 2 C2 5 9 5.5 11 1 C12.8 -3.5 12.5 -9.5 9.5 -14 C9.2 -9 7.6 -5.6 5 -3.6 C2.5 -1.8 -1 -1.5 -3 -2 Z", "fill": "body" },
-        { "anchor": "tail", "d": "M9.5 -14 C11.4 -11.2 12.3 -7.8 12.2 -4.6 C10.6 -6.6 9 -7.4 7.6 -7.2 C8.6 -9.2 9.3 -11.4 9.5 -14 Z", "fill": "white" }
+        { "anchor": "tail", "d": "M9.5 -14 C11.4 -11.2 12.3 -7.8 12.2 -4.6 C10.6 -6.6 9 -7.4 7.6 -7.2 C8.6 -9.2 9.3 -11.4 9.5 -14 Z", "fill": "white", "fill_opacity": 0.72 }
       ]
     },
     {
@@ -1088,7 +1125,9 @@
       "follows": "head",
       "layer": "back",
       "shapes": [
-        { "anchor": "tail", "d": "M-0.9 0.4 A4.7 4.7 0 1 1 8.5 0.4 A4.7 4.7 0 1 1 -0.9 0.4 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.8 }
+        { "anchor": "tail", "d": "M-0.9 0.4 A4.7 4.7 0 1 1 8.5 0.4 A4.7 4.7 0 1 1 -0.9 0.4 Z", "fill": "white" },
+        { "anchor": "tail", "d": "M6.55 -3.41 A4.7 4.7 0 1 1 -0.45 2.41 A4.7 4.7 0 0 0 6.55 -3.41 Z", "fill": "#cfd8ea" },
+        { "anchor": "tail", "d": "M-0.9 0.4 A4.7 4.7 0 1 1 8.5 0.4 A4.7 4.7 0 1 1 -0.9 0.4 Z", "stroke": "ink", "stroke_width": 0.8 }
       ]
     },
     {

@@ -8,7 +8,7 @@ import rawCatalogue from './selu-character.json'
 import versionOne from './selu-character.v1.json'
 import {
   ACCESSORY_SLOTS, POSE_KEYS, REQUIRED_BODY_ANCHORS, SELU_STATES, WEB_STATES, blendedPose, blinkFactor, blushFor, characterLook, characterOf, contrastRatio,
-  isReadableBodyColor, loopDelta, nudgeBodyColor, parseLook, readCatalogue, resolveLook, resolveSeluState, sameLook, seluCatalogue, settlingOf, springProgress,
+  isReadableBodyColor, isRimmed, loopDelta, nudgeBodyColor, parseLook, readCatalogue, resolveLook, resolveSeluState, sameLook, seluCatalogue, settlingOf, springProgress,
   surpriseLook, withOwnColours, withPalette,
 } from './seluCharacterModel'
 import { characterLabels } from '../features/character/labels'
@@ -37,10 +37,12 @@ describe('the character file', () => {
     expect(old.ears.map((part) => part.id)).toEqual(['round', 'pointed', 'floppy', 'none'])
     expect(old.palettes.map((part) => part.id)).toEqual(['coral', 'sky', 'mint', 'lilac', 'sun', 'slate'])
     expect(old.accessories.map((part) => part.id)).toEqual(['glasses', 'hat', 'bow', 'scarf', 'headphones', 'beanie', 'bowtie'])
-    // A body may gain an anchor; nothing else about an old part may change.
-    const withoutTail = (body: typeof old.bodies[number]) => ({ ...body, anchors: Object.fromEntries(Object.entries(body.anchors).filter(([name]) => name !== 'tail')) })
+    // A body may gain an anchor, and ears an offset for it; nothing else about an old part may change.
+    const added = (name: string) => name === 'tail' || name.startsWith('lobe_')
+    const withoutTail = (body: typeof old.bodies[number]) => ({ ...body, anchors: Object.fromEntries(Object.entries(body.anchors).filter(([name]) => !added(name))) })
+    const withoutNewOffsets = (ears: typeof old.ears[number]) => ({ ...ears, offsets: Object.fromEntries(Object.entries(ears.offsets).filter(([name]) => !added(name))) })
     expect(seluCatalogue.bodies.slice(0, 4).map(withoutTail)).toEqual(old.bodies)
-    expect(seluCatalogue.ears.slice(0, 4)).toEqual(old.ears)
+    expect(seluCatalogue.ears.slice(0, 4).map(withoutNewOffsets)).toEqual(old.ears)
     expect(seluCatalogue.palettes.slice(0, 6)).toEqual(old.palettes)
     expect(seluCatalogue.accessories.slice(0, 7)).toEqual(old.accessories)
     expect(seluCatalogue.face).toEqual(old.face)
@@ -98,7 +100,9 @@ describe('the character file', () => {
           // What is defined to clip by is not a shape of the accessory.
           const count = (text: string, what: string) => text.replace(/<defs>.*?<\/defs>/g, '').split(what).length - 1
           expect(count(html, `data-part="${part.id}"`), `${part.id} on ${body.id}/${ears.id}`).toBe(new Set(part.shapes.map((shape) => shape.layer)).size)
-          expect(count(html, '<path') - count(bare, '<path'), `${part.id} on ${body.id}/${ears.id}`).toBe(part.shapes.length)
+          // And once more, behind everything, each shape that gets the rim.
+          expect(count(html, '<path') - count(bare, '<path'), `${part.id} on ${body.id}/${ears.id}`).toBe(part.shapes.length + part.shapes.filter(isRimmed).length)
+          expect(count(html, `data-rim-of="${part.id}"`), `${part.id} on ${body.id}/${ears.id}`).toBe(part.shapes.some(isRimmed) ? 1 : 0)
         }
       }
     }
@@ -227,7 +231,10 @@ describe('a look from version 2 and an app from before it', () => {
       const look = { body: body.id, ears: ears.id, palette: palette.id, accessories: old.accessories.map((part) => part.id) }
       const now = resolveLook(look)
       const then = resolveLook(look, old)
-      expect({ ...now, body: { ...now.body, anchors: { ...now.body.anchors, tail: undefined } }, accessories: [] }).toEqual({ ...then, body: { ...then.body, anchors: { ...then.body.anchors, tail: undefined } }, accessories: [] })
+      // Anchors that came later (the tail, the lobes) and the ears' offsets for them are no part of an old look.
+      const known = <T,>(points: Record<string, T>) => Object.fromEntries(Object.entries(points).filter(([name]) => name !== 'tail' && !name.startsWith('lobe_')))
+      const parts = (look: typeof now) => ({ ...look, body: { ...look.body, anchors: known(look.body.anchors) }, ears: { ...look.ears, offsets: known(look.ears.offsets) }, accessories: [] })
+      expect(parts(now)).toEqual(parts(then))
       expect(now.accessories.map((part) => part.id).sort()).toEqual(then.accessories.map((part) => part.id).sort())
       const html = render({ look })
       expect(html).not.toContain('selu-ear-inner')
@@ -454,10 +461,11 @@ describe('SeluCharacter', () => {
   })
 
   it('fits the headband to the head of whatever body wears it', () => {
+    // The body itself, the band, and the band's rim behind it.
     for (const body of seluCatalogue.bodies) {
       const html = render({ look: { body: body.id, accessories: ['headphones'] } })
       expect(html, body.id).toMatch(/<clipPath id="[^"]+-above">/)
-      expect(html.match(new RegExp(`d="${body.d.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`, 'g')), body.id).toHaveLength(2)
+      expect(html.match(new RegExp(`d="${body.d.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`, 'g')), body.id).toHaveLength(3)
     }
     expect(render({ look: { ears: 'none' } })).not.toContain('class="selu-ear"')
   })
@@ -505,8 +513,55 @@ describe('SeluCharacter', () => {
     // The glass bubble is the whole outline of whatever body wears it.
     for (const body of seluCatalogue.bodies) {
       const html = render({ look: { body: body.id, ears: 'none', accessories: ['helmet'] } })
-      expect(html.split(`d="${body.d}"`), body.id).toHaveLength(3)
+      // The body, the bubble, and the outline the glint on the glass is kept inside.
+      expect(html.split(`d="${body.d}"`), body.id).toHaveLength(4)
       expect(html, body.id).not.toMatch(/-above"/)
+    }
+  })
+
+  it('puts a light rim behind every dark outline, so it holds on a dark page, and behind nothing else', () => {
+    expect(seluCatalogue.rim).toEqual({ color: '#ffffff', opacity: 0.75, width: 0.55 })
+    // A catalogue from before has none, and is drawn as it was.
+    const { rim: _, ...before } = rawCatalogue as Record<string, unknown>
+    expect(readCatalogue(before).rim).toBeNull()
+    expect(render({})).not.toContain('selu-rim')
+    const html = render({ look: { accessories: ['glasses', 'hat'] } })
+    // One group, see-through as a whole, before the ears, the body and every part.
+    expect(html.split('class="selu-rims"')).toHaveLength(2)
+    expect(html).toContain('<g class="selu-rims" opacity="0.75">')
+    expect(html.indexOf('class="selu-rims"')).toBeLessThan(html.indexOf('class="selu-ear'))
+    expect(html.indexOf('class="selu-rims"')).toBeLessThan(html.indexOf('data-part="glasses"'))
+    // A line of ink is drawn wider by the rim on each side; a filled shape of ink gets the rim alone.
+    const glasses = seluCatalogue.accessories.find((part) => part.id === 'glasses')!
+    const line = glasses.shapes.find((shape) => shape.stroke === 'ink')!
+    expect(html).toMatch(new RegExp(`fill="none" stroke="#ffffff"[^>]* stroke-width="${Math.round((line.strokeWidth + 1.1) * 1000) / 1000}"`))
+    // Nothing on the skin or kept inside the body gets one, and nothing whose edge is not ink.
+    for (const part of seluCatalogue.accessories) {
+      for (const shape of part.shapes) {
+        if (shape.layer === 'skin' || shape.clip) expect(isRimmed(shape), part.id).toBe(false)
+        if (shape.stroke && shape.stroke !== 'ink') expect(isRimmed(shape), part.id).toBe(false)
+      }
+    }
+  })
+
+  it('paints a part in the body’s colours with the body’s own gradient, wherever the part is moved to', () => {
+    const html = render({ look: { body: 'pear', accessories: ['mask'] } })
+    const moved = html.match(/<linearGradient id="([^"]+-fill-\d+)"[^>]*gradientTransform="([^"]+)"/)
+    expect(moved).not.toBeNull()
+    expect(html).toContain(`fill="url(#${moved![1]})"`)
+  })
+
+  it('leaves the eyes free under the mask, and hangs earrings where the ears end', () => {
+    const mask = seluCatalogue.accessories.find((part) => part.id === 'mask')!
+    const openings = mask.shapes.filter((shape) => shape.fill === 'body' && shape.clip)
+    expect(openings.map((shape) => shape.anchor)).toEqual(['eye_left', 'eye_right'])
+    const earrings = seluCatalogue.accessories.find((part) => part.id === 'earrings')!
+    expect(new Set(earrings.shapes.map((shape) => shape.anchor))).toEqual(new Set(['lobe_left', 'lobe_right']))
+    for (const body of seluCatalogue.bodies) {
+      expect(body.anchors.lobe_left, body.id).toBeDefined()
+      expect(body.anchors.lobe_right, body.id).toBeDefined()
+      // The lobes are where the sides are, except where the head is narrower than the body.
+      if (body.id !== 'pear') expect([body.anchors.lobe_left, body.anchors.lobe_right], body.id).toEqual([body.anchors.side_left, body.anchors.side_right])
     }
   })
 

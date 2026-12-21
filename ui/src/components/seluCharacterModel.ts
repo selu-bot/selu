@@ -115,6 +115,8 @@ export type SeluCatalogue = {
   accessories: AccessoryPart[]
   /** The slots in the order their accessories are drawn within a layer. */
   drawOrder: AccessorySlot[]
+  /** The pale edge behind dark outlines, so they hold on a dark page; null: none. */
+  rim: { color: string; opacity: number; width: number } | null
   characters: SeluCharacterPreset[]
   /** For "Surprise me": how likely each slot wears something, 0…1. */
   surprise: Partial<Record<AccessorySlot, number>>
@@ -231,6 +233,10 @@ export function readCatalogue(input: unknown): SeluCatalogue {
   const characters = list(raw.characters).flatMap((entry): SeluCharacterPreset[] => typeof entry.id === 'string' && isObject(entry.look) ? [{ id: entry.id, look: parseLook(entry.look) }] : [])
   const surprise = Object.fromEntries(Object.entries(isObject(raw.surprise) ? raw.surprise : {}).filter(([slot, chance]) => isSlot(slot) && typeof chance === 'number' && Number.isFinite(chance)))
 
+  const rimColor = isObject(raw.rim) ? parseHexColor(raw.rim.color) : null
+  const rimWidth = isObject(raw.rim) ? num(raw.rim.width, 0) : 0
+  const rim = isObject(raw.rim) && rimColor && rimWidth > 0 ? { color: toHex(rimColor), opacity: clamp(num(raw.rim.opacity, 1)), width: rimWidth } : null
+
   const defaultBody = bodies.find((body) => body.id === defaults.body)
   const defaultEars = ears.find((part) => part.id === defaults.ears)
   const defaultPalette = palettes.find((palette) => palette.id === defaults.palette)
@@ -283,7 +289,7 @@ export function readCatalogue(input: unknown): SeluCatalogue {
     squashPivot: point(pivots.squash) ?? { x: 32, y: 59 },
     blink: { period: num(blink.period, 6), first: num(blink.first, 2.8), duration: num(blink.duration, 0.24), closed: num(blink.closed, 0.12) },
     transition: { response: num(transition.response, 0.45), damping: num(transition.damping, 0.7), crossfade: num(transition.crossfade, 0.3) },
-    states, bodies, ears, palettes, accessories, drawOrder, characters, surprise, defaultBody, defaultEars, defaultPalette,
+    states, bodies, ears, palettes, accessories, drawOrder, rim, characters, surprise, defaultBody, defaultEars, defaultPalette,
   }
 }
 
@@ -519,6 +525,13 @@ export function resolveLook(input?: unknown, catalogue = seluCatalogue): Resolve
   accessories.sort((a, b) => catalogue.drawOrder.indexOf(a.slot) - catalogue.drawOrder.indexOf(b.slot))
 
   return { body, ears, ...colors, blush: blushFor(colors.from, colors.to, catalogue), accessories }
+}
+
+/** Whether a shape gets the rim: it is on the page (not on the skin, not kept
+ *  inside the body) and its edge is ink. */
+export function isRimmed(shape: AccessoryShape): boolean {
+  if (shape.layer === 'skin' || shape.clip) return false
+  return shape.stroke ? shape.stroke === 'ink' : shape.fill === 'ink'
 }
 
 /** Where a named anchor is for this body and these ears; null when the body has none. */
