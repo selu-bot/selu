@@ -7,3 +7,10 @@
 .decide-fieldset { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .decide-fieldset .management-inline-error { margin: 0; }
 .decide-fieldset legend { margin-bottom: 8px; padding: 0; color: var(--ink-soft); font-size: 12px; font-weight: 720; }
+.decide-show { display: flex; flex-wrap: wrap; gap: 6px; }
+.decide-show-option { padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--ink-soft); font: inherit; font-size: 13px; cursor: pointer; }
+.decide-show-option[aria-pressed="true"] { border-color: var(--ink); color: var(--ink); font-weight: 680; }
+.decide-show-option:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.about-fact small.decide-said { display: block; margin-top: 2px; }
+.decide-thing { display: grid; gap: 4px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; }
+.decide-thing span { color: var(--ink-soft); font-size: 13px; }

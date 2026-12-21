@@ -7,6 +7,7 @@ import { Button, ConfirmDialog, Field, Input, StatusBadge } from '../../shared/u
 import { ManagementSection, ManagementSheet } from '../management/Management'
 import { ApiError } from '../../api'
 import { CHOICES_KEY, LESSONS_KEY, MATCHABLE_KEY, RULES_KEY, rulesApi, type Lesson, type NewRule, type Offered, type OfferedField, type OfferedKind, type Rule, type RuleEffect, type StandingChoice, type Week } from './rulesApi'
+import { WhatIDecided } from './WhatIDecided'
 import './Activity.css'
 import './WhatIKnow.css'
 import './HowIDecide.css'
@@ -221,6 +222,7 @@ export function HowIDecide() {
   return <>
     <ManagementSection title={copy.title} description={copy.description} actions={<Button size="sm" leadingIcon={<Plus />} onClick={() => { setAddFailure(''); setAdding(true) }}>{copy.add}</Button>}>
       <div className="know-groups">
+        <WhatIDecided />
         <section className="know-group" aria-labelledby="decide-rules" aria-busy={rules.isPending || undefined}>
           <h3 id="decide-rules">{copy.rules}</h3>
           <p className="know-group-description">{copy.rulesDescription}</p>
