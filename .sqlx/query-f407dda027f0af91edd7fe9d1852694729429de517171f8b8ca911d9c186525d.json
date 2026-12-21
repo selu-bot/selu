@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT fact_text FROM user_profile\n         WHERE user_id = ? AND category NOT IN ('interests', 'location')\n         ORDER BY (category = 'personal') DESC, (category = 'work') DESC, updated_at DESC\n         LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "fact_text",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "user_profile",
+            "name": "fact_text"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f407dda027f0af91edd7fe9d1852694729429de517171f8b8ca911d9c186525d"
+}

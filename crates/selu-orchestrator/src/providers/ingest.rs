@@ -115,6 +115,11 @@ pub fn map_item(feed: &CompiledFeed, item: &Value, tz: Tz) -> Option<MappedItem>
             people.push(Value::Object(entry));
         }
     }
+    // The same people in another order are the same item: a phone lists the
+    // attendees of an event in whatever order it reads them, and that alone
+    // must not look like a change.
+    people.sort_by_cached_key(|entry: &Value| entry.to_string());
+    people.dedup();
     if !people.is_empty() {
         data.insert("people".to_string(), Value::Array(people));
     }
@@ -894,6 +899,29 @@ pub(crate) mod tests {
         let moved = map_item(&feed, &moved, berlin).unwrap();
         assert_ne!(moved.content_hash, mapped.content_hash);
         assert_ne!(moved.match_key, mapped.match_key);
+    }
+
+    #[test]
+    fn the_same_people_in_another_order_are_not_a_change() {
+        let feed = compiled(&phone_descriptor());
+        let item = |attendees: Value| {
+            json!({
+                "id": "ev-1", "title": "Out of office", "start": "2026-12-15T09:00:00+01:00",
+                "end": "2026-12-15T10:00:00+01:00", "attendees": attendees
+            })
+        };
+        let first = map_item(&feed, &item(json!(["Anna", "Ben", "Cleo"])), chrono_tz::UTC).unwrap();
+        let shuffled = map_item(
+            &feed,
+            &item(json!(["Cleo", "Anna", "Ben", "Anna"])),
+            chrono_tz::UTC,
+        )
+        .unwrap();
+        assert_eq!(shuffled.content_hash, first.content_hash);
+        assert_eq!(shuffled.data, first.data);
+        // Someone more or fewer still is one.
+        let fewer = map_item(&feed, &item(json!(["Anna", "Ben"])), chrono_tz::UTC).unwrap();
+        assert_ne!(fewer.content_hash, first.content_hash);
     }
 
     #[test]

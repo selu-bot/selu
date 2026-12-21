@@ -79,7 +79,9 @@ async fn the_labelled_signals_replay_through_the_real_funnel_without_a_wrong_dro
             .filter(|signal| signal.tier == 0 && signal.decision == decision)
             .count()
     };
-    assert_eq!(by_rules("drop"), 25);
+    // What a source marked low within a kind that normally matters is read by
+    // the cheap model before it is let go, so the rules drop none of these.
+    assert_eq!(by_rules("drop"), 0);
     assert!(by_rules("escalate") <= 3);
     // The loops the recorded answers named survive the real prompt builder's
     // own numbering.
@@ -208,7 +210,7 @@ async fn closer_looks_are_played_and_delivery_decides_without_sending() {
         vec![
             ("one", 1, "escalate"),
             // Its source marked it unimportant and nothing speaks for it.
-            ("two", 0, "drop"),
+            ("two", 1, "drop"),
             ("three", 1, "escalate"),
             // No answer is never a drop: it is kept.
             ("four", 1, "hold"),

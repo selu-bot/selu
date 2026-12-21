@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT effect, rule_text FROM attention_rules\n         WHERE user_id = ? AND active = 1 AND match_json IS NULL\n           AND (topic_key IS NULL OR topic_key = '')\n           AND (cel_filter IS NULL OR TRIM(cel_filter) = '')\n         ORDER BY created_at DESC LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "effect",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attention_rules",
+            "name": "effect"
+          }
+        }
+      },
+      {
+        "name": "rule_text",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attention_rules",
+            "name": "rule_text"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "f19ce3a6dbda58ef3d9dafab2ef42c4424ba58ec746b30e3d8c465b87b3521b5"
+}

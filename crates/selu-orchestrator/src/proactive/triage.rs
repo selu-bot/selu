@@ -42,6 +42,7 @@ use crate::llm::usage::{UsageContext, metered, purpose};
 use crate::proactive::matching::{Matched, RuleMatch};
 use crate::proactive::rules_cel::{self, CelSignal};
 use crate::proactive::user_time_zone;
+use crate::proactive::worth;
 use crate::services::timestamps::to_rfc3339_utc;
 use crate::state::AppState;
 
@@ -57,6 +58,10 @@ const MAX_PEOPLE: i64 = 15;
 const MAX_RULES: i64 = 30;
 const MAX_TOLD: i64 = 15;
 const MAX_INTERESTS: i64 = 8;
+/// How many things the person told about their life go with a batch, and
+/// how long each may be.
+const MAX_ABOUT: i64 = 30;
+const MAX_ABOUT_CHARS: usize = 180;
 const MAX_RECALL_LINES: usize = 3;
 /// Open-loop kinds that mean "the user is waiting for this".
 const AWAITING_LOOP_KINDS: &[&str] = &["waiting_on", "watch", "follow_up"];
@@ -336,6 +341,9 @@ pub struct SignalFacts {
     pub may_interrupt: bool,
     /// The provider's own view: `low`, `normal` or `high`.
     pub hint_importance: Option<String>,
+    /// What the kind itself was declared as: `low`, `normal` or `high`.
+    /// `None` for a kind nobody declared an importance for.
+    pub kind_importance: Option<String>,
     /// Effects of the user's rules that match this signal by what they say
     /// they match, by topic key or by filter.
     pub rule_effects: Vec<String>,
@@ -411,7 +419,15 @@ pub fn tier0(facts: &SignalFacts, now: DateTime<Utc>) -> Verdict {
             .people
             .iter()
             .any(|person| person.importance.is_some_and(|importance| importance >= 1));
-    if facts.hint_importance.as_deref() == Some("low") && !spoken_for {
+    // A kind that is unimportant as a whole is let go here. One item marked
+    // low within a kind that normally matters is only its source's guess
+    // from how the thing was sent — a bill on a mailing list looks like an
+    // advert to it — so the cheap model reads the title before it is let go.
+    let kind_matters = matches!(
+        facts.kind_importance.as_deref(),
+        Some("normal") | Some("high")
+    );
+    if facts.hint_importance.as_deref() == Some("low") && !spoken_for && !kind_matters {
         return Verdict::Dropped("its source marked it as unimportant");
     }
     Verdict::Tier1
@@ -731,6 +747,9 @@ pub async fn run_tier0(db: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
                 || crate::services::approvals::is_result_kind(&row.kind),
             may_interrupt: kinds.get(&row.kind).is_some_and(|kind| kind.may_interrupt),
             hint_importance: row.hint_importance,
+            kind_importance: kinds
+                .get(&row.kind)
+                .and_then(|kind| kind.importance.clone()),
             rule_effects,
             told_a_moment_ago,
             recall: read_recall(row.recall_json.as_deref()),
@@ -809,17 +828,23 @@ pub async fn run_tier0(db: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
 
 /// The standing instructions of the cheap tier. Nothing in here names a
 /// provider or a kind of thing: what a kind is, the batch says itself.
-pub const TIER1_SYSTEM: &str = r#"You are the triage step of Selu, a personal assistant that keeps an eye on what one person lets it watch. New things ("signals") arrive all day. You see a batch of them, with a short picture of the person, and decide for each one what happens next:
+pub const TIER1_SYSTEM: &str = concat!(
+    r#"You are the triage step of Selu, a personal assistant that keeps an eye on what one person lets it watch. New things ("signals") arrive all day. You see a batch of them, with a short picture of the person, and decide for each one what happens next:
 
-- escalate: the main assistant looks at it now. Right when the person would want to hear about it or act on it before their next briefing: it is tied to today or tomorrow, money or safety is at risk, something they are waiting for has moved, a rule they gave in words applies, two things collide, someone who matters to them needs an answer soon, or a person asks them in particular to do, decide or answer something.
-- hold: keep it for the next briefing. Right when it is real and relevant to this person but nothing is lost by waiting some hours.
-- drop: forget it. Right for adverts, bulk and automatic notices, routine small things, routine readings, and anything that only repeats what the person was already told.
+- escalate: the main assistant looks at it now. Right when the person would want to hear about it or act on it before their next briefing: it is tied to today or tomorrow, money or safety is at risk, something they are waiting for has moved, a rule they gave in words applies, two things collide, someone who matters to them needs an answer soon, a person asks them in particular to do, decide or answer something, or something about their own affairs arrived that is worth telling on the day (see "Own affairs" below).
+- hold: keep it for the next briefing, where the person is told about it. Right when it is real and relevant to this person but nothing is lost by waiting some hours.
+- drop: forget it. Right for adverts and bulk, automatic notices that are not about the person's own affairs, routine small things, routine readings, and anything that only repeats what the person was already told.
 
 Why the choice matters: an escalation costs a full run of the expensive assistant and may interrupt the person, so routine things must not escalate. But a wrongly dropped signal is never seen by anyone, which is the worst mistake — when you are torn between drop and hold, hold; when something looks like what an open loop is waiting for, even in other words or another language, escalate and name the loop.
 
 How to read the input:
 - "Kinds in this batch" says what each kind of signal is, in the words of the source that reports it. That description is all there is to know about a kind.
-- "hints" come from the source and are advice, not facts. "low" usually means bulk or automatic.
+- "hints" come from the source and are advice, not facts. "low" usually means bulk or automatic; the source guesses that from how a thing was sent, so read the title all the same.
+- "#,
+    worth::own_affairs!("this person"),
+    r#" Escalate the own affairs that are worth telling on the day, and hold what can wait for the summary.
+- "About their life" are things the person told the assistant about themselves: who their family is, where a child goes to school, where they work. Use them to recognise whose school, employer, doctor or club a sender is. They are background, not news.
+- "Speaks up" says how readily this person wants to be told. "often": when torn between hold and escalate, escalate, and what would otherwise only wait for the summary may be told. "rarely": escalate only what cannot wait until the next briefing and hold the rest of what matters. "normal" lies between. It never turns advertising into news.
 - A person marked "looks like" was matched by display name only. Anyone can write a name, so treat it as a possibility.
 - "recall" lines are things already known that share a word, person or time with the signal. A shared word alone does not make a signal important.
 - A person marked "known to its source" is someone the source tells apart by a number or an address and knows by name, but the person's own contacts do not confirm that number or address. For a message they wrote that is enough to count as a person writing, and it is no reason to hold a request back; a bare number or address without a name is not a person writing.
@@ -830,7 +855,8 @@ How to read the input:
 
 Answer with JSON only, no prose and no code fence, in exactly this shape, one entry per signal, in the order given:
 {"results":[{"id":"s1","score":0,"decision":"drop","reason":"...","loop":null,"asks":false}]}
-score is 0-100: how much this person would want to know now. decision is one of drop, hold, escalate. reason is at most 12 words. loop is the id of the open loop the signal belongs to, or null. asks is true only for a request to this person as described above."#;
+score is 0-100: how much this person would want to know now. decision is one of drop, hold, escalate. reason is one plain sentence of at most 14 words that the person themselves can read later: why you decided so, said to them ("you", never their name), in the language the batch asks for, without the words signal, source, loop, rule, batch or hint. loop is the id of the open loop the signal belongs to, or null. asks is true only for a request to this person as described above."#
+);
 
 /// One signal as the cheap model is shown it.
 #[derive(Debug, Clone, Default)]
@@ -862,6 +888,14 @@ pub struct UserPicture {
     pub now: String,
     pub open_loops: Vec<LoopLine>,
     pub interests: Vec<String>,
+    /// What the person told about their own life: family, work, the places
+    /// they belong to. It lets the model see whose school or employer a
+    /// sender is.
+    pub about: Vec<String>,
+    /// How readily they want to be told: `rarely`, `normal` or `often`.
+    pub speaks_up: String,
+    /// The language reasons are written in, as its English name.
+    pub language: String,
     /// "Name (relation, importance)".
     pub people: Vec<String>,
     pub rules: Vec<String>,
@@ -961,6 +995,24 @@ pub fn render_batch(
         }
     };
     lines.push(format!("Top interests: {}", listed(&picture.interests)));
+    lines.push("About their life:".to_string());
+    if picture.about.is_empty() {
+        lines.push("- (nothing told yet)".to_string());
+    }
+    lines.extend(
+        picture
+            .about
+            .iter()
+            .map(|fact| format!("- {}", one_line(fact))),
+    );
+    lines.push(format!(
+        "Speaks up: {}",
+        if picture.speaks_up.is_empty() {
+            "normal"
+        } else {
+            picture.speaks_up.as_str()
+        }
+    ));
     lines.push(format!(
         "Important people (relation, importance 1-3): {}",
         listed(&picture.people)
@@ -987,6 +1039,14 @@ pub fn render_batch(
     );
 
     lines.push(String::new());
+    lines.push(format!(
+        "Write every reason in {}.",
+        if picture.language.is_empty() {
+            "English"
+        } else {
+            picture.language.as_str()
+        }
+    ));
     lines.push("<signals>".to_string());
     for (index, signal) in batch.iter().enumerate() {
         // A signal without a hint of its own takes what its kind declared.
@@ -1275,6 +1335,27 @@ pub async fn load_picture(
     .fetch_all(db)
     .await?;
 
+    // Family and work first: they say whose school, employer or doctor a
+    // sender is. Where someone lives helps no judgement here.
+    let about: Vec<String> = sqlx::query_scalar!(
+        "SELECT fact_text FROM user_profile
+         WHERE user_id = ? AND category NOT IN ('interests', 'location')
+         ORDER BY (category = 'personal') DESC, (category = 'work') DESC, updated_at DESC
+         LIMIT ?",
+        user_id,
+        MAX_ABOUT
+    )
+    .fetch_all(db)
+    .await?
+    .into_iter()
+    .map(|fact| fact.chars().take(MAX_ABOUT_CHARS).collect())
+    .collect();
+    let persona = crate::persona::load(db, user_id).await?;
+    let language: String = sqlx::query_scalar!("SELECT language FROM users WHERE id = ?", user_id)
+        .fetch_optional(db)
+        .await?
+        .unwrap_or_else(|| "en".to_string());
+
     let people = sqlx::query!(
         "SELECT name, relation, importance FROM people WHERE user_id = ? AND importance >= 2
          ORDER BY importance DESC, name LIMIT ?",
@@ -1341,6 +1422,14 @@ pub async fn load_picture(
                 .to_string(),
             open_loops,
             interests,
+            about,
+            speaks_up: worth::speaks_up(&persona.proactivity).to_string(),
+            language: if language.starts_with("de") {
+                "German"
+            } else {
+                "English"
+            }
+            .to_string(),
             people,
             rules,
             told,

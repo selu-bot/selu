@@ -41,6 +41,7 @@ pub mod triage;
 pub mod wakeups;
 pub mod watch_tools;
 pub mod watching;
+pub mod worth;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

@@ -179,6 +179,135 @@ fn an_item_its_source_marked_unimportant_is_dropped_unless_something_speaks_for_
         ..SignalFacts::default()
     });
     assert!(matches!(tier0(&stranger, now()), Verdict::Dropped(_)));
+    // A kind that is unimportant as a whole is let go the same way.
+    let low_kind = low(SignalFacts {
+        kind_importance: Some("low".to_string()),
+        ..SignalFacts::default()
+    });
+    assert!(matches!(tier0(&low_kind, now()), Verdict::Dropped(_)));
+}
+
+#[test]
+fn one_item_marked_unimportant_within_a_kind_that_matters_is_read_before_it_is_let_go() {
+    // A bill sent through a mailing list: its source calls the item low
+    // because of how it was sent, the kind itself is declared normal.
+    for kind_importance in ["normal", "high"] {
+        let facts = SignalFacts {
+            hint_importance: Some("low".to_string()),
+            kind_importance: Some(kind_importance.to_string()),
+            people: vec![person(None, false)],
+            ..SignalFacts::default()
+        };
+        assert_eq!(tier0(&facts, now()), Verdict::Tier1, "{kind_importance}");
+    }
+}
+
+#[test]
+fn the_cheap_tier_is_told_what_a_persons_own_affairs_are_and_how_readily_they_want_to_hear() {
+    for part in [
+        "something about their own affairs arrived that is worth telling on the day",
+        "automatic notices that are not about the person's own affairs",
+        "Escalate the own affairs that are worth telling on the day, and hold what can wait for the summary",
+        "\"About their life\" are things the person told the assistant about themselves",
+        "\"Speaks up\" says how readily this person wants to be told",
+        "It never turns advertising into news",
+        "the source guesses that from how a thing was sent, so read the title all the same",
+        // The reason is read by the person, in their language.
+        "reason is one plain sentence of at most 14 words that the person themselves can read later",
+        "in the language the batch asks for",
+    ] {
+        assert!(TIER1_SYSTEM.contains(part), "{part}");
+    }
+    // Automatic alone is no longer a reason to forget something.
+    assert!(!TIER1_SYSTEM.contains("Right for adverts, bulk and automatic notices,"));
+
+    let picture = UserPicture {
+        about: vec!["Has a daughter\nin year 3 of the school on the hill".to_string()],
+        speaks_up: "often".to_string(),
+        language: "German".to_string(),
+        ..UserPicture::default()
+    };
+    let text = render_batch(&HashMap::new(), &picture, &plain_batch(1));
+    assert!(
+        text.contains("About their life:\n- Has a daughter in year 3 of the school on the hill")
+    );
+    assert!(text.contains("Speaks up: often"));
+    assert!(text.contains("Write every reason in German.\n<signals>"));
+    // Nothing known yet reads as that, and the defaults are the middle.
+    let text = render_batch(&HashMap::new(), &UserPicture::default(), &plain_batch(1));
+    assert!(text.contains("About their life:\n- (nothing told yet)"));
+    assert!(text.contains("Speaks up: normal"));
+    assert!(text.contains("Write every reason in English."));
+}
+
+#[tokio::test]
+async fn the_picture_of_a_person_holds_what_they_told_about_their_life_and_how_often_to_speak_up() {
+    let app = test_app().await;
+    let db = &app.state.db;
+    for (category, fact) in [
+        ("location", "Lives on the hill"),
+        ("other", "Likes tea"),
+        ("work", "Works at the mill"),
+        (
+            "personal",
+            "Has a daughter in year 3 of the school on the hill",
+        ),
+        ("interests", "Chess"),
+    ] {
+        sqlx::query(
+            "INSERT INTO user_profile (id, user_id, fact_text, category) VALUES (?, ?, ?, ?)",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(&app.user_id)
+        .bind(fact)
+        .bind(category)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+    let long = "x".repeat(400);
+    sqlx::query("INSERT INTO user_profile (id, user_id, fact_text, category) VALUES ('long', ?, ?, 'other')")
+        .bind(&app.user_id)
+        .bind(&long)
+        .execute(db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO selu_persona (user_id, proactivity) VALUES (?, 'eager')
+         ON CONFLICT(user_id) DO UPDATE SET proactivity = 'eager'",
+    )
+    .bind(&app.user_id)
+    .execute(db)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE users SET language = 'de' WHERE id = ?")
+        .bind(&app.user_id)
+        .execute(db)
+        .await
+        .unwrap();
+
+    let (picture, _) = load_picture(db, &app.user_id, &[], now()).await.unwrap();
+    // Family first, then work; where they live is left out, and interests
+    // keep their own line.
+    assert_eq!(
+        picture.about[..2],
+        [
+            "Has a daughter in year 3 of the school on the hill".to_string(),
+            "Works at the mill".to_string()
+        ]
+    );
+    assert!(picture.about.contains(&"Likes tea".to_string()));
+    assert!(
+        !picture
+            .about
+            .iter()
+            .any(|fact| fact.contains("hill") && fact.starts_with("Lives"))
+    );
+    assert!(!picture.about.contains(&"Chess".to_string()));
+    assert_eq!(picture.interests, ["Chess".to_string()]);
+    assert!(picture.about.iter().all(|fact| fact.chars().count() <= 180));
+    assert_eq!(picture.speaks_up, "often");
+    assert_eq!(picture.language, "German");
 }
 
 #[test]
@@ -342,6 +471,7 @@ fn fixture_picture(fixture: &Value, user: &str) -> UserPicture {
         rules: texts("rules", Some("text")),
         told: texts("told", None),
         priors: HashMap::new(),
+        ..UserPicture::default()
     }
 }
 
@@ -723,6 +853,7 @@ async fn the_recorded_answers_of_the_spike_replay_without_a_wrong_drop() {
 
 const BANK: &str = "skill:bank";
 const BANK_KIND: &str = "skill:bank.booking";
+const LEAFLET_KIND: &str = "skill:bank.leaflet";
 
 /// A provider core has never heard of, as its declaration is stored.
 async fn declare_bank(app: &TestApp) {
@@ -733,6 +864,8 @@ async fn declare_bank(app: &TestApp) {
             { "kind": "booking", "label": { "en": "New booking", "de": "Neue Buchung" },
               "description": "Money moved   on the user's account.\nThe payload has `amount` and `currency`.",
               "importance": "normal", "urgency": "today" },
+            { "kind": "leaflet", "label": { "en": "Leaflet" },
+              "description": "Advertising the bank sends to everybody.", "importance": "low" },
             { "kind": "fraud_alert", "label": { "en": "Fraud warning" },
               "description": "The bank suspects fraud.", "may_interrupt": true }
         ]}
@@ -942,7 +1075,7 @@ async fn a_declared_may_interrupt_a_stopped_source_and_a_closest_person_are_deci
     let says_mum = add_signal(
         &app,
         NewSignal {
-            kind: BANK_KIND,
+            kind: LEAFLET_KIND,
             title: "Transfer from 'Mum'",
             people: Some(json!([{ "person_id": "p-mum", "name": "Mum", "match": "name" }])),
             hint_importance: Some("low"),
@@ -953,7 +1086,7 @@ async fn a_declared_may_interrupt_a_stopped_source_and_a_closest_person_are_deci
     let bulk = add_signal(
         &app,
         NewSignal {
-            kind: BANK_KIND,
+            kind: LEAFLET_KIND,
             title: "Interest rates leaflet",
             hint_importance: Some("low"),
             ..NewSignal::default()
@@ -1225,7 +1358,7 @@ async fn signals_the_rules_drop_never_reach_a_model() {
         add_signal(
             &app,
             NewSignal {
-                kind: BANK_KIND,
+                kind: LEAFLET_KIND,
                 title: &title,
                 hint_importance: Some("low"),
                 ..NewSignal::default()
@@ -1302,7 +1435,7 @@ async fn each_judged_signal_is_one_line_in_the_log_without_what_it_says() {
     let advert = add_signal(
         &app,
         NewSignal {
-            kind: BANK_KIND,
+            kind: LEAFLET_KIND,
             title: "Zanzibar loans for you",
             source_id: Some("src-bookings"),
             hint_importance: Some("low"),
@@ -1332,7 +1465,7 @@ async fn each_judged_signal_is_one_line_in_the_log_without_what_it_says() {
         "INFO",
         "provider=\"skill:bank\"",
         "watched=\"bookings\"",
-        "kind=\"skill:bank.booking\"",
+        "kind=\"skill:bank.leaflet\"",
         "verdict=\"dropped\"",
         "why=\"its source marked it as unimportant\"",
         "sender=nobody named",
@@ -1445,7 +1578,7 @@ fn a_reply_says_whether_someone_asks_and_an_older_reply_without_it_says_no() {
 #[test]
 fn the_cheap_tier_is_asked_whether_this_person_in_particular_is_the_one_asked() {
     for part in [
-        "or a person asks them in particular to do, decide or answer something",
+        "a person asks them in particular to do, decide or answer something",
         // The question is who is asked, wherever the message was written.
         "this person in particular is the one who has to do, decide or answer something concrete",
         "what does the writer want, from whom, and does anything depend on it",
