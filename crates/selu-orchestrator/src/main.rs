@@ -455,6 +455,27 @@ async fn main() -> Result<()> {
         }
     });
 
+    // Making silence visible: when something watched cannot be read, what
+    // came in cannot be judged or the engine above stopped passing, the
+    // person is told once instead of the Selu just being quiet. In a task
+    // of its own, so that it still runs when the engine's tick hangs.
+    let health_state = state.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(10 * 60));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // The first tick of an interval fires at once: wait one out, so a
+        // server that was down for a while first catches up.
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            if let Err(error) = proactive::health::run(&health_state, chrono::Utc::now()).await {
+                tracing::warn!(
+                    "Could not check whether everything is still being watched: {error:#}"
+                );
+            }
+        }
+    });
+
     // Notification outbox: retries what could not be sent at once.
     let outbox_state = state.clone();
     tokio::spawn(async move {

@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id as \"id!\", name FROM sources\n           WHERE user_id = ? AND mode = 'watch' AND enabled = 1 AND stopped_by_user = 0\n             AND pace <> 'rest' AND first_failed_at IS NULL\n             AND (paused_until IS NULL OR paused_until <= ?)\n             AND next_poll_at IS NOT NULL AND next_poll_at <= ?\n           ORDER BY next_poll_at",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "1cdefa3037e348a1c8f62eb4a7be8b489883038c6bc3565fd22d112ab1a9f7d0"
+}

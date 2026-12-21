@@ -88,6 +88,39 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
             "Once a week I look back, so you can steer me.",
         );
         en.insert("learning.week_reply", "Tell me what to change");
+        en.insert(
+            "health.why",
+            "I would rather tell you than stay quiet without you knowing why.",
+        );
+        en.insert(
+            "health.cannot_read.title",
+            "I can't read “{name}” at the moment",
+        );
+        en.insert(
+            "health.cannot_read.body",
+            "For some hours now I have not been able to look at this, so I may be missing what arrives there. Have a look under Your Selu → What I watch: it may need to be set up again.",
+        );
+        en.insert(
+            "health.not_looked_at.title",
+            "I have fallen behind on “{name}”",
+        );
+        en.insert(
+            "health.not_looked_at.body",
+            "I should have looked at this hours ago and have not managed to, so I may be missing what arrives there. Restarting Selu usually helps.",
+        );
+        en.insert(
+            "health.cannot_judge.title",
+            "I can't go through what came in right now",
+        );
+        en.insert(
+            "health.cannot_judge.body",
+            "{count} new things are waiting because I can't reach the AI service I think with. Nothing is lost: I go through them as soon as it answers again. If this goes on, have a look at the AI service under System.",
+        );
+        en.insert("health.stopped.title", "I have stopped looking around");
+        en.insert(
+            "health.stopped.body",
+            "Something in me has got stuck, so I am not noticing new things at the moment. Restarting Selu usually fixes it.",
+        );
         en.insert("connection.card_title", "{skill} needs to be linked again");
         en.insert(
             "connection.card_why",
@@ -281,6 +314,42 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
             "Einmal pro Woche schaue ich zurück, damit du mich lenken kannst.",
         );
         de.insert("learning.week_reply", "Sag mir, was anders sein soll");
+        de.insert(
+            "health.why",
+            "Ich sage es dir lieber, als still zu sein, ohne dass du weißt, warum.",
+        );
+        de.insert(
+            "health.cannot_read.title",
+            "„{name}“ kann ich gerade nicht lesen",
+        );
+        de.insert(
+            "health.cannot_read.body",
+            "Seit einigen Stunden komme ich da nicht mehr hinein. Was dort ankommt, bekomme ich deshalb vielleicht nicht mit. Schau unter Dein Selu → Worauf ich achte: Vielleicht muss es noch einmal eingerichtet werden.",
+        );
+        de.insert(
+            "health.not_looked_at.title",
+            "Bei „{name}“ bin ich im Rückstand",
+        );
+        de.insert(
+            "health.not_looked_at.body",
+            "Ich hätte dort schon vor Stunden nachsehen sollen und bin nicht dazu gekommen. Was dort ankommt, bekomme ich deshalb vielleicht nicht mit. Meist hilft es, Selu neu zu starten.",
+        );
+        de.insert(
+            "health.cannot_judge.title",
+            "Ich komme gerade nicht dazu, Neues durchzusehen",
+        );
+        de.insert(
+            "health.cannot_judge.body",
+            "{count} neue Dinge warten, weil ich den KI-Dienst, mit dem ich denke, nicht erreiche. Es geht nichts verloren: Sobald er wieder antwortet, sehe ich sie durch. Wenn das anhält, schau unter System nach dem KI-Dienst.",
+        );
+        de.insert(
+            "health.stopped.title",
+            "Ich schaue gerade nicht mehr nach Neuem",
+        );
+        de.insert(
+            "health.stopped.body",
+            "Bei mir hat sich etwas festgefahren, deshalb bekomme ich gerade nichts Neues mit. Meist hilft es, Selu neu zu starten.",
+        );
         de.insert("connection.card_title", "{skill} muss neu verbunden werden");
         de.insert(
             "connection.card_why",

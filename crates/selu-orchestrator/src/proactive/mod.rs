@@ -18,6 +18,7 @@ pub mod delivery;
 pub mod digest;
 #[cfg(test)]
 mod direct_requests;
+pub mod health;
 pub mod learning;
 pub mod lock_screen_tools;
 pub mod loop_tools;
@@ -157,6 +158,8 @@ pub async fn user_time_zone(db: &SqlitePool, user_id: &str) -> Tz {
 /// One pass of the engine. Called every 30 seconds from `main.rs`.
 pub async fn tick(state: &AppState) {
     let now = Utc::now();
+    // Said first, so that a pass that hangs further down is noticed.
+    health::beat(&state.db, now).await;
     let users: Vec<String> = match sqlx::query_scalar!(
         r#"SELECT user_id as "user_id!" FROM sources
            UNION SELECT user_id FROM signals WHERE status IN ('new', 'escalated')
