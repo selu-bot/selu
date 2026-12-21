@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE signals SET payload_json = '{}', recall_json = NULL, said_words = NULL\n         WHERE status = 'dropped' AND received_at < ? AND payload_json <> '{}'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "d04c1ef80139f9b04c4a03f0f7794600a43a3116303f4ebfbb90559d8c2dd934"
+}

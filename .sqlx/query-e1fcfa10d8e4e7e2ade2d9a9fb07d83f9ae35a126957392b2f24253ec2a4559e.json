@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE signals SET said = ?, said_at = ?, said_words = ? WHERE id = ? AND user_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "e1fcfa10d8e4e7e2ade2d9a9fb07d83f9ae35a126957392b2f24253ec2a4559e"
+}

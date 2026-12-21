@@ -13,6 +13,7 @@ pub mod auth;
 pub mod cache_admin;
 pub mod cards;
 pub mod conversations;
+pub mod decisions;
 pub mod destinations;
 pub mod devices;
 pub mod home;
@@ -52,6 +53,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(memories::router())
         .merge(selu::router())
         .merge(shares::router())
+        .merge(decisions::router())
         .merge(lessons::router())
         .merge(rules::router())
         .merge(sources::router())

@@ -407,6 +407,13 @@ async fn main() -> Result<()> {
                 Ok(_) => {}
                 Err(error) => tracing::error!("Retention pass failed: {error:#}"),
             }
+            // What was not told keeps what it said in full only for as long
+            // as the decision about it can be looked at.
+            if let Err(error) =
+                proactive::decisions::forget_what_they_said(retention_db, chrono::Utc::now()).await
+            {
+                tracing::error!("Could not forget what untold things said: {error:#}");
+            }
             match activity::retention::purge_derived(&retention_state, chrono::Utc::now()).await {
                 Ok(removed) if removed.anything() => info!(
                     cards = removed.cards,

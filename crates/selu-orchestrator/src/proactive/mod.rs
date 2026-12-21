@@ -13,6 +13,7 @@ pub mod concept_tools;
 pub mod context_store;
 #[cfg(test)]
 mod criterion_b;
+pub mod decisions;
 pub mod deliberate;
 pub mod delivery;
 pub mod digest;

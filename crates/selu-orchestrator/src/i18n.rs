@@ -121,6 +121,69 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
             "health.stopped.body",
             "Something in me has got stuck, so I am not noticing new things at the moment. Restarting Selu usually fixes it.",
         );
+        en.insert("decisions.reason.told", "I told you: {title}");
+        en.insert(
+            "decisions.reason.in_summary",
+            "It was part of a summary: {title}",
+        );
+        en.insert(
+            "decisions.reason.kept_card",
+            "I kept it for your next summary.",
+        );
+        en.insert(
+            "decisions.reason.kept",
+            "It can wait until your next summary.",
+        );
+        en.insert(
+            "decisions.reason.not_told",
+            "I did not think you needed to hear about this.",
+        );
+        en.insert("decisions.reason.looking", "I am still looking at this.");
+        en.insert(
+            "decisions.reason.marked_low",
+            "Where it came from, it was marked as unimportant.",
+        );
+        en.insert(
+            "decisions.reason.asked_never",
+            "You asked me not to tell you about this.",
+        );
+        en.insert(
+            "decisions.reason.asked_summary",
+            "You asked to hear about this only in the summary.",
+        );
+        en.insert(
+            "decisions.reason.not_judged",
+            "I could not look at it properly yet, so I kept it for your next summary.",
+        );
+        en.insert(
+            "decisions.reason.kept_private",
+            "Only an AI on your own machine may read this, and there is none.",
+        );
+        en.insert(
+            "decisions.lesson.more_of",
+            "Tell me about things like “{what}”.",
+        );
+        en.insert("decisions.lesson.more", "Tell me about things like this.");
+        en.insert(
+            "decisions.lesson.less_of",
+            "I don't need to hear about things like “{what}”.",
+        );
+        en.insert(
+            "decisions.lesson.less",
+            "I don't need to hear about things like this.",
+        );
+        en.insert(
+            "decisions.card.body",
+            "{what}, from {from}. I had not told you about it.",
+        );
+        en.insert(
+            "decisions.card.body_plain",
+            "I had not told you about this.",
+        );
+        en.insert(
+            "decisions.card.why",
+            "You said I should have told you about this.",
+        );
         en.insert("connection.card_title", "{skill} needs to be linked again");
         en.insert(
             "connection.card_why",
@@ -349,6 +412,78 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
         de.insert(
             "health.stopped.body",
             "Bei mir hat sich etwas festgefahren, deshalb bekomme ich gerade nichts Neues mit. Meist hilft es, Selu neu zu starten.",
+        );
+        de.insert(
+            "decisions.reason.told",
+            "Ich habe dir Bescheid gegeben: {title}",
+        );
+        de.insert(
+            "decisions.reason.in_summary",
+            "Es war Teil einer Zusammenfassung: {title}",
+        );
+        de.insert(
+            "decisions.reason.kept_card",
+            "Ich habe es für deine nächste Zusammenfassung aufgehoben.",
+        );
+        de.insert(
+            "decisions.reason.kept",
+            "Es kann bis zu deiner nächsten Zusammenfassung warten.",
+        );
+        de.insert(
+            "decisions.reason.not_told",
+            "Ich dachte, das musst du nicht wissen.",
+        );
+        de.insert(
+            "decisions.reason.looking",
+            "Das sehe ich mir gerade noch an.",
+        );
+        de.insert(
+            "decisions.reason.marked_low",
+            "Dort, wo es herkam, war es als unwichtig markiert.",
+        );
+        de.insert(
+            "decisions.reason.asked_never",
+            "Du wolltest davon nichts hören.",
+        );
+        de.insert(
+            "decisions.reason.asked_summary",
+            "Du wolltest das nur in der Zusammenfassung hören.",
+        );
+        de.insert(
+            "decisions.reason.not_judged",
+            "Ich konnte es mir noch nicht richtig ansehen und habe es für deine nächste Zusammenfassung aufgehoben.",
+        );
+        de.insert(
+            "decisions.reason.kept_private",
+            "Das darf nur eine KI auf deinem eigenen Rechner lesen, und es gibt keine.",
+        );
+        de.insert(
+            "decisions.lesson.more_of",
+            "Sag mir Bescheid bei Dingen wie „{what}“.",
+        );
+        de.insert(
+            "decisions.lesson.more",
+            "Sag mir Bescheid bei Dingen wie diesem.",
+        );
+        de.insert(
+            "decisions.lesson.less_of",
+            "Dinge wie „{what}“ muss ich nicht wissen.",
+        );
+        de.insert(
+            "decisions.lesson.less",
+            "Dinge wie dieses muss ich nicht wissen.",
+        );
+        de.insert(
+            "decisions.card.body",
+            "{what}, von {from}. Ich hatte dir nichts davon gesagt.",
+        );
+        de.insert(
+            "decisions.card.body_plain",
+            "Ich hatte dir nichts davon gesagt.",
+        );
+        de.insert(
+            "decisions.card.why",
+            "Du hast gesagt, das hätte ich dir sagen sollen.",
         );
         de.insert("connection.card_title", "{skill} muss neu verbunden werden");
         de.insert(
