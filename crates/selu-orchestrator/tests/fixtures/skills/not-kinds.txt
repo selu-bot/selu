@@ -12,6 +12,10 @@ learning.*
 trust.*
 # Keys of the words said when a skill's link ended (`src/i18n.rs`).
 connection.*
+# Keys of the words said when the Selu cannot look or judge (`src/i18n.rs`).
+health.*
+# Keys of the words about what the Selu decided (`src/i18n.rs`).
+decisions.*
 # Events on the stream that tell clients about a card.
 card.created
 card.updated
