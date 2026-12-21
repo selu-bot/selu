@@ -24,6 +24,9 @@ describe('what became of a thing', () => {
   it('leaves out what is not known on the line below', () => {
     expect(decisionLine({ from: '', what: 'Mail', came_at: 'nonsense' }, 'en')).toBe('Mail')
     expect(decisionLine({ from: 'School', what: 'Letter', came_at: '2026-12-21T10:27:35Z' }, 'en')).toMatch(/^Letter · School · .*2026/)
+    // A time without a zone is the server's UTC, not the browser's own time.
+    expect(decisionLine({ from: '', what: '', came_at: '2026-12-21 10:27:35' }, 'en')).toBe(decisionLine({ from: '', what: '', came_at: '2026-12-21T10:27:35Z' }, 'en'))
+    expect(decisionLine({ from: '', what: '', came_at: '2026-12-21 10:27:35' }, 'en')).not.toBe('')
   })
 })
 

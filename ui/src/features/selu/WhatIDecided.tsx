@@ -69,7 +69,8 @@ export function whatCanBeSaid(decision: Pick<Decision, 'outcome'>): Said | null 
 
 /** Where it came from and when, on one line; parts that are not known are left out. */
 export function decisionLine(decision: Pick<Decision, 'from' | 'what' | 'came_at'>, language: string): string {
-  const date = new Date(decision.came_at)
+  // The server's times carry no zone and are UTC.
+  const date = new Date(/[zZ]|[+-]\d\d:\d\d$/.test(decision.came_at) ? decision.came_at : `${decision.came_at.replace(' ', 'T')}Z`)
   const when = Number.isNaN(date.valueOf()) ? '' : new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'short' }).format(date)
   return [decision.what, decision.from, when].filter(Boolean).join(' · ')
 }
@@ -181,7 +182,7 @@ function TeachSheet({ decision, copy, onClose }: { decision: Decision | null; co
       </>}
       {draft && <>
         <p className="know-group-description" role="status">{draft.worded_by_selu ? copy.lessonIntro : copy.lessonOwn}</p>
-        <Field label={copy.lesson} error={missing ? copy.lessonRequired : ''}><Input autoFocus value={lesson} maxLength={200} onChange={(event) => { setLesson(event.target.value); setMissing(false) }} /></Field>
+        <Field label={copy.lesson} error={missing ? copy.lessonRequired : ''}><Input autoFocus value={lesson} maxLength={300} onChange={(event) => { setLesson(event.target.value); setMissing(false) }} /></Field>
       </>}
     </form>}
   </ManagementSheet>

@@ -13104,3 +13104,63 @@ entries:
     Docs updated in selu-site, both languages: user-guide/selu/your-selu
     (the Look section: ready-made characters, Surprise me, Back to how
     it was, the full table, what an older iPhone app shows).
+
+- id: 2026-12-21-decisions-and-own-affairs
+  date: 2026-12-21
+  pr:
+  area: proactive
+  type: added
+  audience: both
+  summary: "What the Selu decided can be read and corrected; a person's own affairs are told; silence is made visible"
+  affected_files:
+    - crates/selu-orchestrator/src/proactive/decisions.rs
+    - crates/selu-orchestrator/src/proactive/health.rs
+    - crates/selu-orchestrator/src/proactive/worth.rs
+    - crates/selu-orchestrator/src/proactive/triage.rs
+    - crates/selu-orchestrator/src/proactive/deliberate.rs
+    - crates/selu-orchestrator/src/api/decisions.rs
+    - crates/selu-orchestrator/migrations/0137_decisions.sql
+    - ui/src/features/selu/WhatIDecided.tsx
+  docs_sections:
+    - user-guide/selu/how-i-decide
+    - user-guide/selu/what-i-watch
+    - user-guide/channels/ios
+    - reference/api
+  details: |
+    DECISIONS. "How I decide" starts with "What I decided lately": what
+    came in during the last 14 days, with Told you / In a summary / Kept
+    for your summary / Not told / Still looking and the reason in one
+    sentence; filter Everything / Not told / Told. On one the person
+    clicks "You should have told me" or "I didn't need this", may add a
+    few words, and (for an untold thing) leaves "Bring it up now as well"
+    ticked: it becomes a card under For you without a sound. The Selu
+    answers with one general sentence (never about one sender or one
+    message) to keep, reword or leave; kept, it is a line under "What you
+    want to hear about" (a rule in words, origin stated). The iPhone app
+    has the same behind Your Selu → How I decide → What I decided lately.
+    API: GET /api/v1/decisions (show, limit, before), POST
+    /api/v1/decisions/{id}/say, POST /api/v1/decisions/{id}/tell; codes
+    decision.not_found, decision.already_told, decision.invalid. What an
+    untold thing said in full is forgotten after 14 days.
+
+    JUDGING. A person's own affairs are told on the day whoever sent
+    them: a child's school, nursery, doctor or club; own money (payslip,
+    salary payment, invoice, reminder to pay, refund, tax); health; home
+    and contracts; an authority or court; a changed booking. A personal
+    message from a real person is never thrown away. Receipts, order and
+    shipping notices wait for the summary; advertising and newsletters
+    are not told. The first look now reads what the Selu knows about the
+    person and "How often it speaks up"; the closer look reads the lines
+    in the person's words. Mail a skill marked low is read before it is
+    let go when its kind matters.
+
+    SILENCE. One card (and so a notification) when something watched
+    could not be read for six hours, a watch is three hours behind, new
+    things wait two hours for the AI service, or nothing was looked for
+    in a quarter of an hour. Once, not in quiet hours, put away when it
+    works again, again after a week.
+
+    Docs updated in selu-site, both languages: user-guide/selu/how-i-decide
+    ("What I decided lately", "What it tells you without being asked",
+    troubleshooting), user-guide/selu/what-i-watch ("When your Selu can't
+    look"), user-guide/channels/ios, reference/api ("Decisions").
