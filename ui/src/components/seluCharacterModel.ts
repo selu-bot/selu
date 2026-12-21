@@ -29,8 +29,12 @@ export const REQUIRED_BODY_ANCHORS = [
   'ear_left', 'ear_right', 'head_top', 'crown', 'side_left', 'side_right', 'neck',
 ] as const
 
-export const ACCESSORY_SLOTS = ['head', 'face', 'neck', 'ear'] as const
+/** Where something can be worn, one thing per place, in the order the editors offer them. */
+export const ACCESSORY_SLOTS = ['head', 'face', 'cheek', 'mouth', 'neck', 'ear', 'back', 'tail', 'pattern', 'extra'] as const
 export type AccessorySlot = typeof ACCESSORY_SLOTS[number]
+/** 'back' is behind the body, 'skin' on the body under the face, 'front' over everything. */
+export const ACCESSORY_LAYERS = ['back', 'skin', 'front'] as const
+export type AccessoryLayer = typeof ACCESSORY_LAYERS[number]
 
 export type LoopKind = 'float' | 'breathe' | 'bob' | 'talk' | 'hop'
 export type SeluLoop = {
@@ -57,8 +61,16 @@ export type StateEntry = {
 }
 
 export type BodyPart = { id: string; d: string; anchors: Record<string, Point> }
-export type EarPart = { id: string; d: string | null; pivot: Point; offsets: Record<string, Point> }
-export type Palette = { id: string; from: string; to: string; shadow: string | null }
+export type EarPart = {
+  id: string; d: string | null; pivot: Point; offsets: Record<string, Point>
+  /** A lighter shape on each ear, under the body. It turns with the ear. */
+  inner: { d: string; fill: Paint; fillOpacity: number } | null
+}
+export type Palette = {
+  id: string; from: string; to: string; shadow: string | null
+  /** The version of the file this palette came with. An app from before version 2 does not know palettes from 2 on. */
+  since: number
+}
 export type Paint = 'ink' | 'white' | 'blush' | 'body' | `#${string}`
 export type AccessoryShape = {
   anchor: string
@@ -68,10 +80,14 @@ export type AccessoryShape = {
   stroke: Paint | null
   strokeWidth: number
   clip: boolean
-  fit: 'outline' | null
+  /** 'outline': the body's own outline above its sides. 'body': the whole outline. Both grown by `grow`. */
+  fit: 'outline' | 'body' | null
   grow: number
+  layer: AccessoryLayer
 }
-export type AccessoryPart = { id: string; slot: AccessorySlot; follows: 'head' | 'ears' | 'none'; layer: 'front' | 'back'; shapes: AccessoryShape[] }
+export type AccessoryPart = { id: string; slot: AccessorySlot; follows: 'head' | 'ears' | 'none'; layer: AccessoryLayer; shapes: AccessoryShape[] }
+/** A ready-made character: a whole look under a name. */
+export type SeluCharacterPreset = { id: string; look: SeluLook }
 
 export type BlushRule = { keepChroma: number; hueShift: number; minSaturation: number; lightness: number; minContrast: number }
 
@@ -97,6 +113,11 @@ export type SeluCatalogue = {
   ears: EarPart[]
   palettes: Palette[]
   accessories: AccessoryPart[]
+  /** The slots in the order their accessories are drawn within a layer. */
+  drawOrder: AccessorySlot[]
+  characters: SeluCharacterPreset[]
+  /** For "Surprise me": how likely each slot wears something, 0…1. */
+  surprise: Partial<Record<AccessorySlot, number>>
   defaultBody: BodyPart
   defaultEars: EarPart
   defaultPalette: Palette
@@ -114,6 +135,9 @@ const points = (value: unknown): Record<string, Point> => Object.fromEntries(Obj
   return parsed ? [[name, parsed] as const] : []
 }))
 const isPath = (value: unknown): value is string => typeof value === 'string' && /^\s*[Mm]/.test(value)
+const isSlot = (value: unknown): value is AccessorySlot => (ACCESSORY_SLOTS as readonly unknown[]).includes(value)
+const isLayer = (value: unknown): value is AccessoryLayer => (ACCESSORY_LAYERS as readonly unknown[]).includes(value)
+const PAINTS = ['ink', 'white', 'blush', 'body']
 
 function readPose(raw: unknown, base: SeluPose): SeluPose {
   const source = isObject(raw) ? raw : {}
@@ -168,36 +192,44 @@ export function readCatalogue(input: unknown): SeluCatalogue {
   })
   const ears = list(raw.ears).flatMap((part): EarPart[] => {
     if (typeof part.id !== 'string' || (part.d != null && !isPath(part.d))) return []
-    return [{ id: part.id, d: isPath(part.d) ? part.d : null, pivot: point(part.pivot) ?? { x: 0, y: 0 }, offsets: points(part.offsets) }]
+    const innerFill = isObject(part.inner) ? readPaint(part.inner.fill, PAINTS) : null
+    const inner = isObject(part.inner) && isPath(part.inner.d) && innerFill ? { d: part.inner.d, fill: innerFill, fillOpacity: num(part.inner.fill_opacity, 1) } : null
+    return [{ id: part.id, d: isPath(part.d) ? part.d : null, pivot: point(part.pivot) ?? { x: 0, y: 0 }, offsets: points(part.offsets), inner: isPath(part.d) ? inner : null }]
   })
   const palettes = list(raw.palettes).flatMap((palette): Palette[] => {
     const from = parseHexColor(palette.from)
     const to = parseHexColor(palette.to)
     const shadow = parseHexColor(palette.shadow)
     if (typeof palette.id !== 'string' || !from || !to) return []
-    return [{ id: palette.id, from: toHex(from), to: toHex(to), shadow: shadow ? toHex(shadow) : null }]
+    return [{ id: palette.id, from: toHex(from), to: toHex(to), shadow: shadow ? toHex(shadow) : null, since: num(palette.since, 1) }]
   })
   const accessories = list(raw.accessories).flatMap((part): AccessoryPart[] => {
-    if (typeof part.id !== 'string' || !ACCESSORY_SLOTS.includes(part.slot as AccessorySlot)) return []
+    if (typeof part.id !== 'string' || !isSlot(part.slot)) return []
+    const layer: AccessoryLayer = isLayer(part.layer) ? part.layer : 'front'
     const shapes = list(part.shapes).flatMap((shape): AccessoryShape[] => {
-      const paints = ['ink', 'white', 'blush', 'body']
-      const fillPaint = readPaint(shape.fill, paints)
-      const stroke = readPaint(shape.stroke, paints)
+      const fillPaint = readPaint(shape.fill, PAINTS)
+      const stroke = readPaint(shape.stroke, PAINTS)
       if (typeof shape.anchor !== 'string' || !isPath(shape.d) || (!fillPaint && !stroke)) return []
       return [{
         anchor: shape.anchor, d: shape.d, fill: fillPaint, fillOpacity: num(shape.fill_opacity, 1),
         stroke, strokeWidth: num(shape.stroke_width, 1), clip: shape.clip === true,
-        fit: shape.fit === 'outline' ? 'outline' : null, grow: num(shape.grow, 0),
+        fit: shape.fit === 'outline' || shape.fit === 'body' ? shape.fit : null, grow: num(shape.grow, 0),
+        layer: isLayer(shape.layer) ? shape.layer : layer,
       }]
     })
     if (shapes.length === 0) return []
     return [{
-      id: part.id, slot: part.slot as AccessorySlot,
+      id: part.id, slot: part.slot,
       follows: part.follows === 'ears' || part.follows === 'none' ? part.follows : 'head',
-      layer: part.layer === 'back' ? 'back' : 'front',
+      layer,
       shapes,
     }]
   })
+  // Slots the file does not order are drawn last, in the order the editors know them.
+  const named = Array.isArray(raw.draw_order) ? raw.draw_order.filter(isSlot) : []
+  const drawOrder = [...new Set([...named, ...ACCESSORY_SLOTS])]
+  const characters = list(raw.characters).flatMap((entry): SeluCharacterPreset[] => typeof entry.id === 'string' && isObject(entry.look) ? [{ id: entry.id, look: parseLook(entry.look) }] : [])
+  const surprise = Object.fromEntries(Object.entries(isObject(raw.surprise) ? raw.surprise : {}).filter(([slot, chance]) => isSlot(slot) && typeof chance === 'number' && Number.isFinite(chance)))
 
   const defaultBody = bodies.find((body) => body.id === defaults.body)
   const defaultEars = ears.find((part) => part.id === defaults.ears)
@@ -251,7 +283,7 @@ export function readCatalogue(input: unknown): SeluCatalogue {
     squashPivot: point(pivots.squash) ?? { x: 32, y: 59 },
     blink: { period: num(blink.period, 6), first: num(blink.first, 2.8), duration: num(blink.duration, 0.24), closed: num(blink.closed, 0.12) },
     transition: { response: num(transition.response, 0.45), damping: num(transition.damping, 0.7), crossfade: num(transition.crossfade, 0.3) },
-    states, bodies, ears, palettes, accessories, defaultBody, defaultEars, defaultPalette,
+    states, bodies, ears, palettes, accessories, drawOrder, characters, surprise, defaultBody, defaultEars, defaultPalette,
   }
 }
 
@@ -416,7 +448,7 @@ export type SeluLook = {
 export type ResolvedLook = {
   body: BodyPart
   ears: EarPart
-  /** The preset in use, or null for a free choice of colours. */
+  /** The preset in use, or null for a free choice of colours. A look that names a preset and exactly its two colours uses that preset. */
   palette: string | null
   from: string
   to: string
@@ -453,7 +485,8 @@ export function parseLook(input: unknown): SeluLook {
  *  body, ears or palette becomes the brand default; unknown accessories are
  *  dropped; of two accessories for the same slot the first wins; free colours
  *  that are not valid fall back to the palette, and valid ones are nudged
- *  until the face is readable on them. */
+ *  until the face is readable on them. The accessories come back in the
+ *  order they are drawn, whatever order the look names them in. */
 export function resolveLook(input?: unknown, catalogue = seluCatalogue): ResolvedLook {
   const look = parseLook(input)
   const body = catalogue.bodies.find((part) => part.id === look.body) ?? catalogue.defaultBody
@@ -466,7 +499,10 @@ export function resolveLook(input?: unknown, catalogue = seluCatalogue): Resolve
   if (pickedFrom && pickedTo) {
     const from = nudge(pickedFrom, ink)
     const to = nudge(pickedTo, ink)
-    colors = { palette: null, from: toHex(from), to: toHex(to), shadow: toHex(to), nudged: from !== pickedFrom || to !== pickedTo }
+    // Drawn from the two colours as always; the preset is only named, so the editors can mark it.
+    const named = catalogue.palettes.find((palette) => palette.id === look.palette)
+    const isPreset = named !== undefined && named.from === toHex(pickedFrom) && named.to === toHex(pickedTo)
+    colors = { palette: isPreset ? named.id : null, from: toHex(from), to: toHex(to), shadow: toHex(to), nudged: from !== pickedFrom || to !== pickedTo }
   } else {
     const preset = catalogue.palettes.find((palette) => palette.id === look.palette) ?? catalogue.defaultPalette
     colors = { palette: preset.id, from: preset.from, to: preset.to, shadow: preset.shadow ?? preset.to, nudged: false }
@@ -480,6 +516,7 @@ export function resolveLook(input?: unknown, catalogue = seluCatalogue): Resolve
     usedSlots.add(part.slot)
     accessories.push(part)
   }
+  accessories.sort((a, b) => catalogue.drawOrder.indexOf(a.slot) - catalogue.drawOrder.indexOf(b.slot))
 
   return { body, ears, ...colors, blush: blushFor(colors.from, colors.to, catalogue), accessories }
 }
@@ -490,6 +527,65 @@ export function anchorPoint(look: Pick<ResolvedLook, 'body' | 'ears'>, name: str
   if (!at) return null
   const offset = look.ears.offsets[name] ?? { x: 0, y: 0 }
   return { x: at.x + offset.x, y: at.y + offset.y }
+}
+
+// ── Changing a look ──────────────────────────────────────────────────────────
+
+/** A look with this preset palette. A palette an app from before version 2
+ *  does not know is written with its two colours beside its id, so that app
+ *  draws the same colours instead of the brand's; the palettes it knows are
+ *  written by id alone, as they always were. */
+export function withPalette(look: SeluLook, id: string, catalogue = seluCatalogue): SeluLook {
+  const { colors: _dropped, ...rest } = look
+  const palette = catalogue.palettes.find((each) => each.id === id)
+  if (!palette || palette.since < 2) return { ...rest, palette: id }
+  return { ...rest, palette: id, colors: { from: palette.from, to: palette.to } }
+}
+
+/** A look with two colours picked freely. The preset underneath is kept
+ *  when every app knows it, as it always was; a preset from version 2 on is
+ *  dropped, because it is written with colours of its own and would
+ *  otherwise still be taken for the preset. */
+export function withOwnColours(look: SeluLook, colors: { from: string; to: string }, catalogue = seluCatalogue): SeluLook {
+  const { palette, ...rest } = look
+  const named = catalogue.palettes.find((each) => each.id === palette)
+  return palette !== undefined && (!named || named.since < 2) ? { ...rest, palette, colors } : { ...rest, colors }
+}
+
+/** The look of a ready-made character, the way it is stored; null for an id this version does not know. */
+export function characterLook(id: string, catalogue = seluCatalogue): SeluLook | null {
+  const preset = catalogue.characters.find((each) => each.id === id)
+  if (!preset) return null
+  return preset.look.palette ? withPalette(preset.look, preset.look.palette, catalogue) : { ...preset.look }
+}
+
+/** Whether two looks are drawn the same: the same parts and the same colours. */
+export function sameLook(a: unknown, b: unknown, catalogue = seluCatalogue): boolean {
+  const key = (input: unknown) => {
+    const look = resolveLook(input, catalogue)
+    return JSON.stringify([look.body.id, look.ears.id, look.from, look.to, look.shadow, look.accessories.map((part) => part.id)])
+  }
+  return key(a) === key(b)
+}
+
+/** The ready-made character a look is, if it is exactly one of them. */
+export function characterOf(look: unknown, catalogue = seluCatalogue): string | null {
+  return catalogue.characters.find((preset) => sameLook(look, characterLook(preset.id, catalogue), catalogue))?.id ?? null
+}
+
+/** "Surprise me": a body, ears and a preset palette picked at random, and in
+ *  each slot something with the probability the file gives it. `random`
+ *  returns numbers from 0 up to (not including) 1. */
+export function surpriseLook(random: () => number = Math.random, catalogue = seluCatalogue): SeluLook {
+  const pick = <T,>(items: T[]): T => items[Math.min(items.length - 1, Math.floor(random() * items.length))]
+  const accessories: string[] = []
+  for (const slot of ACCESSORY_SLOTS) {
+    const parts = catalogue.accessories.filter((part) => part.slot === slot)
+    if (parts.length > 0 && random() < (catalogue.surprise[slot] ?? 0)) accessories.push(pick(parts).id)
+  }
+  const look: SeluLook = { body: pick(catalogue.bodies).id, ears: pick(catalogue.ears).id }
+  if (accessories.length > 0) look.accessories = accessories
+  return withPalette(look, pick(catalogue.palettes).id, catalogue)
 }
 
 // ── Poses over time ──────────────────────────────────────────────────────────

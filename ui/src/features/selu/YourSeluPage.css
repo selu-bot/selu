@@ -28,6 +28,18 @@
   .your-selu-part { position: relative; display: grid; width: 96px; justify-items: center; gap: 6px; padding: 10px 6px 9px; border: 1px solid var(--line); border-radius: 16px; color: var(--ink-soft); background: var(--canvas); font-size: 12px; font-weight: 650; text-align: center; cursor: pointer; transition: border-color .15s, background .15s; }
   .your-selu-part.is-chosen { border-color: var(--coral); color: var(--ink); background: color-mix(in srgb, var(--coral) 12%, var(--canvas)); }
   .your-selu-part-figure { width: 54px; height: 54px; }
+  .your-selu-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .your-selu-actions button > span { display: inline-flex; align-items: center; gap: 7px; }
+  .your-selu-actions button svg { width: 16px; height: 16px; flex: none; }
+  .your-selu-fold { border: 1px solid var(--line); border-radius: 16px; background: var(--canvas); }
+  .your-selu-fold > summary { display: flex; align-items: center; gap: 10px; padding: 12px 14px; color: var(--ink); font-size: 13px; font-weight: 720; cursor: pointer; list-style: none; border-radius: 16px; }
+  .your-selu-fold > summary::-webkit-details-marker { display: none; }
+  .your-selu-fold > summary small { margin-left: auto; color: var(--ink-soft); font-size: 12px; font-weight: 600; }
+  .your-selu-fold > summary svg { width: 16px; height: 16px; color: var(--ink-soft); transition: transform .15s; }
+  .your-selu-fold[open] > summary svg { transform: rotate(90deg); }
+  .your-selu-fold > summary:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; }
+  .your-selu-fold > fieldset { padding: 2px 12px 14px; }
+  @media (prefers-reduced-motion: reduce) { .your-selu-fold > summary svg { transition: none; } }
 
   .your-selu-swatches { display: flex; flex-wrap: wrap; gap: 12px 14px; }
   .your-selu-swatch { position: relative; display: grid; justify-items: center; gap: 6px; border-radius: 12px; color: var(--ink-soft); font-size: 11px; font-weight: 650; cursor: pointer; }

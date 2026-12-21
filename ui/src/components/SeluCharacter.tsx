@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type
 import { defineTranslations, useLanguage, type Language } from '../i18n'
 import {
   ANNOUNCED_STATES, anchorPoint, blendedPose, isSeluState, resolveLook, seluCatalogue, settlingOf, springProgress, SELU_STATES,
-  type AccessoryPart, type AccessoryShape, type Paint, type ResolvedLook, type SeluPose, type SeluState, type StateWeights,
+  type AccessoryLayer, type AccessoryPart, type AccessoryShape, type Paint, type ResolvedLook, type SeluPose, type SeluState, type StateWeights,
 } from './seluCharacterModel'
 
 const stateMessages = defineTranslations(
@@ -288,14 +288,13 @@ function Figure({ look, pose, id }: { look: ResolvedLook; pose: SeluPose; id: st
       strokeLinecap: 'round' as const,
       strokeLinejoin: 'round' as const,
     }
-    // A shape that fits the outline is the body's own outline above its
-    // sides, grown a little, whatever body wears it.
-    if (shape.fit === 'outline') {
+    // A shape that fits the outline is the body's own outline, grown a
+    // little, whatever body wears it: above its sides, or the whole of it.
+    if (shape.fit) {
       if (!middle) return null
       const grown = 1 + shape.grow / middle.half
-      return <g key={key} clipPath={`url(#${id}-above)`}>
-        <path d={look.body.d} transform={`translate(${middle.x} ${middle.y}) scale(${n(grown)}) translate(${-middle.x} ${-middle.y})`} {...common} strokeWidth={n(shape.strokeWidth / grown)} />
-      </g>
+      const outline = <path key={key} d={look.body.d} transform={`translate(${middle.x} ${middle.y}) scale(${n(grown)}) translate(${-middle.x} ${-middle.y})`} {...common} strokeWidth={n(shape.strokeWidth / grown)} />
+      return shape.fit === 'outline' ? <g key={key} clipPath={`url(#${id}-above)`}>{outline}</g> : outline
     }
     // A shape whose anchor this body does not have is left out.
     const at = anchorPoint(look, shape.anchor)
@@ -303,15 +302,20 @@ function Figure({ look, pose, id }: { look: ResolvedLook; pose: SeluPose; id: st
     const path = <path key={key} d={shape.d} transform={`translate(${at.x} ${at.y})`} {...common} strokeWidth={shape.strokeWidth} />
     return shape.clip ? <g key={key} clipPath={`url(#${id}-body)`}>{path}</g> : path
   }
-  const accessory = (part: AccessoryPart) => {
-    const shapes = <g className="selu-accessory" data-slot={part.slot} data-part={part.id}>{part.shapes.map(shapeElement)}</g>
+  // What every accessory has on one layer, in the order the look resolved
+  // them to. On the skin they are inside the head already.
+  const layer = (name: AccessoryLayer) => look.accessories.map((part: AccessoryPart) => {
+    const drawn = part.shapes.filter((shape) => shape.layer === name)
+    if (drawn.length === 0) return null
+    const shapes = <g className="selu-accessory" data-slot={part.slot} data-part={part.id} data-layer={name}>{drawn.map(shapeElement)}</g>
+    const lifted = part.follows === 'ears' ? <g data-k="lift" transform={geometry.lift}>{shapes}</g> : shapes
+    if (name === 'skin') return <g key={part.id}>{lifted}</g>
     if (part.follows === 'none') return <g key={part.id}>{shapes}</g>
-    return <g key={part.id} data-k="head" transform={geometry.head}>
-      {part.follows === 'ears' ? <g data-k="lift" transform={geometry.lift}>{shapes}</g> : shapes}
-    </g>
-  }
+    return <g key={part.id} data-k="head" transform={geometry.head}>{lifted}</g>
+  })
   const usesBodyClip = look.accessories.some((part) => part.shapes.some((shape) => shape.clip))
   const usesOutline = middle && look.accessories.some((part) => part.shapes.some((shape) => shape.fit === 'outline'))
+  const inner = look.ears.inner
 
   return <g data-k="page" style={{ filter: geometry.filter }}>
     <defs>
@@ -327,15 +331,20 @@ function Figure({ look, pose, id }: { look: ResolvedLook; pose: SeluPose; id: st
       {usesBodyClip && <clipPath id={`${id}-body`}><path d={look.body.d} /></clipPath>}
       {usesOutline && <clipPath id={`${id}-above`}><rect x={-viewbox} y={-viewbox} width={viewbox * 3} height={viewbox + middle.y} /></clipPath>}
     </defs>
-    {look.accessories.filter((part) => part.layer === 'back').map(accessory)}
+    {layer('back')}
     <g data-k="head" transform={geometry.head}>
       <g filter={`url(#${id}-shadow)`}>
         {look.ears.d && <>
           <path data-k="ear-left" className="selu-ear" d={look.ears.d} transform={geometry.earLeft} fill={gradient} />
           <path data-k="ear-right" className="selu-ear" d={look.ears.d} transform={geometry.earRight} fill={gradient} />
         </>}
+        {inner && <>
+          <path data-k="ear-left" className="selu-ear-inner" d={inner.d} transform={geometry.earLeft} fill={paint(inner.fill)} fillOpacity={inner.fillOpacity} />
+          <path data-k="ear-right" className="selu-ear-inner" d={inner.d} transform={geometry.earRight} fill={paint(inner.fill)} fillOpacity={inner.fillOpacity} />
+        </>}
         <path className="selu-body" d={look.body.d} fill={gradient} />
       </g>
+      {layer('skin')}
       {look.blush && (['cheek_left', 'cheek_right'] as const).map((name) => {
         const at = look.body.anchors[name]
         return <ellipse key={name} data-k="cheek" className="selu-cheek" cx={at.x} cy={at.y} rx={face.cheek.rx} ry={face.cheek.ry} fill={look.blush!} opacity={geometry.cheekOpacity} />
@@ -358,6 +367,6 @@ function Figure({ look, pose, id }: { look: ResolvedLook; pose: SeluPose; id: st
       })}
       <path data-k="mouth" className="selu-smile" d={geometry.mouth} fill={geometry.mouthFill} stroke={face.ink} strokeWidth={face.smile.stroke} strokeLinecap="round" strokeLinejoin="round" />
     </g>
-    {look.accessories.filter((part) => part.layer === 'front').map(accessory)}
+    {layer('front')}
   </g>
 }

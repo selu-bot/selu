@@ -5,10 +5,13 @@ import { setLanguage } from '../i18n'
 import { BrandMark } from './BrandMark'
 import { SeluCharacter, describeSeluState, figureGeometry } from './SeluCharacter'
 import rawCatalogue from './selu-character.json'
+import versionOne from './selu-character.v1.json'
 import {
-  ACCESSORY_SLOTS, POSE_KEYS, REQUIRED_BODY_ANCHORS, SELU_STATES, WEB_STATES, blendedPose, blinkFactor, blushFor, contrastRatio,
-  isReadableBodyColor, loopDelta, nudgeBodyColor, parseLook, readCatalogue, resolveLook, resolveSeluState, seluCatalogue, settlingOf, springProgress,
+  ACCESSORY_SLOTS, POSE_KEYS, REQUIRED_BODY_ANCHORS, SELU_STATES, WEB_STATES, blendedPose, blinkFactor, blushFor, characterLook, characterOf, contrastRatio,
+  isReadableBodyColor, loopDelta, nudgeBodyColor, parseLook, readCatalogue, resolveLook, resolveSeluState, sameLook, seluCatalogue, settlingOf, springProgress,
+  surpriseLook, withOwnColours, withPalette,
 } from './seluCharacterModel'
+import { characterLabels } from '../features/character/labels'
 
 afterEach(() => setLanguage('en'))
 
@@ -28,14 +31,45 @@ describe('the character file', () => {
     expect(catalogue.viewbox).toBe(64)
   })
 
-  it('has the parts both clients offer', () => {
-    expect(seluCatalogue.bodies.map((part) => part.id)).toEqual(['round', 'square', 'tall', 'drop'])
-    expect(seluCatalogue.ears.map((part) => part.id)).toEqual(['round', 'pointed', 'floppy', 'none'])
-    expect(seluCatalogue.palettes.map((part) => part.id)).toEqual(['coral', 'sky', 'mint', 'lilac', 'sun', 'slate'])
-    expect(Object.fromEntries(seluCatalogue.accessories.map((part) => [part.id, part.slot]))).toEqual({
-      glasses: 'face', hat: 'head', bow: 'head', scarf: 'neck', headphones: 'ear', beanie: 'head', bowtie: 'neck',
-    })
-    for (const part of seluCatalogue.accessories) expect(ACCESSORY_SLOTS).toContain(part.slot)
+  it('still has every part of version 1, first and unchanged', () => {
+    const old = readCatalogue(versionOne)
+    expect(old.bodies.map((part) => part.id)).toEqual(['round', 'square', 'tall', 'drop'])
+    expect(old.ears.map((part) => part.id)).toEqual(['round', 'pointed', 'floppy', 'none'])
+    expect(old.palettes.map((part) => part.id)).toEqual(['coral', 'sky', 'mint', 'lilac', 'sun', 'slate'])
+    expect(old.accessories.map((part) => part.id)).toEqual(['glasses', 'hat', 'bow', 'scarf', 'headphones', 'beanie', 'bowtie'])
+    // A body may gain an anchor; nothing else about an old part may change.
+    const withoutTail = (body: typeof old.bodies[number]) => ({ ...body, anchors: Object.fromEntries(Object.entries(body.anchors).filter(([name]) => name !== 'tail')) })
+    expect(seluCatalogue.bodies.slice(0, 4).map(withoutTail)).toEqual(old.bodies)
+    expect(seluCatalogue.ears.slice(0, 4)).toEqual(old.ears)
+    expect(seluCatalogue.palettes.slice(0, 6)).toEqual(old.palettes)
+    expect(seluCatalogue.accessories.slice(0, 7)).toEqual(old.accessories)
+    expect(seluCatalogue.face).toEqual(old.face)
+    expect(seluCatalogue.fill).toEqual(old.fill)
+    expect(seluCatalogue.states).toEqual(old.states)
+    for (const palette of seluCatalogue.palettes.slice(6)) expect(palette.since, palette.id).toBe(2)
+  })
+
+  it('has the slots both clients offer, each with something in it, and draws every slot', () => {
+    expect((rawCatalogue as unknown as { slots: string[] }).slots).toEqual([...ACCESSORY_SLOTS])
+    expect([...seluCatalogue.drawOrder].sort()).toEqual([...ACCESSORY_SLOTS].sort())
+    for (const slot of ACCESSORY_SLOTS) expect(seluCatalogue.accessories.some((part) => part.slot === slot), slot).toBe(true)
+    const ids = [seluCatalogue.bodies, seluCatalogue.ears, seluCatalogue.palettes, seluCatalogue.accessories, seluCatalogue.characters].map((parts) => parts.map((part) => part.id))
+    for (const group of ids) expect(new Set(group).size).toBe(group.length)
+    // Ids the web once used for something else stay unused: a look saved back then must not change.
+    for (const palette of ['blush', 'sunrise']) expect(seluCatalogue.palettes.map((part) => part.id)).not.toContain(palette)
+  })
+
+  it('has a word for every part, slot and ready-made character, in English and German', () => {
+    const keys = [
+      ...seluCatalogue.bodies.map((part) => `body.${part.id}`), ...seluCatalogue.ears.map((part) => `ears.${part.id}`),
+      ...seluCatalogue.palettes.map((part) => `palette.${part.id}`), ...seluCatalogue.accessories.map((part) => `accessory.${part.id}`),
+      ...ACCESSORY_SLOTS.map((slot) => `slot.${slot}`), ...seluCatalogue.characters.map((part) => `character.${part.id}`),
+    ]
+    for (const language of ['en', 'de'] as const) {
+      const words = characterLabels[language] as Record<string, string>
+      for (const key of keys) expect(words[key], `${language} ${key}`).toBeTruthy()
+      for (const word of Object.values(words)) expect(word).not.toMatch(/agent|trigger|schedule|source|connector|plugin|signal|auslöser|zeitplan|quelle|konnektor/i)
+    }
   })
 
   it('gives every body every anchor the face and every accessory need', () => {
@@ -56,10 +90,15 @@ describe('the character file', () => {
     for (const body of seluCatalogue.bodies) {
       for (const ears of seluCatalogue.ears) {
         for (const part of seluCatalogue.accessories) {
+          // Every pair once would be thousands of pictures: every body with the brand ears, every ears with the brand body.
+          if (body.id !== 'round' && ears.id !== 'round') continue
           const html = render({ look: { body: body.id, ears: ears.id, accessories: [part.id] } })
-          expect(html, `${part.id} on ${body.id}/${ears.id}`).toContain(`data-part="${part.id}"`)
-          const group = html.slice(html.indexOf(`data-part="${part.id}"`))
-          expect((group.slice(0, group.indexOf('</g></g>')).match(/<path/g) ?? []).length, `${part.id} on ${body.id}`).toBe(part.shapes.length)
+          // One group per layer the accessory draws on, and between them every shape.
+          const bare = render({ look: { body: body.id, ears: ears.id } })
+          // What is defined to clip by is not a shape of the accessory.
+          const count = (text: string, what: string) => text.replace(/<defs>.*?<\/defs>/g, '').split(what).length - 1
+          expect(count(html, `data-part="${part.id}"`), `${part.id} on ${body.id}/${ears.id}`).toBe(new Set(part.shapes.map((shape) => shape.layer)).size)
+          expect(count(html, '<path') - count(bare, '<path'), `${part.id} on ${body.id}/${ears.id}`).toBe(part.shapes.length)
         }
       }
     }
@@ -68,7 +107,7 @@ describe('the character file', () => {
   it('leaves out what cannot be drawn instead of failing', () => {
     const raw = JSON.parse(JSON.stringify(rawCatalogue))
     delete raw.bodies[1].anchors.crown
-    raw.accessories[0].slot = 'tail'
+    raw.accessories[0].slot = 'hoverboard'
     raw.accessories[1].shapes[0].fill = 'sparkles'
     raw.palettes[1].from = 'blue'
     const catalogue = readCatalogue(raw)
@@ -101,7 +140,7 @@ describe('reading a look', () => {
       expect(look.ears.id).toBe('pointed')
       expect(look.palette).toBe('sky')
       expect([look.from, look.to, look.shadow]).toEqual(['#6cc3ff', '#4a8cff', '#4a8cff'])
-      expect(look.accessories.map((part) => part.id)).toEqual(['glasses', 'scarf'])
+      expect(look.accessories.map((part) => part.id)).toEqual(['scarf', 'glasses'])
     }
   })
 
@@ -115,7 +154,7 @@ describe('reading a look', () => {
   })
 
   it('falls back to the brand default for unknown ids and never throws', () => {
-    const strange = { body: 'cube', ears: 'antennae', palette: 'aurora', accessories: ['jetpack', 42, null] }
+    const strange = { body: 'cube', ears: 'feelers', palette: 'ultraviolet', accessories: ['hoverboard', 42, null] }
     expect(resolveLook(strange)).toEqual(brand)
     for (const input of ['not json', [1, 2], 12, true, { body: 3, ears: {}, palette: [], accessories: 'hat' }]) expect(resolveLook(input)).toEqual(brand)
     // The old web ids are gone: no aliases.
@@ -124,14 +163,116 @@ describe('reading a look', () => {
   })
 
   it('keeps ids it does not know, so saving does not damage a newer look', () => {
-    expect(parseLook({ body: 'cube', palette: 'aurora', accessories: ['jetpack', 4], extra: true })).toEqual({ body: 'cube', palette: 'aurora', accessories: ['jetpack'] })
+    expect(parseLook({ body: 'cube', palette: 'ultraviolet', accessories: ['hoverboard', 4], extra: true })).toEqual({ body: 'cube', palette: 'ultraviolet', accessories: ['hoverboard'] })
     expect(parseLook('{"accessories":[]}')).toEqual({})
   })
 
-  it('wears one accessory per slot, the first named wins, in the order given', () => {
+  it('wears one accessory per slot, the first named wins, and draws them in the order of the file whatever order they were put on in', () => {
     const look = resolveLook({ accessories: ['hat', 'beanie', 'glasses', 'bow', 'headphones', 'scarf', 'bowtie'] })
-    expect(look.accessories.map((part) => part.id)).toEqual(['hat', 'glasses', 'headphones', 'scarf'])
-    expect(resolveLook({ accessories: ['beanie', 'bowtie', 'hat', 'scarf'] }).accessories.map((part) => part.id)).toEqual(['beanie', 'bowtie'])
+    expect(look.accessories.map((part) => part.id)).toEqual(['scarf', 'glasses', 'headphones', 'hat'])
+    expect(resolveLook({ accessories: ['beanie', 'bowtie', 'hat', 'scarf'] }).accessories.map((part) => part.id)).toEqual(['bowtie', 'beanie'])
+    const worn = ['cape', 'cattail', 'spots', 'freckles', 'tie', 'moustache', 'mask', 'earrings', 'crown', 'sparkles']
+    expect(resolveLook({ accessories: [...worn].reverse() }).accessories.map((part) => part.id)).toEqual(worn)
+    expect(resolveLook({ accessories: worn }).accessories.map((part) => part.slot)).toEqual(seluCatalogue.drawOrder)
+  })
+})
+
+describe('a look from version 2 and an app from before it', () => {
+  const old = readCatalogue(versionOne)
+
+  it('writes a new colour with its two colours beside its id, and an old colour by id alone', () => {
+    expect(withPalette({ body: 'tall', colors: { from: '#123456', to: '#654321' } }, 'mint')).toEqual({ body: 'tall', palette: 'mint' })
+    const look = withPalette({ body: 'tall' }, 'aurora')
+    expect(look).toEqual({ body: 'tall', palette: 'aurora', colors: { from: '#5fd9b0', to: '#7a7fe0' } })
+    // Written either way it is drawn the same, and the editors mark the preset.
+    const byId = resolveLook({ body: 'tall', palette: 'aurora' })
+    expect(resolveLook(look)).toEqual(byId)
+    expect(byId.palette).toBe('aurora')
+    // Picking own colours from there starts with what is on screen and is no longer the preset.
+    const own = withOwnColours(look, look.colors!)
+    expect(own).toEqual({ body: 'tall', colors: { from: '#5fd9b0', to: '#7a7fe0' } })
+    expect(resolveLook(own).palette).toBeNull()
+    expect(withOwnColours({ palette: 'mint' }, { from: '#336699', to: '#224466' })).toEqual({ palette: 'mint', colors: { from: '#336699', to: '#224466' } })
+    // A colour picked freely is still nobody's preset.
+    expect(resolveLook({ palette: 'aurora', colors: { from: '#5fd9b0', to: '#7a7fe1' } }).palette).toBeNull()
+  })
+
+  it('draws every colour of version 2 the same whether it is named or written out', () => {
+    for (const palette of seluCatalogue.palettes.filter((each) => each.since >= 2)) {
+      const { palette: _id, ...written } = resolveLook(withPalette({}, palette.id))
+      const { palette: _same, ...named } = resolveLook({ palette: palette.id })
+      expect(written, palette.id).toEqual(named)
+      expect(named.nudged, palette.id).toBe(false)
+    }
+  })
+
+  it('gives an app from before a whole Selu for every ready-made character: the same colours, parts it knows, the brand part for the rest', () => {
+    for (const preset of seluCatalogue.characters) {
+      const stored = characterLook(preset.id)!
+      const now = resolveLook(stored)
+      const then = resolveLook(stored, old)
+      expect([then.from, then.to], preset.id).toEqual([now.from, now.to])
+      expect(then.body.id, preset.id).toBe(old.bodies.some((part) => part.id === now.body.id) ? now.body.id : 'round')
+      expect(then.ears.id, preset.id).toBe(old.ears.some((part) => part.id === now.ears.id) ? now.ears.id : 'round')
+      expect(then.accessories.map((part) => part.id).sort(), preset.id)
+        .toEqual(now.accessories.map((part) => part.id).filter((id) => old.accessories.some((part) => part.id === id)).sort())
+      // What the old app reads is what it saves back: nothing of the look is lost.
+      expect(parseLook(JSON.parse(JSON.stringify(parseLook(stored)))), preset.id).toEqual(stored)
+      expect(Object.keys(stored).every((key) => ['body', 'ears', 'colors', 'palette', 'accessories'].includes(key)), preset.id).toBe(true)
+    }
+  })
+
+  it('draws every look of version 1 from the same parts as before', () => {
+    for (const body of old.bodies) for (const ears of old.ears) for (const palette of old.palettes) {
+      const look = { body: body.id, ears: ears.id, palette: palette.id, accessories: old.accessories.map((part) => part.id) }
+      const now = resolveLook(look)
+      const then = resolveLook(look, old)
+      expect({ ...now, body: { ...now.body, anchors: { ...now.body.anchors, tail: undefined } }, accessories: [] }).toEqual({ ...then, body: { ...then.body, anchors: { ...then.body.anchors, tail: undefined } }, accessories: [] })
+      expect(now.accessories.map((part) => part.id).sort()).toEqual(then.accessories.map((part) => part.id).sort())
+      const html = render({ look })
+      expect(html).not.toContain('selu-ear-inner')
+      expect(html).not.toContain('data-layer="skin"')
+    }
+  })
+})
+
+describe('ready-made characters and surprises', () => {
+  it('makes every ready-made character from parts that exist, and tells them apart', () => {
+    expect(seluCatalogue.characters.length).toBeGreaterThan(20)
+    expect(seluCatalogue.characters[0]).toEqual({ id: 'original', look: {} })
+    for (const preset of seluCatalogue.characters) {
+      const { look } = preset
+      if (look.body) expect(seluCatalogue.bodies.map((part) => part.id), preset.id).toContain(look.body)
+      if (look.ears) expect(seluCatalogue.ears.map((part) => part.id), preset.id).toContain(look.ears)
+      if (look.palette) expect(seluCatalogue.palettes.map((part) => part.id), preset.id).toContain(look.palette)
+      // Nothing it names is dropped: every accessory is known and has a slot of its own.
+      expect(resolveLook(look).accessories, preset.id).toHaveLength(look.accessories?.length ?? 0)
+      expect(characterOf(characterLook(preset.id)), preset.id).toBe(preset.id)
+    }
+    expect(characterOf({ body: 'tall' })).toBeNull()
+    expect(characterOf({})).toBe('original')
+    expect(characterLook('nobody')).toBeNull()
+    expect(sameLook({ accessories: ['hat', 'glasses'] }, { body: 'round', accessories: ['glasses', 'hat'] })).toBe(true)
+  })
+
+  it('surprises with a whole look made of parts that exist, one thing per place', () => {
+    let seed = 7
+    const random = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646 }
+    const seen = new Set<string>()
+    for (let round = 0; round < 300; round += 1) {
+      const look = surpriseLook(random)
+      const resolved = resolveLook(look)
+      expect(resolved.body.id).toBe(look.body)
+      expect(resolved.ears.id).toBe(look.ears)
+      expect(resolved.palette).toBe(look.palette)
+      expect(resolved.nudged).toBe(false)
+      expect(resolved.accessories).toHaveLength(look.accessories?.length ?? 0)
+      expect(JSON.stringify(look).length).toBeLessThan(1024)
+      seen.add(JSON.stringify(look))
+    }
+    expect(seen.size).toBeGreaterThan(250)
+    expect(surpriseLook(() => 0)).toEqual({ body: 'round', ears: 'round', palette: 'coral', accessories: seluCatalogue.accessories.length ? ACCESSORY_SLOTS.map((slot) => seluCatalogue.accessories.find((part) => part.slot === slot)!.id) : [] })
+    expect(surpriseLook(() => 0.999999).accessories).toBeUndefined()
   })
 })
 
@@ -348,7 +489,25 @@ describe('SeluCharacter', () => {
 
   it('draws an unknown look exactly like the brand look', () => {
     const strip = (html: string) => html.replace(/selu-[\w-]+?-(fill|shadow|eye)/g, 'id-$1')
-    expect(strip(render({ look: { body: 'cube', ears: 'antennae', palette: 'aurora', accessories: ['jetpack'] } }))).toBe(strip(render({})))
+    expect(strip(render({ look: { body: 'cube', ears: 'feelers', palette: 'ultraviolet', accessories: ['hoverboard'] } }))).toBe(strip(render({})))
+  })
+
+  it('draws what is on the skin under the face, the ears’ inner shapes under the body, and one shape of an accessory on a layer of its own', () => {
+    const masked = render({ look: { accessories: ['mask'] } })
+    expect(masked.indexOf('data-layer="skin"')).toBeGreaterThan(masked.indexOf('class="selu-body"'))
+    expect(masked.indexOf('data-layer="skin"')).toBeLessThan(masked.indexOf('class="selu-eye"'))
+    const cat = render({ look: { ears: 'cat' } })
+    expect(cat.match(/class="selu-ear-inner"/g)).toHaveLength(2)
+    expect(cat.lastIndexOf('class="selu-ear-inner"')).toBeLessThan(cat.indexOf('class="selu-body"'))
+    const band = render({ look: { accessories: ['headband'] } })
+    expect(band.indexOf('data-layer="back"')).toBeLessThan(band.indexOf('class="selu-body"'))
+    expect(band.indexOf('data-layer="front"')).toBeGreaterThan(band.indexOf('class="selu-smile"'))
+    // The glass bubble is the whole outline of whatever body wears it.
+    for (const body of seluCatalogue.bodies) {
+      const html = render({ look: { body: body.id, ears: 'none', accessories: ['helmet'] } })
+      expect(html.split(`d="${body.d}"`), body.id).toHaveLength(3)
+      expect(html, body.id).not.toMatch(/-above"/)
+    }
   })
 
   it('is one image labelled with the name and the state, in English and German', () => {

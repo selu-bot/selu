@@ -55,7 +55,7 @@ const dressedUp: SeluLook = { body: 'tall', ears: 'pointed', colors: { from: '#8
 const cosy: SeluLook = { body: 'drop', ears: 'floppy', palette: 'mint', accessories: ['beanie', 'bowtie', 'headphones'] }
 const freeColors: SeluLook = { colors: { from: '#f6a13c', to: '#d9482b' } }
 const paleColors: SeluLook = { colors: { from: '#fff6c9', to: '#fdfdfd' } }
-const unknownLook = { body: 'cube-from-the-future', ears: 'antennae', palette: 'aurora', accessories: ['jetpack'] }
+const unknownLook = { body: 'cube-from-the-future', ears: 'feelers-from-the-future', palette: 'ultraviolet', accessories: ['hoverboard'] }
 
 export function CharacterPreviewPage() {
   const copy = useTranslations(messages)

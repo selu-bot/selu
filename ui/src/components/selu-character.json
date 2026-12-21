@@ -1,16 +1,18 @@
 {
-  "version": 1,
+  "version": 2,
   "_doc": [
     "The Selu character: one file for every renderer (SwiftUI on iOS, SVG on the web).",
     "This copy, ui/src/components/selu-character.json in the selu repository, is the master. The iOS app carries a copy of it; change it here and copy it there.",
     "All coordinates are in a 64x64 box, x to the right, y down. Angles are degrees, clockwise.",
-    "A look ('look_json') picks ids from 'bodies', 'ears', 'palettes' and 'accessories'; unknown ids fall back to 'defaults' (unknown accessories are dropped).",
-    "Drawing order: accessories with layer 'back', both ears, the body, cheeks, eyes, mouth, accessories with layer 'front'.",
-    "Adding a body, ear shape, palette or accessory means adding an entry here. No renderer changes."
+    "A look ('look_json') picks ids from 'bodies', 'ears', 'palettes' and 'accessories'; unknown ids fall back to 'defaults' (unknown accessories are dropped). A look has no other keys: an app from before a part existed keeps the id it does not know, draws the default in its place and saves the id back untouched, but it would drop a key it does not know.",
+    "Drawing order: shapes with layer 'back', both ears (with their 'inner'), the body, shapes with layer 'skin', cheeks, eyes, mouth, shapes with layer 'front'. Within a layer the accessories are drawn in 'draw_order' of their slots, whatever order the look names them in.",
+    "Adding a body, ear shape, palette or accessory means adding an entry here. No renderer changes.",
+    "Version 2 added: six slots, 'draw_order', the layer 'skin', 'layer' on a single shape, 'fit': 'body', 'inner' on ears, the 'tail' anchor, 'since' on palettes, 'characters' and 'surprise' - and many parts. Nothing that was in version 1 is drawn differently."
   ],
   "viewbox": 64,
   "defaults": { "body": "round", "ears": "round", "palette": "coral" },
-  "slots": ["head", "face", "neck", "ear"],
+  "slots": ["head", "face", "cheek", "mouth", "neck", "ear", "back", "tail", "pattern", "extra"],
+  "draw_order": ["back", "tail", "pattern", "cheek", "neck", "mouth", "face", "ear", "head", "extra"],
 
   "face": {
     "_doc": "The face is the brand's and is the same on every body. It is placed through the body's anchors. Not configurable. 'blush' is the brand cheek colour; see 'cheek' for where it is used as it is.",
@@ -152,7 +154,7 @@
   "bodies": [
     {
       "id": "round",
-      "_doc": "The brand body: a circle. Anchors: where the face sits, where the ears attach (the origin of an ear path), where accessories sit. 'head_top' is the highest point of the body; 'crown' is where a hat rests (lower than 'head_top' on a pointed head); 'side_left'/'side_right' are where the head is widest, at ear height.",
+      "_doc": "The brand body: a circle. Anchors: where the face sits, where the ears attach (the origin of an ear path), where accessories sit. 'head_top' is the highest point of the body; 'crown' is where a hat rests (lower than 'head_top' on a pointed head); 'side_left'/'side_right' are where the head is widest, at ear height; 'tail' is where a tail leaves the body, low on its right.",
       "d": "M8 35 A24 24 0 1 1 56 35 A24 24 0 1 1 8 35 Z",
       "anchors": {
         "eye_left": [24, 31], "eye_right": [40, 31],
@@ -162,7 +164,7 @@
         "ear_left": [21, 14], "ear_right": [43, 14],
         "head_top": [32, 11], "crown": [32, 11],
         "side_left": [8.5, 34], "side_right": [55.5, 34],
-        "neck": [32, 51]
+        "neck": [32, 51], "tail": [51.5, 48.5]
       }
     },
     {
@@ -176,7 +178,7 @@
         "ear_left": [20, 14.5], "ear_right": [44, 14.5],
         "head_top": [32, 12], "crown": [32, 12],
         "side_left": [9.5, 34], "side_right": [54.5, 34],
-        "neck": [32, 51]
+        "neck": [32, 51], "tail": [52, 50]
       }
     },
     {
@@ -190,7 +192,7 @@
         "ear_left": [22, 11.5], "ear_right": [42, 11.5],
         "head_top": [32, 9], "crown": [32, 9],
         "side_left": [11.5, 33], "side_right": [52.5, 33],
-        "neck": [32, 51]
+        "neck": [32, 51], "tail": [48.8, 49.5]
       }
     },
     {
@@ -204,7 +206,120 @@
         "ear_left": [20.5, 19], "ear_right": [43.5, 19],
         "head_top": [32, 7], "crown": [32, 13],
         "side_left": [11.5, 37], "side_right": [52.5, 37],
-        "neck": [32, 52.5]
+        "neck": [32, 52.5], "tail": [48.8, 49.5]
+      }
+    },
+    {
+      "id": "egg",
+      "_doc": "Bodies that came with version 2 of this file. Narrower at the top, like an egg.",
+      "d": "M32 9 C44 9 54 24 54 40 A22 19 0 0 1 10 40 C10 24 20 9 32 9 Z",
+      "anchors": {
+        "eye_left": [24, 32], "eye_right": [40, 32],
+        "cheek_left": [18, 40], "cheek_right": [46, 40],
+        "smile": [32, 43.5],
+        "face": [32, 32],
+        "ear_left": [20.5, 15], "ear_right": [43.5, 15],
+        "head_top": [32, 9], "crown": [32, 9.5],
+        "side_left": [10.4, 35], "side_right": [53.6, 35],
+        "neck": [32, 52], "tail": [48.5, 51.5]
+      }
+    },
+    {
+      "id": "pear",
+      "d": "M32 10 C40 10 46 17 47 26 C48 34 57 38 57 46 C57 54 48 59 32 59 C16 59 7 54 7 46 C7 38 16 34 17 26 C18 17 24 10 32 10 Z",
+      "anchors": {
+        "eye_left": [24, 34.5], "eye_right": [40, 34.5],
+        "cheek_left": [18, 42.5], "cheek_right": [46, 42.5],
+        "smile": [32, 46.0],
+        "face": [32, 34.5],
+        "ear_left": [24, 14.5], "ear_right": [40, 14.5],
+        "head_top": [32, 10], "crown": [32, 10.5],
+        "side_left": [16.9, 29], "side_right": [47.1, 29],
+        "neck": [32, 54], "tail": [53.5, 53]
+      }
+    },
+    {
+      "id": "wide",
+      "d": "M5 37 A27 21 0 1 1 59 37 A27 21 0 1 1 5 37 Z",
+      "anchors": {
+        "eye_left": [24, 34], "eye_right": [40, 34],
+        "cheek_left": [18, 42], "cheek_right": [46, 42],
+        "smile": [32, 45.5],
+        "face": [32, 34],
+        "ear_left": [19.5, 19.5], "ear_right": [44.5, 19.5],
+        "head_top": [32, 16], "crown": [32, 16],
+        "side_left": [5.5, 36], "side_right": [58.5, 36],
+        "neck": [32, 53], "tail": [53, 48.5]
+      }
+    },
+    {
+      "id": "cloud",
+      "d": "M14 56 C8 56 5 51 6 46 C2 42 3 34 9 32 C7 24 13 17 20 18 C23 11 34 9 39 15 C46 12 54 17 53 25 C59 27 61 35 57 40 C60 46 57 54 51 56 C45 59 20 59 14 56 Z",
+      "anchors": {
+        "eye_left": [24, 34], "eye_right": [40, 34],
+        "cheek_left": [18, 42], "cheek_right": [46, 42],
+        "smile": [32, 45.5],
+        "face": [32, 34],
+        "ear_left": [20, 20], "ear_right": [44, 20],
+        "head_top": [32, 11.5], "crown": [32, 12.5],
+        "side_left": [5, 38], "side_right": [59, 38],
+        "neck": [32, 52.5], "tail": [53, 51.5]
+      }
+    },
+    {
+      "id": "ghost",
+      "d": "M11 31 A21 21 0 0 1 53 31 V55 Q49.5 60 46 55 Q42.5 50 39 55 Q35.5 60 32 55 Q28.5 50 25 55 Q21.5 60 18 55 Q14.5 50 11 55 Z",
+      "anchors": {
+        "eye_left": [24, 29], "eye_right": [40, 29],
+        "cheek_left": [18, 37], "cheek_right": [46, 37],
+        "smile": [32, 40.5],
+        "face": [32, 29],
+        "ear_left": [22, 12.5], "ear_right": [42, 12.5],
+        "head_top": [32, 10], "crown": [32, 10],
+        "side_left": [11.5, 33], "side_right": [52.5, 33],
+        "neck": [32, 48], "tail": [51, 46.5]
+      }
+    },
+    {
+      "id": "gem",
+      "d": "M22 12 H42 Q46 12 48 15.5 L57 31.5 Q59 35 57 38.5 L48 54.5 Q46 58 42 58 H22 Q18 58 16 54.5 L7 38.5 Q5 35 7 31.5 L16 15.5 Q18 12 22 12 Z",
+      "anchors": {
+        "eye_left": [24, 31], "eye_right": [40, 31],
+        "cheek_left": [18, 39], "cheek_right": [46, 39],
+        "smile": [32, 42.5],
+        "face": [32, 31],
+        "ear_left": [21, 14.5], "ear_right": [43, 14.5],
+        "head_top": [32, 12], "crown": [32, 12],
+        "side_left": [6.5, 35], "side_right": [57.5, 35],
+        "neck": [32, 51], "tail": [51, 48]
+      }
+    },
+    {
+      "id": "heart",
+      "d": "M32 20 C27 9 7 10 7 27 C7 41 22 52 32 59 C42 52 57 41 57 27 C57 10 37 9 32 20 Z",
+      "anchors": {
+        "eye_left": [24, 29], "eye_right": [40, 29],
+        "cheek_left": [18, 37], "cheek_right": [46, 37],
+        "smile": [32, 40.5],
+        "face": [32, 29],
+        "ear_left": [18.5, 14.5], "ear_right": [45.5, 14.5],
+        "head_top": [32, 12], "crown": [32, 17.5],
+        "side_left": [7.5, 28], "side_right": [56.5, 28],
+        "neck": [32, 47.5], "tail": [48, 45]
+      }
+    },
+    {
+      "id": "star",
+      "d": "M20.5 20.2 Q32 1 43.5 20.2 Q64 22 50.5 42 Q54 66 32 55.5 Q10 66 13.5 42 Q0 22 20.5 20.2 Z",
+      "anchors": {
+        "eye_left": [24, 32.5], "eye_right": [40, 32.5],
+        "cheek_left": [18, 40.5], "cheek_right": [46, 40.5],
+        "smile": [32, 44.0],
+        "face": [32, 32.5],
+        "ear_left": [21, 20.5], "ear_right": [43, 20.5],
+        "head_top": [32, 10.6], "crown": [32, 13],
+        "side_left": [9, 27], "side_right": [55, 27],
+        "neck": [32, 50], "tail": [49.5, 46]
       }
     }
   ],
@@ -235,6 +350,48 @@
       "d": null,
       "pivot": [0, 0],
       "offsets": { "crown": [0, 0] }
+    },
+    {
+      "id": "cat",
+      "_doc": "Ears that came with version 2 of this file. 'inner' is a lighter shape drawn on each ear, under the body; it turns with the ear.",
+      "d": "M-9.6 6 L-7.2 -9.4 Q-6.6 -11.6 -4.8 -10.4 L9 2 Z",
+      "pivot": [2, 5],
+      "inner": { "d": "M-6.9 2.6 L-5.8 -6.4 L2.6 1.2 Z", "fill": "white", "fill_opacity": 0.34 },
+      "offsets": { "crown": [0, 0] }
+    },
+    {
+      "id": "bunny",
+      "d": "M-0.52 4 A10.6 4.5 82 1 1 -3.48 -17 A10.6 4.5 82 1 1 -0.52 4 Z",
+      "pivot": [0, 2],
+      "inner": { "d": "M-1.17 -0.07 A7.4 2.3 82 1 1 -3.23 -14.73 A7.4 2.3 82 1 1 -1.17 -0.07 Z", "fill": "white", "fill_opacity": 0.34 },
+      "offsets": { "crown": [0, 0] }
+    },
+    {
+      "id": "bear",
+      "d": "M-8.9 1.4 A6.3 6.3 0 1 1 3.7 1.4 A6.3 6.3 0 1 1 -8.9 1.4 Z",
+      "pivot": [2, 6],
+      "inner": { "d": "M-6.5 0.4 A3.1 3.1 0 1 1 -0.3 0.4 A3.1 3.1 0 1 1 -6.5 0.4 Z", "fill": "white", "fill_opacity": 0.34 },
+      "offsets": { "crown": [0, 0] }
+    },
+    {
+      "id": "fox",
+      "d": "M-10 7 L-8.6 -12.8 Q-8.2 -15.4 -6.2 -13.8 L9.6 3 Z",
+      "pivot": [2, 5],
+      "inner": { "d": "M-7.3 3 L-6.7 -9.2 L3.4 1.6 Z", "fill": "white", "fill_opacity": 0.34 },
+      "offsets": { "crown": [0, 0] }
+    },
+    {
+      "id": "mouse",
+      "d": "M-14.4 -2 A10.4 10.4 0 1 1 6.4 -2 A10.4 10.4 0 1 1 -14.4 -2 Z",
+      "pivot": [3, 6],
+      "inner": { "d": "M-11 -2.8 A6.2 6.2 0 1 1 1.4 -2.8 A6.2 6.2 0 1 1 -11 -2.8 Z", "fill": "white", "fill_opacity": 0.34 },
+      "offsets": { "crown": [0, 0] }
+    },
+    {
+      "id": "tufts",
+      "d": "M-6.5 6 L-9.4 -8.6 L-3 -3.2 L-0.4 -10.4 L5.4 4 Z",
+      "pivot": [1, 5],
+      "offsets": { "crown": [0, 0] }
     }
   ],
 
@@ -244,13 +401,31 @@
     { "id": "mint", "from": "#5fd9b0", "to": "#2fb58f" },
     { "id": "lilac", "from": "#b79cff", "to": "#8b6cf0" },
     { "id": "sun", "from": "#ffb84d", "to": "#ff8a3d" },
-    { "id": "slate", "from": "#8e9bb3", "to": "#64748b" }
+    { "id": "slate", "from": "#8e9bb3", "to": "#64748b" },
+    { "id": "rose", "_doc": "Colours that came with version 2 ('since'). An app from before does not know their ids, so a look that picks one names its two colours under 'colors' as well: every app then draws the same colours.", "from": "#ff8fb8", "to": "#f0609a", "since": 2 },
+    { "id": "berry", "from": "#f0607a", "to": "#d43d62", "since": 2 },
+    { "id": "peach", "from": "#ffb08a", "to": "#ff8a6b", "since": 2 },
+    { "id": "honey", "from": "#f2b233", "to": "#e89a1f", "since": 2 },
+    { "id": "lime", "from": "#9bd145", "to": "#6fb536", "since": 2 },
+    { "id": "forest", "from": "#5fbf7a", "to": "#2f9960", "since": 2 },
+    { "id": "teal", "from": "#4fd1c5", "to": "#2aa6a0", "since": 2 },
+    { "id": "ocean", "from": "#4aa8e8", "to": "#3a6fd8", "since": 2 },
+    { "id": "night", "from": "#8a8fd0", "to": "#6a6eb0", "since": 2 },
+    { "id": "grape", "from": "#a87be0", "to": "#8a5fd4", "since": 2 },
+    { "id": "cocoa", "from": "#b98a6a", "to": "#96694c", "since": 2 },
+    { "id": "sand", "from": "#d9b38c", "to": "#c2956b", "since": 2 },
+    { "id": "cloud", "from": "#b9c4d6", "to": "#9aa8c0", "since": 2 },
+    { "id": "sunset", "from": "#ff9a5c", "to": "#e0609e", "since": 2 },
+    { "id": "aurora", "from": "#5fd9b0", "to": "#7a7fe0", "since": 2 },
+    { "id": "candy", "from": "#ff8fc7", "to": "#6cb8ff", "since": 2 },
+    { "id": "galaxy", "from": "#8b6cf0", "to": "#e0609e", "since": 2 },
+    { "id": "dawn", "from": "#ffb84d", "to": "#f0607a", "since": 2 }
   ],
 
   "accessories": [
     {
       "id": "glasses",
-      "_doc": "An accessory: 'slot' (one accessory per slot), 'follows' ('head': moves with the body; 'ears': also rises with ear_lift; 'none': stays put), 'layer' ('front' or 'back'), and shapes. Each shape: 'd' drawn around the origin, which is placed on the body's 'anchor'; 'fill' and 'stroke' are '#rrggbb' or one of 'ink', 'white', 'blush', 'body' (the gradient); optional 'fill_opacity', 'stroke_width' (default 1); 'clip': true keeps the shape inside the body outline; 'fit': 'outline' makes the shape follow the head of whatever body wears it: instead of 'd', the shape is the body's own outline above the line through 'side_left' and 'side_right', scaled around the middle of that line by 1 + grow / (half the distance between the sides), so it lies 'grow' units outside the body (default 0). 'd' and 'anchor' then only say what the shape looks like on the default body, for a renderer that cannot trace.",
+      "_doc": "An accessory: 'slot' (one accessory per slot), 'follows' ('head': moves with the body; 'ears': also rises with ear_lift; 'none': stays put), 'layer' ('front' or 'back'), and shapes. Each shape: 'd' drawn around the origin, which is placed on the body's 'anchor'; 'fill' and 'stroke' are '#rrggbb' or one of 'ink', 'white', 'blush', 'body' (the gradient); optional 'fill_opacity', 'stroke_width' (default 1); 'clip': true keeps the shape inside the body outline; 'fit': 'outline' makes the shape follow the head of whatever body wears it: instead of 'd', the shape is the body's own outline above the line through 'side_left' and 'side_right', scaled around the middle of that line by 1 + grow / (half the distance between the sides), so it lies 'grow' units outside the body (default 0). 'd' and 'anchor' then only say what the shape looks like on the default body, for a renderer that cannot trace. 'fit': 'body' is the whole outline of the body, grown the same way and not cut off. 'layer' on a shape puts that one shape on another layer than the rest of its accessory; 'skin' is on the body and under the face.",
       "slot": "face",
       "follows": "head",
       "layer": "front",
@@ -328,6 +503,821 @@
         { "anchor": "neck", "d": "M0 2 L7.5 -2.5 Q9 2 7.5 6.5 Z", "fill": "ink", "stroke": "ink", "stroke_width": 1.1 },
         { "anchor": "neck", "d": "M-2 2 A2 2 0 1 1 2 2 A2 2 0 1 1 -2 2 Z", "fill": "#ffd166", "stroke": "ink", "stroke_width": 1.1 }
       ]
+    },
+    {
+      "id": "crown",
+      "_doc": "Everything from here on came with version 2 of this file. A little crown.",
+      "slot": "head",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "crown", "d": "M-7.5 2.2 L-9 -6.5 L-4.4 -2.6 L0 -9 L4.4 -2.6 L9 -6.5 L7.5 2.2 Q0 -0.6 -7.5 2.2 Z", "fill": "#ffd166", "stroke": "ink", "stroke_width": 1.1 },
+        { "anchor": "crown", "d": "M-1.3 -1.6 A1.3 1.3 0 1 1 1.3 -1.6 A1.3 1.3 0 1 1 -1.3 -1.6 Z", "fill": "#ff6b5a", "stroke": "ink", "stroke_width": 0.6 },
+        { "anchor": "crown", "d": "M-5.5 -0.4 A0.9 0.9 0 1 1 -3.7 -0.4 A0.9 0.9 0 1 1 -5.5 -0.4 Z", "fill": "#6cc3ff", "stroke": "ink", "stroke_width": 0.5 },
+        { "anchor": "crown", "d": "M3.7 -0.4 A0.9 0.9 0 1 1 5.5 -0.4 A0.9 0.9 0 1 1 3.7 -0.4 Z", "fill": "#6cc3ff", "stroke": "ink", "stroke_width": 0.5 }
+      ]
+    },
+    {
+      "id": "propeller",
+      "slot": "head",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "crown", "d": "M-9.5 3 C-9.5 -7 9.5 -7 9.5 3 Q0 -0.4 -9.5 3 Z", "fill": "#4a8cff", "stroke": "ink", "stroke_width": 0.9 },
+        { "anchor": "crown", "d": "M-3.2 -4.3 Q0 -4.9 3.2 -4.3 L2.6 0.4 Q0 0 -2.6 0.4 Z", "fill": "#ffd166" },
+        { "anchor": "crown", "d": "M0 -4.6 V-8.4", "stroke": "ink", "stroke_width": 1.3 },
+        { "anchor": "crown", "d": "M0 -8.6 C-3 -11.6 -8 -11.2 -8.6 -9 C-7.6 -7.4 -3.2 -7.4 0 -8.6 Z", "fill": "#e5484d", "stroke": "ink", "stroke_width": 0.8 },
+        { "anchor": "crown", "d": "M0 -8.6 C3 -5.6 8 -6 8.6 -8.2 C7.6 -9.8 3.2 -9.8 0 -8.6 Z", "fill": "#e5484d", "stroke": "ink", "stroke_width": 0.8 },
+        { "anchor": "crown", "d": "M-1.2 -8.6 A1.2 1.2 0 1 1 1.2 -8.6 A1.2 1.2 0 1 1 -1.2 -8.6 Z", "fill": "#ffd166", "stroke": "ink", "stroke_width": 0.7 }
+      ]
+    },
+    {
+      "id": "flower",
+      "slot": "head",
+      "follows": "ears",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "ear_right", "d": "M-2.5 -2.4 A2.5 2.5 0 1 1 2.5 -2.4 A2.5 2.5 0 1 1 -2.5 -2.4 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.8 },
+        { "anchor": "ear_right", "d": "M0.7 -0.1 A2.5 2.5 0 1 1 5.7 -0.1 A2.5 2.5 0 1 1 0.7 -0.1 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.8 },
+        { "anchor": "ear_right", "d": "M-0.5 3.7 A2.5 2.5 0 1 1 4.5 3.7 A2.5 2.5 0 1 1 -0.5 3.7 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.8 },
+        { "anchor": "ear_right", "d": "M-4.5 3.7 A2.5 2.5 0 1 1 0.5 3.7 A2.5 2.5 0 1 1 -4.5 3.7 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.8 },
+        { "anchor": "ear_right", "d": "M-5.7 -0.1 A2.5 2.5 0 1 1 -0.7 -0.1 A2.5 2.5 0 1 1 -5.7 -0.1 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.8 },
+        { "anchor": "ear_right", "d": "M-2.2 0.9 A2.2 2.2 0 1 1 2.2 0.9 A2.2 2.2 0 1 1 -2.2 0.9 Z", "fill": "#ffd166", "stroke": "ink", "stroke_width": 0.8 }
+      ]
+    },
+    {
+      "id": "horn",
+      "slot": "head",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "crown", "d": "M-3.4 2 L-0.4 -12.2 Q0 -13.4 0.4 -12.2 L3.4 2 Q0 3.4 -3.4 2 Z", "fill": "#fff0c2", "stroke": "ink", "stroke_width": 0.9 },
+        { "anchor": "crown", "d": "M-2.6 -1.2 L2.3 -3.2", "stroke": "#f0b040", "stroke_width": 0.9 },
+        { "anchor": "crown", "d": "M-1.9 -4.8 L1.6 -6.4", "stroke": "#f0b040", "stroke_width": 0.9 },
+        { "anchor": "crown", "d": "M-1.2 -8.3 L0.9 -9.4", "stroke": "#f0b040", "stroke_width": 0.9 }
+      ]
+    },
+    {
+      "id": "antennae",
+      "slot": "head",
+      "follows": "ears",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "crown", "d": "M-5 2.5 Q-6.5 -4 -9.5 -7.5", "stroke": "#8e9bb3", "stroke_width": 1.3 },
+        { "anchor": "crown", "d": "M5 2.5 Q6.5 -4 9.5 -7.5", "stroke": "#8e9bb3", "stroke_width": 1.3 },
+        { "anchor": "crown", "d": "M-11.9 -8.2 A2.1 2.1 0 1 1 -7.7 -8.2 A2.1 2.1 0 1 1 -11.9 -8.2 Z", "fill": "#ffd166", "stroke": "ink", "stroke_width": 0.8 },
+        { "anchor": "crown", "d": "M7.7 -8.2 A2.1 2.1 0 1 1 11.9 -8.2 A2.1 2.1 0 1 1 7.7 -8.2 Z", "fill": "#ffd166", "stroke": "ink", "stroke_width": 0.8 }
+      ]
+    },
+    {
+      "id": "horns",
+      "slot": "head",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "crown", "d": "M-10 3 C-12.6 -1.5 -11.6 -6.5 -7.4 -9.4 C-8.4 -5.4 -7 -1.6 -4.4 1 Z", "fill": "#fff0c2", "stroke": "ink", "stroke_width": 0.9 },
+        { "anchor": "crown", "d": "M10 3 C12.6 -1.5 11.6 -6.5 7.4 -9.4 C8.4 -5.4 7 -1.6 4.4 1 Z", "fill": "#fff0c2", "stroke": "ink", "stroke_width": 0.9 }
+      ]
+    },
+    {
+      "id": "wizard",
+      "slot": "head",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "crown", "d": "M-9.5 2.2 C-6.5 -3 -3 -9 -0.5 -14.2 Q0.6 -15.6 1.6 -13.8 C3.6 -8.5 6.5 -3 9.5 2.2 Q0 -1.4 -9.5 2.2 Z", "fill": "#7c6cf0", "stroke": "ink", "stroke_width": 0.9 },
+        { "anchor": "crown", "d": "M-13.2 3.4 Q0 -2 13.2 3.4", "stroke": "ink", "stroke_width": 3.8 },
+        { "anchor": "crown", "d": "M-13.2 3.4 Q0 -2 13.2 3.4", "stroke": "#7c6cf0", "stroke_width": 2.2 },
+        { "anchor": "crown", "d": "M-7.2 -1.4 Q0 -4 7.2 -1.4", "stroke": "#ffd166", "stroke_width": 1.5 },
+        { "anchor": "crown", "d": "M0.4 -9.9 L1.01 -8.44 L2.59 -8.31 L1.38 -7.28 L1.75 -5.74 L0.4 -6.56 L-0.95 -5.74 L-0.58 -7.28 L-1.79 -8.31 L-0.21 -8.44 Z", "fill": "#ffd166" }
+      ]
+    },
+    {
+      "id": "pirate",
+      "slot": "head",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "crown", "d": "M-13.5 2.8 C-12.5 -3.5 -7 -10 0 -10 C7 -10 12.5 -3.5 13.5 2.8 Q0 -2.4 -13.5 2.8 Z", "fill": "ink", "stroke": "ink", "stroke_width": 0.9 },
+        { "anchor": "crown", "d": "M-12.6 2.4 Q0 -2.6 12.6 2.4", "stroke": "#ffd166", "stroke_width": 1.1 },
+        { "anchor": "crown", "d": "M-3.4 -3.4 L3.4 -7.2 M-3.4 -7.2 L3.4 -3.4", "stroke": "white", "stroke_width": 1 },
+        { "anchor": "crown", "d": "M-2.1 -5.6 A2.1 2.1 0 1 1 2.1 -5.6 A2.1 2.1 0 1 1 -2.1 -5.6 Z", "fill": "white" }
+      ]
+    },
+    {
+      "id": "chef",
+      "slot": "head",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "crown", "d": "M-7.5 2 V-3.6 C-12 -4.2 -12.4 -10.6 -7 -11 C-6 -14.6 2 -15 3.6 -12 C8.4 -14 12.8 -8.6 7.5 -3.6 V2 Q0 -0.6 -7.5 2 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.9 },
+        { "anchor": "crown", "d": "M-7.5 -2 Q0 -4.4 7.5 -2", "stroke": "ink", "stroke_width": 0.7 }
+      ]
+    },
+    {
+      "id": "party",
+      "slot": "head",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "crown", "d": "M-7 2.6 L-0.5 -12 Q0 -13 0.5 -12 L7 2.6 Q0 0 -7 2.6 Z", "fill": "#3fb6a8", "stroke": "ink", "stroke_width": 0.9 },
+        { "anchor": "crown", "d": "M-2.7 -1.6 A1.1 1.1 0 1 1 -0.5 -1.6 A1.1 1.1 0 1 1 -2.7 -1.6 Z", "fill": "#ffd166" },
+        { "anchor": "crown", "d": "M0.9 -3.4 A1.1 1.1 0 1 1 3.1 -3.4 A1.1 1.1 0 1 1 0.9 -3.4 Z", "fill": "#ffd166" },
+        { "anchor": "crown", "d": "M-1.2 -6.6 A1 1 0 1 1 0.8 -6.6 A1 1 0 1 1 -1.2 -6.6 Z", "fill": "#ffd166" },
+        { "anchor": "crown", "d": "M-2.1 -12.8 A2.1 2.1 0 1 1 2.1 -12.8 A2.1 2.1 0 1 1 -2.1 -12.8 Z", "fill": "#ffd166", "stroke": "ink", "stroke_width": 0.8 }
+      ]
+    },
+    {
+      "id": "halo",
+      "slot": "head",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "crown", "d": "M-8.6 -6 A8.6 2.5 0 1 1 8.6 -6 A8.6 2.5 0 1 1 -8.6 -6 Z", "stroke": "ink", "stroke_width": 3 },
+        { "anchor": "crown", "d": "M-8.6 -6 A8.6 2.5 0 1 1 8.6 -6 A8.6 2.5 0 1 1 -8.6 -6 Z", "stroke": "#ffd166", "stroke_width": 1.7 }
+      ]
+    },
+    {
+      "id": "sprout",
+      "slot": "head",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "crown", "d": "M0 2.5 Q0.6 -2.5 0 -5.6", "stroke": "#2f9e5f", "stroke_width": 1.5 },
+        { "anchor": "crown", "d": "M0 -5.4 C-2 -10.6 -7.6 -10.8 -8.8 -8.6 C-7.4 -5 -2.6 -4.4 0 -5.4 Z", "fill": "#5fd97a", "stroke": "ink", "stroke_width": 0.8 },
+        { "anchor": "crown", "d": "M0 -5.4 C2 -10.6 7.6 -10.8 8.8 -8.6 C7.4 -5 2.6 -4.4 0 -5.4 Z", "fill": "#5fd97a", "stroke": "ink", "stroke_width": 0.8 }
+      ]
+    },
+    {
+      "id": "cowboy",
+      "slot": "head",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "crown", "d": "M-6.6 1.6 C-7.2 -4 -6.2 -8.8 -3 -8.8 Q0 -6.8 3 -8.8 C6.2 -8.8 7.2 -4 6.6 1.6 Z", "fill": "#c08a4e", "stroke": "ink", "stroke_width": 0.9 },
+        { "anchor": "crown", "d": "M-6.5 -1.4 Q0 -3.2 6.5 -1.4", "stroke": "#6b4423", "stroke_width": 1.5 },
+        { "anchor": "crown", "d": "M-15.5 1.2 C-13 4 -9 2.8 -6 1.2 Q0 -1.6 6 1.2 C9 2.8 13 4 15.5 1.2", "stroke": "ink", "stroke_width": 3.8 },
+        { "anchor": "crown", "d": "M-15.5 1.2 C-13 4 -9 2.8 -6 1.2 Q0 -1.6 6 1.2 C9 2.8 13 4 15.5 1.2", "stroke": "#c08a4e", "stroke_width": 2.3 }
+      ]
+    },
+    {
+      "id": "fedora",
+      "slot": "head",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "crown", "d": "M-7.5 1.6 V-5 Q-7.5 -8.8 -3.6 -8.6 Q0 -7 3.6 -8.6 Q7.5 -8.8 7.5 -5 V1.6 Z", "fill": "#8a7a66", "stroke": "ink", "stroke_width": 0.9 },
+        { "anchor": "crown", "d": "M-7.5 -2.8 H7.5 V0.4 H-7.5 Z", "fill": "ink" },
+        { "anchor": "crown", "d": "M-12.6 3 Q0 -2.4 12.6 3", "stroke": "ink", "stroke_width": 3.7 },
+        { "anchor": "crown", "d": "M-12.6 3 Q0 -2.4 12.6 3", "stroke": "#8a7a66", "stroke_width": 2.2 }
+      ]
+    },
+    {
+      "id": "helmet",
+      "_doc": "A glass bubble around the whole body ('fit': 'body', see the first accessory), with a glint on it.",
+      "slot": "head",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "face", "fit": "body", "grow": 3.4, "d": "M-27 4 A27 27 0 1 1 27 4 A27 27 0 1 1 -27 4 Z", "fill": "white", "fill_opacity": 0.16, "stroke": "#9fb4d0", "stroke_width": 1.5 },
+        { "anchor": "face", "d": "M-17 -15 Q-10.5 -21.5 -2 -22.6", "stroke": "white", "stroke_width": 1.6 }
+      ]
+    },
+    {
+      "id": "headband",
+      "_doc": "A band across the forehead; its two ends are behind the head and show beside it.",
+      "slot": "head",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "face", "d": "M12 -10.5 L31 -15.5 L28.5 -10.5 L31.5 -5 L12 -8 Z", "fill": "#e5484d", "stroke": "ink", "stroke_width": 0.8, "layer": "back" },
+        { "anchor": "face", "d": "M-34 -10.4 Q0 -14.2 34 -10.4 V-6.2 Q0 -10 -34 -6.2 Z", "fill": "#e5484d", "stroke": "ink", "stroke_width": 0.8, "clip": true }
+      ]
+    },
+    {
+      "id": "santa",
+      "slot": "head",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "crown", "d": "M-10.5 2.6 C-9 -6.4 -3 -12 3 -11.4 C8.4 -10.8 12.8 -6.6 14.8 -1.4 C10.6 -4.6 8.6 -3 9.8 2.4 Q0 -2 -10.5 2.6 Z", "fill": "#e5484d", "stroke": "ink", "stroke_width": 0.9 },
+        { "anchor": "crown", "d": "M-11.6 3.5 Q0 -1.8 11.6 3.5", "stroke": "ink", "stroke_width": 4.9 },
+        { "anchor": "crown", "d": "M-11.6 3.5 Q0 -1.8 11.6 3.5", "stroke": "white", "stroke_width": 3.3 },
+        { "anchor": "crown", "d": "M12.3 -0.4 A2.7 2.7 0 1 1 17.7 -0.4 A2.7 2.7 0 1 1 12.3 -0.4 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.9 }
+      ]
+    },
+    {
+      "id": "graduate",
+      "slot": "head",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "crown", "d": "M-6.6 1.8 V-3 H6.6 V1.8 Q0 -0.6 -6.6 1.8 Z", "fill": "ink", "stroke": "ink", "stroke_width": 0.9 },
+        { "anchor": "crown", "d": "M0 -9 L13.5 -4.8 L0 -0.6 L-13.5 -4.8 Z", "fill": "#4a4780", "stroke": "ink", "stroke_width": 0.9 },
+        { "anchor": "crown", "d": "M0 -4.8 L9.4 -3.6 V1.4", "stroke": "#ffd166", "stroke_width": 1.1 },
+        { "anchor": "crown", "d": "M8 2.4 A1.4 1.4 0 1 1 10.8 2.4 A1.4 1.4 0 1 1 8 2.4 Z", "fill": "#ffd166", "stroke": "ink", "stroke_width": 0.6 }
+      ]
+    },
+    {
+      "id": "spikes",
+      "_doc": "Spikes in the body's own colours, behind the head.",
+      "slot": "head",
+      "follows": "head",
+      "layer": "back",
+      "shapes": [
+        { "anchor": "crown", "d": "M-10.5 7 L-6.8 -5.4 L-3.4 0.4 L0 -8.6 L3.4 0.4 L6.8 -5.4 L10.5 7 Z", "fill": "body", "stroke": "ink", "stroke_width": 0.9 }
+      ]
+    },
+    {
+      "id": "squareglasses",
+      "slot": "face",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "face", "d": "M-12.8 -6.8 H-3.4 Q-1.6 -6.8 -1.6 -5 V5 Q-1.6 6.8 -3.4 6.8 H-12.8 Q-14.6 6.8 -14.6 5 V-5 Q-14.6 -6.8 -12.8 -6.8 Z", "fill": "white", "fill_opacity": 0.18, "stroke": "ink", "stroke_width": 1.9 },
+        { "anchor": "face", "d": "M12.8 -6.8 H3.4 Q1.6 -6.8 1.6 -5 V5 Q1.6 6.8 3.4 6.8 H12.8 Q14.6 6.8 14.6 5 V-5 Q14.6 -6.8 12.8 -6.8 Z", "fill": "white", "fill_opacity": 0.18, "stroke": "ink", "stroke_width": 1.9 },
+        { "anchor": "face", "d": "M-1.6 -1.6 H1.6", "stroke": "ink", "stroke_width": 1.9 }
+      ]
+    },
+    {
+      "id": "sunglasses",
+      "slot": "face",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "face", "d": "M-15 -7 H-1.4 V0.8 C-1.4 5 -4 7.2 -8.2 7.2 C-12.4 7.2 -15 5 -15 0.8 Z", "fill": "ink", "fill_opacity": 0.93, "stroke": "ink", "stroke_width": 1.2 },
+        { "anchor": "face", "d": "M15 -7 H1.4 V0.8 C1.4 5 4 7.2 8.2 7.2 C12.4 7.2 15 5 15 0.8 Z", "fill": "ink", "fill_opacity": 0.93, "stroke": "ink", "stroke_width": 1.2 },
+        { "anchor": "face", "d": "M-1.4 -5.6 H1.4", "stroke": "ink", "stroke_width": 1.7 },
+        { "anchor": "face", "d": "M-12.6 -2.6 L-10.4 -4.8", "stroke": "white", "stroke_width": 0.9 },
+        { "anchor": "face", "d": "M3.4 -2.6 L5.6 -4.8", "stroke": "white", "stroke_width": 0.9 }
+      ]
+    },
+    {
+      "id": "mask",
+      "_doc": "A mask under the eyes ('layer': 'skin'), so the eyes stay as they are.",
+      "slot": "face",
+      "follows": "head",
+      "layer": "skin",
+      "shapes": [
+        { "anchor": "face", "d": "M-17.5 -2.6 C-17.5 -10 -9 -10 0 -6.8 C9 -10 17.5 -10 17.5 -2.6 C17.5 5 9 9 3.6 5.4 Q0 3.4 -3.6 5.4 C-9 9 -17.5 5 -17.5 -2.6 Z", "fill": "ink", "clip": true }
+      ]
+    },
+    {
+      "id": "eyepatch",
+      "slot": "face",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "eye_left", "d": "M-30 -4.6 L42 -15.4", "stroke": "ink", "stroke_width": 1.3, "clip": true },
+        { "anchor": "eye_left", "d": "M-6.4 -5.8 Q0 -8.2 6.4 -5.8 Q7.2 3.6 0 7.8 Q-7.2 3.6 -6.4 -5.8 Z", "fill": "ink", "stroke": "ink", "stroke_width": 0.8 }
+      ]
+    },
+    {
+      "id": "monocle",
+      "slot": "face",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "eye_right", "d": "M-7 0 A7 7 0 1 1 7 0 A7 7 0 1 1 -7 0 Z", "fill": "white", "fill_opacity": 0.16 },
+        { "anchor": "eye_right", "d": "M-7 0 A7 7 0 1 1 7 0 A7 7 0 1 1 -7 0 Z", "stroke": "ink", "stroke_width": 2.1 },
+        { "anchor": "eye_right", "d": "M-7 0 A7 7 0 1 1 7 0 A7 7 0 1 1 -7 0 Z", "stroke": "#e0b030", "stroke_width": 1.1 },
+        { "anchor": "eye_right", "d": "M5.6 4.4 Q9.4 10 7.6 17.5", "stroke": "#e0b030", "stroke_width": 0.9 }
+      ]
+    },
+    {
+      "id": "visor",
+      "slot": "face",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "face", "d": "M-16.8 -5.8 Q0 -8.4 16.8 -5.8 Q18.4 0 16.8 5.8 Q0 8.4 -16.8 5.8 Q-18.4 0 -16.8 -5.8 Z", "fill": "#5ad1ff", "fill_opacity": 0.42, "stroke": "ink", "stroke_width": 1.2 },
+        { "anchor": "face", "d": "M-13.6 -3.4 Q-8 -5 -3 -5.2", "stroke": "white", "stroke_width": 0.9 }
+      ]
+    },
+    {
+      "id": "freckles",
+      "slot": "cheek",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "cheek_left", "d": "M-2.62 -0.7 A0.72 0.72 0 1 1 -1.18 -0.7 A0.72 0.72 0 1 1 -2.62 -0.7 Z", "fill": "ink", "fill_opacity": 0.6 },
+        { "anchor": "cheek_left", "d": "M-0.72 0.8 A0.72 0.72 0 1 1 0.72 0.8 A0.72 0.72 0 1 1 -0.72 0.8 Z", "fill": "ink", "fill_opacity": 0.6 },
+        { "anchor": "cheek_left", "d": "M1.18 -0.7 A0.72 0.72 0 1 1 2.62 -0.7 A0.72 0.72 0 1 1 1.18 -0.7 Z", "fill": "ink", "fill_opacity": 0.6 },
+        { "anchor": "cheek_right", "d": "M-2.62 -0.7 A0.72 0.72 0 1 1 -1.18 -0.7 A0.72 0.72 0 1 1 -2.62 -0.7 Z", "fill": "ink", "fill_opacity": 0.6 },
+        { "anchor": "cheek_right", "d": "M-0.72 0.8 A0.72 0.72 0 1 1 0.72 0.8 A0.72 0.72 0 1 1 -0.72 0.8 Z", "fill": "ink", "fill_opacity": 0.6 },
+        { "anchor": "cheek_right", "d": "M1.18 -0.7 A0.72 0.72 0 1 1 2.62 -0.7 A0.72 0.72 0 1 1 1.18 -0.7 Z", "fill": "ink", "fill_opacity": 0.6 }
+      ]
+    },
+    {
+      "id": "rosy",
+      "slot": "cheek",
+      "follows": "head",
+      "layer": "skin",
+      "shapes": [
+        { "anchor": "cheek_left", "d": "M-3.5 0 A3.5 3.5 0 1 1 3.5 0 A3.5 3.5 0 1 1 -3.5 0 Z", "fill": "#ff4f86", "fill_opacity": 0.5 },
+        { "anchor": "cheek_right", "d": "M3.5 0 A3.5 3.5 0 1 0 -3.5 0 A3.5 3.5 0 1 0 3.5 0 Z", "fill": "#ff4f86", "fill_opacity": 0.5 }
+      ]
+    },
+    {
+      "id": "whiskers",
+      "slot": "cheek",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "cheek_left", "d": "M-1.6 -1.6 L-10.4 -3.8 M-1.8 0.6 L-11 0.6 M-1.6 2.8 L-10.4 5", "stroke": "ink", "stroke_width": 0.8 },
+        { "anchor": "cheek_right", "d": "M1.6 -1.6 L10.4 -3.8 M1.8 0.6 L11 0.6 M1.6 2.8 L10.4 5", "stroke": "ink", "stroke_width": 0.8 }
+      ]
+    },
+    {
+      "id": "stars",
+      "slot": "cheek",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "cheek_left", "d": "M0 -2.9 L0.77 -1.06 L2.76 -0.9 L1.24 0.4 L1.7 2.35 L0 1.3 L-1.7 2.35 L-1.24 0.4 L-2.76 -0.9 L-0.77 -1.06 Z", "fill": "#ffd166", "stroke": "ink", "stroke_width": 0.6 },
+        { "anchor": "cheek_right", "d": "M0 -2.9 L-0.77 -1.06 L-2.76 -0.9 L-1.24 0.4 L-1.7 2.35 L0 1.3 L1.7 2.35 L1.24 0.4 L2.76 -0.9 L0.77 -1.06 Z", "fill": "#ffd166", "stroke": "ink", "stroke_width": 0.6 }
+      ]
+    },
+    {
+      "id": "plaster",
+      "slot": "cheek",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "cheek_left", "d": "M-3.2 -0.55 L1.73 -2.74 Q3.1 -3.35 3.71 -1.98 L3.96 -1.43 Q4.57 -0.06 3.2 0.55 L-1.73 2.74 Q-3.1 3.35 -3.71 1.98 L-3.96 1.43 Q-4.57 0.06 -3.2 -0.55 Z", "fill": "#f6cfa8", "stroke": "ink", "stroke_width": 0.7 },
+        { "anchor": "cheek_left", "d": "M-1.22 -0.77 L0.24 -1.42 Q0.7 -1.63 0.9 -1.17 L1.47 0.11 Q1.68 0.57 1.22 0.77 L-0.24 1.42 Q-0.7 1.63 -0.9 1.17 L-1.47 -0.11 Q-1.68 -0.57 -1.22 -0.77 Z", "fill": "#e9b184" }
+      ]
+    },
+    {
+      "id": "moustache",
+      "slot": "mouth",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "smile", "d": "M0 -3.4 C-1.5 -5.6 -5 -5.6 -6.5 -3.7 C-7.5 -2.5 -8.6 -2.7 -9.4 -3.8 C-9.2 -0.9 -6 0 -3.5 -1 C-2 -1.6 -0.8 -2.2 0 -3.4 Z", "fill": "ink" },
+        { "anchor": "smile", "d": "M0 -3.4 C1.5 -5.6 5 -5.6 6.5 -3.7 C7.5 -2.5 8.6 -2.7 9.4 -3.8 C9.2 -0.9 6 0 3.5 -1 C2 -1.6 0.8 -2.2 0 -3.4 Z", "fill": "ink" }
+      ]
+    },
+    {
+      "id": "beard",
+      "slot": "mouth",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "smile", "d": "M-12.4 -2.4 C-13.4 6 -7 13.6 0 15.4 C7 13.6 13.4 6 12.4 -2.4 C10.4 1.8 7.6 4.2 6 1.4 Q0 9.8 -6 1.4 C-7.6 4.2 -10.4 1.8 -12.4 -2.4 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.9 }
+      ]
+    },
+    {
+      "id": "fangs",
+      "slot": "mouth",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "smile", "d": "M-3.9 1.1 L-2.8 4.6 L-1.6 1.8 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.7 },
+        { "anchor": "smile", "d": "M3.9 1.1 L2.8 4.6 L1.6 1.8 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.7 }
+      ]
+    },
+    {
+      "id": "teeth",
+      "slot": "mouth",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "smile", "d": "M-2.2 2 H2.2 V4.7 Q2.2 5.6 1.3 5.6 H-1.3 Q-2.2 5.6 -2.2 4.7 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.7 },
+        { "anchor": "smile", "d": "M0 2.2 V5.4", "stroke": "ink", "stroke_width": 0.6 }
+      ]
+    },
+    {
+      "id": "nose",
+      "slot": "mouth",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "smile", "d": "M-2.1 -4.9 Q0 -5.7 2.1 -4.9 Q1.7 -2.8 0 -2.2 Q-1.7 -2.8 -2.1 -4.9 Z", "fill": "ink" },
+        { "anchor": "smile", "d": "M0 -2.2 V-0.4", "stroke": "ink", "stroke_width": 0.8 }
+      ]
+    },
+    {
+      "id": "rednose",
+      "slot": "mouth",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "smile", "d": "M-2.5 -3.6 A2.5 2.5 0 1 1 2.5 -3.6 A2.5 2.5 0 1 1 -2.5 -3.6 Z", "fill": "#e5484d", "stroke": "ink", "stroke_width": 0.7 },
+        { "anchor": "smile", "d": "M-1.4 -4.4 A0.6 0.6 0 1 1 -0.2 -4.4 A0.6 0.6 0 1 1 -1.4 -4.4 Z", "fill": "white" }
+      ]
+    },
+    {
+      "id": "tie",
+      "slot": "neck",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "neck", "d": "M0 -1.2 L-8.4 -3 L-6.2 3.6 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.8 },
+        { "anchor": "neck", "d": "M0 -1.2 L8.4 -3 L6.2 3.6 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.8 },
+        { "anchor": "neck", "d": "M-1.4 1.4 H1.4 L2.5 5.8 L0 8 L-2.5 5.8 Z", "fill": "#e5484d", "stroke": "ink", "stroke_width": 0.8 },
+        { "anchor": "neck", "d": "M-2.1 -1.6 H2.1 L1.4 1.6 H-1.4 Z", "fill": "#e5484d", "stroke": "ink", "stroke_width": 0.8 }
+      ]
+    },
+    {
+      "id": "bell",
+      "slot": "neck",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "neck", "d": "M-34 -2.2 Q0 3.4 34 -2.2 V0.8 Q0 6.4 -34 0.8 Z", "fill": "#e5484d", "stroke": "ink", "stroke_width": 0.8, "clip": true },
+        { "anchor": "neck", "d": "M-2.7 5 A2.7 2.7 0 1 1 2.7 5 A2.7 2.7 0 1 1 -2.7 5 Z", "fill": "#ffd166", "stroke": "ink", "stroke_width": 0.8 },
+        { "anchor": "neck", "d": "M-1.3 5.7 H1.3", "stroke": "ink", "stroke_width": 0.7 }
+      ]
+    },
+    {
+      "id": "medal",
+      "slot": "neck",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "neck", "d": "M-6.4 -3.4 L0 3.6 L6.4 -3.4", "stroke": "#4a8cff", "stroke_width": 2.1 },
+        { "anchor": "neck", "d": "M-3.3 5.2 A3.3 3.3 0 1 1 3.3 5.2 A3.3 3.3 0 1 1 -3.3 5.2 Z", "fill": "#ffd166", "stroke": "ink", "stroke_width": 0.8 },
+        { "anchor": "neck", "d": "M0 3.5 L0.45 4.58 L1.62 4.67 L0.73 5.44 L1 6.58 L0 5.96 L-1 6.58 L-0.73 5.44 L-1.62 4.67 L-0.45 4.58 Z", "fill": "#f0a020" }
+      ]
+    },
+    {
+      "id": "bandana",
+      "slot": "neck",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "neck", "d": "M-13.5 -3.6 Q0 0.6 13.5 -3.6 L0.8 8 Q0 8.8 -0.8 8 Z", "fill": "#e5484d", "stroke": "ink", "stroke_width": 0.8 },
+        { "anchor": "neck", "d": "M-5.2 0.4 A0.7 0.7 0 1 1 -3.8 0.4 A0.7 0.7 0 1 1 -5.2 0.4 Z", "fill": "white" },
+        { "anchor": "neck", "d": "M3.8 0.4 A0.7 0.7 0 1 1 5.2 0.4 A0.7 0.7 0 1 1 3.8 0.4 Z", "fill": "white" },
+        { "anchor": "neck", "d": "M-0.7 3.6 A0.7 0.7 0 1 1 0.7 3.6 A0.7 0.7 0 1 1 -0.7 3.6 Z", "fill": "white" }
+      ]
+    },
+    {
+      "id": "earrings",
+      "slot": "ear",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "side_left", "d": "M-0.8 7.4 A2.4 2.4 0 1 1 4 7.4 A2.4 2.4 0 1 1 -0.8 7.4 Z", "stroke": "ink", "stroke_width": 2 },
+        { "anchor": "side_left", "d": "M-0.8 7.4 A2.4 2.4 0 1 1 4 7.4 A2.4 2.4 0 1 1 -0.8 7.4 Z", "stroke": "#ffd166", "stroke_width": 1 },
+        { "anchor": "side_right", "d": "M-4 7.4 A2.4 2.4 0 1 1 0.8 7.4 A2.4 2.4 0 1 1 -4 7.4 Z", "stroke": "ink", "stroke_width": 2 },
+        { "anchor": "side_right", "d": "M-4 7.4 A2.4 2.4 0 1 1 0.8 7.4 A2.4 2.4 0 1 1 -4 7.4 Z", "stroke": "#ffd166", "stroke_width": 1 }
+      ]
+    },
+    {
+      "id": "earmuffs",
+      "slot": "ear",
+      "follows": "head",
+      "layer": "back",
+      "shapes": [
+        { "anchor": "head_top", "fit": "outline", "grow": 0.9, "d": "M-24.9 23 A24.92 24.92 0 0 1 24.9 23", "stroke": "ink", "stroke_width": 3.4 },
+        { "anchor": "head_top", "fit": "outline", "grow": 0.9, "d": "M-24.9 23 A24.92 24.92 0 0 1 24.9 23", "stroke": "#ff7eb3", "stroke_width": 1.9 },
+        { "anchor": "side_left", "d": "M-7.7 0 A6.3 6.3 0 1 1 4.9 0 A6.3 6.3 0 1 1 -7.7 0 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.9 },
+        { "anchor": "side_right", "d": "M-4.9 0 A6.3 6.3 0 1 1 7.7 0 A6.3 6.3 0 1 1 -4.9 0 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.9 }
+      ]
+    },
+    {
+      "id": "cape",
+      "slot": "back",
+      "follows": "head",
+      "layer": "back",
+      "shapes": [
+        { "anchor": "neck", "d": "M-15 -15 C-22 -7 -27.5 2 -29.5 10.6 Q-22 7.6 -14.8 10.6 Q-7.4 7.6 0 10.6 Q7.4 7.6 14.8 10.6 Q22 7.6 29.5 10.6 C27.5 2 22 -7 15 -15 Z", "fill": "#e5484d", "stroke": "ink", "stroke_width": 0.9 }
+      ]
+    },
+    {
+      "id": "wings",
+      "slot": "back",
+      "follows": "head",
+      "layer": "back",
+      "shapes": [
+        { "anchor": "side_left", "d": "M5 -6 C-1 -13.5 -8.6 -12.6 -9.8 -6.4 C-10.4 -2.4 -8 -0.2 -8.6 3 C-9 6.6 -6 8.2 -3.4 6.6 C-2.4 9.8 2 9.8 5 6 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.9 },
+        { "anchor": "side_right", "d": "M-5 -6 C1 -13.5 8.6 -12.6 9.8 -6.4 C10.4 -2.4 8 -0.2 8.6 3 C9 6.6 6 8.2 3.4 6.6 C2.4 9.8 -2 9.8 -5 6 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.9 },
+        { "anchor": "side_left", "d": "M-6.4 -4.4 Q-3.4 -3 -0.4 -4.6 M-5.6 1.2 Q-3 2.4 -0.2 1", "stroke": "#b9c4d6", "stroke_width": 0.7 },
+        { "anchor": "side_right", "d": "M6.4 -4.4 Q3.4 -3 0.4 -4.6 M5.6 1.2 Q3 2.4 0.2 1", "stroke": "#b9c4d6", "stroke_width": 0.7 }
+      ]
+    },
+    {
+      "id": "batwings",
+      "_doc": "Wings in the body's own colours.",
+      "slot": "back",
+      "follows": "head",
+      "layer": "back",
+      "shapes": [
+        { "anchor": "side_left", "d": "M5 -4 C0 -12.4 -6.4 -14 -10 -11.4 C-8 -8.4 -8.4 -5.4 -9.6 -2.8 C-7 -3.4 -5.4 -1.8 -5.4 0.8 C-3 -0.8 -0.8 0.8 -0.4 4 C1.6 2 3.6 2.6 5 4 Z", "fill": "body", "stroke": "ink", "stroke_width": 0.9 },
+        { "anchor": "side_right", "d": "M-5 -4 C0 -12.4 6.4 -14 10 -11.4 C8 -8.4 8.4 -5.4 9.6 -2.8 C7 -3.4 5.4 -1.8 5.4 0.8 C3 -0.8 0.8 0.8 0.4 4 C-1.6 2 -3.6 2.6 -5 4 Z", "fill": "body", "stroke": "ink", "stroke_width": 0.9 }
+      ]
+    },
+    {
+      "id": "fairywings",
+      "slot": "back",
+      "follows": "head",
+      "layer": "back",
+      "shapes": [
+        { "anchor": "side_left", "d": "M5 -1 C-1 -14.6 -10.6 -13.4 -10 -5 C-9.6 -0.8 -3.6 0.6 5 -1 Z", "fill": "#c8ecff", "fill_opacity": 0.9, "stroke": "ink", "stroke_width": 0.8 },
+        { "anchor": "side_right", "d": "M-5 -1 C1 -14.6 10.6 -13.4 10 -5 C9.6 -0.8 3.6 0.6 -5 -1 Z", "fill": "#c8ecff", "fill_opacity": 0.9, "stroke": "ink", "stroke_width": 0.8 },
+        { "anchor": "side_left", "d": "M5 0 C-3.4 0 -9.2 3 -7.8 8.2 C-6.4 12.4 0.4 9.2 5 2 Z", "fill": "#e3d6ff", "fill_opacity": 0.9, "stroke": "ink", "stroke_width": 0.8 },
+        { "anchor": "side_right", "d": "M-5 0 C3.4 0 9.2 3 7.8 8.2 C6.4 12.4 -0.4 9.2 -5 2 Z", "fill": "#e3d6ff", "fill_opacity": 0.9, "stroke": "ink", "stroke_width": 0.8 }
+      ]
+    },
+    {
+      "id": "backpack",
+      "_doc": "Behind the body, with its straps in front ('layer' on a shape).",
+      "slot": "back",
+      "follows": "head",
+      "layer": "back",
+      "shapes": [
+        { "anchor": "neck", "d": "M-19.5 -15 L19.5 -15 Q26.5 -15 26.5 -8 L26.5 -2 Q26.5 5 19.5 5 L-19.5 5 Q-26.5 5 -26.5 -2 L-26.5 -8 Q-26.5 -15 -19.5 -15 Z", "fill": "#4a8cff", "stroke": "ink", "stroke_width": 0.9 },
+        { "anchor": "neck", "d": "M-20 -5.4 C-19.4 0 -17.4 4.2 -14.2 8", "stroke": "ink", "stroke_width": 3.3, "layer": "front", "clip": true },
+        { "anchor": "neck", "d": "M-20 -5.4 C-19.4 0 -17.4 4.2 -14.2 8", "stroke": "#4a8cff", "stroke_width": 1.9, "layer": "front", "clip": true },
+        { "anchor": "neck", "d": "M20 -5.4 C19.4 0 17.4 4.2 14.2 8", "stroke": "ink", "stroke_width": 3.3, "layer": "front", "clip": true },
+        { "anchor": "neck", "d": "M20 -5.4 C19.4 0 17.4 4.2 14.2 8", "stroke": "#4a8cff", "stroke_width": 1.9, "layer": "front", "clip": true }
+      ]
+    },
+    {
+      "id": "jetpack",
+      "slot": "back",
+      "follows": "head",
+      "layer": "back",
+      "shapes": [
+        { "anchor": "neck", "d": "M-27.6 6.4 Q-28.6 10.4 -24.8 13 Q-21 10.4 -22 6.4 Z", "fill": "#ffb347", "stroke": "ink", "stroke_width": 0.7 },
+        { "anchor": "neck", "d": "M27.6 6.4 Q28.6 10.4 24.8 13 Q21 10.4 22 6.4 Z", "fill": "#ffb347", "stroke": "ink", "stroke_width": 0.7 },
+        { "anchor": "neck", "d": "M-26.2 6.4 Q-26.6 8.8 -24.8 10.4 Q-23 8.8 -23.4 6.4 Z", "fill": "#fff0a8" },
+        { "anchor": "neck", "d": "M26.2 6.4 Q26.6 8.8 24.8 10.4 Q23 8.8 23.4 6.4 Z", "fill": "#fff0a8" },
+        { "anchor": "neck", "d": "M-28.6 4 H-21 L-22.4 6.8 H-27.2 Z", "fill": "ink", "stroke": "ink", "stroke_width": 0.7 },
+        { "anchor": "neck", "d": "M28.6 4 H21 L22.4 6.8 H27.2 Z", "fill": "ink", "stroke": "ink", "stroke_width": 0.7 },
+        { "anchor": "neck", "d": "M-27.2 -10 H-22.4 Q-20.2 -10 -20.2 -7.8 V4 H-29.4 V-7.8 Q-29.4 -10 -27.2 -10 Z", "fill": "#c9d3e0", "stroke": "ink", "stroke_width": 0.9 },
+        { "anchor": "neck", "d": "M27.2 -10 H22.4 Q20.2 -10 20.2 -7.8 V4 H29.4 V-7.8 Q29.4 -10 27.2 -10 Z", "fill": "#c9d3e0", "stroke": "ink", "stroke_width": 0.9 },
+        { "anchor": "neck", "d": "M-29.4 -4.4 H-20.2", "stroke": "#e5484d", "stroke_width": 1.4 },
+        { "anchor": "neck", "d": "M29.4 -4.4 H20.2", "stroke": "#e5484d", "stroke_width": 1.4 }
+      ]
+    },
+    {
+      "id": "cattail",
+      "_doc": "Tails are behind the body, on its 'tail' anchor, mostly in the body's own colours.",
+      "slot": "tail",
+      "follows": "head",
+      "layer": "back",
+      "shapes": [
+        { "anchor": "tail", "d": "M-3 1 C2 3.5 8 4 10 0 C11.6 -3.5 11.5 -8 9.5 -11.5", "stroke": "body", "stroke_width": 3.4 }
+      ]
+    },
+    {
+      "id": "foxtail",
+      "slot": "tail",
+      "follows": "head",
+      "layer": "back",
+      "shapes": [
+        { "anchor": "tail", "d": "M-3 2 C2 5 9 5.5 11 1 C12.8 -3.5 12.5 -9.5 9.5 -14 C9.2 -9 7.6 -5.6 5 -3.6 C2.5 -1.8 -1 -1.5 -3 -2 Z", "fill": "body" },
+        { "anchor": "tail", "d": "M9.5 -14 C11.4 -11.2 12.3 -7.8 12.2 -4.6 C10.6 -6.6 9 -7.4 7.6 -7.2 C8.6 -9.2 9.3 -11.4 9.5 -14 Z", "fill": "white" }
+      ]
+    },
+    {
+      "id": "dragontail",
+      "slot": "tail",
+      "follows": "head",
+      "layer": "back",
+      "shapes": [
+        { "anchor": "tail", "d": "M-3 2 C2 5 8.5 5 10.2 0.5 C11.2 -2.5 10.8 -5.5 9.8 -8 L12.8 -8.4 L8.6 -14.4 L5.4 -7.6 L7.4 -7.7 C8 -5.5 8 -3 7 -1 C5.5 1.5 1 1.6 -3 -1.5 Z", "fill": "body" }
+      ]
+    },
+    {
+      "id": "bunnytail",
+      "slot": "tail",
+      "follows": "head",
+      "layer": "back",
+      "shapes": [
+        { "anchor": "tail", "d": "M-0.9 0.4 A4.7 4.7 0 1 1 8.5 0.4 A4.7 4.7 0 1 1 -0.9 0.4 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.8 }
+      ]
+    },
+    {
+      "id": "deviltail",
+      "slot": "tail",
+      "follows": "head",
+      "layer": "back",
+      "shapes": [
+        { "anchor": "tail", "d": "M-3 1.5 C2 4.5 9 4.5 10.4 0 C11.2 -3 10.6 -5.6 9.8 -7.6", "stroke": "#e5484d", "stroke_width": 1.7 },
+        { "anchor": "tail", "d": "M10 -7 L6.9 -8.2 L10.6 -13.6 L12.9 -7 Z", "fill": "#e5484d", "stroke": "#e5484d", "stroke_width": 0.8 }
+      ]
+    },
+    {
+      "id": "unicorntail",
+      "slot": "tail",
+      "follows": "head",
+      "layer": "back",
+      "shapes": [
+        { "anchor": "tail", "d": "M-3 3 C4 8.5 13.5 8 14 1 C14.2 -1.5 14 -3.5 13.6 -5.5", "stroke": "#6cc3ff", "stroke_width": 2.4 },
+        { "anchor": "tail", "d": "M-3 2 C3 6 11.5 5.5 12.3 -0.5 C12.7 -3.5 12.4 -6 11.5 -8.5", "stroke": "#b79cff", "stroke_width": 2.4 },
+        { "anchor": "tail", "d": "M-3 1 C3 4 9.5 3 10.5 -2 C11 -5 10.5 -8 9 -11", "stroke": "#ff8fc7", "stroke_width": 2.4 }
+      ]
+    },
+    {
+      "id": "spots",
+      "_doc": "Patterns are drawn on the body under the face ('layer': 'skin') and never leave it ('clip').",
+      "slot": "pattern",
+      "follows": "head",
+      "layer": "skin",
+      "shapes": [
+        { "anchor": "face", "d": "M-20.3 -12 A3.3 3.3 0 1 1 -13.7 -12 A3.3 3.3 0 1 1 -20.3 -12 Z", "fill": "white", "fill_opacity": 0.32, "clip": true },
+        { "anchor": "face", "d": "M11.1 -15.5 A2.4 2.4 0 1 1 15.9 -15.5 A2.4 2.4 0 1 1 11.1 -15.5 Z", "fill": "white", "fill_opacity": 0.32, "clip": true },
+        { "anchor": "face", "d": "M16.5 6 A3.5 3.5 0 1 1 23.5 6 A3.5 3.5 0 1 1 16.5 6 Z", "fill": "white", "fill_opacity": 0.32, "clip": true },
+        { "anchor": "face", "d": "M-22.7 9 A2.7 2.7 0 1 1 -17.3 9 A2.7 2.7 0 1 1 -22.7 9 Z", "fill": "white", "fill_opacity": 0.32, "clip": true },
+        { "anchor": "face", "d": "M-12.1 22.5 A3.1 3.1 0 1 1 -5.9 22.5 A3.1 3.1 0 1 1 -12.1 22.5 Z", "fill": "white", "fill_opacity": 0.32, "clip": true },
+        { "anchor": "face", "d": "M8.7 20.5 A2.3 2.3 0 1 1 13.3 20.5 A2.3 2.3 0 1 1 8.7 20.5 Z", "fill": "white", "fill_opacity": 0.32, "clip": true },
+        { "anchor": "face", "d": "M-4.4 -17.5 A1.9 1.9 0 1 1 -0.6 -17.5 A1.9 1.9 0 1 1 -4.4 -17.5 Z", "fill": "white", "fill_opacity": 0.32, "clip": true }
+      ]
+    },
+    {
+      "id": "stripes",
+      "slot": "pattern",
+      "follows": "head",
+      "layer": "skin",
+      "shapes": [
+        { "anchor": "face", "d": "M-36 -17 Q0 -22 36 -17 V-13 Q0 -18 -36 -13 Z", "fill": "ink", "fill_opacity": 0.22, "clip": true },
+        { "anchor": "neck", "d": "M-36 -5 Q0 1 36 -5 V-0.6 Q0 5.4 -36 -0.6 Z", "fill": "ink", "fill_opacity": 0.22, "clip": true },
+        { "anchor": "neck", "d": "M-36 3.6 Q0 9.6 36 3.6 V8 Q0 14 -36 8 Z", "fill": "ink", "fill_opacity": 0.22, "clip": true }
+      ]
+    },
+    {
+      "id": "tummy",
+      "slot": "pattern",
+      "follows": "head",
+      "layer": "skin",
+      "shapes": [
+        { "anchor": "neck", "d": "M-12.5 5 A12.5 8 0 1 1 12.5 5 A12.5 8 0 1 1 -12.5 5 Z", "fill": "white", "fill_opacity": 0.34, "clip": true }
+      ]
+    },
+    {
+      "id": "scales",
+      "slot": "pattern",
+      "follows": "head",
+      "layer": "skin",
+      "shapes": [
+        { "anchor": "neck", "d": "M-12.5 5 A12.5 8 0 1 1 12.5 5 A12.5 8 0 1 1 -12.5 5 Z", "fill": "#fff0c2", "fill_opacity": 0.6, "clip": true },
+        { "anchor": "neck", "d": "M-10.4 1.2 Q0 4.4 10.4 1.2", "stroke": "ink", "stroke_width": 0.6, "clip": true },
+        { "anchor": "neck", "d": "M-11.8 4.6 Q0 8 11.8 4.6", "stroke": "ink", "stroke_width": 0.6, "clip": true }
+      ]
+    },
+    {
+      "id": "twinkles",
+      "slot": "pattern",
+      "follows": "head",
+      "layer": "skin",
+      "shapes": [
+        { "anchor": "face", "d": "M-17.5 -15.5 Q-16.9 -13.1 -14.5 -12.5 Q-16.9 -11.9 -17.5 -9.5 Q-18.1 -11.9 -20.5 -12.5 Q-18.1 -13.1 -17.5 -15.5 Z", "fill": "white", "fill_opacity": 0.55, "clip": true },
+        { "anchor": "face", "d": "M15 -17.2 Q15.44 -15.44 17.2 -15 Q15.44 -14.56 15 -12.8 Q14.56 -14.56 12.8 -15 Q14.56 -15.44 15 -17.2 Z", "fill": "white", "fill_opacity": 0.55, "clip": true },
+        { "anchor": "face", "d": "M21 4.2 Q21.56 6.44 23.8 7 Q21.56 7.56 21 9.8 Q20.44 7.56 18.2 7 Q20.44 6.44 21 4.2 Z", "fill": "white", "fill_opacity": 0.55, "clip": true },
+        { "anchor": "face", "d": "M-20.5 7.8 Q-20.06 9.56 -18.3 10 Q-20.06 10.44 -20.5 12.2 Q-20.94 10.44 -22.7 10 Q-20.94 9.56 -20.5 7.8 Z", "fill": "white", "fill_opacity": 0.55, "clip": true },
+        { "anchor": "face", "d": "M-9 19.4 Q-8.48 21.48 -6.4 22 Q-8.48 22.52 -9 24.6 Q-9.52 22.52 -11.6 22 Q-9.52 21.48 -9 19.4 Z", "fill": "white", "fill_opacity": 0.55, "clip": true },
+        { "anchor": "face", "d": "M11 19 Q11.4 20.6 13 21 Q11.4 21.4 11 23 Q10.6 21.4 9 21 Q10.6 20.6 11 19 Z", "fill": "white", "fill_opacity": 0.55, "clip": true }
+      ]
+    },
+    {
+      "id": "bolt",
+      "slot": "pattern",
+      "follows": "head",
+      "layer": "skin",
+      "shapes": [
+        { "anchor": "neck", "d": "M-5.4 2.6 A5.4 5.4 0 1 1 5.4 2.6 A5.4 5.4 0 1 1 -5.4 2.6 Z", "fill": "#ffd166", "stroke": "ink", "stroke_width": 0.9, "clip": true },
+        { "anchor": "neck", "d": "M1.2 -1.4 L-2.6 3.4 H-0.2 L-1.2 6.8 L2.6 2 H0.2 Z", "fill": "#e5484d", "stroke": "ink", "stroke_width": 0.5, "clip": true }
+      ]
+    },
+    {
+      "id": "heart",
+      "slot": "pattern",
+      "follows": "head",
+      "layer": "skin",
+      "shapes": [
+        { "anchor": "neck", "d": "M0 6.99 C-5.89 2.62 -5.13 -1.37 -2.47 -1.37 C-0.95 -1.37 0 -0.23 0 0.72 C0 -0.23 0.95 -1.37 2.47 -1.37 C5.13 -1.37 5.89 2.62 0 6.99 Z", "fill": "white", "fill_opacity": 0.9, "clip": true }
+      ]
+    },
+    {
+      "id": "panel",
+      "slot": "pattern",
+      "follows": "head",
+      "layer": "skin",
+      "shapes": [
+        { "anchor": "neck", "d": "M-6 -1.2 L6 -1.2 Q8 -1.2 8 0.8 L8 4.4 Q8 6.4 6 6.4 L-6 6.4 Q-8 6.4 -8 4.4 L-8 0.8 Q-8 -1.2 -6 -1.2 Z", "fill": "white", "fill_opacity": 0.3, "stroke": "ink", "stroke_width": 0.8, "clip": true },
+        { "anchor": "neck", "d": "M-6 2.6 A1.4 1.4 0 1 1 -3.2 2.6 A1.4 1.4 0 1 1 -6 2.6 Z", "fill": "#e5484d", "clip": true },
+        { "anchor": "neck", "d": "M-1.4 2.6 A1.4 1.4 0 1 1 1.4 2.6 A1.4 1.4 0 1 1 -1.4 2.6 Z", "fill": "#ffd166", "clip": true },
+        { "anchor": "neck", "d": "M3.2 2.6 A1.4 1.4 0 1 1 6 2.6 A1.4 1.4 0 1 1 3.2 2.6 Z", "fill": "#5fd97a", "clip": true }
+      ]
+    },
+    {
+      "id": "patch",
+      "slot": "pattern",
+      "follows": "head",
+      "layer": "skin",
+      "shapes": [
+        { "anchor": "eye_left", "d": "M-9.8 0.6 A8.6 9.2 0 1 1 7.4 0.6 A8.6 9.2 0 1 1 -9.8 0.6 Z", "fill": "white", "fill_opacity": 0.34, "clip": true }
+      ]
+    },
+    {
+      "id": "sparkles",
+      "_doc": "Small things beside the Selu. They move with it.",
+      "slot": "extra",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "face", "d": "M-24.5 -23.1 Q-23.92 -20.08 -20.9 -19.5 Q-23.92 -18.92 -24.5 -15.9 Q-25.08 -18.92 -28.1 -19.5 Q-25.08 -20.08 -24.5 -23.1 Z", "fill": "#ffd166", "stroke": "ink", "stroke_width": 0.6 },
+        { "anchor": "face", "d": "M27 -12 Q27.4 -9.9 29.5 -9.5 Q27.4 -9.1 27 -7 Q26.6 -9.1 24.5 -9.5 Q26.6 -9.9 27 -12 Z", "fill": "#ffd166", "stroke": "ink", "stroke_width": 0.6 },
+        { "anchor": "face", "d": "M-27.5 4.9 Q-27.16 6.66 -25.4 7 Q-27.16 7.34 -27.5 9.1 Q-27.84 7.34 -29.6 7 Q-27.84 6.66 -27.5 4.9 Z", "fill": "#ffd166", "stroke": "ink", "stroke_width": 0.6 }
+      ]
+    },
+    {
+      "id": "hearts",
+      "slot": "extra",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "face", "d": "M25.5 -17.98 C21.04 -21.29 21.61 -24.31 23.63 -24.31 C24.78 -24.31 25.5 -23.45 25.5 -22.73 C25.5 -23.45 26.22 -24.31 27.37 -24.31 C29.39 -24.31 29.96 -21.29 25.5 -17.98 Z", "fill": "#ff5c8a", "stroke": "ink", "stroke_width": 0.6 },
+        { "anchor": "face", "d": "M-26 -14.65 C-29.47 -17.22 -29.02 -19.58 -27.46 -19.58 C-26.56 -19.58 -26 -18.9 -26 -18.34 C-26 -18.9 -25.44 -19.58 -24.54 -19.58 C-22.98 -19.58 -22.53 -17.22 -26 -14.65 Z", "fill": "#ff5c8a", "stroke": "ink", "stroke_width": 0.6 },
+        { "anchor": "face", "d": "M29 -9.82 C26.52 -11.66 26.84 -13.34 27.96 -13.34 C28.6 -13.34 29 -12.86 29 -12.46 C29 -12.86 29.4 -13.34 30.04 -13.34 C31.16 -13.34 31.48 -11.66 29 -9.82 Z", "fill": "#ff5c8a", "stroke": "ink", "stroke_width": 0.5 }
+      ]
+    },
+    {
+      "id": "notes",
+      "slot": "extra",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "face", "d": "M-26.6 -12 V-21.4 L-22.6 -20.2 V-17.4 L-26.6 -18.6", "stroke": "#7c6cf0", "stroke_width": 1.1 },
+        { "anchor": "face", "d": "M-29.89 -11.35 A1.9 1.4 -20 1 1 -26.31 -12.65 A1.9 1.4 -20 1 1 -29.89 -11.35 Z", "fill": "#7c6cf0" },
+        { "anchor": "face", "d": "M24.4 -15 V-23 L30 -24.4 V-16.4", "stroke": "#3fb6a8", "stroke_width": 1.1 },
+        { "anchor": "face", "d": "M21.21 -14.38 A1.8 1.3 -20 1 1 24.59 -15.62 A1.8 1.3 -20 1 1 21.21 -14.38 Z", "fill": "#3fb6a8" },
+        { "anchor": "face", "d": "M26.81 -15.78 A1.8 1.3 -20 1 1 30.19 -17.02 A1.8 1.3 -20 1 1 26.81 -15.78 Z", "fill": "#3fb6a8" }
+      ]
+    },
+    {
+      "id": "wand",
+      "slot": "extra",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "side_left", "d": "M-6.4 13 L-2.2 3", "stroke": "ink", "stroke_width": 2.4 },
+        { "anchor": "side_left", "d": "M-6.4 13 L-2.2 3", "stroke": "#b98a5a", "stroke_width": 1.3 },
+        { "anchor": "side_left", "d": "M-1.6 -3.1 L-0.62 -0.75 L1.92 -0.54 L-0.02 1.11 L0.57 3.59 L-1.6 2.27 L-3.77 3.59 L-3.18 1.11 L-5.12 -0.54 L-2.58 -0.75 Z", "fill": "#ffd166", "stroke": "ink", "stroke_width": 0.7 }
+      ]
+    },
+    {
+      "id": "magnifier",
+      "slot": "extra",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "side_left", "d": "M-4.6 11.4 L-7.2 15.4", "stroke": "ink", "stroke_width": 2.8 },
+        { "anchor": "side_left", "d": "M-4.6 11.4 L-7.2 15.4", "stroke": "#b98a5a", "stroke_width": 1.6 },
+        { "anchor": "side_left", "d": "M-5.7 7.4 A4.3 4.3 0 1 1 2.9 7.4 A4.3 4.3 0 1 1 -5.7 7.4 Z", "fill": "white", "fill_opacity": 0.4, "stroke": "ink", "stroke_width": 1.3 }
+      ]
+    },
+    {
+      "id": "planet",
+      "slot": "extra",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "face", "d": "M-28.7 -19.5 A3.7 3.7 0 1 1 -21.3 -19.5 A3.7 3.7 0 1 1 -28.7 -19.5 Z", "fill": "#ffb347", "stroke": "ink", "stroke_width": 0.7 },
+        { "anchor": "face", "d": "M-31.01 -17.31 A6.4 1.7 -20 1 1 -18.99 -21.69 A6.4 1.7 -20 1 1 -31.01 -17.31 Z", "stroke": "#7c6cf0", "stroke_width": 1.1 }
+      ]
     }
-  ]
+  ],
+
+  "characters_doc": "Ready-made characters: each is a whole look, offered first in the editors and free to change afterwards. Choosing one replaces the look.",
+  "characters": [
+    { "id": "original", "look": {} },
+    { "id": "unicorn", "look": {"ears": "pointed", "palette": "candy", "accessories": ["horn", "rosy", "unicorntail", "sparkles"]} },
+    { "id": "superhero", "look": {"palette": "sky", "accessories": ["mask", "cape", "bolt"]} },
+    { "id": "nerd", "look": {"body": "square", "palette": "mint", "accessories": ["squareglasses", "freckles", "teeth", "bowtie"]} },
+    { "id": "wizard", "look": {"body": "tall", "ears": "pointed", "palette": "grape", "accessories": ["wizard", "beard", "twinkles", "wand"]} },
+    { "id": "pirate", "look": {"palette": "teal", "accessories": ["pirate", "eyepatch", "earrings", "bandana"]} },
+    { "id": "astronaut", "look": {"ears": "none", "palette": "cloud", "accessories": ["helmet", "jetpack", "panel", "planet"]} },
+    { "id": "robot", "look": {"body": "square", "ears": "none", "palette": "slate", "accessories": ["antennae", "visor", "panel"]} },
+    { "id": "detective", "look": {"body": "tall", "palette": "sand", "accessories": ["fedora", "monocle", "moustache", "tie", "magnifier"]} },
+    { "id": "chef", "look": {"body": "egg", "palette": "peach", "accessories": ["chef", "moustache", "bandana"]} },
+    { "id": "ninja", "look": {"ears": "none", "palette": "night", "accessories": ["headband"]} },
+    { "id": "dragon", "look": {"body": "pear", "ears": "none", "palette": "forest", "accessories": ["horns", "fangs", "batwings", "dragontail", "scales"]} },
+    { "id": "cat", "look": {"ears": "cat", "palette": "honey", "accessories": ["whiskers", "nose", "bell", "cattail"]} },
+    { "id": "bunny", "look": {"body": "egg", "ears": "bunny", "palette": "rose", "accessories": ["rosy", "teeth", "bunnytail"]} },
+    { "id": "bear", "look": {"ears": "bear", "palette": "cocoa", "accessories": ["nose", "scarf", "tummy"]} },
+    { "id": "fox", "look": {"body": "drop", "ears": "fox", "palette": "sunset", "accessories": ["nose", "foxtail", "tummy"]} },
+    { "id": "mouse", "look": {"ears": "mouse", "palette": "slate", "accessories": ["whiskers", "nose", "bow"]} },
+    { "id": "royal", "look": {"palette": "grape", "accessories": ["crown", "rosy", "medal", "cape"]} },
+    { "id": "angel", "look": {"body": "cloud", "ears": "none", "palette": "sky", "accessories": ["halo", "rosy", "wings"]} },
+    { "id": "imp", "look": {"ears": "none", "palette": "berry", "accessories": ["horns", "fangs", "batwings", "deviltail"]} },
+    { "id": "fairy", "look": {"body": "drop", "ears": "pointed", "palette": "aurora", "accessories": ["flower", "rosy", "fairywings", "wand"]} },
+    { "id": "vampire", "look": {"body": "tall", "ears": "pointed", "palette": "slate", "accessories": ["fangs", "bowtie", "cape"]} },
+    { "id": "bee", "look": {"body": "wide", "ears": "none", "palette": "honey", "accessories": ["antennae", "rosy", "fairywings", "stripes"]} },
+    { "id": "ghost", "look": {"body": "ghost", "ears": "none", "palette": "cloud", "accessories": ["rosy"]} },
+    { "id": "alien", "look": {"body": "egg", "ears": "none", "palette": "lime", "accessories": ["antennae", "planet"]} },
+    { "id": "cowboy", "look": {"body": "square", "palette": "sand", "accessories": ["cowboy", "moustache", "bandana"]} },
+    { "id": "dj", "look": {"palette": "galaxy", "accessories": ["sunglasses", "headphones", "notes"]} },
+    { "id": "graduate", "look": {"palette": "ocean", "accessories": ["graduate", "glasses", "medal"]} },
+    { "id": "santa", "look": {"palette": "berry", "accessories": ["santa", "rosy", "beard"]} },
+    { "id": "star", "look": {"body": "star", "ears": "none", "palette": "dawn", "accessories": ["rosy", "sparkles"]} },
+    { "id": "sweetheart", "look": {"body": "heart", "ears": "none", "palette": "rose", "accessories": ["rosy", "hearts"]} }
+  ],
+
+  "surprise_doc": "'Surprise me' picks a body, ears and a palette at random, and for each slot wears something with this probability.",
+  "surprise": { "head": 0.55, "face": 0.3, "cheek": 0.35, "mouth": 0.2, "neck": 0.35, "ear": 0.1, "back": 0.25, "tail": 0.25, "pattern": 0.3, "extra": 0.2 }
 }

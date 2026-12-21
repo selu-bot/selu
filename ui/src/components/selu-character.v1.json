@@ -1,0 +1,333 @@
+{
+  "version": 1,
+  "_doc": [
+    "The Selu character: one file for every renderer (SwiftUI on iOS, SVG on the web).",
+    "This copy, ui/src/components/selu-character.json in the selu repository, is the master. The iOS app carries a copy of it; change it here and copy it there.",
+    "All coordinates are in a 64x64 box, x to the right, y down. Angles are degrees, clockwise.",
+    "A look ('look_json') picks ids from 'bodies', 'ears', 'palettes' and 'accessories'; unknown ids fall back to 'defaults' (unknown accessories are dropped).",
+    "Drawing order: accessories with layer 'back', both ears, the body, cheeks, eyes, mouth, accessories with layer 'front'.",
+    "Adding a body, ear shape, palette or accessory means adding an entry here. No renderer changes."
+  ],
+  "viewbox": 64,
+  "defaults": { "body": "round", "ears": "round", "palette": "coral" },
+  "slots": ["head", "face", "neck", "ear"],
+
+  "face": {
+    "_doc": "The face is the brand's and is the same on every body. It is placed through the body's anchors. Not configurable. 'blush' is the brand cheek colour; see 'cheek' for where it is used as it is.",
+    "ink": "#2d2b55",
+    "white": "#ffffff",
+    "blush": "#ff4070",
+    "blush_opacity": 0.2,
+    "eye": {
+      "_doc": "White ellipse (rx, ry) at the eye anchor, ink pupil at (eye_dx, eye_dy) from its centre, white highlight at (highlight_dx, highlight_dy) from the pupil. The pupil offset is clamped to +-max_dx / +-max_dy and clipped to the white. The whole eye is scaled vertically by eye_open (allowed 0...1.25). Below 'lid_below' the eye fades out and a closed lid (an ink arc from -lid_half_width to +lid_half_width, sagging by lid_depth, stroke lid_stroke) fades in.",
+      "rx": 4.6, "ry": 5.6,
+      "pupil_r": 2.6,
+      "highlight_r": 0.9, "highlight_dx": 1.0, "highlight_dy": -1.2,
+      "max_dx": 2.2, "max_dy": 3.0,
+      "lid_below": 0.12, "lid_half_width": 4, "lid_depth": 2.4, "lid_stroke": 1.6
+    },
+    "cheek": {
+      "_doc": "Blush ellipse at each cheek anchor; opacity = blush_opacity * pose.cheek (clamped to 0...1). The colour depends on the body: body = the middle of the palette's 'from' and 'to'; chroma = max(r,g,b) - min(r,g,b). When 'blush' laid over the body at blush_opacity keeps at least 'keep_chroma' of the body's chroma, the cheek is 'blush' (always true for the brand palette). Otherwise it would look muddy, and the cheek is the body colour in HSL with the hue turned by up to 'hue_shift' degrees towards the hue of 'blush' (the short way round), saturation raised to at least 'min_saturation' and lightness multiplied by 'lightness'. If that colour, laid over the body at blush_opacity, has a WCAG contrast below 'min_contrast' against the body, there is no blush.",
+      "rx": 4, "ry": 2,
+      "keep_chroma": 0.85, "hue_shift": 30, "min_saturation": 0.75, "lightness": 0.68, "min_contrast": 1.05
+    },
+    "smile": {
+      "_doc": "Quadratic curve from (smile.x - half_width, smile.y) to (smile.x + half_width, smile.y). Lower control point y = smile.y + depth * smile_curve + open_down * smile_open. When smile_open > 0 the mouth is closed with a second curve whose control point y = smile.y + depth * smile_curve - open_up * smile_open, and filled with ink. Always stroked with ink, round caps and joins.",
+      "half_width": 5, "depth": 4.5, "stroke": 1.8, "open_down": 3.5, "open_up": 2.5
+    }
+  },
+
+  "body_fill": {
+    "_doc": "Ears and body share one linear gradient between these two points of the 64x64 box (palette 'from' -> 'to'), and one soft shadow in the palette's shadow colour (or its 'to' colour).",
+    "gradient_from": [3.2, 3.2],
+    "gradient_to": [60.8, 60.8],
+    "shadow_opacity": 0.2, "shadow_radius": 5.5, "shadow_dy": 7
+  },
+
+  "pose_defaults": {
+    "_doc": "The brand resting pose. A pose in 'states' lists only the keys that differ from these. eye_dx/eye_dy: pupil offset. eye_open: 0 closed, 1 brand. smile_curve: 1 brand, 0 flat, negative down. smile_open: 0...1. ear_tilt: degrees, positive perks the ears up (left ear turns clockwise around its pivot, right ear mirrored). ear_lift: ears move up by this much. body_dx/body_dy: offset of everything. squash: x scale 1+squash, y scale 1-squash. scale: uniform. tilt: lean of everything. cheek: blush strength. saturation: 1 full colour, lower is muted.",
+    "eye_dx": 1.2, "eye_dy": -1.2, "eye_open": 1,
+    "smile_curve": 1, "smile_open": 0,
+    "ear_tilt": 0, "ear_lift": 0,
+    "body_dx": 0, "body_dy": 0,
+    "squash": 0, "scale": 1, "tilt": 0,
+    "cheek": 1, "saturation": 1
+  },
+
+  "pivots": {
+    "_doc": "Everything (body, ears, face, accessories that follow) is transformed as: scale and squash around 'squash', then rotate by tilt around 'tilt', then move by body_dx/body_dy.",
+    "tilt": [32, 32],
+    "squash": [32, 59]
+  },
+
+  "blink": {
+    "_doc": "In states with 'blink': true, eye_open is multiplied by a dip to 'closed' and back, lasting 'duration' seconds, first at 'first' seconds and then every 'period' seconds.",
+    "period": 6, "first": 2.8, "duration": 0.24, "closed": 0.12
+  },
+
+  "transition": {
+    "_doc": "Moving from one state's pose to the next uses a spring (response in seconds, damping fraction). With reduced motion the still poses cross-fade over 'crossfade' seconds instead.",
+    "response": 0.45, "damping": 0.7, "crossfade": 0.3
+  },
+
+  "loops": {
+    "_doc": "Loop kinds; t is seconds since the state began, u = t / period. 'idle_only': true means the loop stops while the level is above 0. 'count': the loop adds nothing after this many periods (left out: it never stops). A counted loop is over at count * period; a counted hop when its last jump lands, at (count - 1) * period + duration.",
+    "float": "w = (1 - cos(2*pi*u)) / 2; body_dy -= amplitude * w; tilt += tilt * w",
+    "breathe": "squash -= amplitude * sin(2*pi*u)",
+    "bob": "body_dy += amplitude * sin(2*pi*u); tilt += tilt * sin(2*pi*u)",
+    "talk": "smile_open += amplitude * |sin(pi*u)| * (0.65 + 0.35 * sin(2*pi*u*0.31))",
+    "hop": "v = (t mod period) / duration; while v < 1: body_dy -= amplitude * sin(pi*v); squash -= squash * sin(pi*v)"
+  },
+
+  "states": [
+    {
+      "id": "asleep",
+      "_doc": "Eyes closed, slow breathing, muted colours.",
+      "pose": { "eye_dx": 0, "eye_dy": 0.6, "eye_open": 0, "smile_curve": 0.55, "ear_tilt": -10, "body_dy": 1.5, "cheek": 0.7, "saturation": 0.45 },
+      "still": { "eye_dx": 0, "eye_dy": 0.6, "eye_open": 0, "smile_curve": 0.55, "ear_tilt": -10, "body_dy": 1.5, "cheek": 0.7, "saturation": 0.45 },
+      "loop": { "kind": "breathe", "period": 4.6, "amplitude": 0.025 },
+      "blink": false
+    },
+    {
+      "id": "sorry",
+      "_doc": "Eyes look down, the smile flattens, a short dip. No loop: the dip is the move into the pose.",
+      "pose": { "eye_dx": 0, "eye_dy": 2.4, "eye_open": 0.82, "smile_curve": -0.2, "ear_tilt": -16, "body_dy": 2.5, "squash": 0.03, "cheek": 0.6 },
+      "still": { "eye_dx": 0, "eye_dy": 2.4, "eye_open": 0.82, "smile_curve": -0.2, "ear_tilt": -16, "body_dy": 2.5, "squash": 0.03, "cheek": 0.6 },
+      "loop": null,
+      "blink": true
+    },
+    {
+      "id": "listening",
+      "_doc": "Eyes wide, ears lift with the microphone level ('level' is added to the pose, multiplied by the level 0...1).",
+      "pose": { "eye_dx": 0.4, "eye_dy": -0.6, "eye_open": 1.14, "smile_curve": 0.85, "ear_tilt": 4, "ear_lift": 0.8 },
+      "still": { "eye_dx": 0.4, "eye_dy": -0.6, "eye_open": 1.14, "smile_curve": 0.85, "ear_tilt": 8, "ear_lift": 2 },
+      "loop": { "kind": "breathe", "period": 2.6, "amplitude": 0.012 },
+      "level": { "ear_lift": 3, "ear_tilt": 7, "scale": 0.05 },
+      "blink": true
+    },
+    {
+      "id": "speaking",
+      "_doc": "The smile opens and closes: with the level when there is one, otherwise in a fixed rhythm.",
+      "pose": { "eye_dx": 0.6, "eye_dy": -0.4, "smile_open": 0.12 },
+      "still": { "eye_dx": 0.6, "eye_dy": -0.4, "smile_open": 0.55 },
+      "loop": { "kind": "talk", "period": 0.38, "amplitude": 0.75, "idle_only": true },
+      "level": { "smile_open": 0.8 },
+      "blink": true
+    },
+    {
+      "id": "thinking",
+      "_doc": "Eyes glance up and to the side, gentle bob.",
+      "pose": { "eye_dx": 2.0, "eye_dy": -2.4, "smile_curve": 0.6, "ear_tilt": 3 },
+      "still": { "eye_dx": 2.0, "eye_dy": -2.4, "smile_curve": 0.6, "ear_tilt": 3 },
+      "loop": { "kind": "bob", "period": 1.7, "amplitude": 1.3, "tilt": 1.2 },
+      "blink": true
+    },
+    {
+      "id": "has-something",
+      "_doc": "Leans in and looks at what it has for you.",
+      "pose": { "eye_dx": 2.1, "eye_dy": 1.3, "eye_open": 1.06, "smile_curve": 1.15, "ear_tilt": 6, "body_dx": 2.5, "tilt": 9 },
+      "still": { "eye_dx": 2.1, "eye_dy": 1.3, "eye_open": 1.06, "smile_curve": 1.15, "ear_tilt": 6, "body_dx": 2.5, "tilt": 9 },
+      "loop": { "kind": "float", "period": 3.0, "amplitude": 1.4, "tilt": 1.5 },
+      "blink": true
+    },
+    {
+      "id": "pleased",
+      "_doc": "Two short hops and a wider smile. 'returns_to': when the counted loop is over, the character shows that state (pose, loop and blink) by itself, without the caller changing the state. Where nothing may move, the still pose is shown for the same time and then the still pose of 'returns_to'.",
+      "pose": { "eye_open": 0.92, "smile_curve": 1.45, "smile_open": 0.3, "ear_tilt": 8, "cheek": 1.7 },
+      "still": { "eye_open": 0.92, "smile_curve": 1.45, "smile_open": 0.3, "ear_tilt": 8, "body_dy": -2, "cheek": 1.7 },
+      "loop": { "kind": "hop", "period": 1.5, "amplitude": 6, "duration": 0.5, "squash": 0.06, "count": 2 },
+      "returns_to": "resting",
+      "blink": false
+    },
+    {
+      "id": "resting",
+      "_doc": "The brand pose: float and blink.",
+      "pose": {},
+      "still": {},
+      "loop": { "kind": "float", "period": 3.8, "amplitude": 3, "tilt": 1.5 },
+      "blink": true
+    }
+  ],
+
+  "bodies": [
+    {
+      "id": "round",
+      "_doc": "The brand body: a circle. Anchors: where the face sits, where the ears attach (the origin of an ear path), where accessories sit. 'head_top' is the highest point of the body; 'crown' is where a hat rests (lower than 'head_top' on a pointed head); 'side_left'/'side_right' are where the head is widest, at ear height.",
+      "d": "M8 35 A24 24 0 1 1 56 35 A24 24 0 1 1 8 35 Z",
+      "anchors": {
+        "eye_left": [24, 31], "eye_right": [40, 31],
+        "cheek_left": [18, 39], "cheek_right": [46, 39],
+        "smile": [32, 42.5],
+        "face": [32, 31],
+        "ear_left": [21, 14], "ear_right": [43, 14],
+        "head_top": [32, 11], "crown": [32, 11],
+        "side_left": [8.5, 34], "side_right": [55.5, 34],
+        "neck": [32, 51]
+      }
+    },
+    {
+      "id": "square",
+      "d": "M24 12 H40 A15 15 0 0 1 55 27 V43 A15 15 0 0 1 40 58 H24 A15 15 0 0 1 9 43 V27 A15 15 0 0 1 24 12 Z",
+      "anchors": {
+        "eye_left": [24, 31], "eye_right": [40, 31],
+        "cheek_left": [18, 39], "cheek_right": [46, 39],
+        "smile": [32, 42.5],
+        "face": [32, 31],
+        "ear_left": [20, 14.5], "ear_right": [44, 14.5],
+        "head_top": [32, 12], "crown": [32, 12],
+        "side_left": [9.5, 34], "side_right": [54.5, 34],
+        "neck": [32, 51]
+      }
+    },
+    {
+      "id": "tall",
+      "d": "M11 30 A21 21 0 0 1 53 30 V38 A21 21 0 0 1 11 38 Z",
+      "anchors": {
+        "eye_left": [24, 30], "eye_right": [40, 30],
+        "cheek_left": [18, 38], "cheek_right": [46, 38],
+        "smile": [32, 41.5],
+        "face": [32, 30],
+        "ear_left": [22, 11.5], "ear_right": [42, 11.5],
+        "head_top": [32, 9], "crown": [32, 9],
+        "side_left": [11.5, 33], "side_right": [52.5, 33],
+        "neck": [32, 51]
+      }
+    },
+    {
+      "id": "drop",
+      "d": "M32 7 C35 7 53 22 53 38 A21 21 0 0 1 11 38 C11 22 29 7 32 7 Z",
+      "anchors": {
+        "eye_left": [24, 33], "eye_right": [40, 33],
+        "cheek_left": [18, 41], "cheek_right": [46, 41],
+        "smile": [32, 44.5],
+        "face": [32, 33],
+        "ear_left": [20.5, 19], "ear_right": [43.5, 19],
+        "head_top": [32, 7], "crown": [32, 13],
+        "side_left": [11.5, 37], "side_right": [52.5, 37],
+        "neck": [32, 52.5]
+      }
+    }
+  ],
+
+  "ears": [
+    {
+      "id": "round",
+      "_doc": "'d' is the LEFT ear, drawn around the origin, which is placed on the body's 'ear_left' anchor. The right ear is the same path mirrored (x -> -x) on 'ear_right'. 'pivot' is the point the ear turns around for ear_tilt. 'offsets' move a body anchor for these ears (for example 'crown', where a hat sits).",
+      "d": "M-8 0 A8 8 0 1 1 8 0 A8 8 0 1 1 -8 0 Z",
+      "pivot": [3, 6],
+      "offsets": { "crown": [0, 0] }
+    },
+    {
+      "id": "pointed",
+      "d": "M-7 7 C-9 -2 -8 -9 -6.2 -12.4 Q-5 -14 -3.6 -12.6 C0 -9 5 -3 8 3 Z",
+      "pivot": [2, 5],
+      "offsets": { "crown": [0, 0] }
+    },
+    {
+      "id": "floppy",
+      "d": "M0.7 -2.6 A14 6.5 123.5 1 0 -14.7 20.6 A14 6.5 123.5 1 0 0.7 -2.6 Z",
+      "pivot": [0, 0],
+      "offsets": { "crown": [0, 0], "side_left": [0, 4], "side_right": [0, 4] }
+    },
+    {
+      "id": "none",
+      "_doc": "No ears: no 'd'.",
+      "d": null,
+      "pivot": [0, 0],
+      "offsets": { "crown": [0, 0] }
+    }
+  ],
+
+  "palettes": [
+    { "id": "coral", "_doc": "The brand gradient. 'shadow' is optional; without it the shadow uses 'to'.", "from": "#ff7eb3", "to": "#ff6b5a", "shadow": "#ff695b" },
+    { "id": "sky", "from": "#6cc3ff", "to": "#4a8cff" },
+    { "id": "mint", "from": "#5fd9b0", "to": "#2fb58f" },
+    { "id": "lilac", "from": "#b79cff", "to": "#8b6cf0" },
+    { "id": "sun", "from": "#ffb84d", "to": "#ff8a3d" },
+    { "id": "slate", "from": "#8e9bb3", "to": "#64748b" }
+  ],
+
+  "accessories": [
+    {
+      "id": "glasses",
+      "_doc": "An accessory: 'slot' (one accessory per slot), 'follows' ('head': moves with the body; 'ears': also rises with ear_lift; 'none': stays put), 'layer' ('front' or 'back'), and shapes. Each shape: 'd' drawn around the origin, which is placed on the body's 'anchor'; 'fill' and 'stroke' are '#rrggbb' or one of 'ink', 'white', 'blush', 'body' (the gradient); optional 'fill_opacity', 'stroke_width' (default 1); 'clip': true keeps the shape inside the body outline; 'fit': 'outline' makes the shape follow the head of whatever body wears it: instead of 'd', the shape is the body's own outline above the line through 'side_left' and 'side_right', scaled around the middle of that line by 1 + grow / (half the distance between the sides), so it lies 'grow' units outside the body (default 0). 'd' and 'anchor' then only say what the shape looks like on the default body, for a renderer that cannot trace.",
+      "slot": "face",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "face", "d": "M-14.6 0 A6.6 6.6 0 1 1 -1.4 0 A6.6 6.6 0 1 1 -14.6 0 Z", "fill": "white", "fill_opacity": 0.18, "stroke": "ink", "stroke_width": 1.3 },
+        { "anchor": "face", "d": "M1.4 0 A6.6 6.6 0 1 1 14.6 0 A6.6 6.6 0 1 1 1.4 0 Z", "fill": "white", "fill_opacity": 0.18, "stroke": "ink", "stroke_width": 1.3 },
+        { "anchor": "face", "d": "M-1.6 -1 Q0 -2.6 1.6 -1", "stroke": "ink", "stroke_width": 1.3 }
+      ]
+    },
+    {
+      "id": "hat",
+      "slot": "head",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "crown", "d": "M-7.5 1.5 V-6 Q-7.5 -9.5 -4 -9.5 H4 Q7.5 -9.5 7.5 -6 V1.5 Z", "fill": "ink" },
+        { "anchor": "crown", "d": "M-7.5 -3 H7.5 V0.5 H-7.5 Z", "fill": "#ffd166" },
+        { "anchor": "crown", "d": "M-12 3 Q0 -2.4 12 3", "stroke": "ink", "stroke_width": 3 }
+      ]
+    },
+    {
+      "id": "bow",
+      "slot": "head",
+      "follows": "ears",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "ear_right", "d": "M0 1 L-7 -3.5 Q-8.5 1 -7 5.5 Z", "fill": "#ffd166", "stroke": "ink", "stroke_width": 1.1 },
+        { "anchor": "ear_right", "d": "M0 1 L7 -3.5 Q8.5 1 7 5.5 Z", "fill": "#ffd166", "stroke": "ink", "stroke_width": 1.1 },
+        { "anchor": "ear_right", "d": "M-2 1 A2 2 0 1 1 2 1 A2 2 0 1 1 -2 1 Z", "fill": "#ffb347", "stroke": "ink", "stroke_width": 1.1 }
+      ]
+    },
+    {
+      "id": "scarf",
+      "slot": "neck",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "neck", "d": "M-32 -3 Q0 3 32 -3 V2 Q0 8 -32 2 Z", "fill": "#ffd166", "stroke": "ink", "stroke_width": 0.9, "clip": true },
+        { "anchor": "neck", "d": "M6.5 2.5 L8 10 Q10.5 11 13 9.5 L12 2.5 Z", "fill": "#ffd166", "stroke": "ink", "stroke_width": 0.9 }
+      ]
+    },
+    {
+      "id": "headphones",
+      "_doc": "Worn behind the head (layer 'back'), so a hat or beanie always sits on top of the band and the band shows as a rim around the head. The cups sit one unit outside the side anchors so enough of them shows past the body. The band's stroke is wider than twice its 'grow', so its inner edge lies behind the body on every body and no gap can open between band and head; what shows is a rim of about 2.6. With floppy ears the side anchors sit lower (see the ears' 'offsets'), so the cups show below the ears.",
+      "slot": "ear",
+      "follows": "head",
+      "layer": "back",
+      "shapes": [
+        { "anchor": "head_top", "fit": "outline", "grow": 0.9, "d": "M-24.9 23 A24.92 24.92 0 0 1 24.9 23", "stroke": "ink", "stroke_width": 3.4 },
+        { "anchor": "side_left", "d": "M-4.5 -7 H0.5 A3 3 0 0 1 3.5 -4 V4 A3 3 0 0 1 0.5 7 H-4.5 A3 3 0 0 1 -7.5 4 V-4 A3 3 0 0 1 -4.5 -7 Z", "fill": "ink" },
+        { "anchor": "side_right", "d": "M4.5 -7 H-0.5 A3 3 0 0 0 -3.5 -4 V4 A3 3 0 0 0 -0.5 7 H4.5 A3 3 0 0 0 7.5 4 V-4 A3 3 0 0 0 4.5 -7 Z", "fill": "ink" }
+      ]
+    },
+    {
+      "id": "beanie",
+      "_doc": "A knitted cap with a cuff and a pompom. Shares the 'head' slot with the hat and the bow.",
+      "slot": "head",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "crown", "d": "M-12.5 3 C-12.5 -12 12.5 -12 12.5 3 Q0 -2 -12.5 3 Z", "fill": "#3fb6a8", "stroke": "ink", "stroke_width": 0.9 },
+        { "anchor": "crown", "d": "M-13 3.4 Q0 -1.6 13 3.4", "stroke": "ink", "stroke_width": 5 },
+        { "anchor": "crown", "d": "M-13 3.4 Q0 -1.6 13 3.4", "stroke": "#2b8f84", "stroke_width": 3.2 },
+        { "anchor": "crown", "d": "M-2.6 -9.4 A2.6 2.6 0 1 1 2.6 -9.4 A2.6 2.6 0 1 1 -2.6 -9.4 Z", "fill": "white", "stroke": "ink", "stroke_width": 0.9 }
+      ]
+    },
+    {
+      "id": "bowtie",
+      "_doc": "A bow tie under the smile. Shares the 'neck' slot with the scarf.",
+      "slot": "neck",
+      "follows": "head",
+      "layer": "front",
+      "shapes": [
+        { "anchor": "neck", "d": "M0 2 L-7.5 -2.5 Q-9 2 -7.5 6.5 Z", "fill": "ink", "stroke": "ink", "stroke_width": 1.1 },
+        { "anchor": "neck", "d": "M0 2 L7.5 -2.5 Q9 2 7.5 6.5 Z", "fill": "ink", "stroke": "ink", "stroke_width": 1.1 },
+        { "anchor": "neck", "d": "M-2 2 A2 2 0 1 1 2 2 A2 2 0 1 1 -2 2 Z", "fill": "#ffd166", "stroke": "ink", "stroke_width": 1.1 }
+      ]
+    }
+  ]
+}

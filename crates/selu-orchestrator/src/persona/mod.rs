@@ -832,4 +832,113 @@ pub(crate) mod tests {
         assert!(matches!(refused, UpdateError::Invalid(problem) if problem == LEVEL_INVALID));
         assert_eq!(load(db, &app.user_id).await.unwrap().name, "Mira");
     }
+
+    /// The look is the clients' own: the Selu keeps whatever object it is
+    /// given and hands it back, so a Selu from before a client's new parts
+    /// keeps them all the same. These are the two shapes in use: what
+    /// version 1.0.0 of the iPhone app writes, and what the clients write
+    /// since the catalogue's version 2 (new ids in the same five keys; a
+    /// new palette with its two colours beside its id).
+    fn look_from_the_first_app() -> Value {
+        json!({
+            "body": "drop", "ears": "pointed", "palette": "mint",
+            "accessories": ["glasses", "scarf"],
+        })
+    }
+
+    fn look_from_version_two() -> Value {
+        json!({
+            "body": "star", "ears": "fox", "palette": "galaxy",
+            "colors": {"from": "#7b4bd6", "to": "#e0409a"},
+            "accessories": [
+                "crown", "monocle", "freckles", "moustache", "tie", "earrings",
+                "cape", "foxtail", "spots", "sparkles",
+            ],
+        })
+    }
+
+    #[test]
+    fn a_look_is_kept_as_sent_whichever_client_made_it() {
+        for look in [
+            look_from_the_first_app(),
+            look_from_version_two(),
+            // Free colours, as both clients have always written them.
+            json!({"colors": {"from": "#39c6b4", "to": "#2f7de0"}, "accessories": []}),
+            // Parts no client knows yet, and a key none of them writes.
+            json!({"body": "cube-from-the-future", "accessories": ["hoverboard"], "wheels": 4}),
+            json!({}),
+        ] {
+            let persona = changed(json!({ "look": look }), Scope::Settings).unwrap();
+            assert_eq!(persona.to_json()["look"], look);
+            // Nothing is added, renamed or put in another order on the way.
+            let stored: Value = serde_json::from_str(&persona.look_json).unwrap();
+            assert_eq!(stored, look);
+            assert_eq!(
+                stored["accessories"].as_array().map(Vec::len),
+                look["accessories"].as_array().map(Vec::len)
+            );
+        }
+    }
+
+    #[test]
+    fn the_fullest_look_a_client_can_make_is_far_below_the_limit() {
+        // Something in every one of the ten places, the longest ids, both colours.
+        let stored = stored_object(&look_from_version_two(), LOOK_INVALID).unwrap();
+        assert!(stored.len() < MAX_JSON_BYTES / 16, "{} bytes", stored.len());
+        // Forty times as many things worn would still be kept.
+        let many: Vec<String> = (0..400).map(|n| format!("squareglasses-{n}")).collect();
+        assert!(stored_object(&json!({ "accessories": many }), LOOK_INVALID).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_look_comes_back_from_the_database_as_it_went_in() {
+        let app = test_app().await;
+        let db = &app.state.db;
+
+        // A newer client saves a look of version 2 …
+        let new = look_from_version_two();
+        let saved = update(db, &app.user_id, &json!({ "look": new }), Scope::Settings)
+            .await
+            .unwrap();
+        assert_eq!(saved.changed, vec!["look"]);
+        assert_eq!(load(db, &app.user_id).await.unwrap().to_json()["look"], new);
+
+        // … an older one changes something else and leaves the look alone …
+        update(db, &app.user_id, &json!({"name": "Mira"}), Scope::Settings)
+            .await
+            .unwrap();
+        assert_eq!(load(db, &app.user_id).await.unwrap().to_json()["look"], new);
+
+        // … or sends back the whole look as it read it: nothing changed.
+        let again = update(db, &app.user_id, &json!({ "look": new }), Scope::Settings)
+            .await
+            .unwrap();
+        assert!(again.changed.is_empty());
+
+        // The first app puts a hat on: its list, in its order, is what is kept.
+        let mut with_hat = new.clone();
+        with_hat["accessories"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("hat"));
+        update(
+            db,
+            &app.user_id,
+            &json!({ "look": with_hat }),
+            Scope::Settings,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            load(db, &app.user_id).await.unwrap().to_json()["look"],
+            with_hat
+        );
+
+        // And a look in the first app's shape replaces it whole.
+        let old = look_from_the_first_app();
+        update(db, &app.user_id, &json!({ "look": old }), Scope::Settings)
+            .await
+            .unwrap();
+        assert_eq!(load(db, &app.user_id).await.unwrap().to_json()["look"], old);
+    }
 }

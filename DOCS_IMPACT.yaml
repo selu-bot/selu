@@ -13043,3 +13043,64 @@ entries:
     change the answer; the voice button: what the microphone question
     says). The sentence that the guide links to no store download stays
     until the app is listed.
+
+- id: 2026-12-21-many-more-looks-and-ready-made-characters
+  date: 2026-12-21
+  pr:
+  area: ui
+  type: added
+  audience: users
+  summary: "Your Selu's look: 12 shapes, 10 kinds of ears, 24 colours, 76 things to wear in ten places, 31 ready-made characters, Surprise me and Back to how it was — on the web and on the iPhone; nothing changes in the API"
+  affected_files:
+    - ui/src/components/selu-character.json
+    - ui/src/components/seluCharacterModel.ts
+    - ui/src/components/SeluCharacter.tsx
+    - ui/src/features/character/labels.ts
+    - ui/src/features/selu/YourSeluPage.tsx
+    - crates/selu-orchestrator/src/persona/mod.rs
+  docs_sections:
+    - user-guide/selu/your-selu
+  details: |
+    WHAT IS NEW. Under Your Selu → Look (web) and Your Selu → Name and
+    look (iPhone), first comes a row of ready-made characters: Original,
+    Unicorn, Superhero, Nerd, Wizard, Pirate, Astronaut, Robot,
+    Detective, Chef, Ninja, Dragon, Cat, Bunny, Bear, Fox, Mouse, Royal,
+    Angel, Little devil, Fairy, Vampire, Bee, Ghost, Alien, Cowboy, DJ,
+    Graduate, Santa, Little star, Sweetheart. One sets shape, ears,
+    colour and everything worn at once; every part can be changed
+    afterwards. "Surprise me" makes a random Selu. "Back to how it was"
+    brings back the look from before the first character or surprise.
+
+    Parts, freely combined (the first of each list is what there was):
+    shapes Round, Squarer, Taller, Drop + Egg, Pear, Wide, Cloud, Ghost,
+    Gem, Heart, Star; ears Round, Pointed, Floppy, None + Cat, Bunny,
+    Bear, Fox, Mouse, Tufted; colours Coral, Sky, Mint, Lilac, Sun, Slate
+    + 18 more (some run from one colour into another) and, as before, your own
+    two colours. Things to wear sit in ten places, one thing per place:
+    On the head, On the face, On the cheeks, Around the mouth, Around
+    the neck, On the ears, On the back, Tail, On the body, Around it.
+    The full lists with their English and German names are in
+    ui/src/features/character/labels.ts. On the web the places for
+    things to wear are folded and show what is chosen.
+
+    THE SERVER DOES THE SAME AS BEFORE. `look` in `GET/PATCH
+    /api/v1/selu` is still any JSON object up to 8 KB, kept as sent.
+    The look still has only the keys body, ears, colors, palette,
+    accessories; everything new is a new id inside them. So a Selu that
+    was not updated keeps every new look, and no existing look changes.
+    New tests in persona/mod.rs hold that for the 1.0.0 app's shape and
+    the new one.
+
+    OLDER CLIENTS. The iPhone app 1.0.0 and a web app from before read
+    and save a new look whole. They draw what they know: a shape or ears
+    they do not know are drawn round, things worn they do not know are
+    left out, and the colours are right, because a colour they do not
+    know is saved with its two colours beside its id (in the 1.0.0
+    editor that shows as "your own colours"). One edge: putting a hat on
+    in the 1.0.0 app while a newer thing is on the head — the old app
+    shows the hat, the newer clients keep the newer thing, because the
+    first thing named for a place wins.
+
+    Docs updated in selu-site, both languages: user-guide/selu/your-selu
+    (the Look section: ready-made characters, Surprise me, Back to how
+    it was, the full table, what an older iPhone app shows).

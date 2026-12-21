@@ -1,9 +1,9 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { ChevronRight, MessageSquareHeart } from 'lucide-react'
+import { ChevronRight, Dices, MessageSquareHeart, Undo2 } from 'lucide-react'
 import { SeluCharacter } from '../../components/SeluCharacter'
-import { ACCESSORY_SLOTS, WEB_STATES, parseLook, resolveLook, seluCatalogue, type SeluLook, type SeluState } from '../../components/seluCharacterModel'
+import { ACCESSORY_SLOTS, WEB_STATES, characterLook, characterOf, parseLook, resolveLook, seluCatalogue, surpriseLook, withOwnColours, withPalette, type SeluLook, type SeluState } from '../../components/seluCharacterModel'
 import { defineTranslations, useTranslations } from '../../i18n'
 import { describeError, useNotices, useQueryErrorNotice } from '../../notices'
 import { useStartScreen, type StartScreen } from '../../shared/preferences'
@@ -42,6 +42,10 @@ const messages = defineTranslations(
     nicknameHint: 'Leave empty to use your own name.',
     lookTitle: 'Look',
     lookDescription: 'The same look shows up on your phone.',
+    characters: 'Ready-made',
+    charactersHint: 'Pick one, then change whatever you like.',
+    surprise: 'Surprise me',
+    undoLook: 'Back to how it was',
     body: 'Shape',
     ears: 'Ears',
     colour: 'Colour',
@@ -104,6 +108,10 @@ const messages = defineTranslations(
     nicknameHint: 'Leer lassen, um deinen eigenen Namen zu verwenden.',
     lookTitle: 'Aussehen',
     lookDescription: 'Auf deinem Handy sieht es genauso aus.',
+    characters: 'Fertige Figuren',
+    charactersHint: 'Such dir eine aus und ändere dann, was du magst.',
+    surprise: 'Überrasch mich',
+    undoLook: 'Zurück zu vorher',
     body: 'Form',
     ears: 'Ohren',
     colour: 'Farbe',
@@ -157,10 +165,12 @@ const INSTRUCTIONS_LIMIT = 2000
 const LOOK_SAVE_DELAY = 350
 
 /** A look with one part changed, the way it is stored. Choosing a palette
- *  drops the free colours, because those would win over it. */
+ *  drops the free colours, because those would win over it — except that a
+ *  palette an older app does not know is written with its own two colours,
+ *  so that app draws them too (`withPalette`). */
 export function changeLook(look: SeluLook, change: { body?: string; ears?: string; palette?: string; colors?: { from: string; to: string } }): SeluLook {
   const next: SeluLook = { ...look, ...change }
-  if (change.palette !== undefined && change.colors === undefined) delete next.colors
+  if (change.palette !== undefined && change.colors === undefined) return withPalette(next, change.palette)
   return next
 }
 
@@ -219,6 +229,8 @@ export function YourSeluPage() {
   flushRef.current = flushLook
   useEffect(() => () => flushRef.current(), [])
 
+  // What the look was before a ready-made character or a surprise replaced it.
+  const [lookBefore, setLookBefore] = useState<SeluLook | null>(null)
   const [mood, setMood] = useState<SeluState>('resting')
   const [startScreen, setStartScreen] = useStartScreen()
 
@@ -232,6 +244,12 @@ export function YourSeluPage() {
   const look = parseLook(data.look)
   const resolved = resolveLook(look)
   const withName = (text: string) => text.replace('{name}', name)
+  const replaceLook = (next: SeluLook) => {
+    // The look from before the first of them, however many are tried after it.
+    setLookBefore((before) => before ?? look)
+    setLook(next)
+    setMood('pleased')
+  }
 
   return <AppPageShell active="your-selu" width="wide">
     <PageHeader eyebrow={copy.eyebrow} title={withName(copy.title)} description={copy.description} />
@@ -255,6 +273,12 @@ export function YourSeluPage() {
 
         <ManagementSection title={copy.lookTitle} description={copy.lookDescription}>
           <div className="management-form">
+            <PartRow label={copy.characters} hint={copy.charactersHint} value={characterOf(look) ?? ''} onChange={(id) => { const next = characterLook(id); if (next) replaceLook(next) }}
+              options={seluCatalogue.characters.map((preset) => ({ value: preset.id, label: labels[`character.${preset.id}`] ?? preset.id, look: characterLook(preset.id) ?? {} }))}
+              actions={<>
+                <Button onClick={() => replaceLook(surpriseLook())}><Dices aria-hidden="true" />{copy.surprise}</Button>
+                {lookBefore && <Button variant="ghost" onClick={() => { setLook(lookBefore); setLookBefore(null) }}><Undo2 aria-hidden="true" />{copy.undoLook}</Button>}
+              </>} />
             <PartRow label={copy.body} value={resolved.body.id} onChange={(id) => setLook(changeLook(look, { body: id }))}
               options={seluCatalogue.bodies.map((part) => ({ value: part.id, label: labels[`body.${part.id}`] ?? part.id, look: { ...look, body: part.id } }))} />
             <PartRow label={copy.ears} value={resolved.ears.id} onChange={(id) => setLook(changeLook(look, { ears: id }))}
@@ -264,7 +288,7 @@ export function YourSeluPage() {
               const parts = seluCatalogue.accessories.filter((part) => part.slot === slot)
               if (parts.length === 0) return null
               const worn = resolved.accessories.find((part) => part.slot === slot)?.id ?? ''
-              return <PartRow key={slot} label={labels[`slot.${slot}`] ?? slot} value={worn} onChange={(id) => setLook(wearAccessory(look, slot, id || null))}
+              return <PartRow key={slot} folded label={labels[`slot.${slot}`] ?? slot} chosen={worn ? labels[`accessory.${worn}`] ?? worn : copy.nothing} value={worn} onChange={(id) => setLook(wearAccessory(look, slot, id || null))}
                 options={[
                   { value: '', label: copy.nothing, look: wearAccessory(look, slot, null) },
                   ...parts.map((part) => ({ value: part.id, label: labels[`accessory.${part.id}`] ?? part.id, look: wearAccessory(look, slot, part.id) })),
@@ -374,20 +398,31 @@ function ChoiceRow<T extends string | number>({ label, value, options, onChange,
   </fieldset>
 }
 
-/** A choice between parts of the character, each shown as the Selu would look with it. */
-function PartRow({ label, value, options, onChange }: {
-  label: string; value: string; options: (Option<string> & { look: SeluLook })[]; onChange: (value: string) => void
+/** A choice between parts of the character, each shown as the Selu would
+ *  look with it. The whole tile chooses. `folded` keeps a long row closed
+ *  until it is asked for, with what is chosen named beside its title. */
+function PartRow({ label, hint, chosen, value, options, onChange, actions, folded = false }: {
+  label: string; hint?: string; chosen?: string; value: string; options: (Option<string> & { look: SeluLook })[]; onChange: (value: string) => void
+  actions?: React.ReactNode; folded?: boolean
 }) {
   const group = useId()
+  const [open, setOpen] = useState(!folded)
+  const parts = <div className="your-selu-parts">
+    {options.map((option) => <label key={option.value} className={`your-selu-part${option.value === value ? ' is-chosen' : ''}`}>
+      <input type="radio" name={group} checked={option.value === value} onChange={() => onChange(option.value)} onClick={() => { if (option.value === value) onChange(option.value) }} />
+      <SeluCharacter look={option.look} animated={false} decorative className="your-selu-part-figure" />
+      <span>{option.label}</span>
+    </label>)}
+  </div>
+  if (folded) return <details className="your-selu-row your-selu-fold" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary><span>{label}</span><small>{chosen}</small><ChevronRight aria-hidden="true" /></summary>
+    {open && <fieldset className="your-selu-row"><legend className="sr-only">{label}</legend>{parts}</fieldset>}
+  </details>
   return <fieldset className="your-selu-row">
     <legend>{label}</legend>
-    <div className="your-selu-parts">
-      {options.map((option) => <label key={option.value} className={`your-selu-part${option.value === value ? ' is-chosen' : ''}`}>
-        <input type="radio" name={group} checked={option.value === value} onChange={() => onChange(option.value)} />
-        <SeluCharacter look={option.look} animated={false} decorative className="your-selu-part-figure" />
-        <span>{option.label}</span>
-      </label>)}
-    </div>
+    {hint && <p className="your-selu-hint">{hint}</p>}
+    {actions && <div className="your-selu-actions">{actions}</div>}
+    {parts}
   </fieldset>
 }
 
@@ -397,7 +432,7 @@ function ColourRow({ copy, labels, look, onChange }: { copy: Copy; labels: Label
   const own = resolved.palette === null
   // The pickers start from what is on screen, so switching to own colours changes nothing at first.
   const picked = own && look.colors ? look.colors : { from: resolved.from, to: resolved.to }
-  const pick = (colors: { from: string; to: string }) => onChange(changeLook(look, { colors }))
+  const pick = (colors: { from: string; to: string }) => onChange(withOwnColours(look, colors))
   return <fieldset className="your-selu-row">
     <legend>{copy.colour}</legend>
     <div className="your-selu-swatches">

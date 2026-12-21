@@ -14,6 +14,14 @@ describe('changing the look', () => {
     expect(resolveLook(look).palette).toBe('mint')
   })
 
+  it('writes a colour an older app does not know with its two colours, so that app shows them too', () => {
+    const look = changeLook({ body: 'tall', colors: { from: '#336699', to: '#224466' } }, { palette: 'candy' })
+    expect(look).toEqual({ body: 'tall', palette: 'candy', colors: { from: '#ff8fc7', to: '#6cb8ff' } })
+    expect(resolveLook(look).palette).toBe('candy')
+    // Going back to a colour from before leaves nothing of it behind.
+    expect(changeLook(look, { palette: 'sky' })).toEqual({ body: 'tall', palette: 'sky' })
+  })
+
   it('keeps the palette underneath free colours', () => {
     const look = changeLook({ palette: 'mint' }, { colors: { from: '#336699', to: '#224466' } })
     expect(look.palette).toBe('mint')
@@ -21,8 +29,8 @@ describe('changing the look', () => {
   })
 
   it('keeps ids this version does not know', () => {
-    expect(changeLook({ body: 'future-body', accessories: ['monocle'] }, { ears: 'none' }))
-      .toEqual({ body: 'future-body', ears: 'none', accessories: ['monocle'] })
+    expect(changeLook({ body: 'future-body', accessories: ['hoverboard'] }, { ears: 'none' }))
+      .toEqual({ body: 'future-body', ears: 'none', accessories: ['hoverboard'] })
   })
 })
 
@@ -32,7 +40,9 @@ describe('accessories', () => {
   })
 
   it('empties a slot and leaves the others', () => {
-    expect(wearAccessory({ accessories: ['hat', 'glasses', 'monocle'] }, 'head', null).accessories).toEqual(['glasses', 'monocle'])
+    expect(wearAccessory({ accessories: ['hat', 'glasses', 'hoverboard'] }, 'head', null).accessories).toEqual(['glasses', 'hoverboard'])
+    // A new place is emptied like an old one, and something in another place stays.
+    expect(wearAccessory({ accessories: ['cape', 'cattail', 'hat'] }, 'back', 'wings').accessories).toEqual(['cattail', 'hat', 'wings'])
   })
 
   it('what is put on is what is drawn', () => {
