@@ -12999,3 +12999,47 @@ entries:
     user-guide/channels/ios ("Notifications while the app is closed" and
     the put-away list), user-guide/selu/notifications (what the relay can
     read).
+
+- id: 2026-12-21-iphone-app-permission-sentences-and-version-1
+  date: 2026-12-21
+  pr:
+  area: ios
+  type: changed
+  audience: users
+  summary: "iPhone app 1.0.0: iOS's microphone question says where what is said goes, a home address has a sentence for the local-network question, the contacts question names all that is read"
+  affected_files:
+    - ../selu-ios/project.yml
+    - ../selu-ios/Selu/Resources/InfoPlist.xcstrings
+    - ../selu-ios/SeluShare/InfoPlist.xcstrings
+    - ../selu-ios/Selu/Views/Cards/ForYouSection.swift
+    - ../selu-ios/Selu/Views/Components/ApprovalDraftView.swift
+  docs_sections:
+    - user-guide/channels/ios
+  details: |
+    For the first App Store submission. No change to the server or to
+    `/api/v1`.
+
+    MICROPHONE. The sentence iOS shows with its question now says, in
+    English and German: with a voice service set up on the Selu, what the
+    microphone hears goes to the Selu and on to that service; without
+    one, the iPhone turns the words into text and only the text goes to
+    the Selu. Nothing about what happens changed.
+
+    LOCAL NETWORK. The app and its extensions reach the Selu at the
+    person's addresses. At an address in the home network iOS asks for
+    the local network; that question now has a sentence
+    (`NSLocalNetworkUsageDescription`). Not seen on a device.
+
+    CONTACTS. The sentence now also names other yearly dates and that
+    numbers and e-mail addresses are read for the few people who matter
+    most. The docs already said so.
+
+    ALSO. The version is 1.0.0. On a card with a text to send, Send, Edit
+    and Not now stand one below the other when a word would otherwise
+    break ("Bearbei-ten" on the 6.3 inch iPhone in German).
+
+    Docs updated in selu-site, both languages: user-guide/channels/ios
+    ("One Selu, two addresses": the local-network question and where to
+    change the answer; the voice button: what the microphone question
+    says). The sentence that the guide links to no store download stays
+    until the app is listed.
