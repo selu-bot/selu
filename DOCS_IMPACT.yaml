@@ -13753,3 +13753,30 @@ entries:
       model to look at", special result keys), user-guide/llm-providers
       ("Pictures from skills" under the main model), reference/api (the two
       fields), English and German, on `main` of selu-site.
+
+  - id: 2026-12-22-finish-what-tools-can-settle
+    date: 2026-12-22
+    pr:
+    area: agents
+    type: changed
+    audience: users
+    summary: "A Selu settles what its tools can settle before it answers, and looks again when an answer depends on how things are now"
+    affected_files:
+      - agents/default/agent.md
+      - agents/default/agent.de.md
+    docs_sections: []
+    details: |
+      Two sentences more in the Selu's own instructions ("How you work"),
+      English and German. In real turns a Selu answered a question it had
+      been asked before from what the earlier turn had found, repeated the
+      gaps it had named then, and offered to close them later, although its
+      tools could have closed them at once. It is now told: when part of
+      what was asked is still open and the tools can settle it now, settle
+      it before answering instead of handing it back as an offer; and what
+      was found out earlier may have changed or been incomplete, so look
+      again when the answer depends on how things are now.
+
+      Nothing to change in the docs: no page quotes these instructions, and
+      nothing a person sets or sees has a new name. The rule to ask before
+      anything that cannot be undone or that reaches other people is as it
+      was.
