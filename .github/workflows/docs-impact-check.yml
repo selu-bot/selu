@@ -18,7 +18,10 @@ jobs:
           fetch-depth: 0
 
       # The file is written by hand; an entry at the wrong indentation breaks
-      # it for every reader. `cargo test` holds the same (src/docs_impact.rs).
+      # it for every reader. This step checks less than `cargo test` does
+      # (src/docs_impact.rs): here, that the file parses, that `entries:` is
+      # a list and that every entry is a mapping with an `id`; there, also
+      # that every entry has all ten keys and that no id is used twice.
       # A date is written as the entry format shows it, `date: 2026-03-03`,
       # which YAML reads as a date and not as text, so the safe load is told
       # that dates are allowed. A quoted date is text and passes as well.
@@ -42,21 +45,26 @@ jobs:
 
           # ── Docs-relevant path prefixes ──────────────────────────────
           # Changes in these directories may require documentation updates.
+          # The same list, in the same order, as "Docs-relevant paths" in
+          # AGENTS.md; change both together. A changed file matches when its
+          # path from the repository root starts with one of these, so a
+          # directory is written in full and ends with a slash.
           DOCS_PATHS=(
             "crates/selu-orchestrator/src/web/"
+            "ui/src/"
             "crates/selu-orchestrator/src/api/"
             "crates/selu-orchestrator/src/agents/"
             "crates/selu-orchestrator/src/capabilities/"
-            "crates/selu-orchestrator/src/pipes/"
-            "crates/selu-orchestrator/src/channels/"
             "crates/selu-orchestrator/src/permissions/"
             "crates/selu-orchestrator/src/llm/"
-            "crates/selu-orchestrator/src/events/"
+            "crates/selu-orchestrator/src/proactive/"
+            "crates/selu-orchestrator/src/providers/"
+            "crates/selu-orchestrator/src/devices/"
+            "crates/selu-orchestrator/src/notifications/"
+            "crates/selu-orchestrator/src/persona/"
             "crates/selu-orchestrator/migrations/"
-            "crates/selu-orchestrator/templates/"
-            "agents/"
-            "ui/src/"
             ".env.example"
+            "agents/"
           )
 
           # ── Get changed files in this PR ─────────────────────────────
