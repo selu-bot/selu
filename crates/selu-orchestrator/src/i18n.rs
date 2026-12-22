@@ -259,6 +259,16 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
         en.insert("chat.tool.using", "Using {tool}...");
         en.insert("chat.tool.preparing", "Preparing {tool}...");
         en.insert("chat.thinking", "Thinking...");
+        en.insert("chat.still_working", "Still working on it (step {step})...");
+        en.insert("chat.wrapping_up", "Putting together what I have so far...");
+        en.insert(
+            "chat.paused.not_done",
+            "I've been at this for a while and I'm not done yet, so I'm stopping here for now. What I've done so far is kept — say “go on” and I'll continue from there.",
+        );
+        en.insert(
+            "chat.paused.stuck",
+            "I keep running into the same problem and I'm not getting any further, so I'm stopping here. What I've done so far is kept. Tell me how you'd like me to go on — or say “go on” and I'll try once more.",
+        );
         en.insert("artifact.generated_files", "Generated files:");
         en.insert("chat.image_only_sent", "[Image sent]");
         en.insert("chat.image_attached_note", "[Image attached]");
@@ -566,6 +576,19 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
         de.insert("chat.tool.using", "Nutze {tool}...");
         de.insert("chat.tool.preparing", "Bereite {tool} vor...");
         de.insert("chat.thinking", "Denkt nach...");
+        de.insert(
+            "chat.still_working",
+            "Arbeitet noch daran (Schritt {step})...",
+        );
+        de.insert("chat.wrapping_up", "Fasst zusammen, was bisher da ist...");
+        de.insert(
+            "chat.paused.not_done",
+            "Ich bin schon eine Weile dran und noch nicht fertig, deshalb höre ich hier erst einmal auf. Was ich bisher gemacht habe, bleibt erhalten – sag „mach weiter“, und ich mache dort weiter.",
+        );
+        de.insert(
+            "chat.paused.stuck",
+            "Ich stoße immer wieder auf dasselbe Problem und komme nicht weiter, deshalb höre ich hier auf. Was ich bisher gemacht habe, bleibt erhalten. Sag mir, wie ich weitermachen soll – oder sag „mach weiter“, dann versuche ich es noch einmal.",
+        );
         de.insert("artifact.generated_files", "Erstellte Dateien:");
         de.insert("chat.image_only_sent", "[Bild gesendet]");
         de.insert("chat.image_attached_note", "[Bild angehängt]");

@@ -859,6 +859,7 @@ async fn execute_command_run(state: AppState, run: Run, text: String) {
         spoken: false,
         about_card_id: None,
         about_card_title: None,
+        paused: false,
     };
     if let Err(error) = run
         .publish(
@@ -2256,6 +2257,7 @@ mod main_conversation_tests {
                 "content",
                 "created_at",
                 "id",
+                "paused",
                 "role",
                 "spoken",
                 "tool_call_id",

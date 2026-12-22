@@ -7,6 +7,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Duration, timeout};
 use tracing::{debug, info, warn};
 
+use super::allowance::{self, Allowance, CallOutcome, Paused, Progress};
 use super::image_normalizer::normalize_messages_for_provider;
 use super::provider::{ChatMessage, LlmProvider, LlmResponse, StreamChunk, ToolCall, ToolSpec};
 
@@ -27,6 +28,12 @@ pub enum ToolDispatchResult {
     /// Tool executed successfully and should complete the turn immediately
     /// (skip another LLM round-trip).
     DoneAndReturn(String),
+
+    /// The tool ran and answered with an error. The string is what the
+    /// model is given for it: the tool's own words and what else it sent,
+    /// marked as a failed call and as content from outside (see
+    /// `agents::failed_call`). Never logged.
+    Failed(String),
 
     /// User's policy says "block" (or no policy is set — secure default).
     /// The string is a denial message for the LLM.
@@ -144,6 +151,9 @@ pub struct LoopOutput {
     /// The loop was told to stop before it was done: `reply` is what had
     /// been written until then, which may be nothing.
     pub stopped: bool,
+    /// The turn's allowance was used up before its task was done: `reply`
+    /// is the last answer that says how far it got.
+    pub paused: Option<Paused>,
 }
 
 /// Runs the agentic tool-call loop.
@@ -172,7 +182,7 @@ pub async fn run_loop(
     mut messages: Vec<ChatMessage>,
     tools: Vec<ToolSpec>,
     temperature: f32,
-    max_iterations: u32,
+    allowance: Allowance,
     tx: LoopSender,
     enable_streaming: bool,
     status_language: String,
@@ -196,12 +206,105 @@ pub async fn run_loop(
     let mut tools = tools;
     tools.sort_by(|a, b| a.name.cmp(&b.name));
 
+    // How far this turn may go (see `allowance`): the rounds it has right
+    // now, how often it may still be given more, what its rounds brought,
+    // and how long it waited for the person rather than worked.
+    let mut limit = allowance.rounds;
+    let mut extensions_left = allowance.extensions;
+    let mut progress = Progress::default();
+    let mut waited = Duration::ZERO;
+    let mut told_steps_left = false;
+    let mut told_little_time = false;
+
     loop {
-        if max_iterations > 0 && iteration >= max_iterations {
-            return Err(anyhow!(
-                "Tool loop exceeded {} iterations without completion",
-                max_iterations
-            ));
+        if !allowance.wrap_up {
+            if limit > 0 && iteration >= limit {
+                return Err(anyhow!(
+                    "Tool loop exceeded {} iterations without completion",
+                    limit
+                ));
+            }
+        } else {
+            let worked = loop_start.elapsed().saturating_sub(waited);
+            let mut why = None;
+            if allowance.stop_when_stuck && progress.stuck() {
+                why = Some(Paused::Stuck);
+            } else if allowance.wall_time.is_some_and(|most| worked >= most) {
+                why = Some(Paused::OutOfTime);
+            } else if limit > 0 {
+                let mut left = limit.saturating_sub(iteration);
+                // Near the end, a turn that is getting somewhere is given
+                // more instead of being told to finish.
+                let given_more = left <= allowance.warn_at
+                    && extensions_left > 0
+                    && allowance.extend_by > 0
+                    && progress.getting_somewhere();
+                if given_more {
+                    limit += allowance.extend_by;
+                    extensions_left -= 1;
+                    left = limit.saturating_sub(iteration);
+                    info!(
+                        iteration,
+                        rounds_allowed = limit,
+                        extensions_left,
+                        "Tool loop is getting somewhere and was given more rounds"
+                    );
+                }
+                if left == 0 {
+                    why = Some(Paused::OutOfSteps);
+                } else if given_more {
+                    if told_steps_left {
+                        messages.push(ChatMessage::user(allowance::more_steps_note(left)));
+                    }
+                    told_steps_left = false;
+                } else if left <= allowance.warn_at {
+                    messages.push(ChatMessage::user(allowance::steps_left_note(left)));
+                    told_steps_left = true;
+                }
+            }
+            if why.is_none()
+                && !told_little_time
+                && allowance
+                    .wall_time
+                    .is_some_and(|most| worked >= most.mul_f32(0.85))
+            {
+                messages.push(ChatMessage::user(allowance::little_time_left_note()));
+                told_little_time = true;
+            }
+            // Told to stop meanwhile: that is how the turn ends, below.
+            if let Some(why) = why.filter(|_| !stop.is_stopped()) {
+                let (same_failure, stale_rounds, fruitless_rounds) = progress.counts();
+                info!(
+                    iteration,
+                    rounds_allowed = limit,
+                    worked_s = worked.as_secs(),
+                    reason = why.as_str(),
+                    same_failure,
+                    stale_rounds,
+                    fruitless_rounds,
+                    "Tool loop used up its allowance — asking for a last answer"
+                );
+                let reply = wrap_up(
+                    why,
+                    &provider,
+                    &mut messages,
+                    &tools,
+                    temperature,
+                    &tx,
+                    enable_streaming,
+                    &status_language,
+                    &stop,
+                )
+                .await;
+                return Ok(LoopOutput {
+                    reply,
+                    tool_messages: messages[initial_message_count..].to_vec(),
+                    iterations_used: iteration,
+                    elapsed_secs: loop_start.elapsed().as_secs_f64(),
+                    stopped: stop.is_stopped(),
+                    paused: Some(why),
+                });
+            }
         }
         let stopped_output = |reply: String, messages: &[ChatMessage], iteration: u32| LoopOutput {
             reply,
@@ -209,6 +312,7 @@ pub async fn run_loop(
             iterations_used: iteration,
             elapsed_secs: loop_start.elapsed().as_secs_f64(),
             stopped: true,
+            paused: None,
         };
         if stop.is_stopped() {
             info!(iteration, "Tool loop stopped before calling the model");
@@ -225,8 +329,17 @@ pub async fn run_loop(
         normalize_messages_for_provider(&mut messages, provider.as_ref());
         super::context_budget::trim_to_budget(&mut messages, provider.as_ref());
 
-        // Tell the user we're waiting for the model
-        let thinking_status = crate::i18n::t(&status_language, "chat.thinking").to_string();
+        // Tell the user we're waiting for the model; in a long turn, also
+        // that it is still at it and how far along.
+        let thinking_status = if iteration >= STILL_WORKING_FROM_ROUND {
+            crate::i18n::t_fill(
+                &status_language,
+                "chat.still_working",
+                &[("step", &(iteration + 1).to_string())],
+            )
+        } else {
+            crate::i18n::t(&status_language, "chat.thinking").to_string()
+        };
         let _ = tx.send(LoopEvent::CapabilityStatus(thinking_status)).await;
 
         // ── State for accumulating tool calls from the stream ─────────────
@@ -455,6 +568,7 @@ pub async fn run_loop(
                     iterations_used: iteration,
                     elapsed_secs: loop_start.elapsed().as_secs_f64(),
                     stopped: false,
+                    paused: None,
                 });
             }
             // Stream completed but returned no text and no tool calls — fall through to non-streaming
@@ -559,6 +673,7 @@ pub async fn run_loop(
                             iterations_used: iteration,
                             elapsed_secs: loop_start.elapsed().as_secs_f64(),
                             stopped: stop.is_stopped(),
+                            paused: None,
                         });
                     }
                     LlmResponse::ToolCalls(c) => {
@@ -606,6 +721,7 @@ pub async fn run_loop(
                         iterations_used: iteration,
                         elapsed_secs: loop_start.elapsed().as_secs_f64(),
                         stopped: stop.is_stopped(),
+                        paused: None,
                     });
                 }
                 LlmResponse::ToolCalls(c) => {
@@ -629,6 +745,7 @@ pub async fn run_loop(
             .map(|c| format!("[calling {}]", c.name))
             .collect::<Vec<_>>()
             .join(", ");
+        let round_start = messages.len();
         messages.push(ChatMessage::assistant_with_tool_calls(
             summary,
             calls.clone(),
@@ -712,6 +829,9 @@ pub async fn run_loop(
                 iteration,
                 "All tool calls were invalid after schema validation; continuing loop for regeneration"
             );
+            if allowance.wrap_up {
+                take_in_round(&mut progress, &calls, &mut messages, round_start);
+            }
             iteration += 1;
             continue;
         }
@@ -812,6 +932,15 @@ pub async fn run_loop(
                         }
                     }
 
+                    ToolDispatchResult::Failed(said) => {
+                        // What the tool said is for the model, not the log.
+                        warn!(tool = %call.name, "Tool call failed: the tool answered with an error");
+                        messages.push(ChatMessage::tool_error(&call.id, said));
+                        let _ = tx
+                            .send(LoopEvent::ToolMessage(messages.last().unwrap().clone()))
+                            .await;
+                    }
+
                     ToolDispatchResult::Blocked(msg) => {
                         warn!(tool = %call.name, "Tool call blocked by policy");
                         messages.push(ChatMessage::tool_error(&call.id, msg));
@@ -845,6 +974,7 @@ pub async fn run_loop(
                 "Waiting for the user's answer"
             );
 
+            let asked_at = Instant::now();
             let answer = tokio::select! {
                 waited = timeout(
                     Duration::from_secs(CONFIRMATION_TIMEOUT_SECS),
@@ -867,6 +997,8 @@ pub async fn run_loop(
                 // question stays open and nothing is done now.
                 _ = stop.stopped() => None,
             };
+            // Waiting for the person is not time the turn worked.
+            waited += asked_at.elapsed();
 
             match answer {
                 Some(true) => {}
@@ -943,6 +1075,13 @@ pub async fn run_loop(
                         terminal_reply = Some(r);
                     }
                 }
+                Ok(ToolDispatchResult::Failed(said)) => {
+                    warn!(tool = %call.name, "Tool call failed after async approval: the tool answered with an error");
+                    messages.push(ChatMessage::tool_error(&call.id, said));
+                    let _ = tx
+                        .send(LoopEvent::ToolMessage(messages.last().unwrap().clone()))
+                        .await;
+                }
                 _ => {
                     messages.push(ChatMessage::tool_error(
                         &call.id,
@@ -969,6 +1108,7 @@ pub async fn run_loop(
                 iterations_used: iteration,
                 elapsed_secs: loop_start.elapsed().as_secs_f64(),
                 stopped: false,
+                paused: None,
             });
         }
         if stop.is_stopped() {
@@ -980,9 +1120,138 @@ pub async fn run_loop(
             iteration_ms = iteration_start.elapsed().as_millis(),
             "Tool loop iteration done, continuing to next iteration"
         );
+        if allowance.wrap_up {
+            take_in_round(&mut progress, &calls, &mut messages, round_start);
+        }
         iteration += 1;
         // Continue loop — next iteration will stream the post-tool response
     }
+}
+
+/// From this round on the status line says that the turn is still at it.
+const STILL_WORKING_FROM_ROUND: u32 = 8;
+
+/// Take in what a round's calls answered (`messages[round_start..]`), and
+/// tell the model when the same call has failed twice in a row — before a
+/// third time ends the turn.
+fn take_in_round(
+    progress: &mut Progress,
+    calls: &[ToolCall],
+    messages: &mut Vec<ChatMessage>,
+    round_start: usize,
+) {
+    let outcomes: Vec<CallOutcome<'_>> = messages[round_start..]
+        .iter()
+        .filter_map(|message| {
+            let id = message.tool_call_id.as_deref()?;
+            let call = calls.iter().find(|call| call.id == id)?;
+            Some(CallOutcome {
+                name: &call.name,
+                arguments: &call.arguments,
+                result: message.content.as_text(),
+                failed: message.is_error,
+            })
+        })
+        .collect();
+    let failed_in_a_row = progress.round(&outcomes);
+    if failed_in_a_row + 1 == allowance::SAME_FAILURE_STOPS_AT {
+        messages.push(ChatMessage::user(allowance::same_failure_note(
+            failed_in_a_row,
+        )));
+    }
+}
+
+/// The one last answer of a turn whose allowance is used up: the model is
+/// told why it has to stop and asked to say how far it got, and nothing it
+/// asks for now is carried out. Whatever happens, the person gets a reply:
+/// when the model gives none, core's own sentence in their language.
+#[allow(clippy::too_many_arguments)]
+async fn wrap_up(
+    why: Paused,
+    provider: &Arc<dyn LlmProvider>,
+    messages: &mut Vec<ChatMessage>,
+    tools: &[ToolSpec],
+    temperature: f32,
+    tx: &LoopSender,
+    enable_streaming: bool,
+    status_language: &str,
+    stop: &StopSignal,
+) -> String {
+    let status = crate::i18n::t(status_language, "chat.wrapping_up").to_string();
+    let _ = tx.send(LoopEvent::CapabilityStatus(status)).await;
+    messages.push(ChatMessage::user(allowance::wrap_up_note(why)));
+    normalize_messages_for_provider(messages, provider.as_ref());
+    super::context_budget::trim_to_budget(messages, provider.as_ref());
+
+    // The tools stay on the table (a provider refuses a history of tool
+    // calls without them), but a call made now is not carried out.
+    let mut text = String::new();
+    let mut cut_short = false;
+    let mut streamed = false;
+    if enable_streaming {
+        if let Ok(mut stream) = provider.chat_stream(messages, tools, temperature).await {
+            streamed = true;
+            loop {
+                let next = tokio::select! {
+                    next = timeout(Duration::from_secs(STREAM_CHUNK_TIMEOUT_SECS), stream.next()) => next,
+                    _ = stop.stopped() => break,
+                };
+                match next {
+                    Ok(Some(Ok(StreamChunk::Text(token)))) => {
+                        text.push_str(&token);
+                        let _ = tx.send(LoopEvent::Token(token)).await;
+                    }
+                    Ok(Some(Ok(StreamChunk::ToolCallDelta { .. }))) => cut_short = true,
+                    Ok(Some(Ok(StreamChunk::Usage(_)))) => {}
+                    Ok(Some(Ok(StreamChunk::Done))) | Ok(None) => break,
+                    // What came so far is kept; core's sentence follows.
+                    Ok(Some(Err(_))) | Err(_) => {
+                        cut_short = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if !streamed {
+        match fallback_chat(provider, messages, tools, temperature, stop).await {
+            Ok(LlmResponse::Text(answer)) => {
+                if !answer.is_empty() {
+                    let _ = tx.send(LoopEvent::Token(answer.clone())).await;
+                }
+                text = answer;
+            }
+            Ok(LlmResponse::ToolCalls(_)) => cut_short = true,
+            Err(error) => {
+                warn!("The last answer of a paused turn could not be asked for: {error:#}");
+            }
+        }
+    }
+    if stop.is_stopped() {
+        return text;
+    }
+    // No answer, or one that broke off for a tool call: the person is told
+    // by core that the work stopped here and how to go on.
+    if text.trim().is_empty() || cut_short {
+        let key = match why {
+            Paused::Stuck => "chat.paused.stuck",
+            Paused::OutOfSteps | Paused::OutOfTime => "chat.paused.not_done",
+        };
+        let own = crate::i18n::t(status_language, key);
+        let own = if text.trim().is_empty() {
+            own.to_string()
+        } else {
+            format!("\n\n{own}")
+        };
+        let _ = tx.send(LoopEvent::Token(own.clone())).await;
+        text.push_str(&own);
+        warn!(
+            reason = why.as_str(),
+            cut_short,
+            "A paused turn got no last answer from the model; the person was told by core"
+        );
+    }
+    text
 }
 
 /// What is kept as the result of a call whose answer ended the loop and
@@ -1254,5 +1523,186 @@ mod tests {
             arguments: serde_json::json!({"to": null}),
         };
         assert!(missing_required_tool_args(&call, &tools));
+    }
+
+    // ── How far a loop goes (`allowance`) ────────────────────────────────
+
+    use crate::proactive::test_support::ScriptedModel;
+
+    /// Run the loop against a scripted model with one tool, `look`, that
+    /// answers something new every time.
+    async fn run_with(model: Arc<ScriptedModel>, allowance: Allowance) -> Result<LoopOutput> {
+        let (tx, mut rx) = mpsc::channel(64);
+        tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        let asked = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        run_loop(
+            model,
+            vec![
+                ChatMessage::system("sys"),
+                ChatMessage::user("Look around."),
+            ],
+            vec![ToolSpec {
+                name: "look".to_string(),
+                description: String::new(),
+                parameters: serde_json::json!({ "type": "object", "properties": {} }),
+            }],
+            0.0,
+            allowance,
+            tx,
+            false,
+            "en".to_string(),
+            StopSignal::default(),
+            |name| name.to_string(),
+            move |_, _, _| {
+                let n = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async move { Ok(ToolDispatchResult::Done(format!("seen {n}"))) })
+            },
+        )
+        .await
+    }
+
+    async fn looks(model: &ScriptedModel, count: usize) {
+        for n in 0..count {
+            model
+                .push_tool_call("look", serde_json::json!({ "n": n }))
+                .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fixed_allowance_fails_at_its_limit_as_a_run_nobody_watches_always_did() {
+        let model = Arc::new(ScriptedModel::default());
+        looks(&model, 5).await;
+        let failed = run_with(model.clone(), Allowance::fixed(2)).await;
+        assert!(
+            failed
+                .err()
+                .is_some_and(|error| error.to_string().contains("exceeded 2 iterations"))
+        );
+        // Two rounds and nothing after them: no note, no last answer.
+        let calls = model.calls().await;
+        assert_eq!(calls.len(), 2);
+        assert!(!calls[1].text().contains(allowance::NOTE_MARK));
+    }
+
+    #[tokio::test]
+    async fn a_turn_whose_time_is_used_up_ends_with_a_last_answer() {
+        let model = Arc::new(ScriptedModel::default());
+        model
+            .push(LlmResponse::Text("This is how far I got.".into()))
+            .await;
+        let output = run_with(
+            model.clone(),
+            Allowance {
+                rounds: 60,
+                extend_by: 15,
+                extensions: 2,
+                // Used up before the first round.
+                wall_time: Some(Duration::from_nanos(1)),
+                warn_at: 5,
+                stop_when_stuck: true,
+                wrap_up: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(output.reply, "This is how far I got.");
+        assert_eq!(output.paused, Some(Paused::OutOfTime));
+        assert!(!output.stopped);
+        let calls = model.calls().await;
+        assert_eq!(
+            calls
+                .last()
+                .unwrap()
+                .messages
+                .last()
+                .unwrap()
+                .content
+                .as_text(),
+            allowance::wrap_up_note(Paused::OutOfTime)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_ends_in_time_is_told_nothing_and_is_not_paused() {
+        let model = Arc::new(ScriptedModel::default());
+        looks(&model, 3).await;
+        model.push(LlmResponse::Text("Done.".into())).await;
+        let output = run_with(
+            model.clone(),
+            Allowance {
+                rounds: 60,
+                extend_by: 15,
+                extensions: 2,
+                wall_time: Some(Duration::from_secs(1800)),
+                warn_at: 5,
+                stop_when_stuck: true,
+                wrap_up: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(output.reply, "Done.");
+        assert_eq!(output.paused, None);
+        assert_eq!(output.iterations_used, 3);
+        for call in model.calls().await {
+            assert!(!call.text().contains(allowance::NOTE_MARK));
+        }
+    }
+
+    #[tokio::test]
+    async fn waiting_for_the_persons_answer_is_not_time_the_turn_worked() {
+        let model = Arc::new(ScriptedModel::default());
+        looks(&model, 1).await;
+        model.push(LlmResponse::Text("Done.".into())).await;
+        let (tx, mut rx) = mpsc::channel(64);
+        tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        let output = run_loop(
+            model.clone(),
+            vec![ChatMessage::system("sys"), ChatMessage::user("Do it.")],
+            vec![ToolSpec {
+                name: "look".to_string(),
+                description: String::new(),
+                parameters: serde_json::json!({ "type": "object", "properties": {} }),
+            }],
+            0.0,
+            Allowance {
+                rounds: 60,
+                extend_by: 0,
+                extensions: 0,
+                // Less than the person takes to answer.
+                wall_time: Some(Duration::from_millis(300)),
+                warn_at: 5,
+                stop_when_stuck: true,
+                wrap_up: true,
+            },
+            tx,
+            false,
+            "en".to_string(),
+            StopSignal::default(),
+            |name| name.to_string(),
+            |_, _, approved| {
+                Box::pin(async move {
+                    if approved {
+                        return Ok(ToolDispatchResult::Done("done".to_string()));
+                    }
+                    // The person is asked, and says yes after a while.
+                    let (answer, receiver) = oneshot::channel();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(600)).await;
+                        let _ = answer.send(true);
+                    });
+                    Ok(ToolDispatchResult::Queued {
+                        approval_id: "a1".to_string(),
+                        receiver,
+                    })
+                })
+            },
+        )
+        .await
+        .unwrap();
+        assert!(output.elapsed_secs >= 0.6);
+        assert_eq!(output.reply, "Done.");
+        assert_eq!(output.paused, None);
     }
 }

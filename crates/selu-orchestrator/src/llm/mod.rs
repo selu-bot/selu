@@ -1,3 +1,4 @@
+pub mod allowance;
 pub mod anthropic;
 pub mod bedrock;
 pub mod context_budget;

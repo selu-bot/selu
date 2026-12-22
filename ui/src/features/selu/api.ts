@@ -10,6 +10,7 @@ export type Formality = 'du' | 'sie'
 export type Proactivity = 'quiet' | 'balanced' | 'eager'
 export type Independence = 'careful' | 'balanced' | 'trusted'
 export type BriefingMode = 'always' | 'when_useful' | 'never'
+export type TaskLength = 'short' | 'normal' | 'long'
 
 export type Persona = {
   /** What the person calls their Selu. */
@@ -32,6 +33,12 @@ export type Persona = {
   day_start_local: string | null
   briefing_mode: BriefingMode
   private_mode: boolean
+  /** How long it keeps at one thing it was asked for. */
+  task_length: TaskLength
+  /** Near the end of that, it is given a little more when it is still finding new things. */
+  task_extend: boolean
+  /** It stops early and says so when the same thing keeps going wrong. */
+  task_stop_when_stuck: boolean
 }
 
 /** A partial change: what is absent stays, `null` clears what may be empty. */

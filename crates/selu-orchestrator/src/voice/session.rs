@@ -841,6 +841,7 @@ impl Session {
             spoken,
             about_card_id: None,
             about_card_title: None,
+            paused: false,
         };
         let run_id = self.exchange.run.as_ref().map(|(run_id, _)| run_id.clone());
         let _ = self
@@ -1480,6 +1481,13 @@ impl Session {
             }
             Ok(ToolDispatchResult::Blocked(text)) => {
                 (ChatMessage::tool_error(&call.call_id, text.clone()), text)
+            }
+            // What a tool said when it failed is a skill's answer like any
+            // other: data, shown to the model as such, and not logged.
+            Ok(ToolDispatchResult::Failed(text)) => {
+                tracing::warn!(tool = %call.name, "A tool call in a voice conversation failed: the tool answered with an error");
+                let fenced = format!("{FENCE_OPEN}\n{}\n{FENCE_CLOSE}", defuse(&text));
+                (ChatMessage::tool_error(&call.call_id, text), fenced)
             }
             Err(error) => {
                 tracing::warn!(tool = %call.name, "A tool call in a voice conversation failed: {error:#}");

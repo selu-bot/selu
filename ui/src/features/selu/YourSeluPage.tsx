@@ -76,6 +76,13 @@ const messages = defineTranslations(
     independenceCareful: 'Careful', independenceCarefulBody: 'Asks you before it changes anything for you.',
     independenceBalanced: 'Balanced', independenceBalancedBody: 'Does what only concerns you and can be taken back — a reminder, an entry in your calendar — and tells you. Asks before anything other people see.',
     independenceTrusted: 'Trusted', independenceTrustedBody: 'Also sends and shares for you, and tells you. Still asks before it deletes anything, spends money or does anything else that can’t be taken back.',
+    workTitle: 'Bigger jobs', workDescription: 'How long it keeps at one thing you asked for. When it has to stop before it is done, it tells you how far it got — say “go on” and it picks up from there.',
+    taskLength: 'How long it keeps going',
+    taskLengthShort: 'Short', taskLengthShortBody: 'Stops sooner and tells you where it stands. Good when you mostly ask quick things.',
+    taskLengthNormal: 'Normal', taskLengthNormalBody: 'Enough to look something up across several pages or to work through a handful of mails.',
+    taskLengthLong: 'Long', taskLengthLongBody: 'Stays on a bigger job for up to an hour. Uses more of your AI service.',
+    taskExtend: 'When its time is nearly up and it is still finding new things', taskExtendOn: 'Give it a little more', taskExtendOff: 'Stop and tell me',
+    taskStuck: 'When the same thing keeps going wrong', taskStuckOn: 'Stop early and tell me', taskStuckOff: 'Keep trying',
     privateMode: 'Who reads what it watches', privateModeOff: 'Your AI service', privateModeOffBody: 'What comes in from the things it watches is read by the AI service you chose.', privateModeOn: 'Only your own machine', privateModeOnBody: 'Only a model running on your own machine reads what comes in. Without one, new things are kept unread and counted in your briefing. Conversations you start still use your AI service.', quietHours: 'Quiet hours',
     quietHoursHint: 'In this time it keeps things for later instead of notifying you.',
     quietFrom: 'From', quietTo: 'Until',
@@ -142,6 +149,13 @@ const messages = defineTranslations(
     independenceCareful: 'Vorsichtig', independenceCarefulBody: 'Fragt dich, bevor es etwas für dich verändert.',
     independenceBalanced: 'Ausgewogen', independenceBalancedBody: 'Erledigt selbst, was nur dich betrifft und sich zurücknehmen lässt – eine Erinnerung, einen Kalendereintrag – und sagt es dir. Fragt, bevor andere etwas davon sehen.',
     independenceTrusted: 'Vertraut', independenceTrustedBody: 'Verschickt und teilt auch für dich und sagt es dir. Fragt weiterhin, bevor es etwas löscht, Geld ausgibt oder sonst etwas tut, das sich nicht zurücknehmen lässt.',
+    workTitle: 'Größere Aufgaben', workDescription: 'Wie lange es an einer Sache bleibt, um die du es gebeten hast. Wenn es aufhören muss, bevor es fertig ist, sagt es dir, wie weit es gekommen ist – sag „mach weiter“, und es macht dort weiter.',
+    taskLength: 'Wie lange es dranbleibt',
+    taskLengthShort: 'Kurz', taskLengthShortBody: 'Hört früher auf und sagt dir, wo es steht. Gut, wenn du meist kurze Dinge fragst.',
+    taskLengthNormal: 'Normal', taskLengthNormalBody: 'Genug, um etwas über mehrere Seiten hinweg nachzuschlagen oder eine Handvoll Mails durchzugehen.',
+    taskLengthLong: 'Lang', taskLengthLongBody: 'Bleibt bis zu einer Stunde an einer größeren Aufgabe. Nutzt deinen KI-Dienst stärker.',
+    taskExtend: 'Wenn die Zeit fast um ist und es noch Neues findet', taskExtendOn: 'Etwas mehr Zeit geben', taskExtendOff: 'Aufhören und Bescheid sagen',
+    taskStuck: 'Wenn immer wieder dasselbe schiefgeht', taskStuckOn: 'Früh aufhören und Bescheid sagen', taskStuckOff: 'Weiter versuchen',
     privateMode: 'Wer liest, worauf es achtet', privateModeOff: 'Dein KI-Dienst', privateModeOffBody: 'Was bei den Dingen ankommt, auf die es achtet, liest der KI-Dienst, den du gewählt hast.', privateModeOn: 'Nur dein eigener Rechner', privateModeOnBody: 'Nur ein Modell auf deinem eigenen Rechner liest, was ankommt. Ohne ein solches Modell bleibt Neues ungelesen und wird in deiner Zusammenfassung gezählt. Gespräche, die du beginnst, nutzen weiterhin deinen KI-Dienst.', quietHours: 'Ruhezeit',
     quietHoursHint: 'In dieser Zeit hebt es Dinge für später auf, statt dich zu benachrichtigen.',
     quietFrom: 'Von', quietTo: 'Bis',
@@ -348,6 +362,21 @@ export function YourSeluPage() {
                 { value: 'service', label: copy.privateModeOff, description: copy.privateModeOffBody },
                 { value: 'own', label: copy.privateModeOn, description: copy.privateModeOnBody },
               ]} />
+          </div>
+        </ManagementSection>
+
+        <ManagementSection title={copy.workTitle} description={copy.workDescription}>
+          <div className="management-form">
+            <ChoiceRow label={copy.taskLength} value={data.task_length ?? 'normal'} onChange={(task_length) => change({ task_length })} cards
+              options={[
+                { value: 'short', label: copy.taskLengthShort, description: copy.taskLengthShortBody },
+                { value: 'normal', label: copy.taskLengthNormal, description: copy.taskLengthNormalBody },
+                { value: 'long', label: copy.taskLengthLong, description: copy.taskLengthLongBody },
+              ]} />
+            <ChoiceRow<'more' | 'stop'> label={copy.taskExtend} value={data.task_extend === false ? 'stop' : 'more'} onChange={(value) => change({ task_extend: value === 'more' })}
+              options={[{ value: 'more', label: copy.taskExtendOn }, { value: 'stop', label: copy.taskExtendOff }]} />
+            <ChoiceRow<'stop' | 'go'> label={copy.taskStuck} value={data.task_stop_when_stuck === false ? 'go' : 'stop'} onChange={(value) => change({ task_stop_when_stuck: value === 'stop' })}
+              options={[{ value: 'stop', label: copy.taskStuckOn }, { value: 'go', label: copy.taskStuckOff }]} />
           </div>
         </ManagementSection>
 

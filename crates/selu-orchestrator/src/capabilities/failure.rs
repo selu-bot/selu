@@ -31,7 +31,23 @@ pub struct CallFailure {
     /// The container itself could not be reached, or the connection to it
     /// broke: as the transport reported it, never read out of a text.
     pub container_lost: bool,
+    /// What the tool itself answered when it failed. Kept beside the error
+    /// and never in its text, so that nothing that logs or records the
+    /// error carries it along.
+    said: Option<Said>,
     inner: anyhow::Error,
+}
+
+/// What a tool that failed answered: its own words about what went wrong,
+/// and whatever else it sent along (a page as it stood, a partial result).
+/// Both are content from outside.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Said {
+    /// The tool's own error text. A value that is not text is given as JSON.
+    pub error: String,
+    /// The other fields of the answer, as a JSON object in text. `None`
+    /// when the tool sent nothing but the error.
+    pub data: Option<String>,
 }
 
 impl fmt::Display for CallFailure {
@@ -46,6 +62,16 @@ impl std::error::Error for CallFailure {
     }
 }
 
+/// Printed for debugging by its size alone: the words are not for a log.
+impl fmt::Debug for Said {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Said")
+            .field("error_chars", &self.error.chars().count())
+            .field("data_bytes", &self.data.as_ref().map(String::len))
+            .finish()
+    }
+}
+
 /// Mark an error with the stage it happened at.
 pub fn at(stage: CallStage, error: anyhow::Error) -> anyhow::Error {
     // Marked once: the first, most specific stage stays.
@@ -55,8 +81,33 @@ pub fn at(stage: CallStage, error: anyhow::Error) -> anyhow::Error {
     anyhow::Error::new(CallFailure {
         stage,
         container_lost: false,
+        said: None,
         inner: error,
     })
+}
+
+/// A tool that ran and answered with an error: the stage is
+/// [`CallStage::ToolError`], and what it answered travels with the error
+/// for the one reader it is meant for — the model that made the call (see
+/// `agents::failed_call`). The error's own text stays `error`'s.
+pub fn tool_said(error: anyhow::Error, said: Said) -> anyhow::Error {
+    if error.downcast_ref::<CallFailure>().is_some() {
+        return error;
+    }
+    anyhow::Error::new(CallFailure {
+        stage: CallStage::ToolError,
+        container_lost: false,
+        said: Some(said),
+        inner: error,
+    })
+}
+
+/// What the tool answered when it failed, if the error is one of a tool
+/// that answered.
+pub fn said_of(error: &anyhow::Error) -> Option<&Said> {
+    error
+        .downcast_ref::<CallFailure>()
+        .and_then(|failure| failure.said.as_ref())
 }
 
 /// As [`at`], for a failure of the transport itself: the container did not
@@ -68,6 +119,7 @@ pub fn container_lost(stage: CallStage, error: anyhow::Error) -> anyhow::Error {
     anyhow::Error::new(CallFailure {
         stage,
         container_lost: true,
+        said: None,
         inner: error,
     })
 }
@@ -119,6 +171,32 @@ mod tests {
         assert_eq!(stage_of(&marked), Some(CallStage::ToolError));
         let again = at(CallStage::Start, marked);
         assert_eq!(stage_of(&again), Some(CallStage::ToolError));
+    }
+
+    #[test]
+    fn what_a_failed_tool_answered_travels_beside_the_error_and_not_in_its_text() {
+        let failed = tool_said(
+            anyhow::anyhow!("the tool reported an error"),
+            Said {
+                error: "no such page: private".to_string(),
+                data: Some(r#"{"snapshot":"a private page"}"#.to_string()),
+            },
+        );
+        assert_eq!(stage_of(&failed), Some(CallStage::ToolError));
+        assert!(!is_container_lost(&failed));
+        assert_eq!(failed.to_string(), "the tool reported an error");
+        for printed in [
+            format!("{failed:#}"),
+            format!("{failed:?}"),
+            format!("{failed:#?}"),
+        ] {
+            assert!(!printed.contains("private"), "{printed}");
+        }
+        let said = said_of(&failed).expect("what it said");
+        assert_eq!(said.error, "no such page: private");
+        // Any other failure carries nothing of the kind.
+        assert!(said_of(&at(CallStage::Start, anyhow::anyhow!("no"))).is_none());
+        assert!(said_of(&anyhow::anyhow!("no")).is_none());
     }
 
     #[test]

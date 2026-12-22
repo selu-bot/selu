@@ -52,7 +52,9 @@ pub enum ChannelKind {
     NonInteractive,
 }
 
-/// How many model calls one turn may make before the tool loop is stopped.
+/// How many model calls a run nobody watches may make before its tool loop
+/// is stopped. A turn somebody asked for goes as far as that person's own
+/// setting lets it (`persona::Persona::allowance`).
 pub const MAX_TOOL_LOOP_ITERATIONS: u32 = 32;
 
 // ── Turn parameters ───────────────────────────────────────────────────────────
@@ -177,6 +179,10 @@ pub struct TurnOutput {
     pub reply_text: String,
     /// The turn was told to stop before it was done.
     pub stopped: bool,
+    /// The turn used up what it may take before its task was done:
+    /// `reply_text` says how far it got, and the person's next message
+    /// continues from there.
+    pub paused: bool,
 }
 
 pub struct InboundAttachmentInput {
@@ -814,13 +820,32 @@ async fn run_loop(
         (intercept_tx, handle)
     };
 
+    // How far this turn may go. What a person asked for goes as far as
+    // their own setting says, and ends with an answer when that is used
+    // up; a look the Selu takes on its own keeps its fixed number of
+    // rounds, and has nobody to give a last answer to.
+    let allowance = if turn.proactive.is_some() {
+        crate::llm::allowance::Allowance::fixed(MAX_TOOL_LOOP_ITERATIONS)
+    } else {
+        crate::persona::load_or_default(&state.db, &turn.user_id)
+            .await
+            .allowance()
+    };
+    info!(
+        rounds = allowance.rounds,
+        most_rounds = allowance.most_rounds(),
+        wall_time_s = allowance.wall_time.map(|time| time.as_secs()),
+        stop_when_stuck = allowance.stop_when_stuck,
+        "Turn allowance"
+    );
+
     let tool_loop_start = Instant::now();
     let loop_output = run_tool_loop(
         provider,
         messages,
         tool_specs,
         temperature,
-        MAX_TOOL_LOOP_ITERATIONS,
+        allowance,
         loop_tx,
         turn.enable_streaming,
         turn.user_language.clone(),
@@ -1597,11 +1622,28 @@ async fn dispatch_tool(
         (result, _) => result,
     };
 
+    // A tool that answered with an error: the model is given what it said
+    // and what else it sent, marked as a failed call and as content from
+    // outside. The error itself, which is what gets logged and recorded,
+    // never carries those words.
+    let result = match result {
+        Err(error) => match crate::capabilities::failure::said_of(&error) {
+            Some(said) => Ok(ToolDispatchResult::Failed(
+                crate::agents::failed_call::for_model(&name, said),
+            )),
+            None => Err(error),
+        },
+        result => result,
+    };
+
     // What a skill's tool answered is source content, and it is where a
-    // note written next in this run was seen.
+    // note written next in this run was seen. What it answered when it
+    // failed is no different.
     if matches!(
         result,
-        Ok(ToolDispatchResult::Done(_) | ToolDispatchResult::DoneAndReturn(_))
+        Ok(ToolDispatchResult::Done(_)
+            | ToolDispatchResult::DoneAndReturn(_)
+            | ToolDispatchResult::Failed(_))
     ) {
         let provider_id = crate::providers::registry::provider_id(
             crate::providers::contract::Origin::Skill,
@@ -1633,6 +1675,7 @@ async fn persist(
                 iterations_used,
                 elapsed_secs,
                 stopped,
+                paused,
             },
         tool_loop_ms,
     } = finished;
@@ -1640,6 +1683,7 @@ async fn persist(
     info!(
         iterations_used,
         elapsed_secs,
+        paused = paused.map(crate::llm::allowance::Paused::as_str),
         tool_messages_count = tool_messages.len(),
         loop_ms = tool_loop_ms,
         "Tool loop complete, persisting reply"
@@ -1648,7 +1692,9 @@ async fn persist(
     // The interceptor already persisted the tool interaction messages, each
     // batch of calls together with its results.
     let persist_start = Instant::now();
-    let reply_msg_id = store_reply(state, &turn, &reply).await;
+    // A turn that was told to stop is not one that waits to be continued.
+    let paused = paused.is_some() && !stopped;
+    let reply_msg_id = store_reply(state, &turn, &reply, paused).await;
     start_post_turn_steps(
         state,
         &Exchange {
@@ -1719,11 +1765,13 @@ async fn persist(
     Ok(TurnOutput {
         reply_text: reply,
         stopped,
+        paused,
     })
 }
 
-/// Store the assistant's reply. An empty reply stores nothing.
-async fn store_reply(state: &AppState, turn: &Turn, reply: &str) -> Option<String> {
+/// Store the assistant's reply. An empty reply stores nothing. `paused`: it
+/// is the last answer of a turn that ended before its task was done.
+async fn store_reply(state: &AppState, turn: &Turn, reply: &str, paused: bool) -> Option<String> {
     if reply.is_empty() {
         return None;
     }
@@ -1733,8 +1781,8 @@ async fn store_reply(state: &AppState, turn: &Turn, reply: &str) -> Option<Strin
         .format("%Y-%m-%dT%H:%M:%S%.3f")
         .to_string();
     if let Err(e) = sqlx::query!(
-        "INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at, spoken) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        reply_id, turn.pipe_id, turn.thread_id, asst_role, reply, now_ms, turn.extras.spoken
+        "INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at, spoken, paused) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        reply_id, turn.pipe_id, turn.thread_id, asst_role, reply, now_ms, turn.extras.spoken, paused
     )
     .execute(&state.db)
     .await
@@ -2531,6 +2579,8 @@ pub async fn run_tool_for_user(
     match dispatch_tool(dispatch, call.name, call.args, true).await? {
         ToolDispatchResult::Done(result) | ToolDispatchResult::DoneAndReturn(result) => Ok(result),
         ToolDispatchResult::Blocked(why) => Err(anyhow::anyhow!(why)),
+        // What the tool said was for a model; nobody here reads it.
+        ToolDispatchResult::Failed(_) => Err(anyhow::anyhow!("the tool reported an error")),
         ToolDispatchResult::Queued { approval_id, .. } => {
             state.approvals.forget(&approval_id);
             Err(anyhow::anyhow!("the stored call asked a second time"))

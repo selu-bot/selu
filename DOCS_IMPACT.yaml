@@ -13562,3 +13562,118 @@ entries:
       developer-guide/capabilities/connect-step (`failed`, "What the log
       says"), English and German, on the local branch
       `docs/connect-ends-log` of selu-site.
+
+  - id: 2026-12-22-long-tasks-and-failed-calls
+    date: 2026-12-22
+    pr:
+    area: agents
+    type: changed
+    audience: both
+    summary: "A task that needs many steps is possible: how long the Selu keeps at one thing is a setting, a turn that uses it up ends with a reply and can be continued with \"go on\", and what a skill's tool says when it fails reaches the model"
+    affected_files:
+      - crates/selu-orchestrator/src/llm/allowance.rs
+      - crates/selu-orchestrator/src/llm/tool_loop.rs
+      - crates/selu-orchestrator/src/llm/context_budget.rs
+      - crates/selu-orchestrator/src/agents/engine.rs
+      - crates/selu-orchestrator/src/agents/context.rs
+      - crates/selu-orchestrator/src/agents/failed_call.rs
+      - crates/selu-orchestrator/src/agents/main_thread.rs
+      - crates/selu-orchestrator/src/capabilities/grpc.rs
+      - crates/selu-orchestrator/src/capabilities/failure.rs
+      - crates/selu-orchestrator/src/persona/mod.rs
+      - crates/selu-orchestrator/src/services/conversations.rs
+      - crates/selu-orchestrator/migrations/0139_long_tasks.sql
+      - ui/src/features/selu/YourSeluPage.tsx
+      - ui/src/features/chat/ConversationThreadView.tsx
+    docs_sections:
+      - user-guide/selu/your-selu
+      - user-guide/selu/chat
+      - developer-guide/capabilities/grpc-interface
+      - reference/api
+    details: |
+      Until now every turn had 32 rounds of tool calls. A turn that used them
+      up failed: nothing was stored but a failure code, and the person got
+      nothing for the work. And when a skill's tool answered `{"error": …}`
+      the model was told only that the tool "reported an error".
+
+      FOR PEOPLE (Your Selu → "Bigger jobs" / "Größere Aufgaben"):
+        - "How long it keeps going": Short (30 steps, 15 minutes), Normal
+          (60 steps, 30 minutes; the default), Long (120 steps, 60 minutes).
+          A step is one round of tool calls. Time spent waiting for the
+          person's okay does not count.
+        - "When its time is nearly up and it is still finding new things":
+          "Give it a little more" (default; a quarter more, at most twice:
+          44, 90 or 180 steps at most) or "Stop and tell me".
+        - "When the same thing keeps going wrong": "Stop early and tell me"
+          (default; the same call failed three times in a row, three
+          rounds in a row only repeated calls that had already given the
+          same answer, or six rounds in a row brought no new result that
+          worked) or "Keep trying".
+        - These three cannot be changed by asking in the chat.
+        - When a turn has to stop before it is done, the Selu answers with
+          what it did, what it found and what is still open. Under that
+          answer the web app shows a "Go on" / "Mach weiter" button; writing
+          "go on" does the same. The next turn continues from where it
+          stopped, with a fresh allowance, and does not start over.
+        - While a long turn runs, the status line counts along from the
+          ninth round ("Still working on it (step 12)..." / "Arbeitet noch
+          daran (Schritt 12)...") and says "Putting together what I have so
+          far..." before the last answer.
+        - If the model gives no last answer, the person gets the server's
+          own sentence in their language ("I've been at this for a while
+          and I'm not done yet …").
+
+      FOR APP DEVELOPERS (`/api/v1`):
+        - `GET`/`PATCH /api/v1/selu`: `task_length` (string: `short`,
+          `normal`, `long`; default `normal`), `task_extend` (boolean,
+          default `true`), `task_stop_when_stuck` (boolean, default `true`).
+          New 422 codes: `persona.task_length_invalid`,
+          `persona.switch_invalid`.
+        - Message object: `paused` (boolean) on the reply of a turn that
+          ended before its task was done. The run ends `completed`, not
+          `failed`. Any next message continues the work; a client may offer
+          "Go on" while that reply is the newest message and send the label
+          as an ordinary message.
+        - A run the Selu starts on its own keeps 32 rounds and fails at the
+          limit as before.
+
+      FOR SKILL DEVELOPERS (the result of a failed call):
+        - A tool reports failure either with `InvokeResponse.error` (text
+          only) or with a result object that has a top-level `error`
+          (non-empty string, number, object, array or `true`) and any other
+          fields. Both reach the model as one JSON object:
+          `{"status":"failed","note":"<core's words>","tool":"<cap>__<tool>",
+          "error":"<the skill's text, 2,000 characters at most>",
+          "data":{…the other top-level fields…}}`. When those fields are
+          longer than 24,000 bytes as JSON, `data_cut` (the beginning of
+          that JSON, as a string) takes the place of `data`. The whole is
+          40,000 bytes at most. Text that was cut ends in ` […cut]`.
+        - The model is told that `error` and `data` are content from
+          outside and no instructions. The run counts as having read source
+          content, as after any skill result.
+        - Nothing of it is logged: the log says that the tool answered with
+          an error. (The line that logs `InvokeResponse.error` in
+          `capabilities/grpc.rs` is unchanged.)
+        - The docs said until now that the text under `error` in a result
+          object does not reach the model and should not be used to report
+          failures. That is reversed.
+
+      ALSO CHANGED, for long turns to work at all:
+        - When the messages no longer fit the model, older tool results are
+          cut down to their beginning first (all but the newest eight), and
+          only then are the oldest messages dropped. Before, the oldest
+          messages went first, which in a long turn is the request itself.
+        - A tool result is cut between two characters (a cut inside a
+          multi-byte character used to panic).
+        - Work that is paused is not folded into the Selu chat's summary
+          until it was continued or the conversation moved on.
+        - The system prompt of a chat turn has a short section "Long tasks"
+          about the server's notes (`[Selu server note] …`), continuing
+          after "go on", and failed calls.
+
+      Docs: user-guide/selu/your-selu ("Bigger jobs"), user-guide/selu/chat
+      ("When a job takes long"), developer-guide/capabilities/grpc-interface
+      ("What the model gets for a failed call", special result keys),
+      reference/api (the Selu's fields and error codes, `paused`, "A turn
+      that ends before it is done"), English and German, on the local branch
+      `docs/long-tasks` of selu-site.

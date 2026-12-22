@@ -42,6 +42,8 @@ export type Message = {
   about_card_title?: string | null
   /** Said in a voice conversation: recognised from the person's voice, or said aloud by the Selu. */
   spoken?: boolean
+  /** The reply of a turn that had to stop before it was done: it says how far the Selu got, and the next message ("go on") continues the work. */
+  paused?: boolean
   tool_calls?: unknown
   attachments?: MessageAttachment[] | null
 }

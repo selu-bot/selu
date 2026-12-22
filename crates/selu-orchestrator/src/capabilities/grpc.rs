@@ -178,14 +178,19 @@ impl CapabilityGrpcClient {
                 tool = %tool_name,
                 "Capability returned error: {}", response.error
             );
-            return Err(failure::at(
-                CallStage::ToolError,
+            // The error field carries the tool's words and nothing else.
+            let said = failure::Said {
+                error: response.error.clone(),
+                data: None,
+            };
+            return Err(failure::tool_said(
                 anyhow!(
                     "Capability '{}' tool '{}' returned error: {}",
                     self.capability_id,
                     tool_name,
                     response.error
                 ),
+                said,
             ));
         }
 
@@ -211,25 +216,37 @@ impl CapabilityGrpcClient {
         tool_name: &str,
         result: String,
     ) -> Result<String> {
-        let reported_error = serde_json::from_str::<Value>(&result)
+        // A result that is an object with an `error` that says something is
+        // a failed call. The error this returns reads the same whatever the
+        // tool wrote (it is logged and recorded); what the tool wrote, and
+        // everything else in the result, travels beside it (`failure::Said`)
+        // for the model that made the call.
+        let said = serde_json::from_str::<Value>(&result)
             .ok()
-            .and_then(|value| value.as_object().cloned())
-            .and_then(|object| object.get("error").cloned())
-            .is_some_and(|error| match error {
-                Value::Null | Value::Bool(false) => false,
-                Value::String(message) => !message.trim().is_empty(),
-                _ => true,
+            .and_then(|value| match value {
+                Value::Object(object) => Some(object),
+                _ => None,
+            })
+            .and_then(|mut object| {
+                let error = match object.remove("error")? {
+                    Value::Null | Value::Bool(false) => return None,
+                    Value::String(message) if message.trim().is_empty() => return None,
+                    Value::String(message) => message,
+                    other => other.to_string(),
+                };
+                let data = (!object.is_empty()).then(|| Value::Object(object).to_string());
+                Some(failure::Said { error, data })
             });
 
-        if reported_error {
+        if let Some(said) = said {
             warn!(
                 capability = %capability_id,
                 tool = %tool_name,
-                "Capability returned a legacy error in result_json"
+                "Capability returned an error in result_json"
             );
-            return Err(failure::at(
-                CallStage::ToolError,
+            return Err(failure::tool_said(
                 anyhow!("Capability '{capability_id}' tool '{tool_name}' reported an error"),
+                said,
             ));
         }
 

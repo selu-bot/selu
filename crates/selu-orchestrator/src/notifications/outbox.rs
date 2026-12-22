@@ -236,6 +236,7 @@ async fn post_to_main_thread(state: &AppState, user_id: &str, card: &Card) -> Re
                     spoken: false,
                     about_card_id: None,
                     about_card_title: None,
+                    paused: false,
                 },
             }),
         )

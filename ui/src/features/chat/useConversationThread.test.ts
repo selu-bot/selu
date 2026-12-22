@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ApiError, api } from '../../api'
-import { aboutFields, arrivalAtTop, cardIsGone, cardSentWith, isSomethingToSee, keepOlder, NEAR_TOP_PX, pageIsInFront, placeMessage, readBackUntil, withOlderPage } from './useConversationThread'
+import { aboutFields, arrivalAtTop, cardIsGone, cardSentWith, isSomethingToSee, keepOlder, NEAR_TOP_PX, offersGoOn, pageIsInFront, placeMessage, readBackUntil, withOlderPage } from './useConversationThread'
 
 describe('telling the server that a conversation is on screen', () => {
   it('is for what the phone would otherwise be notified of', () => {
@@ -207,5 +207,19 @@ describe('reading further back than the snapshot carries', () => {
     const nothing = vi.fn(async () => false)
     expect(await readBackUntil(() => false, nothing)).toBe(false)
     expect(nothing).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('offering "go on"', () => {
+  it('is for a conversation that ends with a reply saying the work had to stop', () => {
+    expect(offersGoOn([{ role: 'user' }, { role: 'assistant', paused: true }])).toBe(true)
+  })
+
+  it('is gone once anything follows that reply, and is never there for an ordinary one', () => {
+    expect(offersGoOn([{ role: 'assistant', paused: true }, { role: 'user' }])).toBe(false)
+    expect(offersGoOn([{ role: 'assistant', paused: true }, { role: 'assistant' }])).toBe(false)
+    expect(offersGoOn([{ role: 'user' }, { role: 'assistant' }])).toBe(false)
+    expect(offersGoOn([{ role: 'user' }, { role: 'assistant', paused: false }])).toBe(false)
+    expect(offersGoOn([])).toBe(false)
   })
 })

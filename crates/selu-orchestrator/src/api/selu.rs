@@ -270,6 +270,9 @@ mod tests {
                 "day_start_local": null,
                 "briefing_mode": "when_useful",
                 "private_mode": false,
+                "task_length": "normal",
+                "task_extend": true,
+                "task_stop_when_stuck": true,
                 "reach_options": [],
             })
         );

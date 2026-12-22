@@ -230,6 +230,20 @@ pub async fn fold_older_messages(
     else {
         return Ok(FoldOutcome::NotMain);
     };
+    // Work that is paused stays word for word, calls and answers included,
+    // until it was continued or the conversation moved on: a summary keeps
+    // none of what the tools answered.
+    let pipe_id = sqlx::query_scalar!("SELECT pipe_id FROM threads WHERE id = ?", thread_id)
+        .fetch_optional(db)
+        .await?;
+    if let Some(pipe_id) = pipe_id {
+        if super::context::paused_work(db, &pipe_id, thread_id)
+            .await?
+            .is_some()
+        {
+            return Ok(FoldOutcome::WithinBudget);
+        }
+    }
     let previous_summary = thread.summary.unwrap_or_default();
     let previous_mark = thread.summary_through;
     let scope = summary_scope(db, thread_id).await?;

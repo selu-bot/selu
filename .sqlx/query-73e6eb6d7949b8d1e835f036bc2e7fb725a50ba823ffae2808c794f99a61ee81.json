@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT paused, created_at, rowid AS \"rowid!\" FROM messages\n           WHERE thread_id = ? AND pipe_id = ? AND compacted = 0\n             AND role = 'assistant' AND tool_calls_json IS NULL AND card_id IS NULL\n           ORDER BY created_at DESC, rowid DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "paused",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "paused"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "rowid!",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "rowid"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "73e6eb6d7949b8d1e835f036bc2e7fb725a50ba823ffae2808c794f99a61ee81"
+}

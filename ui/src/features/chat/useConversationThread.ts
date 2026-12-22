@@ -222,6 +222,14 @@ export function useConversationThread(selected: string | null) {
       setPhotoSelectionBusy(false)
     }
   }
+  // The newest message is a reply that says the work had to stop before it
+  // was done: "go on" is offered as a button, and is an ordinary message.
+  const canGoOn = !active && !send.isPending && offersGoOn(visibleMessages) && !draft.trim() && photos.length === 0 && !reply
+  const goOn = () => {
+    if (!selected || !canGoOn) return
+    send.mutate({ text: t('goOn'), about: null, messageId: messageIdForSend(null), selectedPhotos: [] })
+  }
+
   const submit = () => {
     const text = draft.trim()
     if (!selected || (!text && photos.length === 0) || active || send.isPending) return
@@ -257,6 +265,9 @@ export function useConversationThread(selected: string | null) {
     answer: (card: CardReply | null) => { setReply(card); setRetryMessageId(null) },
     removePhoto: (id: string) => { setRetryMessageId(null); setPhotos((current) => current.filter((photo) => photo.id !== id)) },
     submit,
+    /** The Selu stopped before it was done and nothing else is being written: "go on" can be said with one tap. */
+    canGoOn,
+    goOn,
     decideApproval,
     rateTurn,
   }
@@ -310,6 +321,12 @@ export const NEAR_TOP_PX = 240
  * person has been further down again (which they are as soon as a page
  * stands above what they were reading).
  */
+/** Whether the conversation ends with a reply that says the work had to stop before it was done. Anything after it — the person's next words, a card — and the offer is gone. */
+export function offersGoOn(messages: Pick<Message, 'role' | 'paused'>[]): boolean {
+  const newest = messages[messages.length - 1]
+  return newest?.role === 'assistant' && newest.paused === true
+}
+
 export function arrivalAtTop(ready: boolean, scrollTop: number): { ready: boolean; load: boolean } {
   if (scrollTop > NEAR_TOP_PX) return { ready: true, load: false }
   return { ready: false, load: ready }

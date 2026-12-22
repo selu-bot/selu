@@ -30,6 +30,7 @@ const MAX_JSON_BYTES: usize = 8 * 1024;
 pub const PROACTIVITY_LEVELS: [&str; 3] = ["quiet", "balanced", "eager"];
 const INDEPENDENCE_LEVELS: [&str; 3] = ["careful", "balanced", "trusted"];
 const BRIEFING_MODES: [&str; 3] = ["always", "when_useful", "never"];
+pub const TASK_LENGTHS: [&str; 3] = ["short", "normal", "long"];
 
 /// What may be changed by talking. Everything else changes what the Selu may
 /// do or where the user's data goes, so it is changed in the settings only.
@@ -46,7 +47,11 @@ pub const CHAT_FIELDS: [&str; 11] = [
     "quiet_end_local",
     "briefing_mode",
 ];
-const SETTINGS_ONLY_FIELDS: [&str; 5] = [
+const SETTINGS_ONLY_FIELDS: [&str; 8] = [
+    // How far one turn may go: never something a turn decides for itself.
+    "task_length",
+    "task_extend",
+    "task_stop_when_stuck",
     "independence",
     "private_mode",
     "look",
@@ -90,6 +95,12 @@ pub struct Persona {
     /// `always`, `when_useful` or `never`.
     pub briefing_mode: String,
     pub private_mode: bool,
+    /// How long it keeps at one thing: `short`, `normal` or `long`.
+    pub task_length: String,
+    /// It is given a little more when it is visibly getting somewhere.
+    pub task_extend: bool,
+    /// It stops early when it goes in circles.
+    pub task_stop_when_stuck: bool,
 }
 
 impl Default for Persona {
@@ -111,9 +122,18 @@ impl Default for Persona {
             day_start_local: None,
             briefing_mode: "when_useful".to_string(),
             private_mode: false,
+            task_length: "normal".to_string(),
+            task_extend: true,
+            task_stop_when_stuck: true,
         }
     }
 }
+
+/// From how many rounds left on a turn is told how many are left.
+pub const TASK_WARN_AT: u32 = 5;
+/// How often a turn that is getting somewhere is given more, a quarter of
+/// its rounds each time.
+pub const TASK_EXTENSIONS: u32 = 2;
 
 /// Read `HH:MM` (an hour without a leading zero is accepted too).
 pub fn parse_local_time(text: &str) -> Option<NaiveTime> {
@@ -153,6 +173,33 @@ impl Persona {
             .unwrap_or_else(|| self.quiet_end())
     }
 
+    /// How far one of this person's turns may go (see `llm::allowance`).
+    ///
+    /// | `task_length` | rounds | with more, at most | time |
+    /// |---|---|---|---|
+    /// | `short`  | 30  | 44  | 15 minutes |
+    /// | `normal` | 60  | 90  | 30 minutes |
+    /// | `long`   | 120 | 180 | 60 minutes |
+    ///
+    /// The time does not count waiting for the person's yes. A word that is
+    /// not known is read as `normal`.
+    pub fn allowance(&self) -> crate::llm::allowance::Allowance {
+        let (rounds, minutes) = match self.task_length.as_str() {
+            "short" => (30, 15),
+            "long" => (120, 60),
+            _ => (60, 30),
+        };
+        crate::llm::allowance::Allowance {
+            rounds,
+            extend_by: rounds / 4,
+            extensions: if self.task_extend { TASK_EXTENSIONS } else { 0 },
+            wall_time: Some(std::time::Duration::from_secs(minutes * 60)),
+            warn_at: TASK_WARN_AT,
+            stop_when_stuck: self.task_stop_when_stuck,
+            wrap_up: true,
+        }
+    }
+
     /// The JSON every client gets: the columns by name, `look` and `voice`
     /// as objects, `private_mode` as a boolean.
     pub fn to_json(&self) -> Value {
@@ -179,6 +226,9 @@ impl Persona {
             "day_start_local": self.day_start_local,
             "briefing_mode": self.briefing_mode,
             "private_mode": self.private_mode,
+            "task_length": self.task_length,
+            "task_extend": self.task_extend,
+            "task_stop_when_stuck": self.task_stop_when_stuck,
         })
     }
 }
@@ -188,7 +238,8 @@ pub async fn load(db: &SqlitePool, user_id: &str) -> Result<Persona> {
     let row = sqlx::query!(
         r#"SELECT name, user_nickname, look_json, voice_json, warmth, humour, brevity, formality,
                   custom_instructions, proactivity, independence,
-                  quiet_start_local, quiet_end_local, day_start_local, briefing_mode, private_mode
+                  quiet_start_local, quiet_end_local, day_start_local, briefing_mode, private_mode,
+                  task_length, task_extend, task_stop_when_stuck
            FROM selu_persona WHERE user_id = ?"#,
         user_id
     )
@@ -212,6 +263,9 @@ pub async fn load(db: &SqlitePool, user_id: &str) -> Result<Persona> {
             day_start_local: row.day_start_local,
             briefing_mode: row.briefing_mode,
             private_mode: row.private_mode != 0,
+            task_length: row.task_length,
+            task_extend: row.task_extend != 0,
+            task_stop_when_stuck: row.task_stop_when_stuck != 0,
         },
         None => Persona::default(),
     })
@@ -234,12 +288,15 @@ pub async fn load_or_default(db: &SqlitePool, user_id: &str) -> Persona {
 
 pub(crate) async fn store(db: &SqlitePool, user_id: &str, persona: &Persona) -> Result<()> {
     let private_mode = i64::from(persona.private_mode);
+    let task_extend = i64::from(persona.task_extend);
+    let task_stop_when_stuck = i64::from(persona.task_stop_when_stuck);
     sqlx::query!(
         "INSERT INTO selu_persona
              (user_id, name, user_nickname, look_json, voice_json, warmth, humour, brevity,
               formality, custom_instructions, proactivity, independence,
-              quiet_start_local, quiet_end_local, day_start_local, briefing_mode, private_mode)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              quiet_start_local, quiet_end_local, day_start_local, briefing_mode, private_mode,
+              task_length, task_extend, task_stop_when_stuck)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET
              name = excluded.name, user_nickname = excluded.user_nickname,
              look_json = excluded.look_json, voice_json = excluded.voice_json,
@@ -253,6 +310,8 @@ pub(crate) async fn store(db: &SqlitePool, user_id: &str, persona: &Persona) -> 
              routine_learned_at = CASE WHEN excluded.day_start_local IS selu_persona.day_start_local
                                        THEN selu_persona.routine_learned_at END,
              briefing_mode = excluded.briefing_mode, private_mode = excluded.private_mode,
+             task_length = excluded.task_length, task_extend = excluded.task_extend,
+             task_stop_when_stuck = excluded.task_stop_when_stuck,
              updated_at = datetime('now')",
         user_id,
         persona.name,
@@ -270,7 +329,10 @@ pub(crate) async fn store(db: &SqlitePool, user_id: &str, persona: &Persona) -> 
         persona.quiet_end_local,
         persona.day_start_local,
         persona.briefing_mode,
-        private_mode
+        private_mode,
+        persona.task_length,
+        task_extend,
+        task_stop_when_stuck
     )
     .execute(db)
     .await?;
@@ -365,6 +427,16 @@ pub const PRIVATE_MODE_INVALID: Problem = problem(
     "persona.private_mode_invalid",
     "Private mode can only be on or off.",
     "Der private Modus kann nur an oder aus sein.",
+);
+pub const TASK_LENGTH_INVALID: Problem = problem(
+    "persona.task_length_invalid",
+    "Please choose short, normal or long.",
+    "Bitte wähle kurz, normal oder lang.",
+);
+pub const SWITCH_INVALID: Problem = problem(
+    "persona.switch_invalid",
+    "This can only be on or off.",
+    "Das kann nur an oder aus sein.",
 );
 pub const LOOK_INVALID: Problem = problem(
     "persona.look_invalid",
@@ -549,6 +621,13 @@ fn apply(
             "private_mode" => {
                 persona.private_mode = value.as_bool().ok_or(PRIVATE_MODE_INVALID)?;
             }
+            "task_length" => {
+                persona.task_length = one_of(value, &TASK_LENGTHS, TASK_LENGTH_INVALID)?;
+            }
+            "task_extend" => persona.task_extend = value.as_bool().ok_or(SWITCH_INVALID)?,
+            "task_stop_when_stuck" => {
+                persona.task_stop_when_stuck = value.as_bool().ok_or(SWITCH_INVALID)?;
+            }
             "look" => persona.look_json = stored_object(value, LOOK_INVALID)?,
             "voice" => persona.voice_json = stored_object(value, VOICE_INVALID)?,
             _ => return Err(FIELD_UNKNOWN),
@@ -620,6 +699,71 @@ pub(crate) mod tests {
         assert_eq!(persona.quiet_start().format("%H:%M").to_string(), "22:00");
         assert_eq!(persona.quiet_end().format("%H:%M").to_string(), "07:00");
         assert_eq!(persona.day_start(), persona.quiet_end());
+    }
+
+    #[test]
+    fn how_long_it_keeps_at_one_thing_is_a_setting_with_bounds() {
+        use std::time::Duration;
+        // The default goes further than the 32 rounds every turn used to have.
+        let normal = Persona::default().allowance();
+        assert_eq!(Persona::default().task_length, "normal");
+        assert_eq!((normal.rounds, normal.most_rounds()), (60, 90));
+        assert_eq!(normal.wall_time, Some(Duration::from_secs(30 * 60)));
+        assert_eq!(normal.warn_at, 5);
+        assert!(normal.stop_when_stuck && normal.wrap_up);
+
+        let of = |length: &str| {
+            changed(json!({ "task_length": length }), Scope::Settings)
+                .unwrap()
+                .allowance()
+        };
+        assert_eq!((of("short").rounds, of("short").most_rounds()), (30, 44));
+        assert_eq!(of("short").wall_time, Some(Duration::from_secs(15 * 60)));
+        assert_eq!((of("LONG").rounds, of("long").most_rounds()), (120, 180));
+        assert_eq!(of("long").wall_time, Some(Duration::from_secs(60 * 60)));
+        // Every choice has an end: rounds, more at most twice, and time.
+        for length in TASK_LENGTHS {
+            let allowance = of(length);
+            assert!(allowance.rounds > 0 && allowance.most_rounds() <= 180);
+            assert!(allowance.wall_time.is_some());
+        }
+
+        // Both switches can be turned off, each on its own.
+        let plain = changed(
+            json!({ "task_extend": false, "task_stop_when_stuck": false }),
+            Scope::Settings,
+        )
+        .unwrap();
+        assert_eq!(plain.allowance().most_rounds(), 60);
+        assert!(!plain.allowance().stop_when_stuck);
+        assert_eq!(plain.to_json()["task_extend"], false);
+        assert_eq!(Persona::default().to_json()["task_length"], "normal");
+        assert_eq!(Persona::default().to_json()["task_stop_when_stuck"], true);
+
+        for (changes, code) in [
+            (
+                json!({"task_length": "endless"}),
+                "persona.task_length_invalid",
+            ),
+            (json!({"task_length": 500}), "persona.task_length_invalid"),
+            (json!({"task_length": null}), "persona.cannot_be_empty"),
+            (json!({"task_extend": "yes"}), "persona.switch_invalid"),
+            (json!({"task_stop_when_stuck": 0}), "persona.switch_invalid"),
+        ] {
+            assert_eq!(refused(changes.clone()), code, "{changes}");
+        }
+        // The Selu cannot give itself more by being asked to in a chat.
+        for (field, value) in [
+            ("task_length", json!("long")),
+            ("task_extend", json!(true)),
+            ("task_stop_when_stuck", json!(false)),
+        ] {
+            assert_eq!(
+                changed(json!({ field: value }), Scope::Chat).unwrap_err(),
+                SETTINGS_ONLY,
+                "{field}"
+            );
+        }
     }
 
     #[test]

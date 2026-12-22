@@ -185,6 +185,12 @@ pub struct ConversationMessage {
     pub about_card_id: Option<String>,
     /// That card's title when the message was stored. Always present.
     pub about_card_title: Option<String>,
+    /// The reply of a turn that ended before its task was done: it says how
+    /// far the Selu got. The work is kept, and the person's next message
+    /// ("go on") continues it; a client may offer that as a button while
+    /// this is the newest message.
+    #[serde(default)]
+    pub paused: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -539,9 +545,10 @@ type MessageRow = (
     Option<String>,
     f64,
     i64,
+    i64,
 );
 
-const MESSAGE_COLUMNS: &str = "id, role, content, created_at, tool_calls_json, tool_call_id, attachments_json, compacted, card_id, spoken, about_card_id, about_card_title, julianday(created_at), rowid";
+const MESSAGE_COLUMNS: &str = "id, role, content, created_at, tool_calls_json, tool_call_id, attachments_json, compacted, card_id, spoken, about_card_id, about_card_title, julianday(created_at), rowid, paused";
 
 fn message_from_row(r: MessageRow) -> Result<(ConversationMessage, Place)> {
     let place = Place {
@@ -561,6 +568,7 @@ fn message_from_row(r: MessageRow) -> Result<(ConversationMessage, Place)> {
         spoken: r.9 != 0,
         about_card_id: r.10,
         about_card_title: r.11,
+        paused: r.14 != 0,
     }
     .canonicalized()?;
     Ok((message, place))

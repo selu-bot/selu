@@ -362,6 +362,10 @@
 
   .jump-to-latest { position: absolute; right: 30px; bottom: 103px; display: flex; align-items: center; gap: 7px; padding: 8px 11px; border: 1px solid var(--line); border-radius: 999px; color: var(--ink-soft); background: var(--canvas-elevated); box-shadow: var(--shadow-soft); font-size: 10px; cursor: pointer; animation: message-arrive .2s both; }
   .jump-to-latest svg { width: 14px; }
+  .go-on { display: inline-flex; align-self: flex-start; align-items: center; gap: 8px; min-height: 40px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 999px; color: var(--ink); background: var(--canvas-elevated); box-shadow: var(--shadow-soft); font: inherit; font-size: 13px; cursor: pointer; animation: message-arrive .2s both; }
+  .go-on:hover { border-color: var(--ink-soft); }
+  .go-on:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; }
+  .go-on svg { width: 14px; }
   .welcome-state { align-self: center; justify-self: center; display: grid; max-width: 560px; justify-items: center; padding: 40px; text-align: center; }
   .welcome-mark { display: grid; width: 100px; height: 100px; place-items: center; margin-bottom: 24px; border-radius: 34px; background: linear-gradient(145deg, color-mix(in srgb, var(--blush) 13%, var(--panel-solid)), color-mix(in srgb, var(--amber) 12%, var(--panel-solid))); box-shadow: var(--shadow); transform: rotate(-3deg); }
   .welcome-mark .brand-word { display: none; }

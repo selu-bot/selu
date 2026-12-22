@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) AS \"count!: i64\" FROM messages\n           WHERE thread_id = ? AND pipe_id = ? AND compacted = 0\n             AND (created_at > ? OR (created_at = ? AND rowid >= ?))",
+  "describe": {
+    "columns": [
+      {
+        "name": "count!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "23f1093e8aa12f7c1b37e6a3c7b67afb33bcb0f5656485b4273b215c5e027fb2"
+}

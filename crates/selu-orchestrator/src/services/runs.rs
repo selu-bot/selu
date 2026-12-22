@@ -422,6 +422,7 @@ pub async fn open_run(state: &AppState, request: &RunRequest) -> Result<Run> {
                 spoken: false,
                 about_card_id: about.map(|about| about.id.clone()),
                 about_card_title: about.map(|about| about.title.clone()),
+                paused: false,
             };
             run.publish(
                 state,
@@ -638,6 +639,11 @@ impl Run {
             tracing::error!(run_id = %self.id, "Conversation run failed: {error:#}");
         }
         let stopped = matches!(&result, Ok(output) if output.stopped);
+        if matches!(&result, Ok(output) if output.paused) {
+            // It completed with an answer that says how far it got; the
+            // person's next message continues it.
+            tracing::info!(run_id = %self.id, "Conversation run ended before its task was done; its work waits to be continued");
+        }
         let (status, error_code) = if stopped {
             (RunStatus::Cancelled, None)
         } else {
@@ -830,6 +836,7 @@ fn persisted_user_message(
         spoken: false,
         about_card_id,
         about_card_title,
+        paused: false,
     }
 }
 

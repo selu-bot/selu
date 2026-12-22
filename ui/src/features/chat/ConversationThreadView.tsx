@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowDown } from 'lucide-react'
+import { ArrowDown, Play } from 'lucide-react'
 import type { Message, SlashCommand } from '../../api'
 import { ActivityTrail, ApprovalCard, ConversationMessage, StreamingMessage } from '../../components/ConversationMessage'
 import { Composer } from '../../components/Composer'
@@ -116,6 +116,7 @@ export function ConversationThreadView({ thread, language, timezone, supportsPho
       {snapshot.isLoading && <MessageSkeleton />}
       <i hidden ref={start} />
       {visibleMessages.map((message) => renderMessage?.(message) ?? <ConversationMessage key={message.id} message={message} language={language} timezone={timezone} onShowAbout={message.about_card_id ? showCard?.(message.about_card_id) : undefined} feedback={message.id === thread.latestReplyId && thread.id ? { rating: snapshot.data?.latest_turn_rating ?? null, busy: thread.rateTurn.isPending, onRate: (rating) => thread.rateTurn.mutate({ id: thread.id!, rating }) } : undefined} />)}
+      {thread.canGoOn && !approval && !spoken && !readOnlyNote && <button type="button" className="go-on" title={t('goOnHint')} onClick={thread.goOn}><Play aria-hidden="true" />{t('goOn')}</button>}
       <ActivityTrail items={thread.progress} active={active} />
       {!pinApproval && approvalCard}
       <StreamingMessage parts={thread.streamedParts} text={thread.streamedText} />

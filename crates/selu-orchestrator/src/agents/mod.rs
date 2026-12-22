@@ -3,10 +3,13 @@ pub mod artifacts;
 pub mod bundled;
 pub mod context;
 pub mod engine;
+pub mod failed_call;
 pub mod image_tools;
 pub mod improvement;
 pub mod loader;
 pub mod localization;
+#[cfg(test)]
+mod long_task_tests;
 pub mod main_thread;
 pub mod marketplace;
 pub mod memory;

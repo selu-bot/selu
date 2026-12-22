@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT name, user_nickname, look_json, voice_json, warmth, humour, brevity, formality,\n                  custom_instructions, proactivity, independence,\n                  quiet_start_local, quiet_end_local, day_start_local, briefing_mode, private_mode\n           FROM selu_persona WHERE user_id = ?",
+  "query": "SELECT name, user_nickname, look_json, voice_json, warmth, humour, brevity, formality,\n                  custom_instructions, proactivity, independence,\n                  quiet_start_local, quiet_end_local, day_start_local, briefing_mode, private_mode,\n                  task_length, task_extend, task_stop_when_stuck\n           FROM selu_persona WHERE user_id = ?",
   "describe": {
     "columns": [
       {
@@ -178,6 +178,39 @@
             "name": "private_mode"
           }
         }
+      },
+      {
+        "name": "task_length",
+        "ordinal": 16,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "selu_persona",
+            "name": "task_length"
+          }
+        }
+      },
+      {
+        "name": "task_extend",
+        "ordinal": 17,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "selu_persona",
+            "name": "task_extend"
+          }
+        }
+      },
+      {
+        "name": "task_stop_when_stuck",
+        "ordinal": 18,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "selu_persona",
+            "name": "task_stop_when_stuck"
+          }
+        }
       }
     ],
     "parameters": {
@@ -199,8 +232,11 @@
       false,
       true,
       false,
+      false,
+      false,
+      false,
       false
     ]
   },
-  "hash": "d09f9cd8a83d21e59facc459db74e73041de10090fffa98563df2cef2375812c"
+  "hash": "0c0b986cd57b66fdeae58bd0f4f3a5b580248d8b7637906bf07224523307acfc"
 }

@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT created_at, rowid AS \"rowid!\" FROM messages\n               WHERE thread_id = ? AND pipe_id = ? AND compacted = 0 AND role = 'user'\n                 AND (created_at < ? OR (created_at = ? AND rowid < ?))\n               ORDER BY created_at DESC, rowid DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "created_at",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "rowid!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "rowid"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "2fcc7ca394f60ab388e039a67fdbceec60601cd06a7bb63fb0bfee6d6b68d810"
+}
