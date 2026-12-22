@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT name, user_nickname, look_json, voice_json, warmth, humour, brevity, formality,\n                  custom_instructions, proactivity, independence,\n                  quiet_start_local, quiet_end_local, day_start_local, briefing_mode, private_mode,\n                  task_length, task_extend, task_stop_when_stuck\n           FROM selu_persona WHERE user_id = ?",
+  "query": "SELECT name, user_nickname, look_json, voice_json, warmth, humour, brevity, formality,\n                  custom_instructions, proactivity, independence,\n                  quiet_start_local, quiet_end_local, day_start_local, briefing_mode, private_mode,\n                  task_length, task_extend, task_stop_when_stuck, chat_cards\n           FROM selu_persona WHERE user_id = ?",
   "describe": {
     "columns": [
       {
@@ -211,6 +211,17 @@
             "name": "task_stop_when_stuck"
           }
         }
+      },
+      {
+        "name": "chat_cards",
+        "ordinal": 19,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "selu_persona",
+            "name": "chat_cards"
+          }
+        }
       }
     ],
     "parameters": {
@@ -235,8 +246,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "0c0b986cd57b66fdeae58bd0f4f3a5b580248d8b7637906bf07224523307acfc"
+  "hash": "57d42ddd27734d801a028f792165b12fa717ffbaf610d3c34db808379152aeaf"
 }

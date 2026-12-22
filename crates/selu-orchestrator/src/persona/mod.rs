@@ -31,6 +31,9 @@ pub const PROACTIVITY_LEVELS: [&str; 3] = ["quiet", "balanced", "eager"];
 const INDEPENDENCE_LEVELS: [&str; 3] = ["careful", "balanced", "trusted"];
 const BRIEFING_MODES: [&str; 3] = ["always", "when_useful", "never"];
 pub const TASK_LENGTHS: [&str; 3] = ["short", "normal", "long"];
+/// How cards show in the Selu chat: each whole, folded into one small line
+/// where they arrived by themselves, or only on Today.
+pub const CHAT_CARDS: [&str; 3] = ["full", "line", "today"];
 
 /// What may be changed by talking. Everything else changes what the Selu may
 /// do or where the user's data goes, so it is changed in the settings only.
@@ -47,11 +50,13 @@ pub const CHAT_FIELDS: [&str; 11] = [
     "quiet_end_local",
     "briefing_mode",
 ];
-const SETTINGS_ONLY_FIELDS: [&str; 8] = [
+const SETTINGS_ONLY_FIELDS: [&str; 9] = [
     // How far one turn may go: never something a turn decides for itself.
     "task_length",
     "task_extend",
     "task_stop_when_stuck",
+    // How the chat looks is for the person to choose on its settings page.
+    "chat_cards",
     "independence",
     "private_mode",
     "look",
@@ -101,6 +106,9 @@ pub struct Persona {
     pub task_extend: bool,
     /// It stops early when it goes in circles.
     pub task_stop_when_stuck: bool,
+    /// How cards show in the Selu chat: `full`, `line` or `today`. Only
+    /// kept here; the apps read it and fold the chat themselves.
+    pub chat_cards: String,
 }
 
 impl Default for Persona {
@@ -125,6 +133,7 @@ impl Default for Persona {
             task_length: "normal".to_string(),
             task_extend: true,
             task_stop_when_stuck: true,
+            chat_cards: "line".to_string(),
         }
     }
 }
@@ -229,6 +238,7 @@ impl Persona {
             "task_length": self.task_length,
             "task_extend": self.task_extend,
             "task_stop_when_stuck": self.task_stop_when_stuck,
+            "chat_cards": self.chat_cards,
         })
     }
 }
@@ -239,7 +249,7 @@ pub async fn load(db: &SqlitePool, user_id: &str) -> Result<Persona> {
         r#"SELECT name, user_nickname, look_json, voice_json, warmth, humour, brevity, formality,
                   custom_instructions, proactivity, independence,
                   quiet_start_local, quiet_end_local, day_start_local, briefing_mode, private_mode,
-                  task_length, task_extend, task_stop_when_stuck
+                  task_length, task_extend, task_stop_when_stuck, chat_cards
            FROM selu_persona WHERE user_id = ?"#,
         user_id
     )
@@ -266,6 +276,7 @@ pub async fn load(db: &SqlitePool, user_id: &str) -> Result<Persona> {
             task_length: row.task_length,
             task_extend: row.task_extend != 0,
             task_stop_when_stuck: row.task_stop_when_stuck != 0,
+            chat_cards: row.chat_cards,
         },
         None => Persona::default(),
     })
@@ -295,8 +306,8 @@ pub(crate) async fn store(db: &SqlitePool, user_id: &str, persona: &Persona) -> 
              (user_id, name, user_nickname, look_json, voice_json, warmth, humour, brevity,
               formality, custom_instructions, proactivity, independence,
               quiet_start_local, quiet_end_local, day_start_local, briefing_mode, private_mode,
-              task_length, task_extend, task_stop_when_stuck)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              task_length, task_extend, task_stop_when_stuck, chat_cards)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET
              name = excluded.name, user_nickname = excluded.user_nickname,
              look_json = excluded.look_json, voice_json = excluded.voice_json,
@@ -312,6 +323,7 @@ pub(crate) async fn store(db: &SqlitePool, user_id: &str, persona: &Persona) -> 
              briefing_mode = excluded.briefing_mode, private_mode = excluded.private_mode,
              task_length = excluded.task_length, task_extend = excluded.task_extend,
              task_stop_when_stuck = excluded.task_stop_when_stuck,
+             chat_cards = excluded.chat_cards,
              updated_at = datetime('now')",
         user_id,
         persona.name,
@@ -332,7 +344,8 @@ pub(crate) async fn store(db: &SqlitePool, user_id: &str, persona: &Persona) -> 
         private_mode,
         persona.task_length,
         task_extend,
-        task_stop_when_stuck
+        task_stop_when_stuck,
+        persona.chat_cards
     )
     .execute(db)
     .await?;
@@ -432,6 +445,11 @@ pub const TASK_LENGTH_INVALID: Problem = problem(
     "persona.task_length_invalid",
     "Please choose short, normal or long.",
     "Bitte wähle kurz, normal oder lang.",
+);
+pub const CHAT_CARDS_INVALID: Problem = problem(
+    "persona.chat_cards_invalid",
+    "Please choose one of the three ways cards can show in the chat.",
+    "Bitte wähle eine der drei Arten, wie Karten im Chat erscheinen.",
 );
 pub const SWITCH_INVALID: Problem = problem(
     "persona.switch_invalid",
@@ -624,6 +642,9 @@ fn apply(
             "task_length" => {
                 persona.task_length = one_of(value, &TASK_LENGTHS, TASK_LENGTH_INVALID)?;
             }
+            "chat_cards" => {
+                persona.chat_cards = one_of(value, &CHAT_CARDS, CHAT_CARDS_INVALID)?;
+            }
             "task_extend" => persona.task_extend = value.as_bool().ok_or(SWITCH_INVALID)?,
             "task_stop_when_stuck" => {
                 persona.task_stop_when_stuck = value.as_bool().ok_or(SWITCH_INVALID)?;
@@ -699,6 +720,38 @@ pub(crate) mod tests {
         assert_eq!(persona.quiet_start().format("%H:%M").to_string(), "22:00");
         assert_eq!(persona.quiet_end().format("%H:%M").to_string(), "07:00");
         assert_eq!(persona.day_start(), persona.quiet_end());
+    }
+
+    #[test]
+    fn how_cards_show_in_the_chat_is_one_of_three_and_only_a_setting() {
+        // Folded into one small line unless the person says otherwise.
+        assert_eq!(Persona::default().chat_cards, "line");
+        assert_eq!(Persona::default().to_json()["chat_cards"], "line");
+        for choice in CHAT_CARDS {
+            let persona = changed(json!({ "chat_cards": choice }), Scope::Settings).unwrap();
+            assert_eq!(persona.to_json()["chat_cards"], choice);
+        }
+        assert_eq!(
+            changed(json!({ "chat_cards": "TODAY" }), Scope::Settings)
+                .unwrap()
+                .chat_cards,
+            "today"
+        );
+        for (changes, code) in [
+            (
+                json!({"chat_cards": "hidden"}),
+                "persona.chat_cards_invalid",
+            ),
+            (json!({"chat_cards": true}), "persona.chat_cards_invalid"),
+            (json!({"chat_cards": null}), "persona.cannot_be_empty"),
+        ] {
+            assert_eq!(refused(changes.clone()), code, "{changes}");
+        }
+        // Not something the Selu changes because a chat asked it to.
+        assert_eq!(
+            changed(json!({ "chat_cards": "full" }), Scope::Chat).unwrap_err(),
+            SETTINGS_ONLY
+        );
     }
 
     #[test]

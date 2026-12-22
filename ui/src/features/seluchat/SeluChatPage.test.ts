@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import type { Message } from '../../api'
 import type { Card } from '../home/forYouApi'
-import { cardForMessage, cardToShow, statusLine } from './SeluChatPage'
+import { cardForMessage, cardToShow, foldedCardsLine, statusLine } from './SeluChatPage'
 
 const card = (id: string, title: string, body: string) => ({ id, title, body_md: body, status: 'delivered' }) as unknown as Card
 const message = (content: string, extra: Partial<Message> = {}) => ({ id: 'm1', role: 'assistant', content, ...extra }) as unknown as Message
 const copy = {
   quiet: 'quiet', oneThing: 'one', manyThings: '{count} things', needsOk: 'ok?', thinking: 'thinking', done: 'done',
   wentWrong: 'wrong', reconnecting: 'reconnecting', resting: 'resting',
+  cardsNewOne: '1 new card · also on Today', cardsNewMany: '{count} new cards · also on Today', cardsEarlierOne: '1 earlier card', cardsEarlierMany: '{count} earlier cards',
+  cardsShowOne: 'Show it here', cardsShowMany: 'Show them here', cardsHideOne: 'Hide it', cardsHideMany: 'Hide them',
 } as unknown as Parameters<typeof statusLine>[2]
 
 describe('cards in the Selu chat', () => {
@@ -79,5 +81,21 @@ describe('the status line', () => {
 
   it('is quiet when nothing is going on', () => {
     expect(statusLine('resting', facts, copy)).toBe('quiet')
+  })
+})
+
+describe('the line of cards that came by themselves', () => {
+  it('says how many wait and that they are on Today as well', () => {
+    expect(foldedCardsLine({ kind: 'new', count: 2 }, false, copy)).toEqual({ text: '2 new cards · also on Today', label: '2 new cards, also on Today. Show them here' })
+    expect(foldedCardsLine({ kind: 'new', count: 1 }, false, copy)).toEqual({ text: '1 new card · also on Today', label: '1 new card, also on Today. Show it here' })
+  })
+
+  it('says how many there were once none waits', () => {
+    expect(foldedCardsLine({ kind: 'earlier', count: 3 }, false, copy).text).toBe('3 earlier cards')
+    expect(foldedCardsLine({ kind: 'earlier', count: 1 }, false, copy).label).toBe('1 earlier card. Show it here')
+  })
+
+  it('says that it closes while it is open', () => {
+    expect(foldedCardsLine({ kind: 'earlier', count: 3 }, true, copy).label).toBe('3 earlier cards. Hide them')
   })
 })

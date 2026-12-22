@@ -1,12 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, Play } from 'lucide-react'
 import type { Message, SlashCommand } from '../../api'
-import { ActivityTrail, ApprovalCard, ConversationMessage, StreamingMessage } from '../../components/ConversationMessage'
+import { ApprovalCard, ConversationMessage, StreamingMessage } from '../../components/ConversationMessage'
 import { Composer } from '../../components/Composer'
 import { t } from '../../i18n'
 import { isSpokenIn } from '../voice/session'
 import { VoiceBar, VoiceLines, VoiceQuestion } from '../voice/VoiceBar'
 import { useVoice } from '../voice/VoiceProvider'
+import { LiveStepLine, StepLines } from './StepLines'
+import { conversationRows, foldIsOpen, runningSteps, toggleFold, type Place } from './stepFolding'
 import { arrivalAtTop, NEAR_TOP_PX, type ConversationThread } from './useConversationThread'
 
 type ThreadViewProps = {
@@ -19,6 +21,12 @@ type ThreadViewProps = {
   intro?: ReactNode
   /** Draws a message differently (a card in the Selu chat). Return null for the ordinary message. */
   renderMessage?: (message: Message) => ReactNode
+  /** How messages that stand for a card are placed: whole, folded into one line with their neighbours, or not at all. Messages it does not name are shown as they are. */
+  places?: ReadonlyMap<string, Place>
+  /** Draws messages folded into one line; `draw` draws one of them as it would stand by itself. */
+  renderFold?: (messages: Message[], draw: (message: Message) => ReactNode) => ReactNode
+  /** Which of the page's own lines are open: any value that is another one whenever a line was opened or closed. */
+  foldsOpen?: unknown
   /** For a message about a card: how to go to that card, or nothing when it has no place here (any more). */
   showCard?: (cardId: string) => (() => void) | undefined
   /** Keep an open approval pinned above the composer instead of at the end of the messages. */
@@ -34,15 +42,33 @@ type ThreadViewProps = {
 }
 
 /** The messages of a conversation, what is happening right now, and the composer. */
-export function ConversationThreadView({ thread, language, timezone, supportsPhotoUploads, commands, intro, renderMessage, showCard, pinApproval = false, pinned, focusComposerKey, openAtId, readOnlyNote }: ThreadViewProps) {
+export function ConversationThreadView({ thread, language, timezone, supportsPhotoUploads, commands, intro, renderMessage, places, renderFold, foldsOpen, showCard, pinApproval = false, pinned, focusComposerKey, openAtId, readOnlyNote }: ThreadViewProps) {
   const viewport = useRef<HTMLDivElement>(null)
   const openedAt = useRef<string | null>(null)
   const [showJump, setShowJump] = useState(false)
   const { snapshot, visibleMessages, active } = thread
   const approval = snapshot.data?.pending_approval ?? null
+  // What the Selu did on the way to an answer is one line above the answer.
+  // While it is still at it — nothing of the answer is there yet, and it is
+  // not waiting for a yes or no — its last steps are told by the one live
+  // line at the end instead.
+  const rows = useMemo(() => conversationRows(visibleMessages, places), [visibleMessages, places])
+  const live = active && !approval && !thread.streamedText
+  const running = live ? runningSteps(rows) : null
+  // Which lines are open, by message (`foldIsOpen`); "!" marks the line of the steps that did not work.
+  const [openSteps, setOpenSteps] = useState<ReadonlySet<string>>(() => new Set())
+  // A line opened at the end puts what it holds below the screen and moves
+  // nothing — so nothing scrolled, and the way to the latest message has to
+  // be offered (or taken back) here.
+  useLayoutEffect(() => {
+    const node = viewport.current
+    if (node) setShowJump(node.scrollHeight - node.scrollTop - node.clientHeight > 180)
+  }, [openSteps, foldsOpen])
+  const drawMessage = (message: Message) => renderMessage?.(message) ?? <ConversationMessage key={message.id} message={message} language={language} timezone={timezone} onShowAbout={message.about_card_id ? showCard?.(message.about_card_id) : undefined} feedback={message.id === thread.latestReplyId && thread.id ? { rating: snapshot.data?.latest_turn_rating ?? null, busy: thread.rateTurn.isPending, onRate: (rating) => thread.rateTurn.mutate({ id: thread.id!, rating }) } : undefined} />
   // A voice conversation held here takes the composer's place; what is said forms at the end of the messages.
   const voice = useVoice()
   const spoken = isSpokenIn(voice.state, thread.id)
+  const goOnAfterId = !approval && !spoken && !readOnlyNote ? thread.goOnAfterId : null
   const canTalk = voice.offered && thread.id !== null && voice.state.phase === 'idle'
 
   // Older messages come in above what is being read. The first message that
@@ -88,7 +114,8 @@ export function ConversationThreadView({ thread, language, timezone, supportsPho
       target.scrollIntoView({ block: 'center' })
       return
     }
-    // Older messages above are no reason to go to the end.
+    // Older messages above are no reason to go to the end — and neither is
+    // a line that was opened or closed: nothing this runs on changes then.
     if (above) return
     if (showJump) return
     node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' })
@@ -115,11 +142,20 @@ export function ConversationThreadView({ thread, language, timezone, supportsPho
       {intro}
       {snapshot.isLoading && <MessageSkeleton />}
       <i hidden ref={start} />
-      {visibleMessages.map((message) => renderMessage?.(message) ?? <ConversationMessage key={message.id} message={message} language={language} timezone={timezone} onShowAbout={message.about_card_id ? showCard?.(message.about_card_id) : undefined} feedback={message.id === thread.latestReplyId && thread.id ? { rating: snapshot.data?.latest_turn_rating ?? null, busy: thread.rateTurn.isPending, onRate: (rating) => thread.rateTurn.mutate({ id: thread.id!, rating }) } : undefined} />)}
-      {thread.canGoOn && !approval && !spoken && !readOnlyNote && <button type="button" className="go-on" title={t('goOnHint')} onClick={thread.goOn}><Play aria-hidden="true" />{t('goOn')}</button>}
-      <ActivityTrail items={thread.progress} active={active} />
+      {rows.map((row) => {
+        // "Go on" stands under the reply it belongs to, above cards that came after it.
+        if (row.type === 'message') return row.message.id === goOnAfterId
+          ? <Fragment key={row.id}>{drawMessage(row.message)}<button type="button" className="go-on" title={t('goOnHint')} onClick={thread.goOn}><Play aria-hidden="true" />{t('goOn')}</button></Fragment>
+          : drawMessage(row.message)
+        if (row.type === 'fold') return <Fragment key={row.id}>{renderFold?.(row.messages, drawMessage)}</Fragment>
+        if (row === running) return null
+        const ids = row.messages.map((message) => message.id)
+        const failedIds = ids.map((id) => `!${id}`)
+        return <StepLines key={row.id} steps={row.steps} open={foldIsOpen(openSteps, ids)} failedOpen={foldIsOpen(openSteps, failedIds)} onToggle={() => setOpenSteps((before) => toggleFold(before, ids))} onToggleFailed={() => setOpenSteps((before) => toggleFold(before, failedIds))} />
+      })}
       {!pinApproval && approvalCard}
       <StreamingMessage parts={thread.streamedParts} text={thread.streamedText} />
+      {live && <LiveStepLine label={thread.progress[thread.progress.length - 1] ?? null} count={running?.steps.length ?? 0} />}
       {spoken && <VoiceLines withoutAssistant={Boolean(thread.streamedText) || thread.streamedParts.length > 0} />}
     </div></div>
     {showJump && <button className="jump-to-latest" onClick={() => { viewport.current?.scrollTo({ top: viewport.current.scrollHeight, behavior: 'smooth' }); setShowJump(false) }}><ArrowDown />{t('jumpToLatest')}</button>}

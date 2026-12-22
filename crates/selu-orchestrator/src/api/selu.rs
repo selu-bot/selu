@@ -273,6 +273,7 @@ mod tests {
                 "task_length": "normal",
                 "task_extend": true,
                 "task_stop_when_stuck": true,
+                "chat_cards": "line",
                 "reach_options": [],
             })
         );

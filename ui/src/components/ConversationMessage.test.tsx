@@ -83,33 +83,11 @@ describe('ConversationMessage photos', () => {
 })
 
 
-describe('ConversationMessage tool activity', () => {
-  it('shows metadata-free tool placeholders as friendly activity rows', () => {
-    const html = render({
-      role: 'assistant',
-      content: '[calling web-browser__search]\n[calling fixture_unknown_step]',
-      tool_calls: undefined,
-    })
-
-    expect(html).toContain('role="list"')
-    expect(html).toContain('Searched the web')
-    expect(html).toContain('Completed another step')
-    expect(html).not.toContain('[calling')
-    expect(html).not.toContain('web-browser__search')
-    expect(html).not.toContain('fixture_unknown_step')
-  })
-
-  it('prefers structured tool names and safely labels unknown tools', () => {
-    const html = render({
-      role: 'assistant',
-      content: '[calling persisted_placeholder]',
-      tool_calls: [{ name: 'memory_search' }, { name: 'private_internal_tool' }],
-    })
-
-    expect(html).toContain('Checked saved information')
-    expect(html).toContain('Completed another step')
-    expect(html).not.toContain('persisted_placeholder')
-    expect(html).not.toContain('private_internal_tool')
+describe('ConversationMessage and what the Selu did on the way', () => {
+  it('draws no row of its own for a step: the steps line tells it', () => {
+    expect(render({ role: 'assistant', content: '[calling web-browser__search]\n[calling fixture_unknown_step]' })).toBe('')
+    expect(render({ role: 'assistant', content: '[calling persisted_placeholder]', tool_calls: [{ name: 'memory_search' }] })).toBe('')
+    expect(render({ role: 'tool', content: '{"ok":true}', tool_call_id: 'call-1' })).toBe('')
   })
 
   it('keeps ordinary assistant replies that merely mention a tool call', () => {
@@ -117,30 +95,6 @@ describe('ConversationMessage tool activity', () => {
 
     expect(html).toContain('message-surface')
     expect(html).toContain('I saw [calling support] in the notes.')
-    expect(html).not.toContain('tool-activity-list')
-  })
-})
-
-
-describe('ConversationMessage localized tool activity', () => {
-  it('renders German activity labels', async () => {
-    Object.assign(document, { documentElement: { lang: 'en' } })
-    const { setLanguage } = await import('../i18n')
-    setLanguage('de')
-    try {
-      const html = render({
-        role: 'assistant',
-        content: '[calling persisted_placeholder]',
-        tool_calls: [{ name: 'web-browser__search' }, { name: 'fixture_unknown_step' }],
-      })
-
-      expect(html).toContain('Im Web gesucht')
-      expect(html).toContain('Einen weiteren Schritt erledigt')
-      expect(html).not.toContain('web-browser__search')
-      expect(html).not.toContain('fixture_unknown_step')
-    } finally {
-      setLanguage('en')
-    }
   })
 })
 

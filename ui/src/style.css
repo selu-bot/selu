@@ -115,6 +115,8 @@
   .nav-item.is-active { color: var(--ink); background: var(--selected); }
   .nav-item.is-active svg { color: var(--coral-deep); }
   .nav-item.is-active i { position: absolute; left: -14px; width: 3px; height: 23px; border-radius: 0 5px 5px 0; background: var(--coral); box-shadow: 0 0 14px var(--coral); }
+  /* How many things wait at a place: a small number at the end of its entry, on the icon's corner when only icons show. */
+  .nav-count { display: grid; min-width: 18px; height: 18px; flex: 0 0 auto; place-items: center; margin-left: auto; padding: 0 5px; border-radius: 999px; color: white; background: var(--coral-deep); font-size: 10px; font-weight: 720; line-height: 1; }
   .nav-footer { display: grid; gap: 3px; padding-top: 14px; border-top: 1px solid var(--line); }
   .nav-footer form { margin: 0; }
   .nav-item.sign-out:hover { color: var(--coral-deep); }
@@ -122,6 +124,7 @@
   .app-navigation.is-collapsed .nav-item { justify-content: center; padding: 0; }
   .app-navigation.is-collapsed .nav-item span { display: none; }
   .app-navigation.is-collapsed .nav-item.is-active i { left: -14px; }
+  .app-navigation.is-collapsed .nav-count { position: absolute; top: 4px; right: 4px; margin: 0; }
 
   .icon-button {
     display: inline-grid; width: 40px; height: 40px; place-items: center; padding: 0; border: 1px solid transparent;
@@ -272,35 +275,29 @@
   .message-action.is-selected { color: var(--coral-deep); }
   .message-action svg { width: 12px; height: 12px; }
 
-  .tool-activity-list { display: grid; width: min(640px, calc(100% - 46px)); gap: 8px; margin-left: 46px; }
-  .tool-activity-list + .tool-activity-list { margin-top: -10px; }
-  .tool-activity-item { display: flex; min-height: 22px; align-items: center; gap: 9px; color: var(--muted); font-size: 12px; line-height: 1.45; }
-  .tool-activity-check { display: grid; width: 17px; height: 17px; flex: 0 0 auto; place-items: center; border-radius: 50%; color: #4c9c72; background: color-mix(in srgb, #63bf8d 16%, transparent); }
-  .tool-activity-check svg { width: 11px; height: 11px; stroke-width: 3; }
-
-  .activity-trail, .tool-message { width: min(640px, calc(100% - 46px)); margin-left: 46px; border: 1px solid var(--line); border-radius: 15px; background: var(--panel); box-shadow: var(--shadow-soft); overflow: clip; }
-  .activity-trail summary, .tool-message summary { display: flex; align-items: center; gap: 11px; min-height: 55px; padding: 10px 14px; cursor: pointer; list-style: none; }
-  .activity-trail summary::-webkit-details-marker, .tool-message summary::-webkit-details-marker { display: none; }
-  .activity-trail summary > span:nth-child(2) { display: grid; flex: 1; gap: 2px; }
-  .activity-trail summary strong { color: var(--ink); font-size: 12px; }
-  .activity-trail summary small { color: var(--muted); font-size: 10px; }
-  .activity-orbit { display: grid; width: 31px; height: 31px; place-items: center; border-radius: 50%; color: var(--coral); background: var(--selected); }
-  .activity-orbit svg { width: 15px; }
-  .activity-trail[open] .activity-orbit { animation: orbit-glow 2.2s ease-in-out infinite; }
-  .disclosure-chevron, .tool-message summary svg:last-child { width: 16px; color: var(--muted); transition: transform .2s ease; }
-  details[open] .disclosure-chevron, .tool-message[open] summary svg:last-child { transform: rotate(180deg); }
-  .activity-trail ol { display: grid; gap: 0; margin: 0; padding: 0 18px 14px 29px; list-style: none; }
-  .activity-trail li { position: relative; display: flex; gap: 11px; min-height: 34px; color: var(--muted); }
-  .activity-trail li:not(:last-child)::after { position: absolute; top: 20px; left: 8px; width: 1px; height: calc(100% - 4px); content: ""; background: var(--line-strong); }
-  .activity-trail li > span { position: relative; z-index: 1; display: grid; width: 17px; height: 17px; flex: 0 0 auto; place-items: center; border-radius: 50%; color: var(--muted); background: var(--sidebar); font-size: 8px; }
-  .activity-trail li p { margin: 0; padding: 1px 0 10px; font-size: 11px; line-height: 1.45; }
-  .activity-trail li.is-current { color: var(--ink-soft); }
-  .activity-trail li.is-current > span { color: white; background: var(--coral); animation: live-pulse 1.7s infinite; }
-  .tool-message { box-shadow: none; }
-  .tool-message summary { min-height: 45px; color: var(--muted); font-size: 11px; }
-  .tool-message summary svg { width: 15px; }
-  .tool-message summary span { flex: 1; }
-  .tool-message pre { overflow: auto; max-height: 280px; margin: 0; padding: 14px; border-top: 1px solid var(--line); color: var(--ink-soft); background: var(--sidebar); font: 10px/1.55 ui-monospace, monospace; white-space: pre-wrap; }
+  /* What folds into one line in a conversation: the steps of a turn, cards that came by themselves. Quiet, and a button. */
+  .step-lines { display: grid; width: min(640px, calc(100% - 46px)); justify-items: start; gap: 2px; margin-left: 46px; }
+  .fold-line { display: inline-flex; max-width: 100%; min-height: 30px; align-items: center; gap: 9px; padding: 3px 8px 3px 0; border: 0; border-radius: 9px; color: var(--muted); background: none; font: inherit; font-size: 12px; line-height: 1.45; text-align: left; cursor: pointer; transition: color .18s ease; }
+  .fold-line:hover, .fold-line[aria-expanded="true"] { color: var(--ink-soft); }
+  .fold-line:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; }
+  .fold-line-mark { display: grid; width: 17px; height: 17px; flex: 0 0 auto; place-items: center; border-radius: 50%; color: #4c9c72; background: color-mix(in srgb, #63bf8d 16%, transparent); }
+  .fold-line-mark svg { width: 11px; height: 11px; stroke-width: 3; }
+  .fold-line.is-warning .fold-line-mark { color: color-mix(in srgb, var(--amber) 62%, var(--ink)); background: color-mix(in srgb, var(--amber) 20%, transparent); }
+  .fold-line.is-warning .fold-line-mark svg { stroke-width: 2.4; }
+  .fold-line-mark.is-plain { color: var(--muted); background: var(--hover); }
+  .fold-line-mark.is-plain svg { stroke-width: 2.2; }
+  .fold-line-chevron { width: 14px; height: 14px; flex: 0 0 auto; color: var(--muted); transition: transform .2s ease; }
+  .fold-line[aria-expanded="true"] .fold-line-chevron, .step-list details[open] > summary .fold-line-chevron { transform: rotate(180deg); }
+  .step-list { display: grid; width: 100%; gap: 2px; margin: 0 0 6px; padding: 0 0 0 26px; color: var(--muted); font-size: 12px; line-height: 1.45; list-style: none; }
+  .step-list li > span, .step-list summary { display: inline-flex; min-height: 26px; align-items: center; gap: 7px; }
+  .step-list summary { border-radius: 7px; cursor: pointer; list-style: none; }
+  .step-list summary::-webkit-details-marker { display: none; }
+  .step-list summary:hover { color: var(--ink-soft); }
+  .step-list summary:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; }
+  .step-list pre { overflow: auto; max-height: 280px; margin: 4px 0 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; color: var(--ink-soft); background: var(--sidebar); font: 10px/1.55 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .step-live { display: flex; width: min(640px, calc(100% - 46px)); min-height: 30px; align-items: center; gap: 9px; margin: 0 0 0 46px; color: var(--ink-soft); font-size: 12px; line-height: 1.45; }
+  .step-live-mark { display: grid; width: 17px; height: 17px; flex: 0 0 auto; place-items: center; border-radius: 50%; color: var(--coral); background: var(--selected); animation: live-pulse 1.7s infinite; }
+  .step-live-mark svg { width: 11px; height: 11px; }
 
   .approval-card { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px; width: min(650px, calc(100% - 46px)); margin-left: 46px; padding: 18px; border: 1px solid color-mix(in srgb, var(--amber) 38%, var(--line)); border-radius: 20px; background: linear-gradient(145deg, color-mix(in srgb, var(--amber) 10%, var(--panel-solid)), var(--panel-solid)); box-shadow: var(--shadow-soft); animation: message-arrive .38s cubic-bezier(.18, .8, .25, 1) both; }
   .approval-icon { display: grid; width: 38px; height: 38px; place-items: center; border-radius: 13px; color: var(--coral-deep); background: color-mix(in srgb, var(--amber) 18%, var(--canvas-elevated)); }
@@ -362,7 +359,7 @@
 
   .jump-to-latest { position: absolute; right: 30px; bottom: 103px; display: flex; align-items: center; gap: 7px; padding: 8px 11px; border: 1px solid var(--line); border-radius: 999px; color: var(--ink-soft); background: var(--canvas-elevated); box-shadow: var(--shadow-soft); font-size: 10px; cursor: pointer; animation: message-arrive .2s both; }
   .jump-to-latest svg { width: 14px; }
-  .go-on { display: inline-flex; align-self: flex-start; align-items: center; gap: 8px; min-height: 40px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 999px; color: var(--ink); background: var(--canvas-elevated); box-shadow: var(--shadow-soft); font: inherit; font-size: 13px; cursor: pointer; animation: message-arrive .2s both; }
+  .go-on { display: inline-flex; align-self: flex-start; margin-left: 46px; align-items: center; gap: 8px; min-height: 40px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 999px; color: var(--ink); background: var(--canvas-elevated); box-shadow: var(--shadow-soft); font: inherit; font-size: 13px; cursor: pointer; animation: message-arrive .2s both; }
   .go-on:hover { border-color: var(--ink-soft); }
   .go-on:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; }
   .go-on svg { width: 14px; }
@@ -441,7 +438,6 @@
   @keyframes message-arrive { from { opacity: 0; transform: translateY(9px) scale(.99); } }
   @keyframes toast-arrive { from { opacity: 0; transform: translateX(12px); } }
   @keyframes live-pulse { 50% { box-shadow: 0 0 0 7px transparent; } }
-  @keyframes orbit-glow { 50% { transform: rotate(4deg) scale(1.06); box-shadow: 0 0 0 7px color-mix(in srgb, var(--coral) 8%, transparent); } }
   @keyframes caret-blink { 50% { opacity: .15; } }
   @keyframes skeleton-wave { to { background-position: -220% 0; } }
 }
@@ -453,6 +449,7 @@
     .app-navigation .nav-brand-row { justify-content: center; padding: 0; }
     .app-navigation .brand-lockup .brand-word, .app-navigation .nav-group h2, .app-navigation .nav-item span { display: none; }
     .app-navigation .nav-item { justify-content: center; padding: 0; }
+    .app-navigation .nav-count { position: absolute; top: 4px; right: 4px; margin: 0; }
     .nav-collapse { display: none; }
     .message-column { width: min(760px, calc(100% - 38px)); }
   }
@@ -466,6 +463,7 @@
     .app-navigation .nav-brand-row { justify-content: space-between; padding: 0 8px; }
     .app-navigation .brand-lockup .brand-word, .app-navigation .nav-group h2, .app-navigation .nav-item span { display: initial; }
     .app-navigation .nav-item { justify-content: flex-start; padding: 0 12px; }
+    .app-navigation .nav-count { position: static; margin-left: auto; }
     .nav-mobile-close, .mobile-menu { display: inline-grid; }
     .nav-scrim { position: fixed; z-index: 19; inset: 0; padding: 0; border: 0; background: rgba(20, 17, 38, .36); backdrop-filter: blur(3px); }
     .conversation-panel { grid-column: 1; grid-row: 1; height: 100dvh; border: 0; }
@@ -485,7 +483,9 @@
     .message-avatar { width: 28px; }
     .message-avatar .brand-face { width: 27px; height: 27px; }
     .message-content { width: calc(100% - 40px); }
-    .activity-trail, .tool-message, .approval-card { width: calc(100% - 39px); margin-left: 39px; }
+    .step-lines, .step-live, .approval-card { width: calc(100% - 39px); margin-left: 39px; }
+    .go-on { margin-left: 39px; }
+    .fold-line { min-height: 36px; }
     .composer-wrap { width: calc(100% - 20px); padding-bottom: max(9px, env(safe-area-inset-bottom)); }
     .composer-note { display: none; }
     .composer { border-radius: 19px; }

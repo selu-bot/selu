@@ -1,48 +1,19 @@
-import { AudioLines, Check, ChevronDown, Copy, Reply, ShieldCheck, Sparkles, ThumbsDown, ThumbsUp, Wrench } from 'lucide-react'
+import { AudioLines, Check, ChevronDown, Copy, Reply, ShieldCheck, ThumbsDown, ThumbsUp } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Approval, Message, MessageAttachment, TurnRating } from '../api'
 import { ApprovalDraftView, changedDraft, draftProblem } from './ApprovalDraft'
-import { defineTranslations, t, useTranslations } from '../i18n'
+import { t } from '../i18n'
 import { splitCardQuote } from '../shared/cardQuote'
 import { formatInTimeZone } from '../shared/dateTime'
 import { appPath } from '../shared/paths'
+import { isStepMessage } from '../features/chat/stepFolding'
 import { BrandMark } from './BrandMark'
 
 const PHOTO_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp'])
 const ATTACHMENT_CONTEXT_MARKER = '\n\nAttached image artifacts:\n'
 const PHOTO_ONLY_CONTEXT = 'User sent image attachment(s) without accompanying text.'
-const TOOL_PLACEHOLDER_PATTERN = /^\s*(?:\[calling [^\]\r\n]+\]\s*)+$/
-const TOOL_NAME_PATTERN = /\[calling ([^\]\r\n]+)\]/g
-
-const toolActivityTranslations = defineTranslations(
-  {
-    calendar: 'Worked with the calendar',
-    document: 'Worked with a document',
-    email: 'Worked on an email',
-    image: 'Worked with an image',
-    location: 'Looked up a place',
-    memory: 'Checked saved information',
-    other: 'Completed another step',
-    weather: 'Checked the weather',
-    webSearch: 'Searched the web',
-  },
-  {
-    calendar: 'Mit dem Kalender gearbeitet',
-    document: 'Mit einem Dokument gearbeitet',
-    email: 'An einer E-Mail gearbeitet',
-    image: 'Mit einem Bild gearbeitet',
-    location: 'Einen Ort nachgeschlagen',
-    memory: 'Gespeicherte Informationen geprüft',
-    other: 'Einen weiteren Schritt erledigt',
-    weather: 'Das Wetter geprüft',
-    webSearch: 'Im Web gesucht',
-  },
-)
-
-type ToolActivityCopy = { [K in keyof typeof toolActivityTranslations.en]: string }
-
 /// Thumbs feedback is offered on the latest reply only, because the rating is
 /// stored on the most recent turn and feeds the agent's behavioral lessons.
 export type TurnFeedback = {
@@ -74,10 +45,8 @@ export function saidAndAbout(message: Message): { text: string; about: string | 
 }
 
 export function ConversationMessage({ message, entering = false, feedback, language = 'en', timezone = 'UTC', onShowAbout }: ConversationMessageProps) {
-  const activities = toolActivityNames(message)
-  if (activities) return <ToolActivities names={activities} />
-  if (message.role === 'tool') return <ToolMessage message={message} />
-  if (message.role === 'system') return null
+  // What the Selu did on the way is told by the steps line (`StepLines`), never as a message.
+  if (message.role === 'system' || isStepMessage(message)) return null
   const photos = displayablePhotos(message.attachments)
   // What the person said about a card names the card in a line of its own.
   const said = saidAndAbout(message)
@@ -105,45 +74,6 @@ export function ConversationMessage({ message, entering = false, feedback, langu
       </div>}
     </div>
   </article>
-}
-
-function ToolActivities({ names }: { names: string[] }) {
-  const copy = useTranslations(toolActivityTranslations)
-  return <div className="tool-activity-list" role="list" aria-label={t('workDone')}>
-    {names.map((name, index) => <div className="tool-activity-item" role="listitem" key={`${name}-${index}`}>
-      <span className="tool-activity-check" aria-hidden="true"><Check /></span>
-      <span>{toolActivityLabel(name, copy)}</span>
-    </div>)}
-  </div>
-}
-
-function toolActivityNames(message: Message): string[] | null {
-  if (message.role !== 'assistant' || !TOOL_PLACEHOLDER_PATTERN.test(message.content)) return null
-  const structured = structuredToolNames(message.tool_calls)
-  if (structured.length) return structured
-  return [...message.content.matchAll(TOOL_NAME_PATTERN)].map((match) => match[1].trim())
-}
-
-function structuredToolNames(value: unknown): string[] {
-  if (!Array.isArray(value)) return []
-  return value.flatMap((item) => {
-    if (typeof item !== 'object' || item === null) return []
-    const name = (item as { name?: unknown }).name
-    return typeof name === 'string' && name.trim() ? [name.trim()] : []
-  })
-}
-
-function toolActivityLabel(toolName: string, copy: ToolActivityCopy): string {
-  const name = toolName.toLowerCase()
-  if (name.includes('memory') || name.includes('knowledge')) return copy.memory
-  if (name.includes('location') || name.includes('geocode') || name.includes('address') || name.includes('map')) return copy.location
-  if (name.includes('email') || name.includes('mail') || name.includes('inbox')) return copy.email
-  if (name.includes('calendar') || name.includes('event')) return copy.calendar
-  if (name.includes('weather') || name.includes('forecast')) return copy.weather
-  if (name.includes('image') || name.includes('photo') || name.includes('vision')) return copy.image
-  if (name.includes('document') || name.includes('file') || name.includes('pdf')) return copy.document
-  if (name.includes('web') || name.includes('browser') || name.includes('search') || name.includes('url') || name.includes('http')) return copy.webSearch
-  return copy.other
 }
 
 function displayContent(message: Message) {
@@ -223,30 +153,6 @@ export function ApprovalCard({ approval, busy, onDecision, extra }: { approval: 
   </section>
 }
 
-export function ActivityTrail({ items, active }: { items: string[], active: boolean }) {
-  if (!items.length && !active) return null
-  return <details className="activity-trail" open={active}>
-    <summary>
-      <span className="activity-orbit" aria-hidden="true"><Sparkles /></span>
-      <span><strong>{active ? t('working') : t('workDone')}</strong><small>{active ? t('followingAlong') : t('stepsAvailable')}</small></span>
-      <ChevronDown className="disclosure-chevron" />
-    </summary>
-    <ol>
-      {items.map((item, index) => <li key={`${item}-${index}`} className={active && index === items.length - 1 ? 'is-current' : ''}>
-        <span>{index + 1}</span><p>{item}</p>
-      </li>)}
-      {active && items.length === 0 && <li className="is-current"><span>1</span><p>{t('gettingReady')}</p></li>}
-    </ol>
-  </details>
-}
-
-function ToolMessage({ message }: { message: Message }) {
-  return <details className="tool-message">
-    <summary><Wrench /><span>{t('technicalDetails')}</span><ChevronDown /></summary>
-    <pre>{message.content}</pre>
-  </details>
-}
-
 const REMARK_PLUGINS = [remarkGfm]
 
 /**
@@ -290,13 +196,6 @@ function FeedbackButtons({ feedback }: { feedback: TurnFeedback }) {
       ><Icon />{label}</button>
     })}
   </>
-}
-
-/// The engine stores a "[calling <tool>]" stand-in for assistant turns that
-/// only invoked tools. Recognize the protocol wrapper even when persisted
-/// messages omit the optional `tool_calls` metadata.
-export function isToolCallPlaceholder(message: Message) {
-  return toolActivityNames(message) !== null
 }
 
 function formatTime(value: string, language: string, timezone: string) {

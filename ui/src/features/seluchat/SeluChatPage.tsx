@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { Menu } from 'lucide-react'
+import { ChevronDown, Layers, Menu } from 'lucide-react'
 import { api, type Message } from '../../api'
 import { SeluCharacter } from '../../components/SeluCharacter'
 import { resolveSeluState, type SeluState } from '../../components/seluCharacterModel'
@@ -10,6 +10,7 @@ import { useQueryErrorNotice } from '../../notices'
 import { formatInTimeZone } from '../../shared/dateTime'
 import { Button, EmptyState } from '../../shared/ui'
 import { ConversationThreadView } from '../chat/ConversationThreadView'
+import { foldIsOpen, toggleFold } from '../chat/stepFolding'
 import { useConversationThread } from '../chat/useConversationThread'
 import { CardView, PinnedApprovalCard, useCardControls } from '../home/CardView'
 import { ALL_CARDS_KEY, HOME_KEY, forYouApi, isOpenCard, oldestWaitingApproval, type Card } from '../home/forYouApi'
@@ -21,7 +22,10 @@ import { useAppChrome } from '../shell/useAppChrome'
 import { statusOf, voiceCopy } from '../voice/copy'
 import { isSpokenIn } from '../voice/session'
 import { useVoice } from '../voice/VoiceProvider'
+import { cardForMessage, cardLine, cardPlaces, chatCardsOf } from './chatFolding'
 import './SeluChatPage.css'
+
+export { cardForMessage }
 
 const messages = defineTranslations(
   {
@@ -42,6 +46,9 @@ const messages = defineTranslations(
     retry: 'Try again',
     quietLine: '{summary} · {time}',
     seeActivity: 'See what {name} has been doing',
+    cardsNewOne: '1 new card · also on Today', cardsNewMany: '{count} new cards · also on Today',
+    cardsEarlierOne: '1 earlier card', cardsEarlierMany: '{count} earlier cards',
+    cardsShowOne: 'Show it here', cardsShowMany: 'Show them here', cardsHideOne: 'Hide it', cardsHideMany: 'Hide them',
   },
   {
     quiet: 'Alles ruhig.',
@@ -61,19 +68,13 @@ const messages = defineTranslations(
     retry: 'Erneut versuchen',
     quietLine: '{summary} · {time}',
     seeActivity: 'Ansehen, was {name} getan hat',
+    cardsNewOne: '1 neue Karte · auch unter Heute', cardsNewMany: '{count} neue Karten · auch unter Heute',
+    cardsEarlierOne: '1 frühere Karte', cardsEarlierMany: '{count} frühere Karten',
+    cardsShowOne: 'Hier zeigen', cardsShowMany: 'Hier zeigen', cardsHideOne: 'Ausblenden', cardsHideMany: 'Ausblenden',
   },
 )
 
 type Copy = Record<keyof typeof messages.en, string>
-
-/** The card a message of the Selu chat stands for, if any. The server puts a
- *  card into the chat as an assistant message whose text is the card's title
- *  in bold and its body; when the message names its card, that wins. */
-export function cardForMessage(message: Message, cards: Card[]): Card | null {
-  if (message.card_id) return cards.find((card) => card.id === message.card_id) ?? null
-  if (message.role !== 'assistant') return null
-  return cards.find((card) => message.content === `**${card.title}**\n\n${card.body_md}`) ?? null
-}
 
 /**
  * The card a message about it can go to: one that is still there and has
@@ -105,6 +106,14 @@ export function statusLine(state: SeluState, facts: { openCards: number; streamD
     case 'pleased': return copy.done
     default: return facts.serverLine || copy.quiet
   }
+}
+
+/** What the line of folded cards says, and what it says to somebody who cannot see it. */
+export function foldedCardsLine(line: { kind: 'new' | 'earlier'; count: number }, open: boolean, copy: Copy): { text: string; label: string } {
+  const one = line.count === 1
+  const text = (line.kind === 'new' ? (one ? copy.cardsNewOne : copy.cardsNewMany) : (one ? copy.cardsEarlierOne : copy.cardsEarlierMany)).replace('{count}', String(line.count))
+  const does = open ? (one ? copy.cardsHideOne : copy.cardsHideMany) : (one ? copy.cardsShowOne : copy.cardsShowMany)
+  return { text, label: `${text.replace(' · ', ', ')}. ${does}` }
 }
 
 const cardElementId = (cardId: string) => `selu-card-${cardId}`
@@ -208,6 +217,17 @@ export function SeluChatPage({ cardId, answering = false }: { cardId: string | n
   const [shown, setShown] = useState<string | null>(null)
   const [going, setGoing] = useState<{ id: string; framed: boolean } | null>(null)
   const [notFound, setNotFound] = useState<ReadonlySet<string>>(() => new Set())
+  // The cards the person was led to in this visit — the one arrived at, and
+  // every one gone to since. They stand whole at their place whatever was
+  // chosen under "Cards in the chat", so there is something to go to.
+  const [ledTo, setLedTo] = useState<ReadonlySet<string>>(() => new Set())
+  if (cardId && !ledTo.has(cardId)) setLedTo(new Set(ledTo).add(cardId))
+  const places = useMemo(
+    () => cardPlaces(thread.visibleMessages, allCards, chatCardsOf(persona.data?.chat_cards), { answering: replyingTo, ledTo }),
+    [thread.visibleMessages, allCards, persona.data?.chat_cards, replyingTo, ledTo],
+  )
+  // Which lines of folded cards are open, by message.
+  const [openFolds, setOpenFolds] = useState<ReadonlySet<string>>(() => new Set())
   const { loadOlderUntil } = thread
   const mayBeFurtherBack = (id: string) => thread.hasOlder && !notFound.has(id)
   const placeOf = (id: string) => cardToShow(id, allCards, thread.visibleMessages, mayBeFurtherBack(id))
@@ -220,7 +240,8 @@ export function SeluChatPage({ cardId, answering = false }: { cardId: string | n
     const card = placeOf(id)
     if (!card) return
     setGoing({ id, framed })
-    if (!document.getElementById(cardElementId(id))) void readBackTo(card)
+    setLedTo((before) => before.has(id) ? before : new Set(before).add(id))
+    if (!thread.visibleMessages.some((message) => cardForMessage(message, [card]))) void readBackTo(card)
   }
   // Once the card stands among the messages it is brought into view; from
   // a message about it, it is framed as well and the keyboard is on it.
@@ -265,7 +286,22 @@ export function SeluChatPage({ cardId, answering = false }: { cardId: string | n
     </div>
   }
 
-  const isEmpty = thread.snapshot.isSuccess && thread.visibleMessages.length === 0 && !thread.active
+  // Cards that came by themselves as one quiet line at their place; opened, they stand under it.
+  const renderFold = (group: Message[], draw: (message: Message) => ReactNode) => {
+    const ids = group.map((message) => message.id)
+    const open = foldIsOpen(openFolds, ids)
+    const line = foldedCardsLine(cardLine(group, allCards), open, copy)
+    return <div className="selu-card-fold">
+      <button type="button" className="fold-line" aria-expanded={open} aria-label={line.label} onClick={() => setOpenFolds((before) => toggleFold(before, ids))}>
+        <span className="fold-line-mark is-plain" aria-hidden="true"><Layers /></span>
+        <span>{line.text}</span>
+        <ChevronDown className="fold-line-chevron" aria-hidden="true" />
+      </button>
+      {open && group.map(draw)}
+    </div>
+  }
+
+  const isEmpty = thread.snapshot.isSuccess && !thread.visibleMessages.some((message) => places.get(message.id) !== 'hidden') && !thread.active
   return <SeluIdentityProvider name={persona.data?.name} look={persona.data?.look}><main className={`home-shell selu-chat-shell mobile-chat-open${navCollapsed ? ' nav-collapsed' : ''}`}>
     {navigation}
     <section className="chat-workspace selu-chat" aria-label={name}>
@@ -302,6 +338,9 @@ export function SeluChatPage({ cardId, answering = false }: { cardId: string | n
             <p>{copy.welcomeBody.replace('{name}', name)}</p>
           </div>}
           renderMessage={renderMessage}
+          places={places}
+          renderFold={renderFold}
+          foldsOpen={openFolds}
           showCard={showCard}
           pinApproval
           pinned={waitingCard && <PinnedApprovalCard card={waitingCard} controls={controls} onShow={() => goToCard(waitingCard.id)} />}

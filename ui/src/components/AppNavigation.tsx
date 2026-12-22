@@ -19,6 +19,8 @@ export type AppNavigationProps = {
   /** What this person calls their Selu, and how it looks. */
   seluName?: string
   look?: unknown
+  /** How many cards wait on Today. */
+  waiting?: number
   onCollapse: () => void
   onCloseMobile: () => void
   onLanguage: () => void
@@ -27,7 +29,7 @@ export type AppNavigationProps = {
 }
 
 export function AppNavigation(props: AppNavigationProps) {
-  const { active, collapsed, isAdmin, mobileOpen, theme, seluName, look, onCollapse, onCloseMobile, onLanguage, onTheme, onLogout } = props
+  const { active, collapsed, isAdmin, mobileOpen, theme, seluName, look, waiting = 0, onCollapse, onCloseMobile, onLanguage, onTheme, onLogout } = props
   const navClass = `app-navigation${collapsed ? ' is-collapsed' : ''}${mobileOpen ? ' is-mobile-open' : ''}`
   const name = seluName?.trim() || 'Selu'
 
@@ -42,7 +44,7 @@ export function AppNavigation(props: AppNavigationProps) {
       <nav className="nav-groups">
         <section className="nav-group">
           <RouteItem label={name} to="/app/selu" icon={MessageCircleHeart} active={active === 'selu'} collapsed={collapsed} />
-          <RouteItem label={t('today')} to="/app/today" icon={CalendarDays} active={active === 'today'} collapsed={collapsed} />
+          <RouteItem label={t('today')} to="/app/today" icon={CalendarDays} active={active === 'today'} collapsed={collapsed} waiting={waiting} />
           <RouteItem label={t('yourSelu')} to="/app/your-selu" icon={Sparkles} active={active === 'your-selu'} collapsed={collapsed} />
           {isAdmin && <RouteItem label={t('system')} to="/app/system" icon={Settings2} active={active === 'system'} collapsed={collapsed} />}
         </section>
@@ -66,9 +68,16 @@ export function AppNavigation(props: AppNavigationProps) {
   </>
 }
 
-function RouteItem({ label, to, icon: Icon, active, collapsed }: { label: string; to: '/app/selu' | '/app/today' | '/app/your-selu' | '/app/system'; icon: LucideIcon; active: boolean; collapsed: boolean }) {
-  return <Link className={`nav-item${active ? ' is-active' : ''}`} to={to} aria-current={active ? 'page' : undefined} title={collapsed ? label : undefined}>
-    <Icon /><span>{label}</span>{active && <i aria-hidden="true" />}
+/** What the entry of a place is called when something waits there: "Today, 2 waiting". */
+export function waitingLabel(label: string, waiting: number): string {
+  if (waiting <= 0) return label
+  return (waiting === 1 ? t('navWaitingOne') : t('navWaitingMany')).replace('{label}', label).replace('{count}', String(waiting))
+}
+
+function RouteItem({ label, to, icon: Icon, active, collapsed, waiting = 0 }: { label: string; to: '/app/selu' | '/app/today' | '/app/your-selu' | '/app/system'; icon: LucideIcon; active: boolean; collapsed: boolean; /** How many things wait there; shown as a small number. */ waiting?: number }) {
+  const named = waitingLabel(label, waiting)
+  return <Link className={`nav-item${active ? ' is-active' : ''}`} to={to} aria-current={active ? 'page' : undefined} aria-label={waiting > 0 ? named : undefined} title={collapsed ? named : undefined}>
+    <Icon /><span>{label}</span>{waiting > 0 && <b className="nav-count" aria-hidden="true">{waiting > 99 ? '99+' : waiting}</b>}{active && <i aria-hidden="true" />}
   </Link>
 }
 

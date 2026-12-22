@@ -2157,8 +2157,11 @@ pub(crate) async fn store_tool_exchange(
         } else {
             serde_json::to_string(&msg.tool_calls).ok()
         };
+        // A step that did not work is marked, so the apps can keep it in
+        // sight when they fold a turn's steps away.
+        let failed = i64::from(crate::llm::tool_loop::step_failed(msg));
         sqlx::query!(
-            "INSERT INTO messages (id, pipe_id, thread_id, role, content, tool_call_id, tool_calls_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO messages (id, pipe_id, thread_id, role, content, tool_call_id, tool_calls_json, created_at, failed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             msg_id,
             pipe_id,
             thread_id,
@@ -2167,6 +2170,7 @@ pub(crate) async fn store_tool_exchange(
             tool_call_id,
             tool_calls_json,
             created_at,
+            failed,
         )
         .execute(&mut *tx)
         .await

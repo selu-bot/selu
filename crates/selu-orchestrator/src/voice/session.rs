@@ -842,6 +842,7 @@ impl Session {
             about_card_id: None,
             about_card_title: None,
             paused: false,
+            failed: false,
         };
         let run_id = self.exchange.run.as_ref().map(|(run_id, _)| run_id.clone());
         let _ = self

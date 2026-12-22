@@ -221,5 +221,8 @@ describe('offering "go on"', () => {
     expect(offersGoOn([{ role: 'user' }, { role: 'assistant' }])).toBe(false)
     expect(offersGoOn([{ role: 'user' }, { role: 'assistant', paused: false }])).toBe(false)
     expect(offersGoOn([])).toBe(false)
+    // A card that came by itself is not something said.
+    expect(offersGoOn([{ role: 'assistant', paused: true }, { role: 'assistant', card_id: 'c1' }])).toBe(true)
+    expect(offersGoOn([{ role: 'assistant', paused: true }, { role: 'user' }, { role: 'assistant', card_id: 'c1' }])).toBe(false)
   })
 })

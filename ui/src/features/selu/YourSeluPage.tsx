@@ -12,7 +12,7 @@ import { ApiError } from '../../api'
 import { characterLabels } from '../character/labels'
 import { ManagementLoading, ManagementSection } from '../management/Management'
 import { AppPageShell } from '../shell/AppPageShell'
-import { PERSONA_KEY, seluApi, type Persona, type PersonaChange } from './api'
+import { PERSONA_KEY, seluApi, type ChatCards, type Persona, type PersonaChange } from './api'
 import { PersonalSettings } from '../settings/PersonalSettings'
 import { Activity } from './Activity'
 import { OnYourPhone } from './OnYourPhone'
@@ -76,6 +76,11 @@ const messages = defineTranslations(
     independenceCareful: 'Careful', independenceCarefulBody: 'Asks you before it changes anything for you.',
     independenceBalanced: 'Balanced', independenceBalancedBody: 'Does what only concerns you and can be taken back — a reminder, an entry in your calendar — and tells you. Asks before anything other people see.',
     independenceTrusted: 'Trusted', independenceTrustedBody: 'Also sends and shares for you, and tells you. Still asks before it deletes anything, spends money or does anything else that can’t be taken back.',
+    chatCardsTitle: 'Cards in the chat', chatCardsDescription: 'What I bring up by myself is always on Today. Here you choose how much of it also shows in our chat.',
+    chatCards: 'How they show in our chat',
+    chatCardsFull: 'In the chat, in full', chatCardsFullBody: 'Every card shows whole where it arrived.',
+    chatCardsLine: 'As one small line', chatCardsLineBody: 'Cards that came by themselves fold into one line. A card that asks you something, or that you talked about, stays.',
+    chatCardsToday: 'Not in the chat', chatCardsTodayBody: 'They are only on Today. A card that asks you something still shows.',
     workTitle: 'Bigger jobs', workDescription: 'How long it keeps at one thing you asked for. When it has to stop before it is done, it tells you how far it got — say “go on” and it picks up from there.',
     taskLength: 'How long it keeps going',
     taskLengthShort: 'Short', taskLengthShortBody: 'Stops sooner and tells you where it stands. Good when you mostly ask quick things.',
@@ -149,6 +154,11 @@ const messages = defineTranslations(
     independenceCareful: 'Vorsichtig', independenceCarefulBody: 'Fragt dich, bevor es etwas für dich verändert.',
     independenceBalanced: 'Ausgewogen', independenceBalancedBody: 'Erledigt selbst, was nur dich betrifft und sich zurücknehmen lässt – eine Erinnerung, einen Kalendereintrag – und sagt es dir. Fragt, bevor andere etwas davon sehen.',
     independenceTrusted: 'Vertraut', independenceTrustedBody: 'Verschickt und teilt auch für dich und sagt es dir. Fragt weiterhin, bevor es etwas löscht, Geld ausgibt oder sonst etwas tut, das sich nicht zurücknehmen lässt.',
+    chatCardsTitle: 'Karten im Chat', chatCardsDescription: 'Was ich von mir aus anspreche, steht immer unter Heute. Hier wählst du, wie viel davon auch in unserem Chat erscheint.',
+    chatCards: 'Wie sie in unserem Chat erscheinen',
+    chatCardsFull: 'Im Chat, ganz', chatCardsFullBody: 'Jede Karte steht ganz da, wo sie angekommen ist.',
+    chatCardsLine: 'Als eine kleine Zeile', chatCardsLineBody: 'Karten, die von selbst kamen, werden zu einer Zeile. Eine Karte, die dich etwas fragt oder über die ihr gesprochen habt, bleibt.',
+    chatCardsToday: 'Nicht im Chat', chatCardsTodayBody: 'Sie stehen nur unter Heute. Eine Karte, die dich etwas fragt, erscheint trotzdem.',
     workTitle: 'Größere Aufgaben', workDescription: 'Wie lange es an einer Sache bleibt, um die du es gebeten hast. Wenn es aufhören muss, bevor es fertig ist, sagt es dir, wie weit es gekommen ist – sag „mach weiter“, und es macht dort weiter.',
     taskLength: 'Wie lange es dranbleibt',
     taskLengthShort: 'Kurz', taskLengthShortBody: 'Hört früher auf und sagt dir, wo es steht. Gut, wenn du meist kurze Dinge fragst.',
@@ -363,6 +373,15 @@ export function YourSeluPage() {
                 { value: 'own', label: copy.privateModeOn, description: copy.privateModeOnBody },
               ]} />
           </div>
+        </ManagementSection>
+
+        <ManagementSection title={copy.chatCardsTitle} description={copy.chatCardsDescription}>
+          <ChoiceRow<ChatCards> label={copy.chatCards} value={data.chat_cards ?? 'line'} onChange={(chat_cards) => change({ chat_cards })} cards
+            options={[
+              { value: 'full', label: copy.chatCardsFull, description: copy.chatCardsFullBody },
+              { value: 'line', label: copy.chatCardsLine, description: copy.chatCardsLineBody },
+              { value: 'today', label: copy.chatCardsToday, description: copy.chatCardsTodayBody },
+            ]} />
         </ManagementSection>
 
         <ManagementSection title={copy.workTitle} description={copy.workDescription}>

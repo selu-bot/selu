@@ -858,7 +858,7 @@ pub async fn run_loop_with_pictures(
                 messages.push(ChatMessage::tool_error(
                     &call.id,
                     format!(
-                        "Tool argument validation failed for '{}': {}. Regenerate this tool call with a valid argument shape.",
+                        "{INVALID_ARGUMENTS}'{}': {}. Regenerate this tool call with a valid argument shape.",
                         call.name, validation_err
                     ),
                 ));
@@ -1050,12 +1050,7 @@ pub async fn run_loop_with_pictures(
                 Some(true) => {}
                 Some(false) => {
                     warn!(tool = %call.name, "Tool call denied by the user");
-                    messages.push(ChatMessage::tool_error(
-                        &call.id,
-                        "The user denied this action. Do NOT retry it. \
-                         Acknowledge the denial and ask how they'd like to proceed."
-                            .to_string(),
-                    ));
+                    messages.push(ChatMessage::tool_error(&call.id, DENIED_RESULT.to_string()));
                     let _ = tx
                         .send(LoopEvent::ToolMessage(messages.last().unwrap().clone()))
                         .await;
@@ -1320,6 +1315,27 @@ fn terminal_result_note(result: &str) -> &'static str {
 }
 
 const STREAM_CHUNK_TIMEOUT_SECS: u64 = 45;
+/// What the model reads as the result of a call the person said no to.
+pub const DENIED_RESULT: &str = "The user denied this action. Do NOT retry it. \
+     Acknowledge the denial and ask how they'd like to proceed.";
+
+/// How the result of a call begins whose arguments did not fit the tool:
+/// the model's slip, made again at once.
+const INVALID_ARGUMENTS: &str = "Tool argument validation failed for ";
+
+/// Whether this tool result is a step that did not work, as the person
+/// sees it (`messages.failed`): the call was made and went wrong, was
+/// blocked, or could not be made. Not a call the person said no to — that
+/// was their decision — and not one whose arguments the model got wrong and
+/// then gave again.
+pub fn step_failed(message: &ChatMessage) -> bool {
+    let text = message.content.as_text();
+    message.tool_call_id.is_some()
+        && message.is_error
+        && text != DENIED_RESULT
+        && !text.starts_with(INVALID_ARGUMENTS)
+}
+
 /// How long to wait for user confirmation before treating as denied.
 /// Generous because the user may be reading the approval prompt on their phone.
 const CONFIRMATION_TIMEOUT_SECS: u64 = 600;
@@ -1506,6 +1522,29 @@ fn validate_value_against_schema(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_step_that_did_not_work_is_told_from_a_no_and_from_a_slip() {
+        // What went wrong, was blocked or could not be made did not work.
+        assert!(step_failed(&ChatMessage::tool_error(
+            "c1",
+            "Tool error: no route"
+        )));
+        assert!(step_failed(&ChatMessage::tool_error(
+            "c1",
+            r#"{"status":"failed","error":"busy"}"#
+        )));
+        // The person's own no is not a failure, and neither is a call the
+        // model worded wrongly and made again.
+        assert!(!step_failed(&ChatMessage::tool_error("c1", DENIED_RESULT)));
+        assert!(!step_failed(&ChatMessage::tool_error(
+            "c1",
+            format!("{INVALID_ARGUMENTS}'calendar__find': missing `from`. Regenerate")
+        )));
+        // A result is a result, and only a tool's answer is a step.
+        assert!(!step_failed(&ChatMessage::tool_result("c1", "done")));
+        assert!(!step_failed(&ChatMessage::assistant("Tool error: x")));
+    }
+
     use super::parse_streamed_tool_args;
     use super::*;
 

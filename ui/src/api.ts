@@ -44,7 +44,12 @@ export type Message = {
   spoken?: boolean
   /** The reply of a turn that had to stop before it was done: it says how far the Selu got, and the next message ("go on") continues the work. */
   paused?: boolean
+  /** On the "[calling …]" stand-in: what was called, as `{ id, name, arguments }`. */
   tool_calls?: unknown
+  /** On what a tool gave back: the `id` of the call it answers. */
+  tool_call_id?: string | null
+  /** On what a tool gave back: the step did not work. Never set for a step the person said no to. */
+  failed?: boolean
   attachments?: MessageAttachment[] | null
 }
 

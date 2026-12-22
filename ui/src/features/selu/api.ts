@@ -11,6 +11,7 @@ export type Proactivity = 'quiet' | 'balanced' | 'eager'
 export type Independence = 'careful' | 'balanced' | 'trusted'
 export type BriefingMode = 'always' | 'when_useful' | 'never'
 export type TaskLength = 'short' | 'normal' | 'long'
+export type ChatCards = 'full' | 'line' | 'today'
 
 export type Persona = {
   /** What the person calls their Selu. */
@@ -39,6 +40,8 @@ export type Persona = {
   task_extend: boolean
   /** It stops early and says so when the same thing keeps going wrong. */
   task_stop_when_stuck: boolean
+  /** What becomes of cards that came by themselves in the Selu chat: shown whole, folded into one line, or only on Today. A Selu from before does not say; that reads as `line`. */
+  chat_cards?: ChatCards
 }
 
 /** A partial change: what is absent stays, `null` clears what may be empty. */

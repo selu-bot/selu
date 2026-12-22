@@ -191,6 +191,12 @@ pub struct ConversationMessage {
     /// this is the newest message.
     #[serde(default)]
     pub paused: bool,
+    /// On the result of a step (`role: tool`): the step did not work. A
+    /// client that folds a turn's steps into one line keeps such a step in
+    /// sight. Never set for a step the person said no to. Always present;
+    /// `false` on everything stored before the server marked it.
+    #[serde(default)]
+    pub failed: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -546,9 +552,10 @@ type MessageRow = (
     f64,
     i64,
     i64,
+    i64,
 );
 
-const MESSAGE_COLUMNS: &str = "id, role, content, created_at, tool_calls_json, tool_call_id, attachments_json, compacted, card_id, spoken, about_card_id, about_card_title, julianday(created_at), rowid, paused";
+const MESSAGE_COLUMNS: &str = "id, role, content, created_at, tool_calls_json, tool_call_id, attachments_json, compacted, card_id, spoken, about_card_id, about_card_title, julianday(created_at), rowid, paused, failed";
 
 fn message_from_row(r: MessageRow) -> Result<(ConversationMessage, Place)> {
     let place = Place {
@@ -569,6 +576,7 @@ fn message_from_row(r: MessageRow) -> Result<(ConversationMessage, Place)> {
         about_card_id: r.10,
         about_card_title: r.11,
         paused: r.14 != 0,
+        failed: r.15 != 0,
     }
     .canonicalized()?;
     Ok((message, place))

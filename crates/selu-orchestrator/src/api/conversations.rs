@@ -860,6 +860,7 @@ async fn execute_command_run(state: AppState, run: Run, text: String) {
         about_card_id: None,
         about_card_title: None,
         paused: false,
+        failed: false,
     };
     if let Err(error) = run
         .publish(
@@ -2256,6 +2257,7 @@ mod main_conversation_tests {
                 "compacted",
                 "content",
                 "created_at",
+                "failed",
                 "id",
                 "paused",
                 "role",

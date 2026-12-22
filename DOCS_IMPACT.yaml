@@ -13780,3 +13780,77 @@ entries:
       nothing a person sets or sees has a new name. The rule to ask before
       anything that cannot be undone or that reaches other people is as it
       was.
+
+  - id: 2026-12-22-chat-folding
+    date: "2026-12-22"
+    pr:
+    area: ui
+    type: changed
+    audience: both
+    summary: "The chat stays a conversation: a turn's steps are one line above its answer, cards that came by themselves are one line (a new setting, `chat_cards`), a failed step is marked (`failed`), Today counts what waits, and \"Go on\" is on the iPhone too"
+    affected_files:
+      - crates/selu-orchestrator/migrations/0142_chat_folding.sql
+      - crates/selu-orchestrator/src/persona/mod.rs
+      - crates/selu-orchestrator/src/llm/tool_loop.rs
+      - crates/selu-orchestrator/src/agents/engine.rs
+      - crates/selu-orchestrator/src/services/conversations.rs
+      - ui/src/features/chat/stepFolding.ts
+      - ui/src/features/chat/StepLines.tsx
+      - ui/src/features/chat/ConversationThreadView.tsx
+      - ui/src/features/chat/useConversationThread.ts
+      - ui/src/features/seluchat/chatFolding.ts
+      - ui/src/features/seluchat/SeluChatPage.tsx
+      - ui/src/features/selu/YourSeluPage.tsx
+      - ui/src/components/AppNavigation.tsx
+    docs_sections:
+      - user-guide/selu/chat
+      - user-guide/selu/your-selu
+      - user-guide/channels/ios
+      - reference/api
+    details: |
+      FOR USERS (web app and iPhone app, the same rules in both):
+        - Steps. What the Selu did on the way to an answer (every tool call
+          and its result) used to be one row per call and per result. Now a
+          finished turn's steps are one line above the answer ("✓ 5 steps ·
+          Calendar"). The line opens the list in place; equal steps in a
+          row are one row with a count; a step opens what came back. Steps
+          that did not work are counted in a line of their own that is
+          always visible. A step waiting for an okay is unchanged (the
+          approval above the message field). While the Selu works there is
+          one live line: the server's progress label and "· n steps so far".
+        - Cards. Every card is put into the person's chat with the Selu as
+          a message (that is unchanged). How they show is now a setting
+          under Your Selu, "Cards in the chat": "In the chat, in full",
+          "As one small line" (the default) and "Not in the chat". As a
+          line, cards in a row are one line at their place ("2 new cards ·
+          also on Today", "2 earlier cards" once none waits) that opens in
+          place. A card stands whole whatever was chosen when it is open
+          and asks something (an approval, a question), when the person
+          answered or talked about it, while they answer it, and once they
+          were led to it (from Today, a notification, the Selu's line).
+        - The web app's navigation shows beside "Today" how many cards
+          wait (the iPhone's tab did already).
+        - "Go on" under a reply that had to stop is now in the iPhone app
+          as well. In both clients it stands under that reply and stays
+          when a card arrives after it; before, a card after the reply took
+          the button away in the web app. The "Bigger jobs" settings are
+          still only in the web app.
+
+      FOR DEVELOPERS (API):
+        - `GET/PATCH /api/v1/selu`: new field `chat_cards`, `full`, `line`
+          or `today`, default `line`; a settings field (not part of the
+          persona the model reads). Error `persona.chat_cards_invalid`
+          (422). The server does nothing with it itself.
+        - Message object: new boolean `failed` on `tool` messages: the call
+          did not work. A denial by the person and a call sent back for
+          its arguments are not failed. Stored with the message
+          (`messages.failed`); messages from before are `false`.
+        - The reference has a new part "Showing steps and cards in a
+          conversation" with the rules both clients follow, and the "Go on"
+          offer now says that card messages do not end it.
+
+      Docs: user-guide/selu/chat ("Cards appear where they arrived", new
+      "What your Selu did on the way", "When a job takes long"),
+      user-guide/selu/your-selu (new "Cards in the chat"),
+      user-guide/channels/ios ("Today and the chat on the phone"),
+      reference/api, English and German, written in the same session.

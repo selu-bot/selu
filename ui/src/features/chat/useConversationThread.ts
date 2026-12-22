@@ -3,13 +3,18 @@ import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tansta
 import { ApiError, api, type ConversationEvent, type Message, type MessagePage, type Run, type Snapshot, type TurnRating } from '../../api'
 import { t } from '../../i18n'
 import { useNotices } from '../../notices'
-import { isToolCallPlaceholder } from '../../components/ConversationMessage'
 import { removeConversation, type ConversationPages } from '../../shared/conversations'
 import { photoUploadPayload, preparePhotoFiles, type SelectedPhoto } from '../../shared/photoUploads'
 import type { CardReply } from '../../shared/cardQuote'
 import { failedSendQueryKey, messageIdForSend, type RetryableSend } from '../../shared/sendRetry'
+import { isToolCallPlaceholder } from './stepFolding'
 import { HOME_KEY, cardFromEvent, dropCardEverywhere, readApprovalsAgain, removedIdFromEvent, showCardEverywhere } from '../home/forYouApi'
 
+// The one empty list for "no progress" and "nothing streamed". It has to be
+// the same list on every render: the conversation goes to its end when
+// either changes, and a new empty list each time read as a change — so a
+// line opened in the chat, or the minute passing, threw the chat to its end.
+const NOTHING: string[] = []
 const ACTIVE_RUN_STATUSES = ['queued', 'running', 'waiting_for_approval', 'cancelling']
 const TERMINAL_RUN_STATUSES = ['completed', 'failed', 'cancelled', 'interrupted']
 /** How long "a reply just finished" lasts: long enough for the Selu to hop twice. */
@@ -224,7 +229,8 @@ export function useConversationThread(selected: string | null) {
   }
   // The newest message is a reply that says the work had to stop before it
   // was done: "go on" is offered as a button, and is an ordinary message.
-  const canGoOn = !active && !send.isPending && offersGoOn(visibleMessages) && !draft.trim() && photos.length === 0 && !reply
+  const paused = pausedReply(visibleMessages)
+  const canGoOn = !active && !send.isPending && paused !== null && !draft.trim() && photos.length === 0 && !reply
   const goOn = () => {
     if (!selected || !canGoOn) return
     send.mutate({ text: t('goOn'), about: null, messageId: messageIdForSend(null), selectedPhotos: [] })
@@ -248,8 +254,8 @@ export function useConversationThread(selected: string | null) {
     loadOlderUntil,
     /** Selu is working on a reply. */
     active,
-    progress: selected ? progressItems[selected] ?? [] : [],
-    streamedParts: selected ? streamedParts[selected] ?? [] : [],
+    progress: selected ? progressItems[selected] ?? NOTHING : NOTHING,
+    streamedParts: selected ? streamedParts[selected] ?? NOTHING : NOTHING,
     streamedText: selected ? streamedText[selected] ?? '' : '',
     streamDown,
     failed,
@@ -267,6 +273,8 @@ export function useConversationThread(selected: string | null) {
     submit,
     /** The Selu stopped before it was done and nothing else is being written: "go on" can be said with one tap. */
     canGoOn,
+    /** The reply "Go on" stands under. */
+    goOnAfterId: canGoOn ? paused?.id ?? null : null,
     goOn,
     decideApproval,
     rateTurn,
@@ -321,10 +329,24 @@ export const NEAR_TOP_PX = 240
  * person has been further down again (which they are as soon as a page
  * stands above what they were reading).
  */
-/** Whether the conversation ends with a reply that says the work had to stop before it was done. Anything after it — the person's next words, a card — and the offer is gone. */
-export function offersGoOn(messages: Pick<Message, 'role' | 'paused'>[]): boolean {
-  const newest = messages[messages.length - 1]
-  return newest?.role === 'assistant' && newest.paused === true
+/**
+ * The reply the conversation ends with, when it says the work had to stop
+ * before it was done. The person's next words or another reply after it,
+ * and there is none. A card that came by itself after it changes nothing:
+ * the Selu does not count it as said either when it is asked to go on.
+ */
+export function pausedReply<M extends Pick<Message, 'role' | 'paused' | 'card_id'>>(messages: M[]): M | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (message.card_id) continue
+    return message.role === 'assistant' && message.paused === true ? message : null
+  }
+  return null
+}
+
+/** Whether "Go on" is offered: see `pausedReply`. */
+export function offersGoOn(messages: Pick<Message, 'role' | 'paused' | 'card_id'>[]): boolean {
+  return pausedReply(messages) !== null
 }
 
 export function arrivalAtTop(ready: boolean, scrollTop: number): { ready: boolean; load: boolean } {

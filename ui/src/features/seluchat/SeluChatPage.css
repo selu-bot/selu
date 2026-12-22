@@ -16,6 +16,10 @@
   .selu-chat-welcome p { margin: 0; color: var(--ink-soft); font-size: 14px; line-height: 1.6; }
   .selu-chat-unavailable { display: grid; place-items: center; padding: 32px; }
   .selu-chat-card { width: min(650px, calc(100% - 46px)); margin-left: 46px; scroll-margin: 24px; }
+  /* Cards that came by themselves: one line at their place, and under it the cards once it is opened. */
+  .selu-card-fold { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; }
+  .selu-card-fold > .fold-line { margin-left: 46px; max-width: calc(100% - 46px); }
+  .selu-card-fold > :not(.fold-line) { align-self: stretch; }
   /* Arrived at from a message about it: the card's own frame shows where the keyboard is. */
   .selu-chat-card:focus { outline: none; }
   .pinned-approval { width: min(830px, calc(100% - 48px)); margin: 0 auto; padding-top: 8px; }
@@ -35,6 +39,7 @@
     .selu-chat-heading h1 { font-size: 19px; }
     .selu-chat-status { font-size: 13px; }
     .selu-chat-card { width: 100%; margin-left: 0; }
+    .selu-card-fold > .fold-line { margin-left: 39px; max-width: calc(100% - 39px); }
     .pinned-approval { width: calc(100% - 20px); }
   }
 }

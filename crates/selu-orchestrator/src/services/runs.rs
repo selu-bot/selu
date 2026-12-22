@@ -423,6 +423,7 @@ pub async fn open_run(state: &AppState, request: &RunRequest) -> Result<Run> {
                 about_card_id: about.map(|about| about.id.clone()),
                 about_card_title: about.map(|about| about.title.clone()),
                 paused: false,
+                failed: false,
             };
             run.publish(
                 state,
@@ -837,6 +838,7 @@ fn persisted_user_message(
         about_card_id,
         about_card_title,
         paused: false,
+        failed: false,
     }
 }
 
