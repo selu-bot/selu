@@ -13399,3 +13399,88 @@ entries:
       picked, Try it, "With a voice in front", talking over, what goes
       where, where this stands) and user-guide/llm-providers/bedrock
       (Bedrock as your Selu's voice), English and German.
+
+  - id: 2026-12-22-amazon-front-voice-hand-over
+    date: 2026-12-22
+    pr:
+    area: voice
+    type: changed
+    audience: users
+    summary: "Amazon's voice in front: the server hands every turn to the Selu itself, what the voice says by itself is not passed on, and it says that it is having a look while the Selu takes its time"
+    affected_files:
+      - crates/selu-orchestrator/src/voice/nova_sonic.rs
+      - crates/selu-orchestrator/src/voice/session.rs
+      - crates/selu-orchestrator/src/voice/link.rs
+      - crates/selu-orchestrator/src/voice/prompt.rs
+      - crates/selu-orchestrator/src/voice/mod.rs
+      - tools/voice-check/check.mjs
+      - tools/voice-check/selu-adapter/src/main.rs
+    docs_sections:
+      - user-guide/selu/talking
+      - user-guide/llm-providers/bedrock
+    details: |
+      Corrects the entry `2026-12-22-amazon-voice-in-front` after the first real
+      conversation with Amazon Bedrock's Nova Sonic as "A voice in front,
+      Selu thinks as always" (22 December 2026, about 08:20 to 08:24).
+
+      WHAT HAPPENED. Of four turns one reached the Selu. For the other three
+      no turn of the Selu ran: the voice answered by itself (opening times,
+      and "I looked it up") and the server wrote that down as small talk.
+      The connection was opened as documented, with one tool and Amazon's
+      forced tool choice. Whether the model made the call on those turns was
+      not logged. The forced choice is therefore no longer relied on.
+
+      WHAT THE PERSON NOTICES NOW, with Amazon's voice in front:
+        - Everything they say is answered by their Selu, whatever the voice
+          does: the server takes their recognised words and starts the
+          Selu's turn when the voice makes its call, and just as well when
+          it starts to speak instead or does nothing for a second and a
+          half.
+        - Anything the voice says that it was not given to say is not
+          played and not written down: an answer of its own, a remark, "I
+          checked". Amazon sends the text of each sentence before its
+          sound; a sentence is passed on only when at least 60 percent of
+          its words are among the words the voice was given since the
+          person last spoke. A sentence the voice rephrases beyond that is
+          not heard either; the written answer is in the conversation.
+        - There is no small talk by the voice any more: a greeting or a
+          thank-you is answered by the Selu too.
+        - While the Selu takes its time the voice says one short line:
+          "One moment, I'm having a look." / "Einen Moment, ich schaue das
+          eben nach." once the Selu looks something up (not sooner than 0.6
+          seconds after the turn began), or "One moment." / "Einen Moment."
+          after 2.5 seconds without an answer. Once per turn; not while a
+          question for the person is open; an answer that comes sooner
+          comes without it. OpenAI's voice in front says such a line by
+          itself and is unchanged.
+        - The answer goes back as the result of the voice's call when it
+          made one, and otherwise as text beside the audio.
+
+      WHAT IS SENT TO AWS in this mode changes: the last 40 messages of the
+      conversation are NOT sent any more. Sent are the microphone's sound,
+      the Selu's name and manner, the answers to say aloud, the short line
+      above and the wording of questions. (OpenAI's voice in front still
+      gets the last 40 messages.)
+
+      FOR WHOEVER RUNS THE SERVER. Each spoken turn writes log lines that
+      begin with "Voice in front:" and hold no words: who handed the turn
+      over (`the voice handed the turn over` or `the server handed the turn
+      over, the voice did not` with `why`), the Selu's turn (`run_id`,
+      `handed_over_by`, then `took_ms`, `outcome`, `tools` by name,
+      `bridged`), how the words were given (`by=result` or `by=text`), and
+      for each sentence of the voice `kept_to` and whether it was passed on
+      or withheld.
+
+      WHERE THIS STANDS. Confirmed by the server's log and database: the
+      three turns without a turn of the Selu. Run against the stand-in
+      only: everything above. Not known until the next real conversation:
+      whether the voice says a text given beside the audio when it made no
+      call (then the answer would be written but not heard), and how
+      closely it keeps to given words. `tools/voice-check/run --only selu
+      --front` now says who handed over, how many sentences were withheld
+      and how closely the rest kept to the given words.
+
+      Docs: user-guide/selu/talking ("With a voice in front": the table of
+      the two services, the line while the Selu works, what goes where,
+      where this stands) and user-guide/llm-providers/bedrock, English and
+      German, on the branch `docs/amazon-voice-in-front` of selu-site.

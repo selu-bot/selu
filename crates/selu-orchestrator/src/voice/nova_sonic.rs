@@ -32,41 +32,59 @@
 //! The same model can stand in front of the Selu's own turn (voice front)
 //! instead of thinking itself. Written from the documentation as read on
 //! 2026-12-22 (`sonic-tool-configuration`, `sonic-async-tools`,
-//! `sonic-cross-modal`, `sonic-barge-in`, `sonic-output-events`). What it
-//! offers for that, and what it does not:
+//! `sonic-cross-modal`, `sonic-barge-in`, `sonic-output-events`), and
+//! changed after the first real conversation that morning.
 //!
-//! - **the hand-over** is a tool the model is made to call: "Tool: Forces
-//!   a specific named tool to be called exactly once at the beginning of
-//!   the response" (`toolChoice`). The connection is opened with one tool,
-//!   [`HAND_OVER`], and that choice, so every turn of the person reaches
-//!   the Selu before the voice says anything. The person's words are not
-//!   taken from the call but from the service's own transcript, which
-//!   comes before it;
-//! - **the answer** goes back as that tool's result ("Nova 2 Sonic
-//!   incorporates the results into its spoken response"). There is no way
-//!   to have given text spoken as it stands: the model is told to say the
-//!   result word for word, and nothing makes it. A result is given once
-//!   and whole, so the voice begins when the Selu's turn is over, not
-//!   sentence by sentence;
+//! What that conversation showed: of four turns one reached the Selu. For
+//! the other three no turn of the Selu ran, and the voice answered from
+//! what it knew — opening times, and that it had "looked it up". The
+//! connection had been opened with one tool and `toolChoice` set to it
+//! ("Forces a specific named tool to be called exactly once at the
+//! beginning of the response"). Whether the model made the call those
+//! three times was not logged. Either way the choice is no guarantee, and
+//! the service says itself that its model goes on "responding naturally"
+//! while a tool runs. So nothing here depends on the model any more:
+//!
+//! - **the hand-over is the server's.** The person's words come as the
+//!   service's own transcript. They are handed to the Selu when the model
+//!   calls [`HAND_OVER`] (it is still asked to), and just as well when it
+//!   begins to speak instead, or does neither for [`HAND_OVER_WAIT`];
+//! - **what the voice says by itself is not passed on.** The service sends
+//!   what the model is about to say as text before the sound of it
+//!   ("a preview of the planned speech"). A sentence is let through only
+//!   when most of its words are among the words the voice was given to
+//!   say since the person last spoke ([`KEPT_TO`]). Everything else —
+//!   an answer of its own, a remark, a guess — is dropped here, sound and
+//!   text, and reaches neither the person nor the conversation;
+//! - **the answer** goes back as the result of the model's call when one
+//!   is open ("Nova 2 Sonic incorporates the results into its spoken
+//!   response"), and otherwise as text beside the audio ("cross-modal
+//!   input"). There is no way to have given text spoken as it stands: the
+//!   model is told to say it word for word, and what it then says is
+//!   measured against it as above. A result is given once and whole, so
+//!   the voice begins when the Selu's turn is over;
 //! - **every call wants an answer** ("If your application fails to
-//!   respond … the model enters a waiting state"), so a hand-over that
-//!   leads to nothing is answered with nothing to say;
-//! - **while a tool runs** the model goes on listening ("asynchronous
-//!   tool calling"), so the person can talk over a Selu that is at work;
-//! - **what the system has to say** by itself — a question for the
-//!   person — goes into a call that is still open, or, when none is, as
-//!   text beside the audio ("cross-modal input"). The model answers that
-//!   text with the forced call again; that call is answered here with the
-//!   words to say and never reaches the Selu.
+//!   respond … the model enters a waiting state"), so a call that leads to
+//!   nothing is answered with nothing to say;
+//! - **while the Selu works** the model goes on listening ("asynchronous
+//!   tool calling"), so the person can talk over it. A short line that it
+//!   is having a look is given as text beside the audio, which is what
+//!   the documentation proposes for it ("the client can send a text
+//!   message to Sonic to provide a natural response while waiting").
 //!
-//! None of this has been tried against AWS.
+//! Each of these is logged per turn, without what was said: who handed
+//! over, what was withheld, how closely a sentence kept to its words.
+//!
+//! Not known until the next real conversation: whether the model says a
+//! text given beside the audio when it has made no call, and how closely
+//! it keeps to given words.
 //!
 //! The signing itself is AWS's own code (`aws-sigv4`). What has not been
 //! tried is the whole of it against AWS: nobody here holds a key.
 //! `tools/voice-check` runs this very file against AWS with an access key
 //! (its attempt `selu`) and says what AWS answers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
@@ -78,6 +96,7 @@ use bytes::{Bytes, BytesMut};
 use futures::StreamExt;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 use tokio_stream::wrappers::ReceiverStream;
 
 use super::link::{
@@ -88,6 +107,21 @@ use super::link::{
 /// The one tool a voice in front has: it hands what the person said to
 /// the Selu's own turn and gets back what to say.
 pub const HAND_OVER: &str = "ask_backend";
+
+/// How long a voice in front is given to hand the person's words over, or
+/// to begin speaking, before the server hands them over without it.
+pub const HAND_OVER_WAIT: Duration = Duration::from_millis(1500);
+/// A sentence of a voice in front is let through when at least this share
+/// of its words is among the words it was given to say.
+pub const KEPT_TO: f64 = 0.6;
+/// How a hand-over the server made itself is named, to tell it from the
+/// model's calls.
+const BY_SERVER: &str = "server-";
+
+/// Whether a hand-over was made by the server and not by the voice.
+pub fn by_server(delegation_id: &str) -> bool {
+    delegation_id.starts_with(BY_SERVER)
+}
 
 /// A connection is kept for eight minutes by the service.
 const LIFETIME: Duration = Duration::from_secs(8 * 60);
@@ -365,22 +399,145 @@ fn opening(setup: &Setup, prompt: &str, audio: &str) -> Vec<Value> {
     events
 }
 
+/// How a note from the system begins.
+const NOTE: &str = "[Note from the system, not said by the user]";
+
 /// A note from the system to the model, sent as text beside the audio.
 /// The service has no other way to tell the model something mid-way.
 fn note(text: &str) -> String {
-    format!("[Note from the system, not said by the user] {text}")
+    format!("{NOTE} {text}")
+}
+
+/// The words of a text, as they are compared: lower case, without marks.
+fn words_of(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split(|letter: char| !letter.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+}
+
+/// How much of what the voice is about to say it was given to say: the
+/// share of its words that are among the given ones. Nothing given, or
+/// nothing said, is none of it.
+fn kept_to(said: &str, given: &[String]) -> f64 {
+    let given: HashSet<String> = given.iter().flat_map(|text| words_of(text)).collect();
+    let (mut all, mut kept) = (0usize, 0usize);
+    for word in words_of(said) {
+        all += 1;
+        kept += usize::from(given.contains(&word));
+    }
+    if all == 0 {
+        return 0.0;
+    }
+    kept as f64 / all as f64
 }
 
 /// What a voice in front has open (voice front).
 #[derive(Default)]
 struct Front {
-    /// Hand-overs the model waits on an answer for, oldest first.
+    /// Calls of the model that wait on an answer, oldest first.
     open: Vec<String>,
-    /// Words given to the model as text beside the audio, which it has
-    /// not said yet. It answers such text with the forced call.
+    /// Words given to the model as text beside the audio since the person
+    /// last spoke. A call it makes without new words of the person answers
+    /// such a text, and is answered with it.
     notes: Vec<String>,
-    /// The person has said something since the last hand-over.
-    words: bool,
+    /// The person has said something that is not handed over yet: when
+    /// the last of it came.
+    words: Option<Instant>,
+    /// A hand-over the server made without the voice, not answered yet.
+    own: Option<String>,
+    /// A call the voice made after the server had handed over: what the
+    /// Selu answers goes back with it.
+    carrier: Option<String>,
+    /// Everything the voice has been given to say since the person last
+    /// spoke. Only this is let through.
+    given: Vec<String>,
+}
+
+impl Front {
+    /// The person said something: whatever the voice was given to say
+    /// before is over.
+    fn person_spoke(&mut self) {
+        self.words = Some(Instant::now());
+        self.given.clear();
+        self.notes.clear();
+    }
+
+    /// The server hands the person's words over itself.
+    fn hand_over(&mut self, why: &'static str) -> Down {
+        let id = format!("{BY_SERVER}{}", uuid::Uuid::new_v4());
+        self.words = None;
+        self.own = Some(id.clone());
+        tracing::info!(
+            delegation = %id,
+            why,
+            "Voice in front: the server handed the turn over, the voice did not"
+        );
+        Down::Delegation { id }
+    }
+
+    /// The voice may say this.
+    fn give(&mut self, text: &str) {
+        if self.given.len() >= 8 {
+            self.given.remove(0);
+        }
+        self.given.push(text.to_string());
+    }
+
+    /// The call that takes what there is to say: the one named, the one
+    /// that carries the server's own hand-over, or else the oldest.
+    fn call_for(&mut self, named: Option<&str>) -> Option<String> {
+        if named.is_none() || named == self.own.as_deref() {
+            self.own = None;
+        }
+        let carrier = self.carrier.take();
+        let at = named
+            .and_then(|named| self.open.iter().position(|id| id == named))
+            .or_else(|| {
+                let carrier = carrier.as_deref()?;
+                self.open.iter().position(|id| id == carrier)
+            })
+            .or((!self.open.is_empty()).then_some(0))?;
+        Some(self.open.remove(at))
+    }
+
+    /// The call to answer with nothing to say, for a hand-over that leads
+    /// to nothing.
+    fn call_to_close(&mut self, delegation_id: &str) -> Option<String> {
+        if let Some(at) = self.open.iter().position(|id| id == delegation_id) {
+            if self.carrier.as_deref() == Some(delegation_id) {
+                self.carrier = None;
+            }
+            return Some(self.open.remove(at));
+        }
+        if self.own.as_deref() != Some(delegation_id) {
+            return None;
+        }
+        self.own = None;
+        let carrier = self.carrier.take()?;
+        let at = self.open.iter().position(|id| *id == carrier)?;
+        Some(self.open.remove(at))
+    }
+
+    /// Whether the voice may say this sentence, and how closely it keeps
+    /// to what it was given.
+    fn may_say(&self, text: &str) -> (bool, f64) {
+        let kept = kept_to(text, &self.given);
+        (kept >= KEPT_TO, kept)
+    }
+
+    /// The voice says this of what it was given beside the audio. A call
+    /// it makes afterwards is not answered with it again: it would say it
+    /// twice.
+    fn said(&mut self, text: &str) {
+        self.notes
+            .retain(|note| kept_to(text, std::slice::from_ref(note)) < KEPT_TO);
+    }
+}
+
+fn locked(front: &std::sync::Mutex<Front>) -> std::sync::MutexGuard<'_, Front> {
+    front
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// What is known about a block of output the service has opened.
@@ -389,6 +546,10 @@ struct Block {
     role: String,
     speculative: bool,
     tool: Option<(String, String, String)>,
+    /// What the model is about to say (a voice in front).
+    text: String,
+    /// Sound of a voice in front that is passed on.
+    heard: bool,
 }
 
 pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setup) -> Result<Link> {
@@ -485,19 +646,19 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
     let sender = {
         let (prompt, audio) = (prompt.clone(), audio.clone());
         let (front, held) = (front.clone(), front.clone());
-        // Words for the voice in front to say: as the answer to a hand-over
-        // that is open (the one named, or else the oldest), or, when none
-        // is, as text beside the audio.
+        // Words for the voice in front to say: as the answer to a call
+        // that is open, or, when none is, as text beside the audio.
         let say = move |prompt: &str, named: Option<&str>, text: &str, note: String| {
-            let front = held.as_ref()?;
-            let mut front = front
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let at = named
-                .and_then(|named| front.open.iter().position(|id| id == named))
-                .or((!front.open.is_empty()).then_some(0));
-            Some(match at {
-                Some(at) => tool_result(prompt, &front.open.remove(at), &to_say(text)),
+            let mut front = locked(held.as_ref()?);
+            front.give(text);
+            let call = front.call_for(named);
+            tracing::info!(
+                by = if call.is_some() { "result" } else { "text" },
+                chars = text.chars().count(),
+                "Voice in front: the voice was given words to say"
+            );
+            Some(match call {
+                Some(call) => tool_result(prompt, &call, &to_say(text)),
                 None => {
                     front.notes.push(text.to_string());
                     text_block(prompt, "USER", true, &note)
@@ -544,18 +705,30 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
                         }
                     }
                     Up::NoAnswer { delegation_id } => {
-                        let open = front.as_ref().is_some_and(|front| {
-                            let mut front = front
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner());
-                            let before = front.open.len();
-                            front.open.retain(|id| *id != delegation_id);
-                            front.open.len() < before
-                        });
-                        if !open {
-                            continue;
+                        let call = front
+                            .as_ref()
+                            .and_then(|front| locked(front).call_to_close(&delegation_id));
+                        match call {
+                            Some(call) => tool_result(&prompt, &call, &to_say("")),
+                            None => continue,
                         }
-                        tool_result(&prompt, &delegation_id, &to_say(""))
+                    }
+                    // The line that the Selu is having a look. It goes
+                    // beside the audio and leaves an open call alone: that
+                    // one is for the answer.
+                    Up::Bridge { text } => {
+                        let Some(front) = &front else { continue };
+                        let mut front = locked(front);
+                        front.give(&text);
+                        front.notes.push(text.clone());
+                        text_block(
+                            &prompt,
+                            "USER",
+                            true,
+                            &note(&format!(
+                                "Say exactly the following to the user, word for word, and nothing else. Then stay quiet until you are given the answer: {text}"
+                            )),
+                        )
                     }
                     Up::Speak { text } if front.is_some() => {
                         say(&prompt, None, &text, exactly(&text)).unwrap_or_default()
@@ -626,8 +799,40 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
         let mut buffer = BytesMut::new();
         let mut blocks: HashMap<String, Block> = HashMap::new();
         let mut body = response.bytes_stream();
+        // Whether what the model is about to say may be heard: decided on
+        // the text that comes before the sound of it (a voice in front).
+        let mut planned: Option<bool> = None;
         let reason = 'stream: loop {
-            let chunk = match body.next().await {
+            // A voice in front that neither hands the person's words over
+            // nor says anything is not waited on for long.
+            let until = front
+                .as_ref()
+                .and_then(|front| locked(front).words)
+                .map(|at| at + HAND_OVER_WAIT);
+            let chunk = tokio::select! {
+                chunk = body.next() => chunk,
+                () = async {
+                    match until {
+                        Some(until) => tokio::time::sleep_until(until).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let told = front.as_ref().and_then(|front| {
+                        let mut front = locked(front);
+                        front
+                            .words
+                            .is_some_and(|at| at.elapsed() >= HAND_OVER_WAIT)
+                            .then(|| front.hand_over("it did nothing"))
+                    });
+                    if let Some(told) = told {
+                        if down.send(told).await.is_err() {
+                            return;
+                        }
+                    }
+                    continue;
+                }
+            };
+            let chunk = match chunk {
                 Some(Ok(chunk)) => chunk,
                 Some(Err(_)) => break "connection_lost".to_string(),
                 None => break "closed".to_string(),
@@ -673,13 +878,36 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
                         .as_str()
                         .and_then(|fields| serde_json::from_str::<Value>(fields).ok())
                         .and_then(|fields| fields["generationStage"].as_str().map(str::to_string));
+                    let kind = start["type"].as_str().unwrap_or_default().to_string();
+                    let role = start["role"].as_str().unwrap_or_default().to_string();
+                    let mut heard = true;
+                    if let (Some(front), "ASSISTANT") = (&front, role.as_str()) {
+                        let mut front = locked(front);
+                        // It speaks, and the person's words have not been
+                        // handed over: the server does that now.
+                        if front.words.is_some() {
+                            told.push(front.hand_over("it began to speak"));
+                        }
+                        if kind == "AUDIO" {
+                            // Sound whose text did not come first is let
+                            // through only when there is something to say.
+                            heard = planned.take().unwrap_or(!front.given.is_empty());
+                            if !heard {
+                                tracing::info!(
+                                    "Voice in front: withheld sound the voice made by itself"
+                                );
+                            }
+                        }
+                    }
                     blocks.insert(
                         start["contentId"].as_str().unwrap_or_default().to_string(),
                         Block {
-                            kind: start["type"].as_str().unwrap_or_default().to_string(),
-                            role: start["role"].as_str().unwrap_or_default().to_string(),
+                            kind,
+                            role,
                             speculative: stage.as_deref() == Some("SPECULATIVE"),
                             tool: None,
+                            text: String::new(),
+                            heard,
                         },
                     );
                 } else if let Some(text) = event.get("textOutput") {
@@ -688,20 +916,26 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
                     // The mark that the person talked over the Selu.
                     if content.contains("{ \"interrupted\" : true }") {
                         told.push(Down::Interrupted);
-                    } else if let (Some(front), Some(block)) = (&front, blocks.get(&id)) {
+                    } else if let (Some(front), Some(block)) = (&front, blocks.get_mut(&id)) {
                         // The session puts the pieces of a line together
                         // itself; each is a whole sentence or utterance.
                         if block.role == "USER" {
-                            front
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                                .words = true;
-                            told.push(Down::UserSaid {
-                                item_id: id,
-                                text: format!("{} ", content.trim()),
-                                done: false,
-                            });
-                        } else if !block.speculative {
+                            // A text given beside the audio is not the
+                            // person speaking, should the service repeat it.
+                            if !content.trim_start().starts_with(NOTE) {
+                                locked(front).person_spoke();
+                                told.push(Down::UserSaid {
+                                    item_id: id,
+                                    text: format!("{} ", content.trim()),
+                                    done: false,
+                                });
+                            }
+                        } else if block.speculative {
+                            // What it is about to say: judged when whole.
+                            block.text.push_str(content);
+                            block.text.push(' ');
+                        } else if locked(front).may_say(content).0 {
+                            // What it did say, of what it was given to say.
                             told.push(Down::SeluSaid {
                                 item_id: id,
                                 text: format!("{} ", content.trim()),
@@ -726,10 +960,20 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
                         }
                     }
                 } else if let Some(audio) = event.get("audioOutput") {
+                    let id = audio["contentId"].as_str().unwrap_or_default();
+                    // A voice in front is heard only with what it was given.
+                    let heard = match (&front, blocks.get(id)) {
+                        (None, _) => true,
+                        (Some(_), Some(block)) => block.heard,
+                        (Some(front), None) => !locked(front).given.is_empty(),
+                    };
+                    if !heard {
+                        continue;
+                    }
                     if let Ok(pcm) = STANDARD.decode(audio["content"].as_str().unwrap_or_default())
                     {
                         told.push(Down::Audio {
-                            item_id: audio["contentId"].as_str().unwrap_or_default().to_string(),
+                            item_id: id.to_string(),
                             pcm: Bytes::from(pcm),
                         });
                     }
@@ -747,51 +991,107 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
                     if end["stopReason"] == "INTERRUPTED" {
                         told.push(Down::Interrupted);
                     }
-                    if let Some(Block {
-                        kind,
-                        tool: Some((call_id, name, arguments)),
-                        ..
-                    }) = block
-                    {
-                        if kind != "TOOL" {
-                            // Not a call.
-                        } else if let (Some(front), Some(own)) = (&front, &own) {
-                            // The hand-over. One the model makes without
-                            // new words of the person answers the text it
-                            // was given to say, and is answered with it.
-                            let answer = {
-                                let mut front = front
-                                    .lock()
-                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                                front.open.push(call_id.clone());
-                                let spoke = std::mem::take(&mut front.words);
-                                let notes = std::mem::take(&mut front.notes);
-                                if name != HAND_OVER {
-                                    Some(Up::NoAnswer {
-                                        delegation_id: call_id.clone(),
-                                    })
-                                } else if spoke {
-                                    None
-                                } else {
-                                    (!notes.is_empty()).then(|| Up::Commentary {
-                                        delegation_id: Some(call_id.clone()),
-                                        text: notes.join(" "),
-                                    })
-                                }
-                            };
-                            match answer {
-                                Some(answer) => {
-                                    let _ = own.send(answer).await;
-                                }
-                                None => told.push(Down::Delegation { id: call_id }),
+                    match block {
+                        // What a voice in front is about to say, whole:
+                        // only what it was given to say will be heard.
+                        Some(Block {
+                            kind,
+                            role,
+                            speculative: true,
+                            text,
+                            ..
+                        }) if kind == "TEXT" && role == "ASSISTANT" => {
+                            if let Some(front) = &front {
+                                let (may, kept) = {
+                                    let mut front = locked(front);
+                                    let (may, kept) = front.may_say(&text);
+                                    if may {
+                                        front.said(&text);
+                                    }
+                                    (may, kept)
+                                };
+                                planned = Some(may);
+                                tracing::info!(
+                                    words = words_of(&text).count(),
+                                    kept_to = format!("{kept:.2}"),
+                                    "Voice in front: {}",
+                                    if may {
+                                        "the voice says what it was given"
+                                    } else {
+                                        "withheld what the voice said by itself"
+                                    }
+                                );
                             }
-                        } else {
-                            told.push(Down::ToolCall {
-                                call_id,
-                                name,
-                                arguments,
-                            });
                         }
+                        Some(Block {
+                            kind,
+                            tool: Some((call_id, name, arguments)),
+                            ..
+                        }) => {
+                            if kind != "TOOL" {
+                                // Not a call.
+                            } else if let (Some(front), Some(own)) = (&front, &own) {
+                                // The voice's call. With new words of the
+                                // person it is the hand-over. Without, it
+                                // answers a text it was given, or comes
+                                // after the server has handed over itself.
+                                enum Is {
+                                    HandOver,
+                                    Answered(Up),
+                                    Kept,
+                                }
+                                let is = {
+                                    let mut front = locked(front);
+                                    front.open.push(call_id.clone());
+                                    if name != HAND_OVER {
+                                        Is::Answered(Up::NoAnswer {
+                                            delegation_id: call_id.clone(),
+                                        })
+                                    } else if front.words.take().is_some() {
+                                        tracing::info!(
+                                            delegation = %call_id,
+                                            "Voice in front: the voice handed the turn over"
+                                        );
+                                        Is::HandOver
+                                    } else if !front.notes.is_empty() {
+                                        Is::Answered(Up::Commentary {
+                                            delegation_id: Some(call_id.clone()),
+                                            text: std::mem::take(&mut front.notes).join(" "),
+                                        })
+                                    } else if front.own.is_some() {
+                                        // The Selu is at work on what the
+                                        // server handed over: its answer
+                                        // goes back with this call.
+                                        tracing::info!(
+                                            delegation = %call_id,
+                                            "Voice in front: the voice's call came after the server's hand-over"
+                                        );
+                                        match front.carrier.replace(call_id.clone()) {
+                                            Some(earlier) => Is::Answered(Up::NoAnswer {
+                                                delegation_id: earlier,
+                                            }),
+                                            None => Is::Kept,
+                                        }
+                                    } else {
+                                        Is::HandOver
+                                    }
+                                };
+                                match is {
+                                    Is::HandOver => told.push(Down::Delegation { id: call_id }),
+                                    Is::Answered(answer) => {
+                                        let _ = own.send(answer).await;
+                                    }
+                                    Is::Kept => {}
+                                }
+                            } else {
+                                told.push(Down::ToolCall {
+                                    call_id,
+                                    name,
+                                    arguments,
+                                });
+                            }
+                        }
+                        _ => {}
                     }
                 } else if event.get("completionEnd").is_some() {
                     told.push(Down::ResponseDone {
@@ -818,4 +1118,90 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
         let _ = down.send(Down::Closed { reason }).await;
     });
     Ok(link)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn given(texts: &[&str]) -> Front {
+        let mut front = Front::default();
+        for text in texts {
+            front.give(text);
+        }
+        front
+    }
+
+    #[test]
+    fn a_voice_in_front_may_say_what_it_was_given_and_nothing_of_its_own() {
+        // Nothing given: nothing may be said, whatever it is.
+        let front = Front::default();
+        assert!(
+            !front
+                .may_say("The recycling centre is open from eight to four.")
+                .0
+        );
+        assert!(!front.may_say("Okay.").0);
+
+        let front =
+            given(&["Der Wertstoffhof hat heute von 9 bis 17 Uhr geöffnet. Es kostet 4,95 Euro."]);
+        // Sentence by sentence, as the service sends it, and marks aside.
+        assert!(
+            front
+                .may_say("Der Wertstoffhof hat heute von 9 bis 17 Uhr geöffnet.")
+                .0
+        );
+        assert!(front.may_say("es kostet 4,95 euro").0);
+        // Numbers written out still keep to it closely enough.
+        assert!(front.may_say("Es kostet vier Euro fünfundneunzig.").0);
+        // An answer of its own does not, nor a claim about itself.
+        assert!(
+            !front
+                .may_say("Ich habe das nachgeschaut. Ich rate nie bei Öffnungszeiten.")
+                .0
+        );
+        assert!(
+            !front
+                .may_say("Das Roadstop in Münster öffnet morgen um acht.")
+                .0
+        );
+        assert!(!front.may_say("").0);
+    }
+
+    #[tokio::test]
+    async fn what_the_person_says_ends_what_the_voice_was_given_to_say() {
+        let mut front = given(&["Einen Moment, ich schaue das eben nach."]);
+        assert!(front.may_say("Einen Moment, ich schaue das eben nach.").0);
+        // With only that line given, "I looked it up" is not it.
+        assert!(!front.may_say("Ich habe das nachgeschaut.").0);
+        front.person_spoke();
+        assert!(!front.may_say("Einen Moment, ich schaue das eben nach.").0);
+        assert!(front.words.is_some());
+    }
+
+    #[test]
+    fn what_there_is_to_say_goes_to_the_call_it_belongs_to() {
+        let mut front = Front::default();
+        // No call: beside the audio.
+        assert_eq!(front.call_for(None), None);
+        // The server handed over; a call that came after carries the answer.
+        let Down::Delegation { id } = front.hand_over("test") else {
+            panic!("a hand-over");
+        };
+        assert!(by_server(&id) && !by_server("tooluse_1"));
+        front.open.push("tu_1".into());
+        front.carrier = Some("tu_1".into());
+        assert_eq!(front.call_for(Some(&id)).as_deref(), Some("tu_1"));
+        assert!(front.own.is_none() && front.open.is_empty());
+        // A hand-over of the server's that leads to nothing closes the
+        // call that carries it, and no other.
+        front.hand_over("test");
+        let id = front.own.clone().unwrap();
+        front.open.push("tu_2".into());
+        assert_eq!(front.call_to_close(&id), None);
+        front.own = Some(id.clone());
+        front.carrier = Some("tu_2".into());
+        assert_eq!(front.call_to_close(&id).as_deref(), Some("tu_2"));
+        assert_eq!(front.call_to_close("unknown"), None);
+    }
 }

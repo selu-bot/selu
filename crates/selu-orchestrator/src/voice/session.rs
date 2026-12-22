@@ -216,6 +216,13 @@ struct FrontRun {
     /// What the person said while it ran.
     over: String,
     stopping: bool,
+    /// When it was begun.
+    since: Instant,
+    /// How often it said what it is doing: once for thinking, and again
+    /// for each thing it looks at.
+    progress: u32,
+    /// The voice has been given the line that this takes a moment.
+    bridged: bool,
 }
 
 struct Session {
@@ -649,12 +656,16 @@ async fn build_setup(
             while kept.first().is_some_and(|first| first.role != "user") {
                 kept.remove(0);
             }
-            let told = if settings.provider_id == settings::BEDROCK {
-                prompt::voice_front_by_tool(&persona, language, super::nova_sonic::HAND_OVER)
+            if settings.provider_id == settings::BEDROCK {
+                // This voice only says what it is given. It is told
+                // nothing of what was said before: it has no use for it,
+                // and could answer from it by itself.
+                let told =
+                    prompt::voice_front_by_tool(&persona, language, super::nova_sonic::HAND_OVER);
+                (told, Vec::new(), Vec::new())
             } else {
-                prompt::voice_front(&persona, language)
-            };
-            (told, kept, Vec::new())
+                (prompt::voice_front(&persona, language), kept, Vec::new())
+            }
         }
         _ => {
             let (selu, toolbox) = desk.prompt_sources();
@@ -1092,7 +1103,8 @@ impl Session {
                     }
                     // Only what answers small talk is kept from here: what
                     // the Selu's own turn answered is stored by that turn.
-                    if !self.heard.trim().is_empty() && self.run.is_none() {
+                    // A voice that hands every turn over has no small talk.
+                    if !self.front_by_tool && !self.heard.trim().is_empty() && self.run.is_none() {
                         if self.said.is_empty() {
                             self.said_since = Some(self.stamp());
                         }
@@ -1978,6 +1990,9 @@ impl Session {
             }
             "run.progress" if of_run => {
                 self.active();
+                if let Some(run) = &mut self.run {
+                    run.progress += 1;
+                }
                 let label = event_.payload["label"]
                     .as_str()
                     .unwrap_or_default()
@@ -2150,7 +2165,23 @@ impl Session {
         // The person's words are that turn's message.
         self.transcript("user", &said, Some(&message_id)).await;
         self.selu_line.clear();
+        if self.front_by_tool {
+            tracing::info!(
+                run_id = %run.id,
+                thread_id = %self.who.thread_id,
+                delegation = %delegation_id,
+                handed_over_by = if super::nova_sonic::by_server(&delegation_id) {
+                    "server"
+                } else {
+                    "voice"
+                },
+                "Voice in front: the Selu's turn started for what the person said"
+            );
+        }
         self.run = Some(FrontRun {
+            since: Instant::now(),
+            progress: 0,
+            bridged: false,
             run_id: run.id.clone(),
             delegation_id: Some(delegation_id),
             chunker: SpeechChunker::new(&self.language),
@@ -2171,6 +2202,41 @@ impl Session {
             return;
         };
         let mut run = run;
+        if self.front_by_tool {
+            // Which tools the turn used, from what it stored: the names
+            // only, never what they were asked or answered.
+            let mut tools: Vec<String> = Vec::new();
+            for message in conversations::list_messages(&self.state.db, &self.who.thread_id, 60)
+                .await
+                .unwrap_or_default()
+                .iter()
+                .rev()
+                .take_while(|message| message.role != "user")
+            {
+                let calls = message
+                    .tool_calls
+                    .as_ref()
+                    .and_then(|calls| calls.as_array());
+                for call in calls.into_iter().flatten().rev() {
+                    if let Some(name) = call["name"].as_str() {
+                        tools.insert(0, name.to_string());
+                    }
+                }
+            }
+            tracing::info!(
+                run_id = %run.run_id,
+                took_ms = run.since.elapsed().as_millis() as u64,
+                outcome = match &output {
+                    Ok(output) if output.stopped || run.stopping => "stopped",
+                    Ok(_) => "answered",
+                    Err(_) => "failed",
+                },
+                steps = run.progress,
+                tools = ?tools,
+                bridged = run.bridged,
+                "Voice in front: the Selu's turn ended"
+            );
+        }
         // A question the turn had is not waited on any more.
         if self
             .asking
@@ -2422,6 +2488,48 @@ impl Session {
                 self.answer_in_words(&words).await;
             }
             Step::Over => self.leave_open().await,
+        }
+
+        // A voice that says no such line by itself is given one while the
+        // Selu's turn takes its time: that it is having a look once it
+        // looks at something, or just to wait a moment. An answer that
+        // comes at once comes without it.
+        if self.front_by_tool && self.asking.is_none() && self.waiting.is_empty() {
+            let looking = match &mut self.run {
+                Some(run) if !run.bridged && !run.stopping => {
+                    let waited = now.duration_since(run.since);
+                    // The first word of what it is doing is that it
+                    // thinks; the next, that it reaches for something.
+                    let looking = run.progress >= 2;
+                    let due = (looking && waited >= timing.bridge_looking)
+                        || waited >= timing.bridge_quiet;
+                    if due {
+                        run.bridged = true;
+                        tracing::info!(
+                            run_id = %run.run_id,
+                            after_ms = waited.as_millis() as u64,
+                            looking,
+                            "Voice in front: the voice is given a line to say while the Selu works"
+                        );
+                    }
+                    due.then_some(looking)
+                }
+                _ => None,
+            };
+            if let Some(looking) = looking {
+                let text = if looking {
+                    self.s(
+                        "One moment, I'm having a look.",
+                        "Einen Moment, ich schaue das eben nach.",
+                    )
+                } else {
+                    self.s("One moment.", "Einen Moment.")
+                };
+                self.up(Up::Bridge {
+                    text: text.to_string(),
+                })
+                .await;
+            }
         }
 
         if self.kind == Kind::VoiceFront {

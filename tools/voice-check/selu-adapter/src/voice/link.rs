@@ -90,6 +90,11 @@ pub enum Up {
         delegation_id: Option<String>,
         text: String,
     },
+    /// A short line for the voice to say while the Selu's own turn takes
+    /// its time (voice front).
+    Bridge {
+        text: String,
+    },
     /// A hand-over that leads to nothing to say (voice front).
     NoAnswer {
         delegation_id: String,

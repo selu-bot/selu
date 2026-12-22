@@ -256,7 +256,7 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
                         }
                         // The answer of a turn of the Selu's own: this
                         // model is the Selu and has none.
-                        Up::Commentary { .. } | Up::NoAnswer { .. } => {}
+                        Up::Commentary { .. } | Up::NoAnswer { .. } | Up::Bridge { .. } => {}
                         Up::Close => break,
                     }
                     // One answer at a time writes to the conversation.

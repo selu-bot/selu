@@ -79,6 +79,12 @@ pub enum Up {
         delegation_id: Option<String>,
         text: String,
     },
+    /// A short line for the voice to say while the Selu's own turn takes
+    /// its time (voice front). Only for a service that says no such line
+    /// by itself; the others have no use for it.
+    Bridge {
+        text: String,
+    },
     /// A hand-over that leads to nothing to say (voice front): the voice
     /// asked for the Selu without words of the person, or with words the
     /// Selu already has. A service that waits for an answer to every

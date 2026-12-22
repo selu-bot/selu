@@ -47,13 +47,17 @@ tools/voice-check/run --only selu --front
 ```
 
 Opens the model the way Selu does for "A voice in front, Selu thinks as
-always": with one tool it is made to call for every turn, and told to say
-what that tool comes back with. The check plays the Selu and answers the
-hand-over with a sentence the model cannot know ("Der Papagei heißt
-Kasimir …"). The line `In front` says whether the turn was handed over;
-`It said` and the written answer show how closely the voice kept to the
-words it was given. This is the quickest way to see whether Amazon's voice
-can stand in front at all, before trying it in a real Selu.
+always": with one tool it is asked to call for every turn, and told to say
+what it is given. The check plays the Selu and answers the hand-over with a
+sentence the model cannot know ("Der Papagei heißt Kasimir …"). The line
+`In front` says how the turn was handed over — by the model's own call
+(Amazon's forced tool choice held) or by the server without it (the model
+spoke or did nothing; in a real conversation on 2026-12-22 that was three
+turns of four) —, how many sentences of the model's own were withheld, and
+how closely each sentence it was let say kept to the given words (1.00 is
+word for word; below 0.60 a sentence is not passed on). `It said` shows
+what was passed on. This is the quickest way to see how Amazon's voice
+behaves in front, before trying it in a real Selu.
 
 ## Credentials
 

@@ -678,9 +678,19 @@ async function seluAttempt(opts, binary, iam) {
   if (opts.front && connected) {
     // A voice in front: every turn has to be handed over, and what comes back is what is said.
     const handed = ran.lines.filter((line) => line.type === 'handed_over')
+    // Who handed over says whether Amazon's forced tool choice held: "voice" is the model's own
+    // call, "server" means the model spoke or did nothing and the server took the words itself.
+    const byVoice = handed.filter((line) => line.by !== 'server').length
+    const byServer = handed.length - byVoice
+    // What the model said by itself is not passed on; the adapter's log counts it.
+    const withheld = safe(ran.stderr).split('\n').filter((line) => line.includes('withheld what the voice said by itself')).length
+    const kept = [...safe(ran.stderr).matchAll(/kept_to="?([0-9.]+)"?.*the voice says what it was given/g)].map((found) => found[1])
     result.front = handed.length
-      ? `handed over ${handed.length} time(s); given to say: "${handed[0].answered_with}" — compare with what the model said`
-      : 'the model did NOT hand the turn over: it answered by itself, or not at all'
+      ? `handed over ${handed.length} time(s): ${byVoice} by the model's own call, ${byServer} by the server without it; ` +
+        `${withheld} sentence(s) of the model's own withheld; ` +
+        `kept to the given words: ${kept.length ? kept.join(', ') : 'nothing of them was said'}; ` +
+        `given to say: "${handed[0].answered_with}" — compare with what the model said`
+      : 'the turn was NOT handed over, neither by the model nor by the server: no words of the person were recognised'
   }
   return result
 }

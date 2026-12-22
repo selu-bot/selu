@@ -38,6 +38,9 @@ fn quick() -> Timing {
         small_talk_pause: Duration::from_millis(300),
         reconnect_pause: Duration::from_millis(20),
         renew_ahead: Duration::from_secs(90),
+        // Not said unless a test is about it.
+        bridge_looking: Duration::from_secs(600),
+        bridge_quiet: Duration::from_secs(600),
         silence: Some(Duration::from_secs(30)),
         check_wait: Duration::from_millis(250),
     }
@@ -1827,6 +1830,10 @@ async fn what_amazons_voice_in_front_is_told_without_a_hand_over_open_is_said_al
     conn.calls_tool("tu_1", HAND_OVER, json!({})).await;
     talk.until("approval.requested").await;
     handed_back(&conn, "tu_1").await;
+    // The question has been said. From here on this voice does not say by
+    // itself what it is given beside the audio.
+    talk.until("approval.waiting").await;
+    conn.stays_silent();
     // Nobody answers: the question stays open, and the turn goes on.
     let resolved = talk.until("approval.resolved").await;
     assert_eq!(resolved["outcome"], "unanswered");
@@ -1851,8 +1858,8 @@ async fn what_amazons_voice_in_front_is_told_without_a_hand_over_open_is_said_al
     .await;
     conn.wait_for("the turn's answer", noted("It waits for your yes."))
         .await;
-    // … which the model answers with the call it is made to make. That
-    // call comes back with those words, and is no new turn for the Selu.
+    // … but answers it with the call it is asked to make. That call comes
+    // back with those words, and is no new turn for the Selu.
     let turns = voice.app.model.calls().await.len();
     conn.calls_tool("tu_2", HAND_OVER, json!({})).await;
     let back = handed_back(&conn, "tu_2").await;
@@ -1863,6 +1870,34 @@ async fn what_amazons_voice_in_front_is_told_without_a_hand_over_open_is_said_al
     );
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(voice.app.model.calls().await.len(), turns);
+    talk.end().await;
+}
+
+#[tokio::test]
+async fn what_amazons_voice_in_front_has_said_is_not_given_to_it_a_second_time() {
+    let voice = voice_app(Kind::VoiceFront, Speaks::NovaSonic).await;
+    voice
+        .app
+        .model
+        .push(LlmResponse::Text("Tomorrow at ten.".into()))
+        .await;
+    let mut talk = talk(&voice).await;
+    let conn = voice.fake.conn(0).await;
+    // The voice speaks instead of calling, so the answer is given beside
+    // the audio, and the stand-in says it.
+    conn.user_says("When is the dentist?").await;
+    conn.selu_says("I think on Monday.").await;
+    conn.wait_for("the Selu's answer", noted_with("Tomorrow at ten."))
+        .await;
+    eventually("the answer is heard", async || {
+        talk.during(Duration::from_millis(20)).await;
+        talk.audio > 0
+    })
+    .await;
+    // A call it makes after that comes back with nothing to say.
+    conn.calls_tool("tu_1", HAND_OVER, json!({})).await;
+    assert_eq!(handed_back(&conn, "tu_1").await["say"], "");
+    assert_eq!(voice.app.model.calls().await.len(), 1);
     talk.end().await;
 }
 
@@ -1896,11 +1931,345 @@ async fn amazons_voice_in_front_goes_on_with_a_new_connection() {
         start["event"]["promptStart"]["toolConfiguration"]["toolChoice"]["tool"]["name"],
         HAND_OVER
     );
+    // … but is told nothing of what was said: it only says what it is
+    // given, and could answer from the rest by itself.
     after
-        .wait_for("what was said before", |event| {
-            event["event"]["textInput"]["content"] == "Tomorrow at ten."
+        .wait_for("the microphone's block", |event| {
+            event["event"]["contentStart"]["type"] == "AUDIO"
         })
         .await;
+    let told = after.received_of("textInput").await;
+    assert_eq!(
+        told.len(),
+        1,
+        "the instructions and nothing else: {told:#?}"
+    );
+    assert!(
+        !told[0]["event"]["textInput"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Tomorrow at ten.")
+    );
+    talk.end().await;
+}
+
+// What the first real conversation with Amazon's voice in front showed
+// (2026-12-22): the voice answered by itself, with no call, from what it
+// knew — and said it had looked it up. The stand-in's `selu_says` is that.
+
+/// A text the voice was given beside the audio that holds these words.
+fn noted_with(words: &'static str) -> impl Fn(&Value) -> bool {
+    move |event: &Value| {
+        event["event"]["textInput"]["content"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("[Note from the system") && text.contains(words))
+    }
+}
+
+/// Whether the client was shown these words as something that was said.
+fn shown(events: &[Value], words: &str) -> bool {
+    events.iter().any(|event| {
+        event["type"] == "transcript"
+            && event["text"]
+                .as_str()
+                .is_some_and(|text| text.contains(words))
+    })
+}
+
+#[tokio::test]
+async fn amazons_voice_that_answers_by_itself_is_not_heard_and_the_selu_answers_every_turn() {
+    let voice = voice_app(Kind::VoiceFront, Speaks::NovaSonic).await;
+    let held = voice.app.model.hold_next().await;
+    voice
+        .app
+        .model
+        .push(LlmResponse::Text("It is open until six today.".into()))
+        .await;
+    voice
+        .app
+        .model
+        .push(LlmResponse::Text(
+            "That was from the town's page, just now.".into(),
+        ))
+        .await;
+    let mut talk = talk(&voice).await;
+    let conn = voice.fake.conn(0).await;
+
+    // The person asks; the voice makes no call and answers what it thinks.
+    conn.user_says("How long is the recycling centre open today?")
+        .await;
+    conn.selu_says("The recycling centre is open from eight to four.")
+        .await;
+    // The server has handed the words over without it …
+    eventually("the Selu is asked all the same", async || {
+        voice.app.model.calls().await.len() == 1
+    })
+    .await;
+    // … and nothing of the voice's own answer reaches the person.
+    let got = talk.during(Duration::from_millis(200)).await;
+    assert_eq!(talk.audio, 0, "the voice's own answer is not heard");
+    assert!(!shown(&got, "eight to four"), "{got:#?}");
+
+    // No call is open, so the Selu's answer is given beside the audio, and
+    // that is what is heard.
+    held.notify_one();
+    conn.wait_for(
+        "the Selu's answer",
+        noted_with("It is open until six today."),
+    )
+    .await;
+    eventually("the Selu's answer is heard", async || {
+        talk.during(Duration::from_millis(20)).await;
+        talk.audio > 0
+    })
+    .await;
+
+    // Something the voice adds to it by itself is not.
+    talk.during(Duration::from_millis(100)).await;
+    let heard = talk.audio;
+    conn.selu_says("By the way, the weather is lovely.").await;
+    let got = talk.during(Duration::from_millis(200)).await;
+    assert_eq!(talk.audio, heard, "an addition of its own is not heard");
+    assert!(!shown(&got, "lovely"));
+
+    // "Did you look or did you guess?" is a turn of the Selu like any
+    // other: the voice cannot say that it looked.
+    conn.user_says("Did you look that up or did you guess?")
+        .await;
+    conn.selu_says("I looked it up. I never guess.").await;
+    conn.wait_for(
+        "the Selu's own answer to that",
+        noted_with("That was from the town's page, just now."),
+    )
+    .await;
+    assert_eq!(voice.app.model.calls().await.len(), 2);
+    eventually("both turns are stored", async || {
+        talk.messages(&voice).await.len() == 4
+    })
+    .await;
+    // No call was ever made, so nothing went back as a call's result.
+    assert!(conn.received_of("toolResult").await.is_empty());
+    talk.during(Duration::from_millis(100)).await;
+    let thread_id = talk.thread_id.clone();
+    talk.end().await;
+    let stored =
+        crate::services::conversations::list_messages(&voice.app.state.db, &thread_id, 100)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|message| (message.role, message.content))
+            .collect::<Vec<_>>();
+    assert_eq!(
+        stored
+            .iter()
+            .map(|(role, text)| (role.as_str(), text.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("user", "How long is the recycling centre open today?"),
+            ("assistant", "It is open until six today."),
+            ("user", "Did you look that up or did you guess?"),
+            ("assistant", "That was from the town's page, just now."),
+        ],
+        "nothing the voice said by itself is in the conversation"
+    );
+}
+
+#[tokio::test]
+async fn amazons_voice_that_does_nothing_with_the_persons_words_is_not_waited_on() {
+    let voice = voice_app(Kind::VoiceFront, Speaks::NovaSonic).await;
+    voice
+        .app
+        .model
+        .push(LlmResponse::Text("Tomorrow at ten.".into()))
+        .await;
+    let talk = talk(&voice).await;
+    let conn = voice.fake.conn(0).await;
+    // Neither a call nor a word from the voice.
+    conn.user_says("When is the dentist?").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        voice.app.model.calls().await.is_empty(),
+        "the voice is given a moment to hand over itself"
+    );
+    conn.wait_for("the Selu's answer", noted_with("Tomorrow at ten."))
+        .await;
+    assert_eq!(voice.app.model.calls().await.len(), 1);
+    talk.end().await;
+}
+
+#[tokio::test]
+async fn a_call_amazons_voice_makes_after_the_server_handed_over_takes_the_answer() {
+    let voice = voice_app(Kind::VoiceFront, Speaks::NovaSonic).await;
+    let held = voice.app.model.hold_next().await;
+    voice
+        .app
+        .model
+        .push(LlmResponse::Text("Tomorrow at ten.".into()))
+        .await;
+    let mut talk = talk(&voice).await;
+    let conn = voice.fake.conn(0).await;
+    // It begins with a word of its own and calls only then.
+    conn.user_says("When is the dentist?").await;
+    conn.selu_says("Let me think.").await;
+    eventually("the Selu is asked", async || {
+        voice.app.model.calls().await.len() == 1
+    })
+    .await;
+    conn.calls_tool("tu_1", HAND_OVER, json!({})).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    // The call is neither a second turn nor answered with nothing: it
+    // waits for what the Selu is already working on.
+    assert!(conn.received_of("toolResult").await.is_empty());
+    assert_eq!(voice.app.model.calls().await.len(), 1);
+    talk.during(Duration::from_millis(20)).await;
+    assert_eq!(talk.audio, 0);
+
+    held.notify_one();
+    assert_eq!(handed_back(&conn, "tu_1").await["say"], "Tomorrow at ten.");
+    eventually("the answer is heard", async || {
+        talk.during(Duration::from_millis(20)).await;
+        talk.audio > 0
+    })
+    .await;
+    assert!(
+        !conn
+            .received_of("textInput")
+            .await
+            .iter()
+            .any(noted_with("Tomorrow at ten.")),
+        "the answer was given once, as the call's result"
+    );
+    assert_eq!(voice.app.model.calls().await.len(), 1);
+    talk.end().await;
+}
+
+#[tokio::test]
+async fn amazons_voice_in_front_asks_for_a_moment_only_when_the_selu_takes_its_time() {
+    let voice = voice_app(Kind::VoiceFront, Speaks::NovaSonic).await;
+    voice.app.state.voice.set_timing(Timing {
+        bridge_quiet: Duration::from_millis(250),
+        ..quick()
+    });
+    voice
+        .app
+        .model
+        .push(LlmResponse::Text("Hello to you.".into()))
+        .await;
+    let mut talk = talk(&voice).await;
+    let conn = voice.fake.conn(0).await;
+
+    // An answer that comes at once comes without the line.
+    conn.user_says("Hello there.").await;
+    conn.calls_tool("tu_1", HAND_OVER, json!({})).await;
+    assert_eq!(handed_back(&conn, "tu_1").await["say"], "Hello to you.");
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert!(
+        !conn
+            .received_of("textInput")
+            .await
+            .iter()
+            .any(noted_with("One moment")),
+        "nothing to bridge"
+    );
+
+    // One the Selu thinks about for a while is bridged, once, beside the
+    // audio: the open call is kept for the answer.
+    let held = voice.app.model.hold_next().await;
+    voice
+        .app
+        .model
+        .push(LlmResponse::Text("It took a while, but here it is.".into()))
+        .await;
+    talk.during(Duration::from_millis(50)).await;
+    let before = talk.audio;
+    conn.user_says("Think about this for a while.").await;
+    conn.calls_tool("tu_2", HAND_OVER, json!({})).await;
+    let line = conn
+        .wait_for("the line that it takes a moment", noted_with("One moment."))
+        .await;
+    let line = line["event"]["textInput"]["content"].as_str().unwrap();
+    assert!(
+        !line.contains("having a look"),
+        "nothing is looked up: {line}"
+    );
+    assert_eq!(
+        conn.received_of("toolResult").await.len(),
+        1,
+        "the hand-over is still open"
+    );
+    // The stand-in says the line; it is heard.
+    eventually("the line is heard", async || {
+        talk.during(Duration::from_millis(20)).await;
+        talk.audio > before
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    held.notify_one();
+    assert_eq!(
+        handed_back(&conn, "tu_2").await["say"],
+        "It took a while, but here it is."
+    );
+    let lines = conn.received_of("textInput").await;
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|event| noted_with("One moment")(event))
+            .count(),
+        1
+    );
+    talk.end().await;
+}
+
+#[tokio::test]
+async fn amazons_voice_in_front_says_it_is_having_a_look_when_the_selu_looks_something_up() {
+    let voice = voice_app(Kind::VoiceFront, Speaks::NovaSonic).await;
+    voice.app.state.voice.set_timing(Timing {
+        bridge_looking: Duration::ZERO,
+        ..quick()
+    });
+    let ledger = ledger(&voice).await;
+    crate::permissions::tool_policy::set_policies(
+        &voice.app.state.db,
+        &voice.app.user_id,
+        &[(
+            ledger.capability_id.clone(),
+            "list_bookings".into(),
+            ToolPolicy::Allow,
+        )],
+    )
+    .await
+    .unwrap();
+    // The first step asks for the list; the second is still thinking.
+    let first = voice.app.model.hold_next().await;
+    first.notify_one();
+    let second = voice.app.model.hold_next().await;
+    voice.app.model.push_tool_call(LIST, json!({})).await;
+    voice
+        .app
+        .model
+        .push(LlmResponse::Text("Only the rent is booked.".into()))
+        .await;
+    let talk = talk(&voice).await;
+    let conn = voice.fake.conn(0).await;
+
+    conn.user_says("What is booked?").await;
+    conn.calls_tool("tu_1", HAND_OVER, json!({})).await;
+    conn.wait_for(
+        "the line that it is having a look",
+        noted_with("One moment, I'm having a look."),
+    )
+    .await;
+    // The line comes as soon as the Selu reaches for something.
+    eventually("the list is read", async || {
+        ledger.fake.calls_of("list_bookings").await.len() == 1
+    })
+    .await;
+    assert!(conn.received_of("toolResult").await.is_empty());
+    second.notify_one();
+    assert_eq!(
+        handed_back(&conn, "tu_1").await["say"],
+        "Only the rent is booked."
+    );
     talk.end().await;
 }
 

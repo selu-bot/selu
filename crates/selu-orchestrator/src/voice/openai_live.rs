@@ -168,7 +168,9 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
                         // This voice has no tools and takes no orders about
                         // turns: it hands over and speaks.
                         Up::ToolResult { .. } | Up::ToolOutcome { .. } | Up::Heard { .. }
-                        | Up::Hold(_) | Up::Cancel | Up::Respond | Up::NoAnswer { .. } => continue,
+                        | Up::Hold(_) | Up::Cancel | Up::Respond | Up::NoAnswer { .. }
+                        // It says by itself that it is checking.
+                        | Up::Bridge { .. } => continue,
                     };
                     if !started {
                         early.push(event);

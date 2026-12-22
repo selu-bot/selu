@@ -269,7 +269,14 @@ async fn adapter(run: &Run) -> anyhow::Result<()> {
             }
             Down::Delegation { id } => {
                 clock.event();
-                tell(json!({ "type": "handed_over", "id": id, "answered_with": FRONT_ANSWER }));
+                // Who handed over: the voice with its call, or the server
+                // because the voice spoke or did nothing instead.
+                let by = if voice::nova_sonic::by_server(&id) {
+                    "server"
+                } else {
+                    "voice"
+                };
+                tell(json!({ "type": "handed_over", "id": id, "by": by, "answered_with": FRONT_ANSWER }));
                 let _ = link
                     .up
                     .send(Up::Commentary {

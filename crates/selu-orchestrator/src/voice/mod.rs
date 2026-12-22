@@ -79,6 +79,12 @@ pub struct Timing {
     pub reconnect_pause: Duration,
     /// How long before a connection runs out the next one is opened.
     pub renew_ahead: Duration,
+    /// A voice in front that says no line of its own while the Selu works
+    /// is given one: this long after the turn began at the earliest, once
+    /// the Selu looks something up …
+    pub bridge_looking: Duration,
+    /// … and after this long whatever it does.
+    pub bridge_quiet: Duration,
     /// Instead of the stored setting, for tests.
     pub silence: Option<Duration>,
     /// How long a service that is being tried is given to object once the
@@ -97,6 +103,10 @@ impl Default for Timing {
             small_talk_pause: Duration::from_millis(2500),
             reconnect_pause: Duration::from_secs(1),
             renew_ahead: Duration::from_secs(90),
+            // As long as the other voice in front waits before it says
+            // that it is checking.
+            bridge_looking: Duration::from_millis(600),
+            bridge_quiet: Duration::from_millis(2500),
             silence: None,
             check_wait: Duration::from_millis(2500),
         }

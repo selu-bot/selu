@@ -178,6 +178,8 @@ pub struct Conn {
     items: AtomicUsize,
     /// The names the Selu gave its prompt and its audio (Nova Sonic).
     prompt: Mutex<String>,
+    /// Nova Sonic: what it is given to say it does not say by itself.
+    silent: std::sync::atomic::AtomicBool,
 }
 
 impl Conn {
@@ -229,6 +231,13 @@ impl Conn {
 
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    /// From now on the model does not say what it is given to say (Nova
+    /// Sonic): a model that makes its call first, and one that says
+    /// nothing at all, look like this.
+    pub fn stays_silent(&self) {
+        self.silent.store(true, Ordering::SeqCst);
     }
 
     /// Send one event as the service would.
@@ -335,7 +344,11 @@ impl Conn {
         }
     }
 
-    /// The model says something: audio and what it said.
+    /// The model says something: audio and what it said. For Nova Sonic
+    /// this is also the voice in front as the real service was on
+    /// 2026-12-22: it answers by itself, without the call it is made to
+    /// make, in the order the service sends an answer — what it is about
+    /// to say, the sound, what it said.
     pub async fn selu_says(&self, text: &str) -> String {
         let item = self.next_item();
         let audio = STANDARD.encode(tenth_of_a_second());
@@ -359,6 +372,10 @@ impl Conn {
             Speaks::NovaSonic => {
                 let prompt = self.prompt.lock().await.clone();
                 self.send(json!({ "event": { "completionStart": { "promptName": prompt } } }));
+                // What it is about to say comes before the sound of it.
+                let planned = self.next_item();
+                self.nova_text(&planned, "ASSISTANT", "SPECULATIVE", text)
+                    .await;
                 let spoken = self.next_item();
                 self.send(json!({ "event": { "contentStart": {
                     "promptName": prompt, "contentId": spoken, "type": "AUDIO", "role": "ASSISTANT",
@@ -414,6 +431,9 @@ impl Conn {
             }
             Speaks::NovaSonic => {
                 let prompt = self.prompt.lock().await.clone();
+                let planned = self.next_item();
+                self.nova_text(&planned, "ASSISTANT", "SPECULATIVE", text)
+                    .await;
                 let spoken = self.next_item();
                 self.send(json!({ "event": { "contentStart": {
                     "promptName": prompt, "contentId": spoken, "type": "AUDIO", "role": "ASSISTANT",
@@ -689,13 +709,12 @@ fn to_be_said(speaks: Speaks, event: &Value) -> Option<String> {
                     .filter(|say| !say.is_empty())
                     .map(str::to_string);
             }
+            // … and a text it is given beside the audio with words to say.
             let content = event["event"]["textInput"]["content"].as_str()?;
-            Some(
-                content
-                    .split_once("Then wait for their answer: ")?
-                    .1
-                    .to_string(),
-            )
+            let said = content
+                .split_once("Then wait for their answer: ")
+                .or_else(|| content.split_once("until you are given the answer: "))?;
+            Some(said.1.to_string())
         }
     }
 }
@@ -750,6 +769,7 @@ async fn serve_ws(
         closed: Default::default(),
         items: AtomicUsize::new(0),
         prompt: Mutex::default(),
+        silent: Default::default(),
     });
     conns.lock().await.push(conn.clone());
     let session = || json!({ "id": "sess_fake", "expires_at": chrono::Utc::now().timestamp() + lifetime as i64 });
@@ -903,6 +923,7 @@ async fn serve_h2(
                 closed: Default::default(),
                 items: AtomicUsize::new(0),
                 prompt: Mutex::default(),
+                silent: Default::default(),
             });
             conns.lock().await.push(conn.clone());
 
@@ -956,7 +977,9 @@ async fn serve_h2(
                         let said = to_be_said(Speaks::NovaSonic, &event);
                         reading.received.lock().await.push(event);
                         if let Some(said) = said {
-                            reading.selu_says(&said).await;
+                            if !reading.silent.load(Ordering::SeqCst) {
+                                reading.selu_says(&said).await;
+                            }
                         }
                         if ended {
                             // The signed end of the stream follows.

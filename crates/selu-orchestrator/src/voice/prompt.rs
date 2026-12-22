@@ -237,6 +237,8 @@ pub fn voice_front_by_tool(persona: &str, language: &str, tool: &str) -> String 
          While the backend works, stay quiet. Do not guess the result, and never answer from \
          your own knowledge about facts, the user, dates or the world — not even a greeting \
          or a thank-you: the backend answers those too.\n\
+         The user only hears the words you were given to say. Anything else you say is cut \
+         off before it reaches them, so it is of no use to say it.\n\
          Never claim that something was done unless `say` says so.\n\n\
          Notes from the system:\n\
          A text that begins with \"[Note from the system, not said by the user]\" comes from \
