@@ -13205,3 +13205,105 @@ entries:
       are back inside, none lost; a server test and the docs-impact
       workflow now check that the file parses, that every entry has
       every key and that no id is used twice.
+
+  - id: 2026-12-21-conversation-history-paging
+    date: 2026-12-21
+    pr:
+    area: api
+    type: added
+    audience: both
+    summary: A conversation can be read further back than its newest 200 messages; the web chat loads earlier messages when scrolling up
+    affected_files:
+      - crates/selu-orchestrator/src/api/conversations.rs
+      - crates/selu-orchestrator/src/services/conversations.rs
+      - crates/selu-orchestrator/migrations/0138_messages_in_order.sql
+      - ui/src/api.ts
+      - ui/src/features/chat/useConversationThread.ts
+      - ui/src/features/chat/ConversationThreadView.tsx
+      - ui/src/features/seluchat/SeluChatPage.tsx
+    docs_sections:
+      - reference/api
+      - user-guide/selu/chat
+      - user-guide/channels/web-chat
+    details: |
+      Until now a conversation — the Selu chat included — could only be
+      read as its newest 200 stored messages. Everything here is added;
+      nothing an older app or web app uses has changed.
+
+      New: `GET /api/v1/conversations/{conversation_id}/messages` (beside
+      the existing POST on that path; signed in, the caller's own
+      conversation — anybody else's or an unknown one is the same 404
+      `conversation.not_found` the snapshot gives). Query, all optional:
+
+      - `limit=<n>`: how many messages, default 100, clamped to 1..=200
+        (what is no number counts as not given).
+      - none of the following: the newest `limit` messages.
+      - `before=<message id>`: the `limit` messages just older than that
+        message, without it.
+      - `after=<message id>`: the `limit` messages just newer, without it.
+      - `around=<message id>`: a part with that message in it — about
+        half of `limit` older ones, the message, the rest newer; where
+        one side has fewer, the other side gets what is left.
+      - `around_card=<card id>`: the same around the card's own place in
+        the conversation (the message whose `card_id` is that card; of
+        several the newest).
+      - more than one of `before`, `after`, `around`, `around_card`: 400
+        `conversation.page_invalid`.
+      - a message or card id that names nothing in this conversation:
+        404 `conversation.message_not_found`.
+
+      Answer 200: `{"messages": [...], "has_older": bool, "has_newer":
+      bool}`. `messages` are oldest first, each exactly as in the
+      snapshot's `messages`. `has_older` / `has_newer` say whether the
+      conversation has stored messages before the first / after the last
+      one returned. The order is the snapshot's: the instant a message
+      was written or said, then the order it was stored in — a spoken
+      message stands where it was said. A client pages by handing back
+      the id of the first (or last) message it has; there is no offset.
+      Errors use the shared envelope with English and German sentences.
+
+      The snapshot (`GET /api/v1/conversations/{id}` and
+      `/api/v1/conversations/main`) gains two things:
+
+      - a field `has_older` (bool): there are stored messages before the
+        first one in `messages`;
+      - an optional query `limit=<n>` (1..=200, default 200 as before):
+        how many of the newest messages it carries.
+
+      Migration 0138 adds the index `idx_messages_thread_order` on
+      `messages(thread_id, julianday(created_at))`. The newest messages
+      and every page are read straight off it in either direction
+      instead of sorting the whole conversation on each reading
+      (measured on one conversation of 50,000 messages: the snapshot's
+      message query went from about 195 ms to under 2 ms). Nothing to
+      configure; the migration runs by itself on the next start.
+
+      Web chat (the Selu chat and every conversation): scrolling up to
+      the top loads the earlier messages, a hundred at a time, and puts
+      them above what is being read without moving it; a small "Loading
+      earlier messages…" sign shows meanwhile. If that fails, a notice
+      says so and scrolling up again tries again. What was loaded stays
+      when the conversation is refreshed after an answer. In the Selu
+      chat, the line on a message about a card, "Show me" under the
+      Selu's name, the title of the question kept above the composer and
+      arriving from a link to a card now also work when the card's place
+      is further back than the chat has loaded: it reads back until the
+      card is there (up to a thousand messages) and goes to it.
+
+      iPhone app (version 1.0.0, same change): the chat opens with the
+      newest messages and shows earlier ones when scrolling up, a
+      hundred at a time, without moving what is being read; it never
+      holds more than 600 messages, however long the conversation is.
+      A card's line, the line under the Selu's name and a notification
+      go to a card further back by asking for the part around it
+      (`around_card`). Against a Selu without this change (no
+      `has_older` in the snapshot) the app asks for nothing new and
+      shows the newest 200 messages, as before. A second tap on the
+      Selu's tab goes to the newest message; "Latest messages" shows
+      whenever the end is out of view and reads "New messages" once
+      something was said below.
+
+      Docs to write in selu-site (not written in this change):
+      reference/api (the new endpoint, the two error codes, the
+      snapshot's `has_older` and `limit`), user-guide/selu/chat and
+      user-guide/channels/web-chat (scrolling up shows earlier messages).

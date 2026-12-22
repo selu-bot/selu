@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { ApiError, api, type ConversationEvent, type Message, type Run, type Snapshot, type TurnRating } from '../../api'
+import { ApiError, api, type ConversationEvent, type Message, type MessagePage, type Run, type Snapshot, type TurnRating } from '../../api'
 import { t } from '../../i18n'
 import { useNotices } from '../../notices'
 import { isToolCallPlaceholder } from '../../components/ConversationMessage'
@@ -14,6 +14,15 @@ const ACTIVE_RUN_STATUSES = ['queued', 'running', 'waiting_for_approval', 'cance
 const TERMINAL_RUN_STATUSES = ['completed', 'failed', 'cancelled', 'interrupted']
 /** How long "a reply just finished" lasts: long enough for the Selu to hop twice. */
 const JUST_COMPLETED_MS = 2500
+/** How many older messages one arrival at the top brings. */
+const OLDER_PAGE = 100
+/** Looking for a card's place further back: this many messages a time, this many times. */
+const SEARCH_PAGE = 200
+const SEARCH_PAGES = 5
+
+/** What the chat shows of a conversation: its snapshot, and above it what was read further back. */
+export type Shown = { messages: Message[]; hasOlder: boolean }
+type Held = Shown & { id: string | null; source: Message[] | undefined }
 
 /**
  * One conversation on the chat transport: the snapshot, the live events
@@ -44,6 +53,52 @@ export function useConversationThread(selected: string | null) {
     queryFn: () => api.snapshot(selected!),
     enabled: selected !== null,
   })
+  // The snapshot is read again after every run and carries only the newest
+  // messages. What was read further back stays above it for as long as the
+  // two still join; it is worked out while rendering, so no reading of the
+  // snapshot is ever shown without it.
+  const [held, setHeld] = useState<Held>({ id: null, source: undefined, messages: [], hasOlder: false })
+  const source = snapshot.data?.messages
+  let shown = held
+  if (held.id !== selected || held.source !== source) {
+    shown = { id: selected, source, ...keepOlder(held.id === selected ? held : null, source ?? [], snapshot.data?.has_older === true) }
+    setHeld(shown)
+  }
+  const shownNow = useRef(shown)
+  shownNow.current = shown
+  const [loadingOlder, setLoadingOlder] = useState(false)
+  const olderUnderWay = useRef<Promise<boolean> | null>(null)
+  /**
+   * Reads the messages just before the first one shown and puts them above.
+   * One reading at a time: a second call waits for the first. Answers
+   * whether messages were added; a failure is told in the usual notice.
+   */
+  const loadOlder = (limit = OLDER_PAGE): Promise<boolean> => {
+    if (olderUnderWay.current) return olderUnderWay.current
+    const from = shownNow.current
+    const first = from.messages[0]
+    if (!selected || from.id !== selected || !from.hasOlder || !first) return Promise.resolve(false)
+    setLoadingOlder(true)
+    const reading = api.olderMessages(selected, first.id, limit).then((page) => {
+      // Only where it still belongs: the same conversation, with the same message at its top.
+      const now = shownNow.current
+      if (now.id !== selected || now.messages[0]?.id !== first.id) return false
+      const next = { ...now, ...withOlderPage(now, page) }
+      shownNow.current = next
+      setHeld(next)
+      return true
+    }).catch((error: unknown) => {
+      notices.error(error, t('olderMessagesNotLoaded'))
+      return false
+    }).finally(() => {
+      olderUnderWay.current = null
+      setLoadingOlder(false)
+    })
+    olderUnderWay.current = reading
+    return reading
+  }
+  /** Reads further back until a message that `found` knows is among those shown — or gives up after a thousand. */
+  const loadOlderUntil = (found: (message: Message) => boolean) => readBackUntil(() => shownNow.current.messages.some(found), () => loadOlder(SEARCH_PAGE))
   const failedSend = useQuery<RetryableSend | null>({
     queryKey: failedSendQueryKey(selected ?? ''),
     queryFn: () => Promise.resolve(null),
@@ -152,7 +207,7 @@ export function useConversationThread(selected: string | null) {
   })
 
   const active = snapshot.data?.runs.some((run) => ACTIVE_RUN_STATUSES.includes(run.status)) ?? false
-  const visibleMessages = useMemo(() => snapshot.data?.messages.filter((message) => !message.compacted) ?? [], [snapshot.data?.messages])
+  const visibleMessages = useMemo(() => shown.messages.filter((message) => !message.compacted), [shown.messages])
   const latestReplyId = active ? null : [...visibleMessages].reverse().find((message) => message.role === 'assistant' && !isToolCallPlaceholder(message))?.id ?? null
 
   const addPhotos = async (files: File[]) => {
@@ -178,6 +233,11 @@ export function useConversationThread(selected: string | null) {
     snapshot,
     visibleMessages,
     latestReplyId,
+    /** There are stored messages before the first one shown. */
+    hasOlder: shown.hasOlder,
+    loadingOlder,
+    loadOlder: () => loadOlder(),
+    loadOlderUntil,
     /** Selu is working on a reply. */
     active,
     progress: selected ? progressItems[selected] ?? [] : [],
@@ -203,6 +263,57 @@ export function useConversationThread(selected: string | null) {
 }
 
 export type ConversationThread = ReturnType<typeof useConversationThread>
+
+/**
+ * What is shown once the snapshot was read again: the snapshot, and above
+ * it everything shown before that is older than its first message. Nothing
+ * that is still stored is dropped — the messages that slid out of the
+ * snapshot's newest 200 stay too. Within its own reach the snapshot is
+ * right: what it no longer has there is gone. When the two no longer join
+ * (nothing of the snapshot was shown before), what was read further back is
+ * let go rather than shown with a gap.
+ */
+export function keepOlder(before: Shown | null, snapshot: Message[], snapshotHasOlder: boolean): Shown {
+  const fresh = { messages: snapshot, hasOlder: snapshotHasOlder }
+  // A snapshot with nothing before it is the whole conversation.
+  if (!before || !snapshotHasOlder || snapshot.length === 0) return fresh
+  const inSnapshot = new Set(snapshot.map((message) => message.id))
+  const joins = before.messages.findIndex((message) => inSnapshot.has(message.id))
+  if (joins <= 0) return fresh
+  return { messages: [...before.messages.slice(0, joins), ...snapshot], hasOlder: before.hasOlder }
+}
+
+/** An older page above what is shown. A message both have is shown once, where it already stands. */
+export function withOlderPage(shown: Shown, page: Pick<MessagePage, 'messages' | 'has_older'>): Shown {
+  const known = new Set(shown.messages.map((message) => message.id))
+  return { messages: [...page.messages.filter((message) => !known.has(message.id)), ...shown.messages], hasOlder: page.has_older }
+}
+
+/**
+ * Reads further back, a page at a time, until what is looked for is there.
+ * It stops when a page could not be read or there is nothing older, and
+ * after `pages` pages at the latest. Answers whether it is there.
+ */
+export async function readBackUntil(isThere: () => boolean, loadOlder: () => Promise<boolean>, pages = SEARCH_PAGES): Promise<boolean> {
+  for (let page = 0; page < pages && !isThere(); page += 1) {
+    if (!(await loadOlder())) break
+  }
+  return isThere()
+}
+
+/** How close to the top of the messages counts as having arrived there. */
+export const NEAR_TOP_PX = 240
+
+/**
+ * Whether a scroll position asks for older messages. One arrival near the
+ * top asks once: `ready` goes with the asking and comes back when the
+ * person has been further down again (which they are as soon as a page
+ * stands above what they were reading).
+ */
+export function arrivalAtTop(ready: boolean, scrollTop: number): { ready: boolean; load: boolean } {
+  if (scrollTop > NEAR_TOP_PX) return { ready: true, load: false }
+  return { ready: false, load: ready }
+}
 
 /**
  * The card a message is sent with while one is being answered. The words go

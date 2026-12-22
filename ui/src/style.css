@@ -209,7 +209,11 @@
   .presence-pill.is-active { color: var(--coral-deep); border-color: color-mix(in srgb, var(--coral) 25%, var(--line)); }
   .presence-pill.is-active i { background: var(--coral); box-shadow: 0 0 0 4px color-mix(in srgb, var(--coral) 13%, transparent); animation: live-pulse 1.7s infinite; }
 
-  .message-viewport { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+  /* The chat holds its own place when older messages come in above (ConversationThreadView); the browser doing the same on top would move it twice. */
+  .message-viewport { min-height: 0; overflow-y: auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+  /* Older messages are on their way: a small sign at the top that takes no room, so nothing moves when it comes or goes. */
+  .older-messages-loading { position: sticky; z-index: 2; top: 10px; display: flex; height: 0; justify-content: center; pointer-events: none; }
+  .older-messages-loading span { height: max-content; padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; color: var(--ink-soft); background: var(--canvas-elevated); box-shadow: var(--shadow-soft); font-size: 11px; font-weight: 620; animation: message-arrive .2s both; }
   .message-column { display: flex; width: min(800px, calc(100% - 56px)); min-height: 100%; flex-direction: column; gap: 22px; margin: 0 auto; padding: 40px 0 42px; }
   .message-row { display: flex; align-items: flex-start; gap: 12px; }
   .message-row.is-entering { animation: message-arrive .38s cubic-bezier(.18, .8, .25, 1) both; }

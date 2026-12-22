@@ -46,6 +46,13 @@ describe('going from a message to the card it is about', () => {
     expect(cardToShow('b', cards, chat)).toBeNull()
     expect(cardToShow('a', cards, [])).toBeNull()
   })
+
+  it('may lead further back while there are older messages to read', () => {
+    expect(cardToShow('b', cards, chat, true)?.id).toBe('b')
+    expect(cardToShow('a', cards, [], true)?.id).toBe('a')
+    // A card that is gone is gone, however far back the chat goes.
+    expect(cardToShow('gone', cards, chat, true)).toBeNull()
+  })
 })
 
 describe('the status line', () => {

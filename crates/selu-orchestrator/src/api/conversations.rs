@@ -43,7 +43,7 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/v1/conversations/{conversation_id}/messages",
-            post(send_message).layer(DefaultBodyLimit::max(18 * 1024 * 1024)),
+            get(messages).merge(post(send_message).layer(DefaultBodyLimit::max(18 * 1024 * 1024))),
         )
         .route(
             "/api/v1/conversations/{conversation_id}/feedback",
@@ -357,9 +357,15 @@ async fn create(
 /// The Selu chat — the caller's one ongoing conversation — made on first use
 /// and returned exactly like `GET /conversations/{id}`. Everything else
 /// (sending, events, artifacts) goes through the ordinary endpoints by its id.
-async fn main_conversation(user: ApiPrincipal, State(state): State<AppState>) -> Response {
+async fn main_conversation(
+    user: ApiPrincipal,
+    State(state): State<AppState>,
+    Query(query): Query<SnapshotQuery>,
+) -> Response {
     match crate::agents::main_thread::get_or_create(&state.db, &user.user_id).await {
-        Ok((_, conversation_id)) => snapshot(user, State(state), Path(conversation_id)).await,
+        Ok((_, conversation_id)) => {
+            snapshot(user, State(state), Path(conversation_id), Query(query)).await
+        }
         Err(error) => internal_error(&user, error),
     }
 }
@@ -374,16 +380,34 @@ struct SnapshotResponse {
     latest_turn_rating: Option<i64>,
     /// Last durable user-scoped event the client may use as an SSE cursor.
     event_cursor: i64,
+    /// Whether the conversation has stored messages before the first one
+    /// in `messages`; they are read with `GET …/messages?before=`.
+    has_older: bool,
+}
+
+#[derive(Deserialize)]
+struct SnapshotQuery {
+    /// How many of the newest messages the snapshot carries (1..=200).
+    limit: Option<String>,
+}
+
+/// A count from the query: what is no number is as if it was not given,
+/// and the service clamps the rest.
+fn count_or(raw: Option<&str>, default: i64) -> i64 {
+    raw.and_then(|raw| raw.trim().parse::<i64>().ok())
+        .unwrap_or(default)
 }
 
 async fn snapshot(
     user: ApiPrincipal,
     State(state): State<AppState>,
     Path(conversation_id): Path<String>,
+    Query(query): Query<SnapshotQuery>,
 ) -> Response {
     if !owns_conversation(&state, &user, &conversation_id).await {
         return not_found(&user);
     }
+    let limit = count_or(query.limit.as_deref(), conversations::MESSAGES_MAX);
 
     let conversation =
         match conversations::get_conversation(&state.db, &user.user_id, &conversation_id).await {
@@ -407,7 +431,12 @@ async fn snapshot(
         Err(error) => return internal_error(&user, error.into()),
     };
     let (messages, runs, latest_turn_rating) = tokio::join!(
-        conversations::list_messages(&state.db, &conversation_id, 200),
+        conversations::page_messages(
+            &state.db,
+            &conversation_id,
+            &conversations::MessagePart::Newest,
+            limit
+        ),
         conversations::list_runs(&state.db, &conversation_id),
         improvement::latest_turn_rating(&state.db, &user.user_id, &conversation_id),
     );
@@ -417,7 +446,11 @@ async fn snapshot(
         None
     });
     match (messages, runs) {
-        (Ok(messages), Ok(runs)) => {
+        (Ok(page), Ok(runs)) => {
+            // The newest part is always there, even of an empty conversation.
+            let (messages, has_older) = page
+                .map(|page| (page.messages, page.has_older))
+                .unwrap_or_default();
             // The oldest question a run of this conversation still waits
             // on — read from the table, so it is there after a restart too.
             let pending_approval =
@@ -453,10 +486,61 @@ async fn snapshot(
                 pending_approval,
                 latest_turn_rating,
                 event_cursor,
+                has_older,
             })
             .into_response()
         }
         (Err(error), _) | (_, Err(error)) => internal_error(&user, error),
+    }
+}
+
+#[derive(Deserialize)]
+struct MessagesQuery {
+    before: Option<String>,
+    after: Option<String>,
+    around: Option<String>,
+    around_card: Option<String>,
+    limit: Option<String>,
+}
+
+/// One part of a conversation's stored messages, oldest first, in the
+/// snapshot's order and shape: the newest ones, the ones just before or
+/// after a message, or a part around a message or a card's place. This is
+/// how a client reads further back than the snapshot carries.
+async fn messages(
+    user: ApiPrincipal,
+    State(state): State<AppState>,
+    Path(conversation_id): Path<String>,
+    Query(query): Query<MessagesQuery>,
+) -> Response {
+    use conversations::MessagePart;
+    if !owns_conversation(&state, &user, &conversation_id).await {
+        return not_found(&user);
+    }
+    let limit = count_or(query.limit.as_deref(), conversations::MESSAGES_PAGE_DEFAULT);
+    let mut named = [
+        query.before.map(MessagePart::Before),
+        query.after.map(MessagePart::After),
+        query.around.map(MessagePart::Around),
+        query.around_card.map(MessagePart::AroundCard),
+    ]
+    .into_iter()
+    .flatten();
+    let part = match (named.next(), named.next()) {
+        (None, _) => MessagePart::Newest,
+        (Some(part), None) => part,
+        (Some(_), Some(_)) => {
+            return refused(&user, StatusCode::BAD_REQUEST, "conversation.page_invalid");
+        }
+    };
+    match conversations::page_messages(&state.db, &conversation_id, &part, limit).await {
+        Ok(Some(page)) => Json(page).into_response(),
+        Ok(None) => refused(
+            &user,
+            StatusCode::NOT_FOUND,
+            "conversation.message_not_found",
+        ),
+        Err(error) => internal_error(&user, error),
     }
 }
 
@@ -1108,6 +1192,14 @@ fn error_message(language: &str, code: &str) -> &'static str {
         "conversation.about_card_not_found" => (
             "What you were answering is no longer there. Your message was not sent.",
             "Das, worauf du antworten wolltest, gibt es nicht mehr. Deine Nachricht wurde nicht gesendet.",
+        ),
+        "conversation.page_invalid" => (
+            "That part of the conversation could not be shown. Open the conversation again.",
+            "Dieser Teil der Unterhaltung konnte nicht gezeigt werden. Öffne die Unterhaltung noch einmal.",
+        ),
+        "conversation.message_not_found" => (
+            "That part of the conversation is no longer here.",
+            "Diesen Teil der Unterhaltung gibt es nicht mehr.",
         ),
         "conversation.invalid_message" => (
             "The message was empty or could not be read. Try sending it again.",
@@ -2017,6 +2109,275 @@ mod main_conversation_tests {
         );
     }
 
+    /// `count` messages in a conversation, one a second, stored in order.
+    async fn fill(app: &TestApp, conversation_id: &str, count: usize) -> Vec<String> {
+        let pipe_id: String = sqlx::query_scalar("SELECT pipe_id FROM threads WHERE id = ?")
+            .bind(conversation_id)
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+        let mut ids = Vec::new();
+        for i in 0..count {
+            let id = Uuid::new_v4().to_string();
+            sqlx::query("INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+                .bind(&id)
+                .bind(&pipe_id)
+                .bind(conversation_id)
+                .bind(if i % 2 == 0 { "user" } else { "assistant" })
+                .bind(format!("Message {i}"))
+                .bind(format!("2026-12-01T{:02}:{:02}:{:02}.000Z", 10 + i / 3600, i / 60 % 60, i % 60))
+                .execute(&app.state.db)
+                .await
+                .unwrap();
+            ids.push(id);
+        }
+        ids
+    }
+
+    fn listed(body: &Value) -> Vec<String> {
+        body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|message| message["id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// A conversation longer than its snapshot carries is read further
+    /// back — and forward again — part by part, by its owner only.
+    #[tokio::test]
+    async fn older_messages_are_read_page_by_page() {
+        let app = test_app().await;
+        let me = session(&app, &app.user_id).await;
+        let (_, main) = call(&app, "GET", "/api/v1/conversations/main", Some(&me), None).await;
+        assert_eq!(main["has_older"], false);
+        let main_id = main["conversation"]["id"].as_str().unwrap().to_string();
+        let conversation = format!("/api/v1/conversations/{main_id}");
+        let messages = format!("{conversation}/messages");
+
+        // An empty conversation has an empty newest part.
+        let (status, empty) = call(&app, "GET", &messages, Some(&me), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            empty,
+            json!({ "messages": [], "has_older": false, "has_newer": false })
+        );
+
+        let ids = fill(&app, &main_id, 250).await;
+
+        // The snapshot: the newest 200 as before, and that there is more.
+        for path in [
+            conversation.clone(),
+            "/api/v1/conversations/main".to_string(),
+        ] {
+            let (status, snapshot) = call(&app, "GET", &path, Some(&me), None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(
+                keys(&snapshot),
+                [
+                    "conversation",
+                    "event_cursor",
+                    "has_older",
+                    "latest_turn_rating",
+                    "messages",
+                    "pending_approval",
+                    "runs"
+                ]
+            );
+            assert_eq!(listed(&snapshot), &ids[50..], "{path}");
+            assert_eq!(snapshot["has_older"], true, "{path}");
+            for (limit, from) in [
+                ("60", 190),
+                ("1", 249),
+                ("0", 249),
+                ("200", 50),
+                ("999", 50),
+                ("nonsense", 50),
+            ] {
+                let (status, part) = call(
+                    &app,
+                    "GET",
+                    &format!("{path}?limit={limit}"),
+                    Some(&me),
+                    None,
+                )
+                .await;
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(listed(&part), &ids[from..], "{path}?limit={limit}");
+                assert_eq!(part["has_older"], true);
+                assert_eq!(keys(&part), keys(&snapshot));
+            }
+        }
+        // A conversation that fits says there is nothing older.
+        let (_, created) = call(
+            &app,
+            "POST",
+            "/api/v1/conversations",
+            Some(&me),
+            Some(json!({})),
+        )
+        .await;
+        let short_id = created["id"].as_str().unwrap().to_string();
+        let short = fill(&app, &short_id, 200).await;
+        let (_, fits) = call(
+            &app,
+            "GET",
+            &format!("/api/v1/conversations/{short_id}"),
+            Some(&me),
+            None,
+        )
+        .await;
+        assert_eq!(listed(&fits), short);
+        assert_eq!(fits["has_older"], false);
+
+        // A page: the newest 100 by default, each message exactly as the
+        // snapshot has it.
+        let (_, snapshot) = call(&app, "GET", &conversation, Some(&me), None).await;
+        let (status, newest) = call(&app, "GET", &messages, Some(&me), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(keys(&newest), ["has_newer", "has_older", "messages"]);
+        assert_eq!(listed(&newest), &ids[150..]);
+        assert_eq!(
+            newest["messages"],
+            json!(snapshot["messages"].as_array().unwrap()[100..])
+        );
+        assert_eq!(
+            (&newest["has_older"], &newest["has_newer"]),
+            (&json!(true), &json!(false))
+        );
+        assert_eq!(
+            keys(&newest["messages"][0]),
+            [
+                "about_card_id",
+                "about_card_title",
+                "attachments",
+                "card_id",
+                "compacted",
+                "content",
+                "created_at",
+                "id",
+                "role",
+                "spoken",
+                "tool_call_id",
+                "tool_calls"
+            ]
+        );
+
+        // Further back from the snapshot's first message, to the start.
+        let get = |query: String| {
+            let path = format!("{messages}?{query}");
+            let me = me.clone();
+            let app = &app;
+            async move { call(app, "GET", &path, Some(&me), None).await }
+        };
+        let (_, older) = get(format!("before={}", ids[50])).await;
+        assert_eq!(listed(&older), &ids[..50]);
+        assert_eq!(
+            (&older["has_older"], &older["has_newer"]),
+            (&json!(false), &json!(true))
+        );
+        let (_, older) = get(format!("before={}&limit=20", ids[50])).await;
+        assert_eq!(listed(&older), &ids[30..50]);
+        assert_eq!(
+            (&older["has_older"], &older["has_newer"]),
+            (&json!(true), &json!(true))
+        );
+        let (_, newer) = get(format!("after={}&limit=20", ids[229])).await;
+        assert_eq!(listed(&newer), &ids[230..]);
+        assert_eq!(
+            (&newer["has_older"], &newer["has_newer"]),
+            (&json!(true), &json!(false))
+        );
+        let (_, around) = get(format!("around={}&limit=11", ids[100])).await;
+        assert_eq!(listed(&around), &ids[95..106]);
+        assert_eq!(
+            (&around["has_older"], &around["has_newer"]),
+            (&json!(true), &json!(true))
+        );
+
+        // The limit is clamped, never refused.
+        for (limit, count) in [
+            ("0", 1),
+            ("-3", 1),
+            ("1", 1),
+            ("200", 200),
+            ("5000", 200),
+            ("many", 100),
+        ] {
+            let (status, part) = get(format!("limit={limit}")).await;
+            assert_eq!(status, StatusCode::OK, "limit={limit}");
+            assert_eq!(listed(&part), &ids[250 - count..], "limit={limit}");
+        }
+
+        // A card's own place in the chat.
+        sqlx::query("UPDATE messages SET card_id = 'card-far-back' WHERE id = ?")
+            .bind(&ids[20])
+            .execute(&app.state.db)
+            .await
+            .unwrap();
+        let (status, card) = get("around_card=card-far-back&limit=5".into()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(listed(&card), &ids[18..23]);
+        assert_eq!(card["messages"][2]["card_id"], "card-far-back");
+
+        // More than one of the four is no question to answer.
+        for query in [
+            format!("before={0}&after={0}", ids[10]),
+            format!("around={}&around_card=card-far-back", ids[10]),
+            format!("before={0}&after={0}&around={0}&around_card=x", ids[10]),
+        ] {
+            let (status, body) = get(query.clone()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+            assert_eq!(keys(&body["error"]), ["code", "message"]);
+            assert_eq!(body["error"]["code"], "conversation.page_invalid");
+            assert_eq!(
+                body["error"]["message"],
+                "That part of the conversation could not be shown. Open the conversation again."
+            );
+        }
+
+        // What names nothing in this conversation — a message of another
+        // of the person's conversations included.
+        for query in [
+            "before=nothing".to_string(),
+            "after=nothing".to_string(),
+            "around=nothing".to_string(),
+            "around_card=nothing".to_string(),
+            format!("before={}", short[3]),
+            format!("around={}", short[3]),
+            "around=card-far-back".to_string(),
+        ] {
+            let (status, body) = get(query.clone()).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{query}");
+            assert_eq!(keys(&body["error"]), ["code", "message"]);
+            assert_eq!(body["error"]["code"], "conversation.message_not_found");
+            assert_eq!(
+                body["error"]["message"],
+                "That part of the conversation is no longer here."
+            );
+        }
+
+        // Nobody without a session, and nobody else's conversation — said
+        // exactly as the snapshot says it, as is one that does not exist.
+        let (status, _) = call(&app, "GET", &messages, None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let stranger = crate::devices::registry::tests::seed_user(&app.state.db).await;
+        let them = session(&app, &stranger).await;
+        let (snapshot_status, snapshot_body) =
+            call(&app, "GET", &conversation, Some(&them), None).await;
+        for path in [
+            messages.clone(),
+            format!("{messages}?before={}", ids[50]),
+            format!("{messages}?before=a&after=b"),
+            format!("/api/v1/conversations/{}/messages", Uuid::new_v4()),
+        ] {
+            let (status, body) = call(&app, "GET", &path, Some(&them), None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+            assert_eq!(body["error"]["code"], "conversation.not_found", "{path}");
+            assert_eq!((status, &body), (snapshot_status, &snapshot_body), "{path}");
+        }
+    }
+
     /// No sentence a person reads uses a word of the machinery, and every
     /// code has one in both languages.
     #[test]
@@ -2024,6 +2385,8 @@ mod main_conversation_tests {
         const CODES: &[&str] = &[
             "conversation.not_found",
             "conversation.about_card_not_found",
+            "conversation.page_invalid",
+            "conversation.message_not_found",
             "conversation.invalid_cursor",
             "conversation.invalid_title",
             "conversation.no_changes",

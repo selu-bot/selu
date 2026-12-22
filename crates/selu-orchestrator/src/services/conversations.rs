@@ -477,40 +477,253 @@ pub async fn get_conversation(
     .transpose()
 }
 
+/// The newest `limit` messages of a conversation, oldest first.
 pub async fn list_messages(
     db: &SqlitePool,
     conversation_id: &str,
     limit: i64,
 ) -> Result<Vec<ConversationMessage>> {
-    let rows = sqlx::query_as::<_, (String, String, String, String, Option<String>, Option<String>, Option<String>, i64, Option<String>, i64, Option<String>, Option<String>)>(
-        "SELECT id, role, content, created_at, tool_calls_json, tool_call_id, attachments_json, compacted, card_id, spoken, about_card_id, about_card_title FROM messages WHERE thread_id = ? ORDER BY julianday(created_at) DESC, rowid DESC LIMIT ?",
-    )
-    .bind(conversation_id)
-    .bind(limit.clamp(1, 200))
-    .fetch_all(db)
-    .await
-    .context("list conversation messages")?;
+    Ok(newest_messages(db, conversation_id, limit).await?.messages)
+}
 
-    rows.into_iter()
-        .rev()
-        .map(|r| {
-            ConversationMessage {
-                id: r.0,
-                role: r.1,
-                content: r.2,
-                created_at: r.3,
-                tool_calls: r.4.and_then(|v| serde_json::from_str(&v).ok()),
-                tool_call_id: r.5,
-                attachments: r.6.and_then(|v| serde_json::from_str(&v).ok()),
-                compacted: r.7 != 0,
-                card_id: r.8,
-                spoken: r.9 != 0,
-                about_card_id: r.10,
-                about_card_title: r.11,
-            }
-            .canonicalized()
-        })
+/// Which part of a conversation is asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MessagePart {
+    /// The newest messages.
+    Newest,
+    /// The messages just older than this one, without it.
+    Before(String),
+    /// The messages just newer than this one, without it.
+    After(String),
+    /// A part with this message in it: about half older, the rest newer.
+    Around(String),
+    /// The same, around the place of this card in the conversation.
+    AroundCard(String),
+}
+
+/// One part of a conversation, oldest first, and whether the conversation
+/// has stored messages on either side of it.
+#[derive(Debug, Clone, Serialize)]
+pub struct MessagePage {
+    pub messages: Vec<ConversationMessage>,
+    pub has_older: bool,
+    pub has_newer: bool,
+}
+
+/// How many messages one answer carries at most, and a page by default.
+pub const MESSAGES_MAX: i64 = 200;
+pub const MESSAGES_PAGE_DEFAULT: i64 = 100;
+
+/// A message's place in its conversation: the instant it was written or
+/// said, then the order it was stored in. Spoken messages carry the time
+/// they were said, so the stored order alone is not the order of the
+/// conversation; and two messages may share an instant.
+#[derive(Debug, Clone, Copy)]
+struct Place {
+    instant: f64,
+    rowid: i64,
+}
+
+type MessageRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    i64,
+    Option<String>,
+    i64,
+    Option<String>,
+    Option<String>,
+    f64,
+    i64,
+);
+
+const MESSAGE_COLUMNS: &str = "id, role, content, created_at, tool_calls_json, tool_call_id, attachments_json, compacted, card_id, spoken, about_card_id, about_card_title, julianday(created_at), rowid";
+
+fn message_from_row(r: MessageRow) -> Result<(ConversationMessage, Place)> {
+    let place = Place {
+        instant: r.12,
+        rowid: r.13,
+    };
+    let message = ConversationMessage {
+        id: r.0,
+        role: r.1,
+        content: r.2,
+        created_at: r.3,
+        tool_calls: r.4.and_then(|v| serde_json::from_str(&v).ok()),
+        tool_call_id: r.5,
+        attachments: r.6.and_then(|v| serde_json::from_str(&v).ok()),
+        compacted: r.7 != 0,
+        card_id: r.8,
+        spoken: r.9 != 0,
+        about_card_id: r.10,
+        about_card_title: r.11,
+    }
+    .canonicalized()?;
+    Ok((message, place))
+}
+
+/// The statement behind `messages_beside`. The place is written so that
+/// the index can start at it: `instant <= ?` is the range it seeks to, the
+/// rest only tells messages of the same instant apart.
+fn beside_sql(from_a_place: bool, older: bool) -> String {
+    match (from_a_place, older) {
+        (false, _) => format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages WHERE thread_id = ? \
+         ORDER BY julianday(created_at) DESC, rowid DESC LIMIT ?"
+        ),
+        (true, true) => format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages WHERE thread_id = ? \
+         AND julianday(created_at) <= ? AND (julianday(created_at) < ? OR rowid < ?) \
+         ORDER BY julianday(created_at) DESC, rowid DESC LIMIT ?"
+        ),
+        (true, false) => format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages WHERE thread_id = ? \
+         AND julianday(created_at) >= ? AND (julianday(created_at) > ? OR rowid > ?) \
+         ORDER BY julianday(created_at) ASC, rowid ASC LIMIT ?"
+        ),
+    }
+}
+
+/// Up to `count` messages on one side of a place, nearest first, read in
+/// the order of `idx_messages_thread_order` — nothing is sorted and nothing
+/// before the place is walked over. `None` is the conversation's newest end
+/// (for older ones only).
+async fn messages_beside(
+    db: &SqlitePool,
+    conversation_id: &str,
+    place: Option<Place>,
+    older: bool,
+    count: i64,
+) -> Result<Vec<(ConversationMessage, Place)>> {
+    if count <= 0 {
+        return Ok(Vec::new());
+    }
+    let sql = beside_sql(place.is_some(), older);
+    let mut query = sqlx::query_as::<_, MessageRow>(sqlx::AssertSqlSafe(sql)).bind(conversation_id);
+    if let Some(place) = place {
+        query = query
+            .bind(place.instant)
+            .bind(place.instant)
+            .bind(place.rowid);
+    }
+    query
+        .bind(count)
+        .fetch_all(db)
+        .await
+        .context("list conversation messages")?
+        .into_iter()
+        .map(message_from_row)
         .collect()
+}
+
+async fn newest_messages(
+    db: &SqlitePool,
+    conversation_id: &str,
+    limit: i64,
+) -> Result<MessagePage> {
+    let limit = limit.clamp(1, MESSAGES_MAX);
+    let mut rows = messages_beside(db, conversation_id, None, true, limit + 1).await?;
+    let has_older = rows.len() as i64 > limit;
+    rows.truncate(limit as usize);
+    Ok(MessagePage {
+        messages: rows.into_iter().rev().map(|(message, _)| message).collect(),
+        has_older,
+        has_newer: false,
+    })
+}
+
+/// The message a part is counted from, if it is in this conversation.
+async fn message_at(
+    db: &SqlitePool,
+    conversation_id: &str,
+    column: &str,
+    value: &str,
+) -> Result<Option<(ConversationMessage, Place)>> {
+    let sql = format!(
+        "SELECT {MESSAGE_COLUMNS} FROM messages WHERE thread_id = ? AND {column} = ? \
+         ORDER BY julianday(created_at) DESC, rowid DESC LIMIT 1"
+    );
+    sqlx::query_as::<_, MessageRow>(sqlx::AssertSqlSafe(sql))
+        .bind(conversation_id)
+        .bind(value)
+        .fetch_optional(db)
+        .await
+        .context("find the message a page is counted from")?
+        .map(message_from_row)
+        .transpose()
+}
+
+/// One part of a conversation. `None` when the message or card the part is
+/// counted from is not in this conversation. `limit` is clamped to 1..=200.
+pub async fn page_messages(
+    db: &SqlitePool,
+    conversation_id: &str,
+    part: &MessagePart,
+    limit: i64,
+) -> Result<Option<MessagePage>> {
+    let limit = limit.clamp(1, MESSAGES_MAX);
+    let (column, value, around) = match part {
+        MessagePart::Newest => return newest_messages(db, conversation_id, limit).await.map(Some),
+        MessagePart::Before(id) | MessagePart::After(id) => ("id", id, false),
+        MessagePart::Around(id) => ("id", id, true),
+        MessagePart::AroundCard(card_id) => ("card_id", card_id, true),
+    };
+    let Some((message, place)) = message_at(db, conversation_id, column, value).await? else {
+        return Ok(None);
+    };
+
+    if !around {
+        // One more than asked for says whether the conversation goes on
+        // beyond this page; on the other side there is the message itself.
+        let older = matches!(part, MessagePart::Before(_));
+        let mut rows = messages_beside(db, conversation_id, Some(place), older, limit + 1).await?;
+        let more = rows.len() as i64 > limit;
+        rows.truncate(limit as usize);
+        if older {
+            rows.reverse();
+        }
+        return Ok(Some(MessagePage {
+            messages: rows.into_iter().map(|(message, _)| message).collect(),
+            has_older: if older { more } else { true },
+            has_newer: if older { true } else { more },
+        }));
+    }
+
+    // About half older, the message, the rest newer; where one side has
+    // fewer than its share, the other side gets what is left.
+    let beside = limit - 1;
+    let mut older = messages_beside(db, conversation_id, Some(place), true, beside / 2 + 1).await?;
+    let mut has_older = older.len() as i64 > beside / 2;
+    older.truncate((beside / 2) as usize);
+    let wanted_newer = beside - older.len() as i64;
+    let mut newer =
+        messages_beside(db, conversation_id, Some(place), false, wanted_newer + 1).await?;
+    let has_newer = newer.len() as i64 > wanted_newer;
+    newer.truncate(wanted_newer as usize);
+    let left = wanted_newer - newer.len() as i64;
+    if left > 0 && has_older {
+        let from = older.last().map_or(place, |(_, place)| *place);
+        let mut more = messages_beside(db, conversation_id, Some(from), true, left + 1).await?;
+        has_older = more.len() as i64 > left;
+        more.truncate(left as usize);
+        older.extend(more);
+    }
+    let messages = older
+        .into_iter()
+        .rev()
+        .chain(std::iter::once((message, place)))
+        .chain(newer)
+        .map(|(message, _)| message)
+        .collect();
+    Ok(Some(MessagePage {
+        messages,
+        has_older,
+        has_newer,
+    }))
 }
 
 pub async fn list_runs(db: &SqlitePool, conversation_id: &str) -> Result<Vec<ConversationRun>> {
@@ -990,6 +1203,542 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(count, 0, "{table} still references the deleted thread");
+        }
+    }
+
+    // ── Reading a conversation part by part ──────────────────────────────
+
+    async fn seed_message(db: &SqlitePool, pipe_id: &str, thread_id: &str, id: &str, at: &str) {
+        sqlx::query("INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at) VALUES (?, ?, ?, 'user', ?, ?)")
+            .bind(id).bind(pipe_id).bind(thread_id).bind(format!("says {id}")).bind(at)
+            .execute(db).await.unwrap();
+    }
+
+    fn ids(page: &MessagePage) -> Vec<&str> {
+        page.messages.iter().map(|m| m.id.as_str()).collect()
+    }
+
+    async fn page(db: &SqlitePool, thread: &str, part: MessagePart, limit: i64) -> MessagePage {
+        page_messages(db, thread, &part, limit)
+            .await
+            .unwrap()
+            .expect("the part is counted from a message of this conversation")
+    }
+
+    /// Six messages whose order is not the order they were stored in:
+    /// `e` was spoken and stored last with the time it was said, `b` and
+    /// `c` share an instant, and `f` came in the old format without a `T`.
+    /// The conversation reads a e b c f d.
+    async fn small_conversation(db: &SqlitePool) -> (String, String) {
+        let (user_id, pipe_id) = seed_user_and_pipe(db).await;
+        let thread = seed_thread(db, &user_id, &pipe_id, "2026-12-01T09:00:00.000Z", "main").await;
+        let other = seed_thread(db, &user_id, &pipe_id, "2026-12-01T09:00:00.000Z", "chat").await;
+        for (id, at) in [
+            ("a", "2026-12-01T10:00:00.000Z"),
+            ("b", "2026-12-01T10:00:01.000Z"),
+            ("c", "2026-12-01T10:00:01.000Z"),
+            ("d", "2026-12-01T10:00:05.000Z"),
+            ("f", "2026-12-01 10:00:03"),
+            ("e", "2026-12-01T10:00:00.500Z"),
+        ] {
+            seed_message(db, &pipe_id, &thread, id, at).await;
+            // Another conversation's messages lie between them.
+            seed_message(db, &pipe_id, &other, &format!("other-{id}"), at).await;
+        }
+        sqlx::query("UPDATE messages SET spoken = 1 WHERE id = 'e'")
+            .execute(db)
+            .await
+            .unwrap();
+        (thread, other)
+    }
+
+    #[tokio::test]
+    async fn a_page_follows_the_conversations_order_not_the_stored_one() {
+        let db = setup_db().await;
+        let (thread, other) = small_conversation(&db).await;
+        use MessagePart::*;
+
+        let all = page(&db, &thread, Newest, 200).await;
+        assert_eq!(ids(&all), ["a", "e", "b", "c", "f", "d"]);
+        assert!(!all.has_older && !all.has_newer);
+        assert!(all.messages[1].spoken);
+        assert_eq!(all.messages[4].created_at, "2026-12-01T10:00:03.000Z");
+        // `list_messages` is the same reading.
+        let listed = list_messages(&db, &thread, 200).await.unwrap();
+        assert_eq!(listed.len(), 6);
+        assert_eq!(listed[1].id, "e");
+
+        // Backwards, two at a time.
+        let newest = page(&db, &thread, Newest, 2).await;
+        assert_eq!(ids(&newest), ["f", "d"]);
+        assert!(newest.has_older && !newest.has_newer);
+        let middle = page(&db, &thread, Before("f".into()), 2).await;
+        assert_eq!(ids(&middle), ["b", "c"]);
+        assert!(middle.has_older && middle.has_newer);
+        let oldest = page(&db, &thread, Before("b".into()), 2).await;
+        assert_eq!(ids(&oldest), ["a", "e"]);
+        assert!(!oldest.has_older && oldest.has_newer);
+        // Between two of the same instant the stored order decides.
+        let tie = page(&db, &thread, Before("c".into()), 1).await;
+        assert_eq!(ids(&tie), ["b"]);
+        let nothing = page(&db, &thread, Before("a".into()), 2).await;
+        assert!(nothing.messages.is_empty());
+        assert!(!nothing.has_older && nothing.has_newer);
+
+        // Forwards.
+        let next = page(&db, &thread, After("e".into()), 2).await;
+        assert_eq!(ids(&next), ["b", "c"]);
+        assert!(next.has_older && next.has_newer);
+        let tie = page(&db, &thread, After("b".into()), 1).await;
+        assert_eq!(ids(&tie), ["c"]);
+        let last = page(&db, &thread, After("c".into()), 2).await;
+        assert_eq!(ids(&last), ["f", "d"]);
+        assert!(last.has_older && !last.has_newer);
+        let nothing = page(&db, &thread, After("d".into()), 2).await;
+        assert!(nothing.messages.is_empty());
+        assert!(nothing.has_older && !nothing.has_newer);
+
+        // Around a message: half older, the message, the rest newer — and
+        // at an end the other side gets what is left.
+        let around = page(&db, &thread, Around("c".into()), 3).await;
+        assert_eq!(ids(&around), ["b", "c", "f"]);
+        assert!(around.has_older && around.has_newer);
+        let around = page(&db, &thread, Around("c".into()), 4).await;
+        assert_eq!(ids(&around), ["b", "c", "f", "d"]);
+        assert!(around.has_older && !around.has_newer);
+        let at_the_start = page(&db, &thread, Around("a".into()), 3).await;
+        assert_eq!(ids(&at_the_start), ["a", "e", "b"]);
+        assert!(!at_the_start.has_older && at_the_start.has_newer);
+        let at_the_end = page(&db, &thread, Around("d".into()), 3).await;
+        assert_eq!(ids(&at_the_end), ["c", "f", "d"]);
+        assert!(at_the_end.has_older && !at_the_end.has_newer);
+        let alone = page(&db, &thread, Around("c".into()), 1).await;
+        assert_eq!(ids(&alone), ["c"]);
+        assert!(alone.has_older && alone.has_newer);
+        let everything = page(&db, &thread, Around("e".into()), 200).await;
+        assert_eq!(ids(&everything), ["a", "e", "b", "c", "f", "d"]);
+        assert!(!everything.has_older && !everything.has_newer);
+
+        // Around a card's place; of several the newest in the conversation.
+        sqlx::query("UPDATE messages SET card_id = 'card-1' WHERE id IN ('e', 'c')")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE messages SET card_id = 'card-2' WHERE id = 'other-a'")
+            .execute(&db)
+            .await
+            .unwrap();
+        let card = page(&db, &thread, AroundCard("card-1".into()), 3).await;
+        assert_eq!(ids(&card), ["b", "c", "f"]);
+        assert_eq!(card.messages[1].card_id.as_deref(), Some("card-1"));
+
+        // What names nothing in this conversation: an unknown id, a message
+        // or a card of another conversation, a card id where a message id
+        // is asked for.
+        for part in [
+            Before("nothing".into()),
+            After("nothing".into()),
+            Around("nothing".into()),
+            AroundCard("nothing".into()),
+            Before("other-a".into()),
+            After("other-a".into()),
+            Around("other-a".into()),
+            AroundCard("card-2".into()),
+            Around("card-1".into()),
+        ] {
+            assert!(
+                page_messages(&db, &thread, &part, 10)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "{part:?}"
+            );
+        }
+        let theirs = page(&db, &other, Around("other-a".into()), 1).await;
+        assert_eq!(ids(&theirs), ["other-a"]);
+
+        // An empty conversation has a newest part: nothing.
+        let empty = page(&db, "no-such-conversation", Newest, 10).await;
+        assert!(empty.messages.is_empty() && !empty.has_older && !empty.has_newer);
+    }
+
+    /// 457 messages with ties and spoken ones stored out of order, between
+    /// the messages of another conversation.
+    async fn long_conversation(db: &SqlitePool) -> (String, Vec<String>) {
+        let (user_id, pipe_id) = seed_user_and_pipe(db).await;
+        let thread = seed_thread(db, &user_id, &pipe_id, "2026-12-01T09:00:00.000Z", "main").await;
+        let other = seed_thread(db, &user_id, &pipe_id, "2026-12-01T09:00:00.000Z", "chat").await;
+        let at = |second: i64, milli: i64| {
+            format!(
+                "2026-12-01T{:02}:{:02}:{:02}.{milli:03}Z",
+                10 + second / 3600,
+                second / 60 % 60,
+                second % 60
+            )
+        };
+        // (instant, stored order, id): what the order must come out as.
+        let mut expected: Vec<(i64, usize, String)> = Vec::new();
+        for i in 0..457usize {
+            let id = format!("m{i:03}");
+            // Three in a row share an instant; every 11th was spoken, and
+            // is stored now with a time 40 seconds back.
+            let milli = if i % 11 == 10 {
+                ((i / 3) as i64 * 2 - 40) * 1000 + 500
+            } else {
+                (i / 3) as i64 * 2000
+            };
+            let milli = milli.max(0);
+            seed_message(db, &pipe_id, &thread, &id, &at(milli / 1000, milli % 1000)).await;
+            seed_message(
+                db,
+                &pipe_id,
+                &other,
+                &format!("o{i:03}"),
+                &at(milli / 1000, 0),
+            )
+            .await;
+            expected.push((milli, i, id));
+        }
+        expected.sort();
+        (thread, expected.into_iter().map(|(_, _, id)| id).collect())
+    }
+
+    #[tokio::test]
+    async fn walking_a_long_conversation_meets_every_message_exactly_once() {
+        let db = setup_db().await;
+        let (thread, expected) = long_conversation(&db).await;
+        use MessagePart::*;
+        assert_ne!(
+            expected,
+            {
+                let mut stored = expected.clone();
+                stored.sort();
+                stored
+            },
+            "the conversation's order differs from the stored one"
+        );
+
+        // Backwards from the newest.
+        let mut seen: Vec<String> = Vec::new();
+        let mut current = page(&db, &thread, Newest, 50).await;
+        assert!(!current.has_newer);
+        let mut pages = 1;
+        loop {
+            assert!(current.messages.len() <= 50);
+            let first = current.messages[0].id.clone();
+            seen.splice(0..0, current.messages.iter().map(|m| m.id.clone()));
+            if !current.has_older {
+                break;
+            }
+            assert_eq!(current.messages.len(), 50);
+            current = page(&db, &thread, Before(first), 50).await;
+            assert!(current.has_newer);
+            pages += 1;
+        }
+        assert_eq!(seen, expected);
+        assert_eq!(pages, 10);
+
+        // Forwards from the oldest.
+        let mut seen = vec![expected[0].clone()];
+        let mut pages = 0;
+        loop {
+            let current = page(&db, &thread, After(seen.last().unwrap().clone()), 50).await;
+            assert!(current.has_older);
+            seen.extend(current.messages.iter().map(|m| m.id.clone()));
+            pages += 1;
+            if !current.has_newer {
+                break;
+            }
+            assert_eq!(current.messages.len(), 50);
+        }
+        assert_eq!(seen, expected);
+        assert_eq!(pages, 10);
+
+        // A page that ends exactly at an end says so.
+        let exact = page(&db, &thread, Before(expected[50].clone()), 50).await;
+        assert_eq!(exact.messages.len(), 50);
+        assert!(!exact.has_older && exact.has_newer);
+        let exact = page(&db, &thread, After(expected[406].clone()), 50).await;
+        assert_eq!(exact.messages.len(), 50);
+        assert!(exact.has_older && !exact.has_newer);
+
+        // Around, in the middle, at every place in the conversation.
+        for (index, id) in expected.iter().enumerate().step_by(7) {
+            let around = page(&db, &thread, Around(id.clone()), 21).await;
+            let start = index.saturating_sub(10).min(expected.len() - 21);
+            assert_eq!(ids(&around), &expected[start..start + 21], "around {id}");
+            assert_eq!(around.has_older, start > 0, "around {id}");
+            assert_eq!(around.has_newer, start + 21 < expected.len(), "around {id}");
+        }
+
+        // The limit: 100 is not the service's business, 1..=200 is.
+        for (asked, got) in [(-5, 1), (0, 1), (1, 1), (200, 200), (201, 200), (9999, 200)] {
+            let newest = page(&db, &thread, Newest, asked).await;
+            assert_eq!(newest.messages.len(), got, "limit {asked}");
+            assert_eq!(ids(&newest), &expected[457 - got..], "limit {asked}");
+            assert!(newest.has_older);
+            let around = page(&db, &thread, Around(expected[230].clone()), asked).await;
+            assert_eq!(around.messages.len(), got, "limit {asked}");
+            let before = page(&db, &thread, Before(expected[456].clone()), asked).await;
+            assert_eq!(ids(&before), &expected[456 - got..456], "limit {asked}");
+        }
+    }
+
+    /// Every statement a page is read with walks the index in order: none
+    /// sorts, and none reads the conversation from its end to the place.
+    #[tokio::test]
+    async fn pages_are_read_off_the_index_in_both_directions() {
+        let db = setup_db().await;
+        let (thread, _) = long_conversation(&db).await;
+        for (from_a_place, older, seek) in [
+            (false, true, "(thread_id=?)"),
+            (true, true, "(thread_id=? AND <expr><?)"),
+            (true, false, "(thread_id=? AND <expr>>?)"),
+        ] {
+            let sql = format!("EXPLAIN QUERY PLAN {}", beside_sql(from_a_place, older));
+            let mut query = sqlx::query_as::<_, (i64, i64, i64, String)>(sqlx::AssertSqlSafe(sql))
+                .bind(&thread);
+            if from_a_place {
+                query = query.bind(2461000.5_f64).bind(2461000.5_f64).bind(1_i64);
+            }
+            let plan: Vec<String> = query
+                .bind(10_i64)
+                .fetch_all(&db)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|step| step.3)
+                .collect();
+            assert_eq!(
+                plan,
+                [format!(
+                    "SEARCH messages USING INDEX idx_messages_thread_order {seek}"
+                )],
+                "from a place: {from_a_place}, older: {older}"
+            );
+        }
+    }
+
+    /// How long a conversation takes to read, before and after the index
+    /// of migration 0138, and how large the answers are. Not a test of
+    /// anything — run it by hand:
+    ///
+    /// `cargo test -p selu-orchestrator --bin selu-orchestrator measure_reading_a_long_conversation -- --ignored --nocapture`
+    ///
+    /// It writes one scratch database per size under `target/test-scratch`
+    /// and removes it again.
+    #[tokio::test]
+    #[ignore = "a measurement, run by hand"]
+    async fn measure_reading_a_long_conversation() {
+        use std::time::{Duration, Instant};
+
+        const OLD_SQL: &str = "SELECT id, role, content, created_at, tool_calls_json, tool_call_id, attachments_json, compacted, card_id, spoken, about_card_id, about_card_title FROM messages WHERE thread_id = ? ORDER BY julianday(created_at) DESC, rowid DESC LIMIT ?";
+        type OldRow = (
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            i64,
+            Option<String>,
+            i64,
+            Option<String>,
+            Option<String>,
+        );
+        const INDEX: &str =
+            "CREATE INDEX idx_messages_thread_order ON messages(thread_id, julianday(created_at))";
+        const ROUNDS: usize = 21;
+
+        fn median(mut times: Vec<Duration>) -> f64 {
+            times.sort();
+            times[times.len() / 2].as_secs_f64() * 1000.0
+        }
+        // A small generator of its own, so every run seeds the same rows.
+        struct Dice(u64);
+        impl Dice {
+            fn roll(&mut self, below: u64) -> u64 {
+                self.0 = self
+                    .0
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                (self.0 >> 33) % below
+            }
+        }
+        fn markdown(dice: &mut Dice) -> String {
+            let length = 1000 + dice.roll(3000) as usize;
+            let mut text = String::from("## What I found\n\n");
+            while text.len() < length {
+                text.push_str("- **A point** with `some code`, a [link](https://example.com/a/b) and a sentence that goes on for a while.\n");
+                if dice.roll(4) == 0 {
+                    text.push_str(
+                        "\n| When | What |\n| --- | --- |\n| Tuesday | The roofer comes |\n\n",
+                    );
+                }
+            }
+            text
+        }
+
+        println!(
+            "\n| messages | snapshot query before (no index) | now (index) | `before` page deep, no index | `before` page deep, index | JSON newest 200 | JSON newest 60 | JSON page of 100 | database |"
+        );
+        println!("| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+        for size in [500usize, 5_000, 50_000] {
+            let scratch = crate::test_scratch::Scratch::new("conversation-paging-measurement");
+            let file = scratch.path().join("selu.db");
+            let db =
+                crate::persistence::db::connect(&format!("sqlite://{}?mode=rwc", file.display()))
+                    .await
+                    .unwrap();
+            let (user_id, pipe_id) = seed_user_and_pipe(&db).await;
+            let thread =
+                seed_thread(&db, &user_id, &pipe_id, "2026-01-01T00:00:00.000Z", "main").await;
+
+            let mut dice = Dice(size as u64);
+            let start = chrono::DateTime::parse_from_rfc3339("2026-01-01T08:00:00Z").unwrap();
+            let mut tx = db.begin().await.unwrap();
+            for i in 0..size {
+                // One message every 90 seconds; a spoken one carries the
+                // time it was said, some seconds before it was stored.
+                let spoken = dice.roll(10) == 0;
+                let mut millis = i as i64 * 90_000 + dice.roll(1000) as i64;
+                if spoken {
+                    millis -= 100_000 + dice.roll(200_000) as i64;
+                }
+                let at = (start + chrono::Duration::milliseconds(millis.max(0)))
+                    .to_utc()
+                    .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+                    .to_string();
+                let (role, content, tool_calls, tool_call_id): (
+                    &str,
+                    String,
+                    Option<String>,
+                    Option<String>,
+                ) = match i % 10 {
+                    0 | 3 | 6 | 8 => (
+                        "user",
+                        format!("Can you look at number {i} for me?"),
+                        None,
+                        None,
+                    ),
+                    1 | 4 | 9 => ("assistant", markdown(&mut dice), None, None),
+                    2 | 5 => (
+                        "assistant",
+                        String::new(),
+                        Some(format!(
+                            r#"[{{"id":"call-{i}","name":"calendar__list_events","arguments":{{"from":"2026-03-01","to":"2026-03-08","query":"roofer"}}}}]"#
+                        )),
+                        None,
+                    ),
+                    _ => (
+                        "tool",
+                        format!(
+                            r#"{{"events":[{{"title":"Roofer","start":"2026-03-03T09:00:00Z","place":"At home"}}],"count":1,"note":"{}"}}"#,
+                            "x".repeat(dice.roll(600) as usize)
+                        ),
+                        None,
+                        Some(format!("call-{}", i - 1)),
+                    ),
+                };
+                let card_id = (i % 50 == 49).then(|| format!("card-{i}"));
+                let attachments = (i % 40 == 0).then(|| {
+                    format!(r#"[{{"artifact_id":"artifact-{i}","filename":"photo-{i}.jpg","mime_type":"image/jpeg","size_bytes":482113}}]"#)
+                });
+                let about = (i % 70 == 6).then(|| format!("card-{}", i.saturating_sub(7)));
+                sqlx::query("INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at, tool_calls_json, tool_call_id, attachments_json, card_id, spoken, about_card_id, about_card_title) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                    .bind(uuid::Uuid::new_v4().to_string())
+                    .bind(&pipe_id)
+                    .bind(&thread)
+                    .bind(role)
+                    .bind(content)
+                    .bind(at)
+                    .bind(tool_calls)
+                    .bind(tool_call_id)
+                    .bind(attachments)
+                    .bind(card_id)
+                    .bind(spoken)
+                    .bind(&about)
+                    .bind(about.as_ref().map(|_| "The roofer wrote"))
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+            }
+            tx.commit().await.unwrap();
+
+            // The message a tenth of the way in: a page before it is deep
+            // in the history.
+            let deep: String = sqlx::query_scalar(
+                "SELECT id FROM messages WHERE thread_id = ? ORDER BY julianday(created_at), rowid LIMIT 1 OFFSET ?",
+            )
+            .bind(&thread)
+            .bind((size / 10).max(150) as i64)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            let deep = MessagePart::Before(deep);
+
+            let mut old_without = Vec::new();
+            let mut deep_without = Vec::new();
+            sqlx::query("DROP INDEX idx_messages_thread_order")
+                .execute(&db)
+                .await
+                .unwrap();
+            for _ in 0..ROUNDS {
+                let begun = Instant::now();
+                let rows = sqlx::query_as::<_, OldRow>(OLD_SQL)
+                    .bind(&thread)
+                    .bind(200_i64)
+                    .fetch_all(&db)
+                    .await
+                    .unwrap();
+                old_without.push(begun.elapsed());
+                assert_eq!(rows.len(), 200.min(size));
+                let begun = Instant::now();
+                let page = page_messages(&db, &thread, &deep, 100)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                deep_without.push(begun.elapsed());
+                assert_eq!(page.messages.len(), 100);
+            }
+            sqlx::query(INDEX).execute(&db).await.unwrap();
+            let mut now = Vec::new();
+            let mut deep_with = Vec::new();
+            for _ in 0..ROUNDS {
+                let begun = Instant::now();
+                let page = page_messages(&db, &thread, &MessagePart::Newest, 200)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                now.push(begun.elapsed());
+                assert_eq!(page.messages.len(), 200.min(size));
+                let begun = Instant::now();
+                let page = page_messages(&db, &thread, &deep, 100)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                deep_with.push(begun.elapsed());
+                assert_eq!(page.messages.len(), 100);
+            }
+
+            let json = |page: &MessagePage| serde_json::to_vec(page).unwrap().len();
+            let newest_200 = page(&db, &thread, MessagePart::Newest, 200).await;
+            let newest_60 = page(&db, &thread, MessagePart::Newest, 60).await;
+            let one_page = page(&db, &thread, deep.clone(), 100).await;
+            db.close().await;
+            let on_disk = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+            println!(
+                "| {size} | {:.2} ms | {:.2} ms | {:.2} ms | {:.2} ms | {} B | {} B | {} B | {:.1} MB |",
+                median(old_without),
+                median(now),
+                median(deep_without),
+                median(deep_with),
+                json(&newest_200),
+                json(&newest_60),
+                json(&one_page),
+                on_disk as f64 / 1_048_576.0,
+            );
         }
     }
 }

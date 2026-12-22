@@ -87,7 +87,13 @@ export type WaitingApproval = {
 }
 export type TurnRating = 1 | -1
 export type SlashCommand = { command: string; label: string; description: string; argument_hint: string | null }
-export type Snapshot = { conversation: Conversation; messages: Message[]; runs: Run[]; pending_approval: Approval | null; latest_turn_rating: number | null; event_cursor: number }
+export type Snapshot = {
+  conversation: Conversation; messages: Message[]; runs: Run[]; pending_approval: Approval | null; latest_turn_rating: number | null; event_cursor: number
+  /** The conversation has stored messages before the first one in `messages`. Left out by a Selu from before. */
+  has_older?: boolean
+}
+/** One part of a conversation's stored messages, oldest first, and whether there are more on either side. */
+export type MessagePage = { messages: Message[]; has_older: boolean; has_newer: boolean }
 export type ConversationEvent = {
   id: number
   conversation_id: string
@@ -165,6 +171,10 @@ export const api = {
   }),
   deleteConversation: (id: string) => apiRequest<void>(`/api/v1/conversations/${id}`, { method: 'DELETE' }),
   snapshot: (id: string) => apiRequest<Snapshot>(`/api/v1/conversations/${id}`),
+  /** The messages just before one the chat already shows: how it reads further back than the snapshot carries. */
+  olderMessages: (id: string, before: string, limit: number) => apiRequest<MessagePage>(
+    `/api/v1/conversations/${id}/messages?before=${encodeURIComponent(before)}&limit=${limit}`,
+  ),
   createConversation: () => apiRequest<Conversation>('/api/v1/conversations', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}),
   }),

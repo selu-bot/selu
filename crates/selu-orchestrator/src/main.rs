@@ -10,6 +10,8 @@ mod capabilities;
 mod commands;
 mod config;
 mod devices;
+#[cfg(test)]
+mod docs_impact;
 mod i18n;
 mod llm;
 mod notifications;
@@ -21,8 +23,6 @@ mod providers;
 mod services;
 mod state;
 mod telemetry;
-#[cfg(test)]
-mod docs_impact;
 #[cfg(test)]
 mod test_scratch;
 mod updater;

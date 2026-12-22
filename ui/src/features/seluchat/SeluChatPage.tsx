@@ -77,13 +77,16 @@ export function cardForMessage(message: Message, cards: Card[]): Card | null {
 
 /**
  * The card a message about it can go to: one that is still there and has
- * its place among the messages on screen. A card that is gone, or whose
- * place is further back than the chat shows, has nowhere to go to.
+ * its place among the messages the chat has read — or may have it further
+ * back, while there are older messages left to read (`mayBeFurtherBack`):
+ * going to it then reads back until its place is there. A card that is
+ * gone has nowhere to go to, and neither has one whose place is not among
+ * the messages when there is nothing older, or was looked for in vain.
  */
-export function cardToShow(cardId: string, cards: Card[], messages: Message[]): Card | null {
+export function cardToShow(cardId: string, cards: Card[], messages: Message[], mayBeFurtherBack = false): Card | null {
   const card = cards.find((candidate) => candidate.id === cardId)
   if (!card) return null
-  return messages.some((message) => cardForMessage(message, [card])) ? card : null
+  return mayBeFurtherBack || messages.some((message) => cardForMessage(message, [card])) ? card : null
 }
 
 /**
@@ -198,20 +201,53 @@ export function SeluChatPage({ cardId, answering = false }: { cardId: string | n
   const voiceWords = useTranslations(voiceCopy)
   const talking = isSpokenIn(voice.state, main.data?.id ?? null) && voice.state.phase !== 'ended'
   const status = talking ? statusOf(voice.state, voiceWords, name).title : statusLine(state, { openCards: openCards.length, streamDown: thread.streamDown, pendingApproval, serverLine }, copy)
+  // Going to a card's place in the chat. When it is further back than the
+  // chat has read, older messages are read until it is there (a thousand
+  // at most); a card looked for in vain is remembered, so nothing offers to
+  // go to it again.
+  const [shown, setShown] = useState<string | null>(null)
+  const [going, setGoing] = useState<{ id: string; framed: boolean } | null>(null)
+  const [notFound, setNotFound] = useState<ReadonlySet<string>>(() => new Set())
+  const { loadOlderUntil } = thread
+  const mayBeFurtherBack = (id: string) => thread.hasOlder && !notFound.has(id)
+  const placeOf = (id: string) => cardToShow(id, allCards, thread.visibleMessages, mayBeFurtherBack(id))
+  const readBackTo = (card: Card) => loadOlderUntil((message) => cardForMessage(message, [card]) !== null).then((found) => {
+    if (found) return
+    setNotFound((before) => new Set(before).add(card.id))
+    setGoing((before) => before?.id === card.id ? null : before)
+  })
+  const goToCard = (id: string, framed = false) => {
+    const card = placeOf(id)
+    if (!card) return
+    setGoing({ id, framed })
+    if (!document.getElementById(cardElementId(id))) void readBackTo(card)
+  }
+  // Once the card stands among the messages it is brought into view; from
+  // a message about it, it is framed as well and the keyboard is on it.
+  useEffect(() => {
+    const place = going ? document.getElementById(cardElementId(going.id)) : null
+    if (!going || !place) return
+    setGoing(null)
+    if (!going.framed) { place.scrollIntoView({ behavior: 'smooth', block: 'center' }); return }
+    setShown(going.id)
+    place.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' })
+    place.focus({ preventScroll: true })
+  })
+  // Arriving at a card whose place is further back: read back to it once;
+  // the messages open at it as soon as it is there.
+  const arrivedFor = useRef<string | null>(null)
+  useEffect(() => {
+    if (!cardId || arrivedFor.current === cardId || !thread.snapshot.isSuccess || !arrivedAt) return
+    arrivedFor.current = cardId
+    if (!thread.visibleMessages.some((message) => cardForMessage(message, [arrivedAt])) && thread.hasOlder) void readBackTo(arrivedAt)
+  })
   // The oldest card that is still open and has a place in the chat.
-  const oldestOpen = [...openCards].reverse().find((card) => thread.visibleMessages.some((message) => cardForMessage(message, [card])))
+  const oldestOpen = [...openCards].reverse().find((card) => placeOf(card.id))
   // The quiet line: while nothing is going on, the last thing it looked at and left alone.
   const quiet = (state === 'resting' || (state === 'asleep' && !thread.streamDown)) && openCards.length === 0 ? quietEntry(home.data?.activity) : null
 
-  // From a message about a card to the card: it is brought into view,
-  // framed, and the keyboard is on it.
-  const [shown, setShown] = useState<string | null>(null)
-  const showCard = (id: string) => cardToShow(id, allCards, thread.visibleMessages) ? () => {
-    setShown(id)
-    const place = document.getElementById(cardElementId(id))
-    place?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' })
-    place?.focus({ preventScroll: true })
-  } : undefined
+  // From a message about a card to the card.
+  const showCard = (id: string) => placeOf(id) ? () => goToCard(id, true) : undefined
 
   const renderMessage = (message: Message) => {
     const card = cardForMessage(message, allCards)
@@ -240,7 +276,7 @@ export function SeluChatPage({ cardId, answering = false }: { cardId: string | n
         <div className="selu-chat-heading">
           <h1>{name}</h1>
           {oldestOpen
-            ? <button type="button" className="selu-chat-status is-link" title={copy.showThing} onClick={() => document.getElementById(cardElementId(oldestOpen.id))?.scrollIntoView({ behavior: 'smooth', block: 'center' })}>{status}</button>
+            ? <button type="button" className="selu-chat-status is-link" title={copy.showThing} onClick={() => goToCard(oldestOpen.id)}>{status}</button>
             : <p className="selu-chat-status">{status}</p>}
           {quiet && <Link to="/app/your-selu" hash="activity" className="selu-chat-quiet" title={copy.seeActivity.replace('{name}', name)}>
             {copy.quietLine.replace('{summary}', quiet.summary).replace('{time}', formatWhen(quiet.created_at, locale, timezone, now))}
@@ -268,8 +304,7 @@ export function SeluChatPage({ cardId, answering = false }: { cardId: string | n
           renderMessage={renderMessage}
           showCard={showCard}
           pinApproval
-          pinned={waitingCard && <PinnedApprovalCard card={waitingCard} controls={controls}
-            onShow={() => document.getElementById(cardElementId(waitingCard.id))?.scrollIntoView({ behavior: 'smooth', block: 'center' })} />}
+          pinned={waitingCard && <PinnedApprovalCard card={waitingCard} controls={controls} onShow={() => goToCard(waitingCard.id)} />}
           focusComposerKey={asked ? `${asked.cardId}:${asked.turn}` : cardId}
           openAtId={cardId ? cardElementId(cardId) : null}
         />}
