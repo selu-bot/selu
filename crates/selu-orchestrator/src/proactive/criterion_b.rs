@@ -482,6 +482,11 @@ async fn a_skill_with_no_proactivity_block_behaves_exactly_as_before() {
     )
     .await
     .unwrap();
+    // It has been pending for a while: a look of the Selu's own is shown it.
+    sqlx::query("UPDATE open_loops SET created_at = '2020-01-01T00:00:00.000Z'")
+        .execute(db)
+        .await
+        .unwrap();
     // Whenever this runs, it is midday for the user: no quiet hours.
     crate::proactive::test_support::set_local_hour(&app, 12).await;
     let tz = crate::proactive::user_time_zone(db, &app.user_id).await;

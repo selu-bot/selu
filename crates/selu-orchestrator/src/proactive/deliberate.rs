@@ -162,6 +162,14 @@ async fn people_lines(db: &SqlitePool, user_id: &str, people_json: &str) -> Resu
     )
 }
 
+/// What a look is told when it is shown pending points: this is the one
+/// time they are put before it (`open_loops::for_unprompted_look`).
+pub(crate) const PENDING_ONCE: &str = "What is listed as pending is put before a look of your own \
+this one time. If the user would be glad of a reminder of one of these now, this is the moment: \
+one short card, or one line of the briefing — never a card for each. What is not worth it stays \
+unsaid. After this look a pending point comes up only when the user returns to it or asks what \
+is open, when something new arrives about it, or when it falls due.\n";
+
 /// Signals that only say "look at what there is": the run is shown what
 /// lies ahead and what is pending, and cannot make a briefing of it.
 const LOOKS: &[&str] = &["time.look_around", "time.first_look"];
@@ -304,6 +312,9 @@ pub fn build_prompt(signals: &[SignalView], briefing: Option<&Briefing>, tz: Tz)
             });
         }
         None => {}
+    }
+    if briefing.is_some_and(|briefing| !briefing.material.open_loops.is_empty()) {
+        prompt.push_str(PENDING_ONCE);
     }
     let asked_by_user = !signals.is_empty()
         && signals.iter().all(|signal| {
@@ -814,6 +825,17 @@ pub async fn run_for_user(state: &AppState, user_id: &str) -> Result<Option<Stri
     if let (Some(briefing), None, true) = (&briefing, error_code, is_digest) {
         digest::close_signals(db, &run_id, &briefing.material.held_signals, &reason).await?;
         held_closed = briefing.material.held_signals.len();
+    }
+    // The pending points this look was shown have had their one moment. A
+    // look that failed, or that was never taken, leaves them for the next.
+    if let (Some(briefing), None, false) = (&briefing, error_code, no_look) {
+        crate::proactive::open_loops::mark_considered(
+            db,
+            user_id,
+            &briefing.material.open_loop_ids,
+            now,
+        )
+        .await?;
     }
     run.set_status(state, run_status, error_code).await?;
     // What made it look, as kinds: a moment of the day, a look around, or

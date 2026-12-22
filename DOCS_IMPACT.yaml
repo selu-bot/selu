@@ -13854,3 +13854,53 @@ entries:
       user-guide/selu/your-selu (new "Cards in the chat"),
       user-guide/channels/ios ("Today and the chat on the phone"),
       reference/api, English and German, written in the same session.
+
+  - id: 2026-12-22-open-points-not-in-every-answer
+    date: "2026-12-22"
+    pr:
+    area: agents, proactive
+    type: changed
+    audience: users
+    summary: "What is still open is not attached to an answer about something else; each open point is put before a look the Selu takes by itself once"
+    affected_files:
+      - agents/default/agent.md
+      - agents/default/agent.de.md
+      - crates/selu-orchestrator/src/agents/context.rs
+      - crates/selu-orchestrator/src/agents/main_thread.rs
+      - crates/selu-orchestrator/src/proactive/open_loops.rs
+      - crates/selu-orchestrator/src/proactive/digest.rs
+      - crates/selu-orchestrator/src/proactive/deliberate.rs
+      - crates/selu-orchestrator/src/proactive/wakeups.rs
+      - crates/selu-orchestrator/migrations/0143_open_points_once.sql
+    docs_sections:
+      - user-guide/selu/reminders
+    details: |
+      FOR USERS:
+        - An answer holds what was asked. Something that is still open from
+          before (a job that was not finished, an offer or a question
+          without an answer) is no longer added, offered again or listed at
+          the end of an answer about another subject. The Selu's
+          instructions say so in English and German, the rules of a chat
+          turn say it for what is kept as pending, and the summary of the
+          chat's older part is handed over with the note that what it lists
+          as open is no list to remind of.
+        - An open point comes up when the person returns to the subject,
+          asks what is open, something new comes in about it, or it is due.
+        - Once by itself: a look the Selu takes on its own (the look after
+          quiet hours of the day, a summary) is shown a pending point one
+          time, after it has been open for 8 hours or when it is due within
+          a day. That look may make one card of it. After a look that
+          finished, the point is not shown to such a look again
+          (`open_loops.considered_at`, migration 0143). It stays open and
+          "What's still pending?" still lists it.
+        - The look after quiet hours is only planned when such a point or
+          something in the next 24 hours exists. How often the Selu looks
+          by itself still follows "How often it speaks up" and quiet hours;
+          no new setting.
+        - Finishing the job at hand in the same turn is unchanged.
+
+      No change to the API, the web app or the iPhone app.
+
+      Docs: user-guide/selu/reminders (new "When it brings them up", the
+      row of the quiet look in "When your Selu looks by itself"), English
+      and German, written in the same session.

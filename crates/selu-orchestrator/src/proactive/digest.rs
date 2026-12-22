@@ -262,8 +262,12 @@ pub struct Material {
     pub held_signals: Vec<HeldSignal>,
     /// What the next 24 hours hold, as lines.
     pub today: Vec<String>,
-    /// What is pending between the user and their Selu, as lines.
+    /// What is pending between the user and their Selu, as lines: only what
+    /// a look of the Selu's own has not been shown before
+    /// (`open_loops::for_unprompted_look`).
     pub open_loops: Vec<String>,
+    /// The points behind those lines, to mark them once the look is over.
+    pub open_loop_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -430,29 +434,27 @@ pub async fn surroundings(
     })
     .collect();
 
-    let open_loops = sqlx::query!(
-        "SELECT kind, title, due_at FROM open_loops
-         WHERE user_id = ? AND status = 'open' ORDER BY COALESCE(due_at, '9999'), created_at DESC LIMIT ?",
-        user_id,
-        MAX_OPEN_LOOPS
-    )
-    .fetch_all(db)
-    .await?
-    .into_iter()
-    .map(|row| {
-        let due = row
-            .due_at
-            .as_deref()
-            .and_then(|at| local_time(at, tz))
-            .map(|at| format!(" · due {at}"))
-            .unwrap_or_default();
-        format!("{} · {}{due}", row.kind, row.title)
-    })
-    .collect();
+    // Each pending point is put before a look of the Selu's own once.
+    let pending =
+        crate::proactive::open_loops::for_unprompted_look(db, user_id, now, MAX_OPEN_LOOPS).await?;
+    let open_loop_ids = pending.iter().map(|point| point.id.clone()).collect();
+    let open_loops = pending
+        .into_iter()
+        .map(|point| {
+            let due = point
+                .due_at
+                .as_deref()
+                .and_then(|at| local_time(at, tz))
+                .map(|at| format!(" · due {at}"))
+                .unwrap_or_default();
+            format!("{} · {}{due}", point.kind, point.title)
+        })
+        .collect();
 
     Ok(Material {
         today,
         open_loops,
+        open_loop_ids,
         ..Material::default()
     })
 }

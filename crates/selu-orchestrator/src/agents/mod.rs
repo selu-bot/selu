@@ -15,6 +15,8 @@ pub mod marketplace;
 pub mod memory;
 pub mod model;
 pub mod noticed;
+#[cfg(test)]
+mod open_points_tests;
 pub mod personality;
 pub mod profile;
 pub mod storage;

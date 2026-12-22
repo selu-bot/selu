@@ -209,3 +209,57 @@ async fn an_answer_that_cannot_be_read_or_a_short_message_changes_nothing() {
     );
     assert!(list(db, &app.user_id, 30).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn a_look_of_the_selus_own_is_shown_what_has_been_open_a_while_or_is_due_and_only_once() {
+    let app = test_app().await;
+    let db = &app.state.db;
+    let now = Utc::now();
+    let at = |hours: i64| to_rfc3339_utc(now + chrono::Duration::hours(hours));
+    for (id, title, created, due) in [
+        ("fresh", "Just talked about", at(-1), None),
+        ("old", "Open since yesterday", at(-20), None),
+        ("due", "Due tonight", at(-1), Some(at(5))),
+        ("far", "Due next week", at(-1), Some(at(150))),
+    ] {
+        sqlx::query(
+            "INSERT INTO open_loops (id, user_id, kind, title, created_by, created_at, due_at)
+             VALUES (?, ?, 'follow_up', ?, 'user', ?, ?)",
+        )
+        .bind(id)
+        .bind(&app.user_id)
+        .bind(title)
+        .bind(created)
+        .bind(due)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+    let user_id = app.user_id.as_str();
+    let shown = |now: DateTime<Utc>| async move {
+        for_unprompted_look(db, user_id, now, MAX_LISTED)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|point| point.id)
+            .collect::<Vec<_>>()
+    };
+    // What is due comes first; what was only just said is no reminder yet.
+    assert_eq!(shown(now).await, ["due", "old"]);
+
+    mark_considered(
+        db,
+        &app.user_id,
+        &["old".to_string(), "due".to_string()],
+        now,
+    )
+    .await
+    .unwrap();
+    assert!(shown(now).await.is_empty());
+    // Later the ones that were fresh have their turn, once; the others do
+    // not come back.
+    let later = now + chrono::Duration::hours(UNPROMPTED_AFTER_HOURS);
+    assert_eq!(shown(later).await, ["far", "fresh"]);
+    // Nothing was closed by any of it.
+    assert_eq!(list(db, &app.user_id, MAX_LISTED).await.unwrap().len(), 4);
+}

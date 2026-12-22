@@ -270,7 +270,13 @@ pub async fn build(
              they promised, something you will follow up on — is kept as an open loop: \
              `open_loop_add`, `open_loop_list`, `open_loop_close`. Closing a loop calls off \
              what was planned for it, so that is also how a reminder is cancelled. \
-             `cards_recent` shows what you told the user on your own lately.",
+             `cards_recent` shows what you told the user on your own lately.\n\n\
+             What is pending is kept there, not repeated in your replies. A reply about \
+             something else does not end with it: no reminder of it, no renewed offer, no list \
+             of what is open. Speak of a pending thing when the user returns to its subject, \
+             when they ask what is open (`open_loop_list` has it), or when a tool result of \
+             this turn tells you something new about it. Apart from that it is brought up \
+             once, by a look you take on your own at a later moment, as a card.",
         );
 
         system.push_str(

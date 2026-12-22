@@ -413,7 +413,8 @@ pub async fn plan_look_around(
         return Ok(false);
     }
     // With nothing pending and nothing ahead there is nothing to look around at.
-    let pending = open_loops::list(db, user_id, 1).await?;
+    // Pending is what such a look has not been shown yet: each point once.
+    let pending = open_loops::for_unprompted_look(db, user_id, now, 1).await?;
     if pending.is_empty()
         && context_store::query(db, user_id, "event", now, now + Duration::hours(24), 1)
             .await?

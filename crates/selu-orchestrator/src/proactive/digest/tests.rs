@@ -273,7 +273,7 @@ async fn with_three_held_cards_the_morning_briefing_arrives_at_day_start() {
         hold_card(&app, title).await;
     }
     let kept = hold_signal(&app, "Standing order: rent").await;
-    sqlx::query("INSERT INTO open_loops (id, user_id, kind, title, created_by) VALUES ('l1', ?, 'waiting_on', 'Answer from the landlord', 'user')")
+    sqlx::query("INSERT INTO open_loops (id, user_id, kind, title, created_by, created_at) VALUES ('l1', ?, 'waiting_on', 'Answer from the landlord', 'user', '2020-01-01T00:00:00.000Z')")
         .bind(&app.user_id).execute(&db).await.unwrap();
 
     reach_the_morning(&app).await;

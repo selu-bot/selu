@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE open_loops SET considered_at = ?\n             WHERE id = ? AND user_id = ? AND considered_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "7a4c68e2b36097aefc38abd55c31128f25c63a46a36615e8672ab586e69fc60d"
+}

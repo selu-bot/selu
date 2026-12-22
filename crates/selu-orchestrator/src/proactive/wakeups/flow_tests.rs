@@ -367,9 +367,14 @@ async fn a_look_the_user_asked_for_runs_alone_and_its_card_always_notifies() {
     assert_eq!(decisions, vec!["notify", "digest"]);
 }
 
+/// Something that has been pending for a while.
 async fn open_a_loop(app: &TestApp) {
-    sqlx::query("INSERT INTO open_loops (id, user_id, kind, title, created_by) VALUES ('l1', ?, 'waiting_on', 'Quote from the roofer', 'user')")
-        .bind(&app.user_id).execute(&app.state.db).await.unwrap();
+    open_a_loop_named(app, "l1", "Quote from the roofer").await;
+}
+
+async fn open_a_loop_named(app: &TestApp, id: &str, title: &str) {
+    sqlx::query("INSERT INTO open_loops (id, user_id, kind, title, created_by, created_at) VALUES (?, ?, 'waiting_on', ?, 'user', '2020-01-01T00:00:00.000Z')")
+        .bind(id).bind(&app.user_id).bind(title).execute(&app.state.db).await.unwrap();
 }
 
 async fn set_proactivity(app: &TestApp, proactivity: &str) {
@@ -507,6 +512,88 @@ async fn a_look_around_is_shown_what_is_pending_and_cannot_make_a_briefing() {
             .await
             .unwrap();
     assert_eq!(trigger, "wakeup");
+}
+
+/// A pending point is put before a look the Selu takes by itself once: the
+/// look may make a card of it, and no later look is shown it again.
+#[tokio::test]
+async fn what_is_pending_is_put_before_a_look_of_the_selus_own_once_and_not_again() {
+    let app = test_app().await;
+    set_local_hour(&app, 10).await;
+    let db = app.state.db.clone();
+    open_a_loop(&app).await;
+    let tz = user_time_zone(&db, &app.user_id).await;
+    let look_around = |at: chrono::DateTime<Utc>| {
+        let (app, db) = (&app, db.clone());
+        async move {
+            let planned = plan_look_around(&db, &app.user_id, tz, at).await.unwrap();
+            if !planned {
+                return None;
+            }
+            planner::fire_due(&db, at).await.unwrap();
+            triage::run_tier0(&db, at).await.unwrap();
+            age_signals(app).await;
+            let before = app.model.calls().await.len();
+            app.model
+                .push_tool_call(
+                    crate::proactive::tools::PROPOSE_CARD,
+                    json!({
+                        "kind": "heads_up", "title": "Still open",
+                        "body_md": "You are still waiting for something.",
+                        "why": "It has been open for a while.",
+                        "importance": 30, "urgency": "whenever"
+                    }),
+                )
+                .await;
+            run_for_user(&app.state, &app.user_id)
+                .await
+                .unwrap()
+                .unwrap();
+            // What this look was handed; the notebook before it also holds
+            // what earlier looks were handed.
+            let call = app.model.calls().await[before].clone();
+            Some(call.messages.last().unwrap().content.as_text().to_string())
+        }
+    };
+    let considered = |id: &'static str| {
+        let db = db.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT considered_at FROM open_loops WHERE id = ?",
+            )
+            .bind(id)
+            .fetch_one(&db)
+            .await
+            .unwrap()
+        }
+    };
+
+    // The first look is shown the point, and told that this is its moment.
+    let now = Utc::now();
+    let first = look_around(now).await.expect("a look around");
+    assert!(first.contains("waiting_on · Quote from the roofer"));
+    assert!(first.contains(crate::proactive::deliberate::PENDING_ONCE.trim_end()));
+    assert!(considered("l1").await.is_some());
+    let cards: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cards WHERE user_id = ?")
+        .bind(&app.user_id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(cards, 1);
+
+    // With nothing else pending, no later look is planned for it …
+    let later = now + Duration::hours(7);
+    assert!(look_around(later).await.is_none());
+    // … and a look that something else brings about is not shown it again.
+    open_a_loop_named(&app, "l2", "Answer from the landlord").await;
+    let second = look_around(later).await.expect("a look around");
+    assert!(second.contains("waiting_on · Answer from the landlord"));
+    assert!(!second.contains("Quote from the roofer"), "{second}");
+    assert!(considered("l2").await.is_some());
+
+    // It is still open, and the chat still reads it when asked what is open.
+    let open = open_loops::list(&db, &app.user_id, 10).await.unwrap();
+    assert_eq!(open.len(), 2);
 }
 
 /// The onboarding on the phone ends with "if there is something worth

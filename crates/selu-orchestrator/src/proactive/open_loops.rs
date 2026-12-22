@@ -216,6 +216,73 @@ pub async fn list(db: &SqlitePool, user_id: &str, limit: i64) -> Result<Vec<Open
         .collect())
 }
 
+/// How long something has to have been open before a look the Selu takes
+/// by itself is shown it: what was just talked about is not a reminder yet.
+pub const UNPROMPTED_AFTER_HOURS: i64 = 8;
+
+/// What a look the Selu takes by itself (a look around, a briefing) is shown
+/// as pending: what has been open for a while or falls due within a day,
+/// and has not been put before such a look yet. Each point gets there once
+/// (`mark_considered`); in a chat the whole list stays readable with
+/// `open_loop_list`.
+pub async fn for_unprompted_look(
+    db: &SqlitePool,
+    user_id: &str,
+    now: DateTime<Utc>,
+    limit: i64,
+) -> Result<Vec<OpenLoop>> {
+    let limit = limit.clamp(1, MAX_LISTED);
+    let open_since = to_rfc3339_utc(now - chrono::Duration::hours(UNPROMPTED_AFTER_HOURS));
+    let due_until = to_rfc3339_utc(now + chrono::Duration::hours(24));
+    let rows = sqlx::query!(
+        r#"SELECT id as "id!", kind, title, detail, due_at, created_at FROM open_loops
+           WHERE user_id = ? AND status = 'open' AND considered_at IS NULL
+             AND (julianday(created_at) <= julianday(?)
+                  OR (due_at IS NOT NULL AND julianday(due_at) <= julianday(?)))
+           ORDER BY COALESCE(due_at, '9999'), created_at DESC LIMIT ?"#,
+        user_id,
+        open_since,
+        due_until,
+        limit
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| OpenLoop {
+            id: row.id,
+            kind: row.kind,
+            title: row.title,
+            detail: row.detail,
+            due_at: row.due_at,
+            created_at: row.created_at,
+        })
+        .collect())
+}
+
+/// A look the Selu took by itself was shown these points and decided about
+/// them: they are not put before such a look again.
+pub async fn mark_considered(
+    db: &SqlitePool,
+    user_id: &str,
+    loop_ids: &[String],
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let at = to_rfc3339_utc(now);
+    for loop_id in loop_ids {
+        sqlx::query!(
+            "UPDATE open_loops SET considered_at = ?
+             WHERE id = ? AND user_id = ? AND considered_at IS NULL",
+            at,
+            loop_id,
+            user_id
+        )
+        .execute(db)
+        .await?;
+    }
+    Ok(())
+}
+
 /// Open loops as a model is shown them, with local times.
 pub async fn list_for_model(db: &SqlitePool, user_id: &str) -> Result<Vec<Value>> {
     let tz = user_time_zone(db, user_id).await;
