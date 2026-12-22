@@ -281,6 +281,17 @@ pub async fn set_default_model(
         .map_err(ServiceError::operation)
 }
 
+/// Choose whether pictures from skills are given to the main model:
+/// `auto`, `on` or `off`.
+pub async fn set_tool_pictures(db: &SqlitePool, choice: &str) -> Result<(), ServiceError> {
+    let showing = crate::llm::tool_pictures::Showing::parse(choice.trim()).ok_or(
+        ServiceError::Validation("tool_pictures must be auto, on or off"),
+    )?;
+    model::set_tool_pictures(db, showing)
+        .await
+        .map_err(ServiceError::operation)
+}
+
 /// Choose the model for small helper jobs (titles, fact extraction, …).
 /// Both values empty clears the choice: helper jobs use the main model again.
 pub async fn set_default_utility_model(

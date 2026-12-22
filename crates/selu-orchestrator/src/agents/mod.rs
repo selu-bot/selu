@@ -20,4 +20,6 @@ pub mod profile;
 pub mod storage;
 pub mod thread;
 pub mod told;
+#[cfg(test)]
+mod tool_picture_tests;
 pub mod toolbox;

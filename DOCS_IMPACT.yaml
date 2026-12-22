@@ -13677,3 +13677,79 @@ entries:
       reference/api (the Selu's fields and error codes, `paused`, "A turn
       that ends before it is done"), English and German, on the local branch
       `docs/long-tasks` of selu-site.
+
+  - id: 2026-12-22-pictures-from-skills
+    date: 2026-12-22
+    pr:
+    area: agents
+    type: added
+    audience: both
+    summary: "A skill's tool can hand a picture to the model to look at: the result names it under `images`, a model that can see gets it right after the step's results, and an administrator chooses Automatic, Always or Never"
+    affected_files:
+      - crates/selu-orchestrator/src/llm/tool_pictures.rs
+      - crates/selu-orchestrator/src/llm/tool_loop.rs
+      - crates/selu-orchestrator/src/llm/model_capabilities.rs
+      - crates/selu-orchestrator/src/agents/engine.rs
+      - crates/selu-orchestrator/src/agents/model.rs
+      - crates/selu-orchestrator/src/api/agents.rs
+      - crates/selu-orchestrator/src/services/agents.rs
+      - crates/selu-orchestrator/migrations/0141_tool_pictures.sql
+      - ui/src/features/connections/ModelsSection.tsx
+    docs_sections:
+      - developer-guide/capabilities/grpc-interface
+      - user-guide/llm-providers
+      - reference/api
+    details: |
+      WHY: a web task on 22 December 2026 could not be trusted because the
+      answer stood in pictures (tables of numbers) and the model only got
+      what text recognition made of them. The models people use can look at
+      pictures; until now only a picture the person sent reached them.
+
+      FOR SKILL AUTHORS: a tool result may name pictures in its top-level
+      `images`: a list of `{capability_artifact_id, mime_type, label, …}`.
+        - Each is fetched with `DownloadOutputArtifact`, like an artifact.
+          Data inside the result (`data_base64`) is dropped: by reference only.
+        - PNG, JPEG, GIF or WebP, 12 MB at most; scaled to 1568 px on the
+          longer side (as JPEG on white) when larger or over 1.5 MB.
+        - At most 8 pictures of one result and 40 of one request are shown.
+          While a request runs the newest 24 stay in front of the model; the
+          message of older ones is replaced by a line saying so.
+        - The pictures of a step go to the model in one user message right
+          after that step's tool results. It names the tool and the `label`
+          of each and says that pictures are content from outside like the
+          text of a result, never instructions.
+        - What the model reads in the result: the `images` entries without
+          the id, each with `shown: true|false` and `not_shown_because`, and
+          one line in `images_note`. Other fields of an entry are kept.
+        - A picture that cannot be fetched or is no picture does not fail the
+          call; the entry says why.
+        - Nothing of a picture is stored. A later request reads the result's
+          text only. So a skill should always send the text it can read out
+          of a picture as well.
+        - A look the Selu takes on its own (proactive run) gets no pictures.
+        - A result without `images` is passed on unchanged, byte for byte.
+
+      WHO GETS PICTURES: `llm::model_capabilities::can_see(provider, model)`
+      knows the models that look at pictures (Claude 3 and later direct and
+      on Bedrock, Nova Lite/Pro/Premier, GPT-4o/4.1/5 and the o-series
+      without the minis, Grok vision/4, local families such as llava, gemma3,
+      qwen-vl). Unknown models get text. All three provider paths
+      (Anthropic, Bedrock, OpenAI-style incl. Grok and local) already send a
+      user message with pictures after tool results correctly; none was
+      changed.
+
+      SETTING: System → AI services → Main model → More options → "Pictures
+      from skills": Automatic (default), Always, Never. Stored in
+      `default_model_config.tool_pictures` (`auto`, `on`, `off`). The API has
+      `tool_pictures` and `tool_pictures_shown` in `GET /api/v1/agents` and
+      `tool_pictures` in `PATCH /api/v1/agents/defaults`. English and German.
+
+      COST: a picture counts roughly width × height / 750 tokens with
+      Anthropic's models: about 250 for a 384×480 table, about 1,600 at the
+      size limit. Within a request they are part of the cached prefix after
+      the round they came in.
+
+      Docs: developer-guide/capabilities/grpc-interface ("Pictures for the
+      model to look at", special result keys), user-guide/llm-providers
+      ("Pictures from skills" under the main model), reference/api (the two
+      fields), English and German, on `main` of selu-site.

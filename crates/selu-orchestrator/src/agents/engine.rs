@@ -24,7 +24,7 @@ use crate::llm::provider::{
     ChatMessage, ContentPart, LlmProvider, LlmResponse, MessageContent, ToolSpec,
 };
 use crate::llm::tool_loop::{
-    LoopEvent, LoopOutput, LoopSender, ToolDispatchResult, run_loop as run_tool_loop,
+    LoopEvent, LoopOutput, LoopSender, ToolDispatchResult, run_loop_with_pictures as run_tool_loop,
 };
 use crate::permissions::approvals;
 use crate::permissions::tool_policy::{
@@ -755,6 +755,16 @@ async fn run_loop(
         tool_specs,
     } = call;
     let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    // Pictures a skill's tool sends are shown to a model that can look at
+    // them, in what a person asked for. A look the Selu takes on its own
+    // works with text: what it reads there came from a source.
+    let pictures = if turn.proactive.is_none()
+        && crate::agents::model::shows_tool_pictures(&state.db, turn.extras.model.as_ref()).await
+    {
+        Some(crate::llm::tool_pictures::PictureShelf::default())
+    } else {
+        None
+    };
     let dispatch = ToolDispatch {
         state: state.clone(),
         toolbox: turn.toolbox.clone(),
@@ -770,6 +780,7 @@ async fn run_loop(
         proactive: turn.proactive.clone(),
         trail: turn.trail.clone(),
         offered: Arc::new(tool_specs.iter().map(|t| t.name.clone()).collect()),
+        pictures: pictures.clone(),
     };
     let status_toolbox = turn.toolbox.clone();
     let status_selu = turn.selu.clone();
@@ -850,6 +861,7 @@ async fn run_loop(
         turn.enable_streaming,
         turn.user_language.clone(),
         turn.extras.stop.clone(),
+        pictures.unwrap_or_default(),
         move |tool_name| {
             if let Some((cap_id, bare_tool)) = tool_name.split_once("__") {
                 let owner = status_toolbox
@@ -909,6 +921,9 @@ struct ToolDispatch {
     trail: crate::agents::noticed::RunTrail,
     /// The names of the tools the model was offered this turn.
     offered: Arc<HashSet<String>>,
+    /// Where pictures a skill's tool sends wait for the model to look at
+    /// them. `None`: the model of this turn gets no pictures.
+    pictures: Option<crate::llm::tool_pictures::PictureShelf>,
 }
 
 /// Run one tool the model asked for: proactive tools, built-ins, or a
@@ -934,6 +949,7 @@ async fn dispatch_tool(
         proactive: proactive_turn,
         trail,
         offered,
+        pictures,
     } = turn;
     let engine = state.capabilities.clone();
     let store = state.credentials.clone();
@@ -1487,6 +1503,7 @@ async fn dispatch_tool(
             let cap_id_for_touch = cap_id.clone();
             let owner_id = owner_id.clone();
             let state = state.clone();
+            let pictures = pictures.clone();
             Box::pin(async move {
                 let manifests = &toolbox.manifests;
                 if let Some(manifest) = manifests.get(&cap_id_for_touch) {
@@ -1575,7 +1592,7 @@ async fn dispatch_tool(
                     }
                 }
 
-                crate::agents::artifacts::capture_artifacts_from_result(
+                let result = crate::agents::artifacts::capture_artifacts_from_result(
                     &artifacts,
                     &user,
                     &thread,
@@ -1604,7 +1621,40 @@ async fn dispatch_tool(
                         }
                     },
                 )
-                .await
+                .await?;
+
+                // Pictures the tool sent for the model to look at: fetched
+                // like the skill's files and put where the loop shows them
+                // after this step's results.
+                Ok(crate::llm::tool_pictures::take_from_result(
+                    &result,
+                    pictures.as_ref(),
+                    &name,
+                    |capability_artifact_id| {
+                        let engine = engine.clone();
+                        let toolbox = toolbox.clone();
+                        let cap_id = cap_id_for_touch.clone();
+                        let thread = thread.clone();
+                        let user = user.clone();
+                        let owner_id = owner_id.clone();
+                        let db = db.clone();
+                        let capability_artifact_id = capability_artifact_id.to_string();
+                        async move {
+                            engine
+                                .download_output_artifact(
+                                    &toolbox.manifests,
+                                    &cap_id,
+                                    &thread,
+                                    &user,
+                                    &owner_id,
+                                    &db,
+                                    &capability_artifact_id,
+                                )
+                                .await
+                        }
+                    },
+                )
+                .await)
             })
         },
     )
@@ -2575,6 +2625,7 @@ pub async fn run_tool_for_user(
         // The name that was stored is the tool itself; nothing is resolved
         // a second time.
         offered: Arc::new(HashSet::new()),
+        pictures: None,
     };
     match dispatch_tool(dispatch, call.name, call.args, true).await? {
         ToolDispatchResult::Done(result) | ToolDispatchResult::DoneAndReturn(result) => Ok(result),
@@ -2628,6 +2679,7 @@ impl VoiceDesk {
             proactive: None,
             trail,
             offered: Arc::new(specs.iter().map(|spec| spec.name.clone()).collect()),
+            pictures: None,
         };
         Ok(Self {
             dispatch,

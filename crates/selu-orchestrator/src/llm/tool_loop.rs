@@ -10,6 +10,7 @@ use tracing::{debug, info, warn};
 use super::allowance::{self, Allowance, CallOutcome, Paused, Progress};
 use super::image_normalizer::normalize_messages_for_provider;
 use super::provider::{ChatMessage, LlmProvider, LlmResponse, StreamChunk, ToolCall, ToolSpec};
+use super::tool_pictures::PictureShelf;
 
 // ── Tool dispatch result ──────────────────────────────────────────────────────
 
@@ -177,7 +178,51 @@ pub struct LoopOutput {
 /// The third parameter (`approved: bool`) is `true` when the user has already
 /// approved this specific call via the confirmation flow.  In that case the
 /// dispatcher should skip the policy check and invoke the tool directly.
+///
+/// The turns of the app go through [`run_loop_with_pictures`]; this is the
+/// same loop without a shelf for pictures, as this file's tests drive it.
+#[cfg(test)]
 pub async fn run_loop(
+    provider: Arc<dyn LlmProvider>,
+    messages: Vec<ChatMessage>,
+    tools: Vec<ToolSpec>,
+    temperature: f32,
+    allowance: Allowance,
+    tx: LoopSender,
+    enable_streaming: bool,
+    status_language: String,
+    stop: StopSignal,
+    tool_status_labeler: impl Fn(&str) -> String + Send + Sync + 'static,
+    tool_dispatcher: impl Fn(
+        String,
+        serde_json::Value,
+        bool,
+    ) -> futures::future::BoxFuture<'static, Result<ToolDispatchResult>>
+    + Send
+    + Sync
+    + 'static,
+) -> Result<LoopOutput> {
+    run_loop_with_pictures(
+        provider,
+        messages,
+        tools,
+        temperature,
+        allowance,
+        tx,
+        enable_streaming,
+        status_language,
+        stop,
+        PictureShelf::default(),
+        tool_status_labeler,
+        tool_dispatcher,
+    )
+    .await
+}
+
+/// [`run_loop`] for a turn whose tools may send pictures for the model to
+/// look at: whatever the calls of a step put on `pictures` is shown to the
+/// model right after that step's results (see `tool_pictures`).
+pub async fn run_loop_with_pictures(
     provider: Arc<dyn LlmProvider>,
     mut messages: Vec<ChatMessage>,
     tools: Vec<ToolSpec>,
@@ -187,6 +232,7 @@ pub async fn run_loop(
     enable_streaming: bool,
     status_language: String,
     stop: StopSignal,
+    pictures: PictureShelf,
     tool_status_labeler: impl Fn(&str) -> String + Send + Sync + 'static,
     tool_dispatcher: impl Fn(
         String,
@@ -1120,6 +1166,14 @@ pub async fn run_loop(
             iteration_ms = iteration_start.elapsed().as_millis(),
             "Tool loop iteration done, continuing to next iteration"
         );
+        // Pictures the tools of this step sent for the model to look at come
+        // right after the step's results. They are for this request only:
+        // not stored, and older ones make room for newer ones.
+        let shown = pictures.take();
+        if !shown.is_empty() {
+            messages.push(super::tool_pictures::message(shown));
+            super::tool_pictures::keep_newest(&mut messages, initial_message_count);
+        }
         if allowance.wrap_up {
             take_in_round(&mut progress, &calls, &mut messages, round_start);
         }

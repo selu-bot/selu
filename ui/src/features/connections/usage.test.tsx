@@ -171,6 +171,11 @@ describe('choosing models', () => {
     expect(modelDefaultsInput('image', 'openai', 'pictures', 0.4)).toEqual({ image_provider_id: 'openai', image_model_id: 'pictures' })
   })
 
+  it('sends the choice about pictures from skills with the main model only', () => {
+    expect(modelDefaultsInput('main', 'anthropic', 'big', 0.4, 'off')).toEqual({ provider_id: 'anthropic', model_id: 'big', temperature: 0.4, tool_pictures: 'off' })
+    expect(modelDefaultsInput('utility', 'local', 'small', 0.4, 'off')).toEqual({ utility_provider_id: 'local', utility_model_id: 'small' })
+  })
+
   it('clears the background model with two empty values, which sends its work back to the main model', () => {
     expect(modelDefaultsInput('utility', '', 'left-over', 0.7)).toEqual({ utility_provider_id: '', utility_model_id: '' })
     expect(modelDefaultsInput('image', '', '', 0.7)).toEqual({ image_provider_id: '', image_model_id: '' })

@@ -44,6 +44,8 @@ struct Script {
     refuse_streams: HashMap<String, usize>,
     /// The next call of a tool waits until it is let go.
     hold_next: std::collections::HashSet<String>,
+    /// Files the skill hands over when asked for them by their id.
+    files: HashMap<String, Vec<u8>>,
 }
 
 #[derive(Clone, Default)]
@@ -69,6 +71,11 @@ impl FakeCapability {
                 .await;
         });
         (fake, address)
+    }
+
+    /// A file the skill hands over under `id` from now on.
+    pub async fn hold_file(&self, id: &str, data: Vec<u8>) {
+        self.script.lock().await.files.insert(id.to_string(), data);
     }
 
     /// What a tool answers from now on.
@@ -203,8 +210,6 @@ impl FakeCapability {
     }
 }
 
-type NoStream<T> = futures::stream::Empty<Result<T, Status>>;
-
 #[tonic::async_trait]
 impl Capability for FakeCapability {
     async fn invoke(
@@ -314,12 +319,27 @@ impl Capability for FakeCapability {
         Err(Status::unimplemented("the fake takes no files"))
     }
 
-    type DownloadOutputArtifactStream = NoStream<ArtifactChunk>;
+    type DownloadOutputArtifactStream =
+        futures::stream::Iter<std::vec::IntoIter<Result<ArtifactChunk, Status>>>;
 
     async fn download_output_artifact(
         &self,
-        _request: Request<DownloadOutputArtifactRequest>,
+        request: Request<DownloadOutputArtifactRequest>,
     ) -> Result<Response<Self::DownloadOutputArtifactStream>, Status> {
-        Err(Status::unimplemented("the fake has no files"))
+        let id = request.into_inner().capability_artifact_id;
+        let Some(data) = self.script.lock().await.files.get(&id).cloned() else {
+            return Err(Status::not_found("the fake has no such file"));
+        };
+        let chunks = vec![
+            Ok(ArtifactChunk {
+                data,
+                ..Default::default()
+            }),
+            Ok(ArtifactChunk {
+                done: true,
+                ..Default::default()
+            }),
+        ];
+        Ok(Response::new(futures::stream::iter(chunks)))
     }
 }

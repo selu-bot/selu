@@ -1,5 +1,5 @@
 import { serviceName } from './serviceName'
-import type { ModelDefaultsInput, ModelSelection, UsageCounts, UsagePeriod } from './api'
+import type { ModelDefaultsInput, ModelSelection, ToolPictures, UsageCounts, UsagePeriod } from './api'
 
 /** Everything the AI read plus everything it wrote. */
 export function totalTokens(counts: Pick<UsageCounts, 'input_tokens' | 'output_tokens'>) {
@@ -117,9 +117,9 @@ export function isValidCreativity(value: string) {
 }
 
 /** The change to send for one slot. An empty service clears the utility or picture model. */
-export function modelDefaultsInput(slot: ModelSlot, serviceId: string, modelId: string, creativity: number): ModelDefaultsInput {
+export function modelDefaultsInput(slot: ModelSlot, serviceId: string, modelId: string, creativity: number, pictures?: ToolPictures): ModelDefaultsInput {
   const model = serviceId ? modelId : ''
-  if (slot === 'main') return { provider_id: serviceId, model_id: model, temperature: creativity }
+  if (slot === 'main') return { provider_id: serviceId, model_id: model, temperature: creativity, ...(pictures ? { tool_pictures: pictures } : {}) }
   if (slot === 'utility') return { utility_provider_id: serviceId, utility_model_id: model }
   return { image_provider_id: serviceId, image_model_id: model }
 }

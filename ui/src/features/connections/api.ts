@@ -20,11 +20,17 @@ export type ModelDefaults = {
   default_model: ModelSelection
   default_image_model: ModelSelection
   default_utility_model: ModelSelection
+  /** Whether pictures from skills are given to the main model. Absent on a Selu from before them. */
+  tool_pictures?: ToolPictures
+  /** What that comes to with the main model chosen now. */
+  tool_pictures_shown?: boolean
 }
+export type ToolPictures = 'auto' | 'on' | 'off'
 export type ModelDefaultsInput = {
   provider_id?: string; model_id?: string; temperature?: number
   image_provider_id?: string; image_model_id?: string
   utility_provider_id?: string; utility_model_id?: string
+  tool_pictures?: ToolPictures
 }
 
 /** Requests and tokens added up. `input_tokens` already includes the cached parts. */

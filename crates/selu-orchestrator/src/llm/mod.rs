@@ -11,4 +11,5 @@ pub mod pairing;
 pub mod provider;
 pub mod registry;
 pub mod tool_loop;
+pub mod tool_pictures;
 pub mod usage;

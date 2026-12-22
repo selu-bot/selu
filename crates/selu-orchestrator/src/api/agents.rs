@@ -98,6 +98,11 @@ struct AgentsResponse {
     default_image_model: ModelSelectionResponse,
     /// The model for small helper jobs. Empty ids mean "use the main model".
     default_utility_model: ModelSelectionResponse,
+    /// Whether pictures from skills are given to the main model: `auto`,
+    /// `on` or `off` (see `llm::tool_pictures`).
+    tool_pictures: &'static str,
+    /// What that comes to with the main model chosen right now.
+    tool_pictures_shown: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -357,6 +362,9 @@ struct DefaultsRequest {
     /// the main model for helper jobs.
     utility_provider_id: Option<String>,
     utility_model_id: Option<String>,
+    /// `auto`, `on` or `off`: whether pictures from skills are given to the
+    /// main model.
+    tool_pictures: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -549,7 +557,12 @@ async fn list(admin: ApiAdmin, State(state): State<AppState>) -> Response {
         .ok()
         .flatten();
     let default_utility = model::get_utility_default(&state.db).await.ok().flatten();
+    let tool_pictures = model::get_tool_pictures(&state.db).await;
     Json(AgentsResponse {
+        tool_pictures: tool_pictures.as_str(),
+        tool_pictures_shown: default.as_ref().is_some_and(|selection| {
+            tool_pictures.shows_to(&selection.provider_id, &selection.model_id)
+        }),
         installed,
         marketplace: marketplace_agents,
         marketplace_error,
@@ -1347,6 +1360,11 @@ async fn set_defaults(
             .into_response();
         }
     }
+    if let Some(choice) = request.tool_pictures {
+        if let Err(error) = agent_service::set_tool_pictures(&state.db, &choice).await {
+            return ApiError(error).into_response();
+        }
+    }
     match (request.image_provider_id, request.image_model_id) {
         (Some(provider_id), Some(model_id)) => operation_response(
             agent_service::set_default_image_model(&state.db, &provider_id, &model_id).await,
@@ -1977,6 +1995,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pictures_from_skills_are_a_choice_of_three_and_auto_to_begin_with() {
+        use crate::llm::tool_pictures::Showing;
+        let app = crate::proactive::test_support::test_app().await;
+        let admin = || {
+            ApiAdmin(crate::api::auth::ApiPrincipal(
+                crate::services::auth::SessionUser {
+                    user_id: app.user_id.clone(),
+                    username: "admin".into(),
+                    display_name: "Admin".into(),
+                    is_admin: true,
+                    language: "en".into(),
+                    timezone: "UTC".into(),
+                },
+            ))
+        };
+        let request = |choice: &str| DefaultsRequest {
+            provider_id: None,
+            model_id: None,
+            temperature: None,
+            image_provider_id: None,
+            image_model_id: None,
+            utility_provider_id: None,
+            utility_model_id: None,
+            tool_pictures: Some(choice.to_string()),
+        };
+        assert_eq!(model::get_tool_pictures(&app.state.db).await, Showing::Auto);
+
+        for (choice, stored) in [
+            ("off", Showing::Off),
+            ("on", Showing::On),
+            ("auto", Showing::Auto),
+        ] {
+            let response =
+                set_defaults(admin(), State(app.state.clone()), Json(request(choice))).await;
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+            assert_eq!(model::get_tool_pictures(&app.state.db).await, stored);
+        }
+
+        // Anything else is refused and changes nothing; the model stays chosen.
+        let before = model::get_global_default(&app.state.db)
+            .await
+            .unwrap()
+            .map(|m| m.model_id);
+        model::set_tool_pictures(&app.state.db, Showing::Off)
+            .await
+            .unwrap();
+        let response = set_defaults(
+            admin(),
+            State(app.state.clone()),
+            Json(request("sometimes")),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(model::get_tool_pictures(&app.state.db).await, Showing::Off);
+        let after = model::get_global_default(&app.state.db)
+            .await
+            .unwrap()
+            .map(|m| m.model_id);
+        assert_eq!(before, after);
+    }
+
+    #[tokio::test]
     async fn defaults_set_and_clear_the_utility_model() {
         let app = crate::proactive::test_support::test_app().await;
         let admin = || {
@@ -1999,6 +2079,7 @@ mod tests {
             image_model_id: None,
             utility_provider_id: provider.map(str::to_string),
             utility_model_id: model.map(str::to_string),
+            tool_pictures: None,
         };
 
         assert!(

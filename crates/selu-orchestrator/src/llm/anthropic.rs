@@ -534,6 +534,36 @@ pub(crate) mod wire_check {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_from_a_tool_follows_the_tool_result_in_the_same_user_message() {
+        let messages = crate::llm::tool_pictures::tests::a_step_with_a_picture();
+        let request = build_request(&messages, &[], "claude-sonnet-4-6", 0.7, false);
+        let sent = request["messages"].as_array().unwrap();
+        assert_eq!(
+            sent.len(),
+            3,
+            "question, call, and one message for result and picture"
+        );
+        let last = sent[2]["content"].as_array().unwrap();
+        // Anthropic wants tool results first in the message; pictures may follow.
+        assert_eq!(last[0]["type"], "tool_result");
+        assert_eq!(last[0]["tool_use_id"], "c1");
+        assert_eq!(last[1]["type"], "text");
+        assert!(
+            last[1]["text"]
+                .as_str()
+                .unwrap()
+                .contains("content from outside")
+        );
+        assert_eq!(
+            last[2]["text"],
+            "Picture 1 of 1, from reader__read: the table"
+        );
+        assert_eq!(last[3]["type"], "image");
+        assert_eq!(last[3]["source"]["media_type"], "image/png");
+        assert_eq!(last[3]["source"]["data"], "AAAA");
+    }
     use crate::llm::provider::ReasoningEffort;
 
     #[test]

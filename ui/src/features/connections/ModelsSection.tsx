@@ -5,7 +5,7 @@ import { defineTranslations, useTranslations } from '../../i18n'
 import { useNotices, useQueryErrorNotice } from '../../notices'
 import { Button, Field, Input, Select, StatusBadge } from '../../shared/ui'
 import { ManagementLoading, ManagementSection, ManagementSheet, OverviewCard, OverviewGrid } from '../management/Management'
-import { connectionsApi, type ModelDefaults, type ModelSelection } from './api'
+import { connectionsApi, type ModelDefaults, type ModelSelection, type ToolPictures } from './api'
 import { serviceName } from './serviceName'
 import { canSaveModel, isChosen, isValidCreativity, modelDefaultsInput, type ModelSlot } from './usage'
 
@@ -38,6 +38,13 @@ const messages = defineTranslations({
   creativity: 'Creativity',
   creativityHint: 'From 0 to 2. Lower is more predictable, higher is more playful. Most people leave this at 0.7.',
   creativityInvalid: 'Enter a number from 0 to 2.',
+  pictures: 'Pictures from skills',
+  picturesHint: 'A skill can show Selu a picture, for example a web page or a table that is a picture. Selu then looks at it itself instead of relying on recognised text. Pictures make a request cost a little more.',
+  picturesAuto: 'Automatic: when the model can look at pictures',
+  picturesOn: 'Always: for a model that can see but Selu does not know',
+  picturesOff: 'Never: text only',
+  picturesShown: 'With the model chosen now, Selu looks at pictures.',
+  picturesNotShown: 'With the model chosen now, Selu works with text only.',
   utilityHint: 'Leave this on “Same as the main model” if you do not want a second model. A small model here keeps the cost of background thinking low.',
   save: 'Save',
   cancel: 'Cancel',
@@ -73,6 +80,13 @@ const messages = defineTranslations({
   creativity: 'Kreativität',
   creativityHint: 'Von 0 bis 2. Niedriger ist berechenbarer, höher verspielter. Die meisten lassen den Wert bei 0,7.',
   creativityInvalid: 'Gib eine Zahl von 0 bis 2 ein.',
+  pictures: 'Bilder von Skills',
+  picturesHint: 'Ein Skill kann Selu ein Bild zeigen, zum Beispiel eine Webseite oder eine Tabelle, die ein Bild ist. Selu sieht es sich dann selbst an, statt sich auf erkannten Text zu verlassen. Mit Bildern kostet eine Anfrage etwas mehr.',
+  picturesAuto: 'Automatisch: wenn das Modell Bilder ansehen kann',
+  picturesOn: 'Immer: für ein Modell, das sehen kann, das Selu aber nicht kennt',
+  picturesOff: 'Nie: nur Text',
+  picturesShown: 'Mit dem jetzt gewählten Modell sieht sich Selu Bilder an.',
+  picturesNotShown: 'Mit dem jetzt gewählten Modell arbeitet Selu nur mit Text.',
   utilityHint: 'Lass hier „Wie das Hauptmodell“ stehen, wenn du kein zweites Modell möchtest. Ein kleines Modell hält die Kosten für das Denken im Hintergrund niedrig.',
   save: 'Speichern',
   cancel: 'Abbrechen',
@@ -119,16 +133,16 @@ export function ModelsSection() {
 
 function ModelSheet({ slot, defaults, copy, onClose, onSaved }: { slot: ModelSlot | null; defaults: ModelDefaults; copy: Copy; onClose: () => void; onSaved: () => Promise<void> }) {
   const notices = useNotices()
-  const [service, setService] = useState(''), [model, setModel] = useState(''), [creativity, setCreativity] = useState('0.7'), [error, setError] = useState('')
+  const [service, setService] = useState(''), [model, setModel] = useState(''), [creativity, setCreativity] = useState('0.7'), [pictures, setPictures] = useState<ToolPictures>('auto'), [error, setError] = useState('')
   useEffect(() => {
     if (!slot) return
     const current = selectionOf(defaults, slot)
-    setService(current.provider_id); setModel(current.model_id); setCreativity(String(defaults.default_model.temperature ?? 0.7)); setError('')
+    setService(current.provider_id); setModel(current.model_id); setCreativity(String(defaults.default_model.temperature ?? 0.7)); setPictures(defaults.tool_pictures ?? 'auto'); setError('')
     // Only when the sheet opens: saving reloads `defaults`, which must not reset what is being edited.
   }, [slot])
   const models = useQuery({ queryKey: ['provider-models', service], queryFn: () => connectionsApi.models(service), enabled: Boolean(slot && service), retry: false, staleTime: 60_000 })
   const save = useMutation({
-    mutationFn: async () => { await connectionsApi.setModelDefaults(modelDefaultsInput(slot!, service, model, Number(creativity))); await onSaved() },
+    mutationFn: async () => { await connectionsApi.setModelDefaults(modelDefaultsInput(slot!, service, model, Number(creativity), defaults.tool_pictures ? pictures : undefined)); await onSaved() },
     onSuccess: () => notices.success(copy.saved),
     onError: (problem) => notices.error(problem, copy.saveError),
   })
@@ -170,6 +184,13 @@ function ModelSheet({ slot, defaults, copy, onClose, onSaved }: { slot: ModelSlo
       {slot === 'main' && <details>
         <summary>{copy.more}</summary>
         <div><Field label={copy.creativity} hint={copy.creativityHint} error={error || undefined}><Input type="number" inputMode="decimal" min="0" max="2" step="0.1" value={creativity} onChange={(event) => { setCreativity(event.target.value); setError('') }} /></Field></div>
+        {defaults.tool_pictures && <div><Field label={copy.pictures} hint={`${copy.picturesHint} ${pictures === defaults.tool_pictures ? (defaults.tool_pictures_shown ? copy.picturesShown : copy.picturesNotShown) : ''}`.trim()}>
+          <Select value={pictures} onChange={(event) => setPictures(event.target.value as ToolPictures)}>
+            <option value="auto">{copy.picturesAuto}</option>
+            <option value="on">{copy.picturesOn}</option>
+            <option value="off">{copy.picturesOff}</option>
+          </Select>
+        </Field></div>}
       </details>}
     </div>
   </ManagementSheet>

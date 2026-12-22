@@ -312,3 +312,49 @@ mod tests {
         assert_eq!(utility.model_id, "claude-main");
     }
 }
+
+/// The admin's choice of whether pictures from skills reach the main model
+/// (see `llm::tool_pictures`). `Auto` while nothing else is chosen.
+pub async fn get_tool_pictures(db: &SqlitePool) -> crate::llm::tool_pictures::Showing {
+    use crate::llm::tool_pictures::Showing;
+    sqlx::query_scalar::<_, String>(
+        "SELECT tool_pictures FROM default_model_config WHERE id = 'global'",
+    )
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+    .and_then(|value| Showing::parse(&value))
+    .unwrap_or(Showing::Auto)
+}
+
+/// Choose whether pictures from skills reach the main model.
+pub async fn set_tool_pictures(
+    db: &SqlitePool,
+    showing: crate::llm::tool_pictures::Showing,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO default_model_config (id, tool_pictures, updated_at) \
+         VALUES ('global', ?, datetime('now')) \
+         ON CONFLICT(id) DO UPDATE SET tool_pictures = excluded.tool_pictures, \
+         updated_at = excluded.updated_at",
+    )
+    .bind(showing.as_str())
+    .execute(db)
+    .await
+    .context("Failed to set whether pictures from skills are shown")?;
+    Ok(())
+}
+
+/// Whether the model that answers this turn is given the pictures skills
+/// send: the main model, or the one named in its place.
+pub async fn shows_tool_pictures(db: &SqlitePool, instead: Option<&(String, String)>) -> bool {
+    let showing = get_tool_pictures(db).await;
+    match instead {
+        Some((provider_id, model_id)) => showing.shows_to(provider_id, model_id),
+        None => match get_global_default(db).await {
+            Ok(Some(model)) => showing.shows_to(&model.provider_id, &model.model_id),
+            _ => false,
+        },
+    }
+}

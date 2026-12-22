@@ -487,6 +487,33 @@ pub(crate) mod wire_check {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_from_a_tool_follows_the_tool_result_in_the_same_user_message() {
+        let messages = crate::llm::tool_pictures::tests::a_step_with_a_picture();
+        let body = build_converse_body(&messages, &[], None, false);
+        let sent = body["messages"].as_array().unwrap();
+        assert_eq!(
+            sent.len(),
+            3,
+            "question, call, and one message for result and picture"
+        );
+        assert_eq!(sent[2]["role"], "user");
+        let last = sent[2]["content"].as_array().unwrap();
+        assert_eq!(last[0]["toolResult"]["toolUseId"], "c1");
+        assert!(
+            last[1]["text"]
+                .as_str()
+                .unwrap()
+                .contains("content from outside")
+        );
+        assert_eq!(
+            last[2]["text"],
+            "Picture 1 of 1, from reader__read: the table"
+        );
+        assert_eq!(last[3]["image"]["format"], "png");
+        assert_eq!(last[3]["image"]["source"]["bytes"], "AAAA");
+    }
     use crate::llm::provider::{
         ChatMessage, ContentPart, MessageContent, ReasoningEffort, ToolCall,
     };

@@ -509,6 +509,32 @@ pub(crate) mod wire_check {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_from_a_tool_is_a_user_message_after_the_tool_message() {
+        // Also the path of Grok and of local models, which share this adapter.
+        let messages = crate::llm::tool_pictures::tests::a_step_with_a_picture();
+        let sent = messages_to_openai(&messages);
+        assert_eq!(sent.len(), 4);
+        assert_eq!(sent[2]["role"], "tool");
+        assert_eq!(sent[2]["tool_call_id"], "c1");
+        // A tool message holds text only; the picture comes in a user message.
+        assert!(sent[2]["content"].is_string());
+        assert_eq!(sent[3]["role"], "user");
+        let parts = sent[3]["content"].as_array().unwrap();
+        assert!(
+            parts[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("content from outside")
+        );
+        assert_eq!(
+            parts[1]["text"],
+            "Picture 1 of 1, from reader__read: the table"
+        );
+        assert_eq!(parts[2]["type"], "image_url");
+        assert_eq!(parts[2]["image_url"]["url"], "data:image/png;base64,AAAA");
+    }
     use crate::llm::provider::ReasoningEffort;
 
     #[test]
