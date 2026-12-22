@@ -21,6 +21,7 @@ use crate::agents::engine::{
     ChannelKind, InboundAttachmentInput, TurnOutput, TurnParams, noop_sender, run_turn,
 };
 use crate::agents::noticed::RunTrail;
+use crate::llm::meanwhile::{Meanwhile, Said};
 use crate::llm::tool_loop::{LoopEvent, StopSignal};
 use crate::proactive::tools::ProactiveTurn;
 use crate::services::conversations::{ConversationMessage, ConversationRun};
@@ -188,12 +189,50 @@ pub struct Run {
     /// How the run is told to stop.
     stop: StopSignal,
     stops: RunStops,
+    /// Where what the person writes while the run works waits for it.
+    meanwhile: Meanwhile,
+    listening: RunsListening,
 }
 
 impl Drop for Run {
     fn drop(&mut self) {
-        // Nothing can be stopped once nobody drives it any more.
+        // Nothing can be stopped once nobody drives it any more, and
+        // nothing can be handed to it.
         self.stops.remove(&self.id);
+        self.listening.remove(&self.thread_id, &self.id);
+    }
+}
+
+/// The chat turns that take what the person writes meanwhile, by
+/// conversation: the run's id and where it listens.
+#[derive(Clone, Default)]
+pub struct RunsListening(
+    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (String, Meanwhile)>>>,
+);
+
+impl RunsListening {
+    fn map(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, (String, Meanwhile)>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn add(&self, thread_id: &str, run_id: &str, meanwhile: Meanwhile) {
+        self.map()
+            .insert(thread_id.to_string(), (run_id.to_string(), meanwhile));
+    }
+
+    fn remove(&self, thread_id: &str, run_id: &str) {
+        let mut map = self.map();
+        if map.get(thread_id).is_some_and(|(id, _)| id == run_id) {
+            map.remove(thread_id);
+        }
+    }
+
+    fn of(&self, thread_id: &str) -> Option<(String, Meanwhile)> {
+        self.map().get(thread_id).cloned()
     }
 }
 
@@ -295,6 +334,171 @@ pub async fn wait_until_free(state: &AppState, thread_id: &str, patience: Durati
     }
 }
 
+/// Drive the run that answers what was written meanwhile, on its own.
+fn drive_next(state: AppState, run: Run, input: RunInput) {
+    tokio::spawn(async move {
+        // The run records how it ended, and the apps follow it there.
+        let _ = run.drive(&state, input).await;
+    });
+}
+
+/// What the person is told when the Selu stopped because they said so:
+/// that it stopped, and what it had done until then — that happened.
+pub async fn stopped_line(state: &AppState, user_id: &str, run_id: &str, language: &str) -> String {
+    let done = sqlx::query_scalar!(
+        "SELECT summary FROM activity_log
+         WHERE user_id = ? AND run_id = ? AND kind = 'did' ORDER BY created_at",
+        user_id,
+        run_id
+    )
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+    let german = language == "de";
+    if done.is_empty() {
+        return if german {
+            "Okay, ich habe aufgehört. Es war noch nichts erledigt."
+        } else {
+            "Okay, I've stopped. Nothing had been done yet."
+        }
+        .to_string();
+    }
+    format!(
+        "{} {}",
+        if german {
+            "Okay, ich habe aufgehört. Das war schon erledigt:"
+        } else {
+            "Okay, I've stopped. This was already done:"
+        },
+        done.join(" ")
+    )
+}
+
+/// A message the person sends while their Selu is at work in the
+/// conversation.
+pub struct SaidNow {
+    pub text: String,
+    pub attachments: Vec<InboundAttachmentInput>,
+    /// The id the sending app gave the message.
+    pub client_message_id: String,
+    pub about_card: Option<crate::agents::engine::AboutCard>,
+}
+
+/// What became of a message sent while a run was under way.
+pub enum SaidMeanwhile {
+    /// It is stored and shown, and the running turn has it: it takes it
+    /// before its next step, or the turn after it begins with it. The run
+    /// is the one that was told.
+    Heard(ConversationRun),
+    /// Nothing is under way any more: the message starts a turn as usual.
+    Free(SaidNow),
+    /// Something that takes no messages is still under way.
+    Busy,
+}
+
+/// Hand a message to the turn that is running in the conversation. The
+/// message is stored and shown at once, in order; the turn gets it at its
+/// next safe point. A message that only says stop ends the work the way
+/// the stop control does.
+///
+/// A run that is just ending, or one that takes no messages (a command, a
+/// spoken exchange with a voice model), is waited for at most `patience`.
+pub async fn say_meanwhile(
+    state: &AppState,
+    user_id: &str,
+    thread_id: &str,
+    pipe_id: &str,
+    said: SaidNow,
+    patience: Duration,
+) -> Result<SaidMeanwhile> {
+    let deadline = tokio::time::Instant::now() + patience;
+    loop {
+        let listening = state.runs_listening.of(thread_id);
+        if let Some((run_id, meanwhile)) = listening
+            && let Some(hold) = meanwhile.hold()
+        {
+            // The turn waits for this message from here on, even when it
+            // ends meanwhile: stored first, then handed over.
+            let stops =
+                said.attachments.is_empty() && crate::voice::consent::ends_the_work(&said.text);
+            let stored = crate::agents::engine::store_said_meanwhile(
+                state,
+                pipe_id,
+                user_id,
+                thread_id,
+                &said.text,
+                said.attachments,
+                said.client_message_id,
+                said.about_card.as_ref(),
+            )
+            .await?;
+            let message = persisted_user_message(
+                stored.said.id.clone(),
+                said.text,
+                stored.created_at,
+                stored.attachments,
+                said.about_card,
+            );
+            state
+                .conversation_events
+                .publish(
+                    &state.db,
+                    user_id,
+                    thread_id,
+                    Some(&run_id),
+                    "message.created",
+                    Some(&message.id),
+                    serde_json::json!({ "message": message }),
+                )
+                .await?;
+            hold.give(Said {
+                stops,
+                ..stored.said
+            });
+            tracing::info!(run_id = %run_id, stops, "A message was sent while the turn runs");
+            if stops {
+                stop_runs(state, user_id, thread_id).await?;
+            }
+            let run = run_record(state, &run_id)
+                .await?
+                .context("the run that was told is not recorded")?;
+            return Ok(SaidMeanwhile::Heard(run));
+        }
+        if wait_until_free(state, thread_id, Duration::ZERO).await {
+            return Ok(SaidMeanwhile::Free(said));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(SaidMeanwhile::Busy);
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+}
+
+/// A run as clients are shown it, by id.
+pub async fn run_record(state: &AppState, run_id: &str) -> Result<Option<ConversationRun>> {
+    let row = sqlx::query!(
+        r#"SELECT id AS "id!", client_message_id, status, error_code, created_at, started_at, completed_at
+           FROM conversation_runs WHERE id = ?"#,
+        run_id
+    )
+    .fetch_optional(&state.db)
+    .await
+    .context("read the run")?;
+    row.map(|row| {
+        ConversationRun {
+            id: row.id,
+            client_message_id: row.client_message_id,
+            status: row.status,
+            error_code: row.error_code,
+            created_at: row.created_at,
+            started_at: row.started_at,
+            completed_at: row.completed_at,
+        }
+        .canonicalized()
+    })
+    .transpose()
+}
+
 /// The row key of a run no app sent a message for.
 fn run_key(trigger: RunTrigger, mode: &RunMode, run_id: &str) -> String {
     let prefix = match mode {
@@ -374,6 +578,8 @@ pub async fn open_run(state: &AppState, request: &RunRequest) -> Result<Run> {
         trail,
         stop,
         stops: state.run_stops.clone(),
+        meanwhile: request.input.extras.meanwhile.clone(),
+        listening: state.runs_listening.clone(),
         proactive: match &request.mode {
             RunMode::Chat => None,
             RunMode::Proactive { signal_ids } => {
@@ -630,11 +836,21 @@ impl Run {
     /// See the run through with one turn: running, the turn, then completed
     /// or failed.
     pub async fn drive(self, state: &AppState, input: RunInput) -> Result<TurnOutput> {
+        let live = self.watch == RunWatch::Live;
+        // A turn somebody follows takes what they write while it works. A
+        // look the Selu takes on its own has nobody writing to it.
+        if live && self.proactive.is_none() {
+            self.meanwhile.listen();
+            state
+                .runs_listening
+                .add(&self.thread_id, &self.id, self.meanwhile.clone());
+        }
         self.set_status(state, RunStatus::Running, None)
             .await
             .context("start the run")?;
-        let live = self.watch == RunWatch::Live;
         let result = self.turn(state, input).await;
+        // What the person wrote and the turn did not take any more.
+        let unheard = self.meanwhile.close().await;
         if let (true, Err(error)) = (live, &result) {
             // Nobody else hears about it: the app only gets a stable code.
             tracing::error!(run_id = %self.id, "Conversation run failed: {error:#}");
@@ -649,6 +865,26 @@ impl Run {
             (RunStatus::Cancelled, None)
         } else {
             outcome_status(&result)
+        };
+        if stopped && unheard.told_to_stop {
+            // The person wrote stop: they are answered that it stopped.
+            self.say_it_stopped(state).await;
+        }
+        // What was written too late for this turn starts the next one by
+        // itself. That run exists before this one is over, so that the
+        // conversation is never free in between and nothing overtakes it.
+        // After the stop control the person has stopped all of it; after a
+        // written stop, what they wrote next goes on.
+        let next = if unheard.left.is_empty() || (stopped && !unheard.told_to_stop) {
+            None
+        } else {
+            match self.open_next(state, unheard.left).await {
+                Ok(next) => Some(next),
+                Err(error) => {
+                    tracing::error!(run_id = %self.id, "Could not start the turn for what was written meanwhile: {error:#}");
+                    None
+                }
+            }
         };
         // Who has the conversation on screen from here on sees how it ended.
         let ending = std::time::Instant::now();
@@ -672,7 +908,84 @@ impl Run {
                 ending,
             );
         }
+        if let Some((next, input)) = next {
+            drive_next(state.clone(), next, input);
+        }
         result
+    }
+
+    /// Record the run that answers what the person wrote too late for this
+    /// one. The messages are stored and shown already.
+    async fn open_next(&self, state: &AppState, unanswered: Vec<Said>) -> Result<(Run, RunInput)> {
+        tracing::info!(
+            run_id = %self.id,
+            messages = unanswered.len(),
+            "The turn ended before it took what the person wrote meanwhile; it starts the next one"
+        );
+        let request = RunRequest {
+            user_id: self.user_id.clone(),
+            thread_id: self.thread_id.clone(),
+            pipe_id: self.pipe_id.clone(),
+            trigger: RunTrigger::UserMessage,
+            trigger_ref: None,
+            mode: RunMode::Chat,
+            input: RunInput {
+                // The words, for what is learned from the exchange; the
+                // model reads them as `unanswered` gives them.
+                text: crate::llm::meanwhile::words(&unanswered),
+                // The run is known by the first of the messages it answers.
+                client_message_id: unanswered.first().map(|said| said.id.clone()),
+                skip_user_persist: true,
+                extras: crate::agents::engine::TurnExtras {
+                    unanswered,
+                    ..Default::default()
+                },
+                ..RunInput::default()
+            },
+            channel_kind: self.channel_kind.clone(),
+            watch: RunWatch::Live,
+        };
+        let run = open_run(state, &request).await?;
+        Ok((run, request.input))
+    }
+
+    /// Answer a written stop: that it stopped, and what was done until then.
+    async fn say_it_stopped(&self, state: &AppState) {
+        let language = crate::i18n::user_language(&state.db, &self.user_id).await;
+        let line = stopped_line(state, &self.user_id, &self.id, &language).await;
+        let id = Uuid::new_v4().to_string();
+        let created_at = chrono::Utc::now()
+            .format("%Y-%m-%dT%H:%M:%S%.3f")
+            .to_string();
+        if let Err(error) = sqlx::query!(
+            "INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at) VALUES (?, ?, ?, 'assistant', ?, ?)",
+            id,
+            self.pipe_id,
+            self.thread_id,
+            line,
+            created_at
+        )
+        .execute(&state.db)
+        .await
+        {
+            tracing::error!(run_id = %self.id, "Could not store the answer to a written stop: {error:#}");
+            return;
+        }
+        let message = ConversationMessage {
+            role: "assistant".to_owned(),
+            ..persisted_user_message(id.clone(), line, created_at, Vec::new(), None)
+        };
+        if let Err(error) = self
+            .publish(
+                state,
+                "message.created",
+                &id,
+                serde_json::json!({ "message": message }),
+            )
+            .await
+        {
+            tracing::warn!(run_id = %self.id, "Could not publish the answer to a written stop: {error:#}");
+        }
     }
 
     /// Take one turn within the run. The run's status is the caller's to
@@ -696,6 +1009,7 @@ impl Run {
             trail: self.trail.clone(),
             extras: crate::agents::engine::TurnExtras {
                 stop: self.stop.clone(),
+                meanwhile: self.meanwhile.clone(),
                 ..input.extras
             },
         };

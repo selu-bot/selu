@@ -212,6 +212,7 @@ pub async fn run_loop(
         enable_streaming,
         status_language,
         stop,
+        super::meanwhile::Meanwhile::default(),
         PictureShelf::default(),
         tool_status_labeler,
         tool_dispatcher,
@@ -221,7 +222,10 @@ pub async fn run_loop(
 
 /// [`run_loop`] for a turn whose tools may send pictures for the model to
 /// look at: whatever the calls of a step put on `pictures` is shown to the
-/// model right after that step's results (see `tool_pictures`).
+/// model right after that step's results (see `tool_pictures`). What the
+/// person writes while the turn runs waits on `meanwhile` and is given to
+/// the model at the top of the next round (see `meanwhile`).
+#[allow(clippy::too_many_arguments)]
 pub async fn run_loop_with_pictures(
     provider: Arc<dyn LlmProvider>,
     mut messages: Vec<ChatMessage>,
@@ -232,6 +236,7 @@ pub async fn run_loop_with_pictures(
     enable_streaming: bool,
     status_language: String,
     stop: StopSignal,
+    meanwhile: super::meanwhile::Meanwhile,
     pictures: PictureShelf,
     tool_status_labeler: impl Fn(&str) -> String + Send + Sync + 'static,
     tool_dispatcher: impl Fn(
@@ -363,6 +368,18 @@ pub async fn run_loop_with_pictures(
         if stop.is_stopped() {
             info!(iteration, "Tool loop stopped before calling the model");
             return Ok(stopped_output(String::new(), &messages, iteration));
+        }
+        // What the person wrote while the turn worked reaches the model
+        // here: after the results of the step before, before it is asked
+        // again. Several messages are taken together, in order.
+        let said = meanwhile.take();
+        if !said.is_empty() {
+            info!(
+                iteration,
+                messages = said.len(),
+                "The person wrote meanwhile — handed to the running turn"
+            );
+            messages.push(super::meanwhile::steering_message(&said));
         }
         let iteration_start = Instant::now();
         info!(

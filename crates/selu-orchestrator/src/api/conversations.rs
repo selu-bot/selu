@@ -658,7 +658,23 @@ fn validate_photo_command(
 
 #[derive(Serialize)]
 struct SendMessageResponse {
+    /// The run the message started — or, with `meanwhile`, the run that was
+    /// under way and has been handed it.
     run: ConversationRun,
+    /// The Selu was at work when the message came: it is stored and shown,
+    /// and the running turn takes it before its next step. When that turn
+    /// ends first, the message starts the next one by itself (a new run on
+    /// the events stream, known by this message's id).
+    meanwhile: bool,
+}
+
+impl SendMessageResponse {
+    fn started(run: ConversationRun) -> Self {
+        Self {
+            run,
+            meanwhile: false,
+        }
+    }
 }
 
 /// Accept a user message and start exactly one durable run. The response is
@@ -710,7 +726,33 @@ async fn send_message(
             created_at: row.3, started_at: row.4, completed_at: row.5,
         };
         return match run.canonicalized() {
-            Ok(run) => Json(SendMessageResponse { run }).into_response(),
+            Ok(run) => Json(SendMessageResponse::started(run)).into_response(),
+            Err(error) => internal_error(&user, error),
+        };
+    }
+    // So is the retry of a message that was handed to a running turn: it is
+    // in the conversation, and whichever run is newest there has it.
+    let heard_before: Option<i64> = match sqlx::query_scalar(
+        "SELECT 1 FROM messages WHERE id = ? AND thread_id = ? AND role = 'user'",
+    )
+    .bind(&request.client_message_id)
+    .bind(&conversation_id)
+    .fetch_optional(&state.db)
+    .await
+    {
+        Ok(found) => found,
+        Err(error) => return internal_error(&user, error.into()),
+    };
+    if heard_before.is_some() {
+        return match conversations::list_runs(&state.db, &conversation_id).await {
+            Ok(runs) => match runs.into_iter().next() {
+                Some(run) => Json(SendMessageResponse {
+                    run,
+                    meanwhile: true,
+                })
+                .into_response(),
+                None => refused(&user, StatusCode::CONFLICT, "conversation.run_in_progress"),
+            },
             Err(error) => internal_error(&user, error),
         };
     }
@@ -754,23 +796,77 @@ async fn send_message(
         Ok(value) => value,
         Err(error) => return internal_error(&user, error.into()),
     };
-    if active > 0 {
+    let is_command = commands::is_command(&text);
+    let (mut text, mut attachments, mut about_card) = (text, attachments, about_card);
+    let mut client_message_id = request.client_message_id;
+    if active > 0 && request.interrupt {
         // New words replace the unfinished request, when the sender says so.
-        let freed = request.interrupt
-            && match runs::stop_runs(&state, &user.user_id, &conversation_id).await {
-                Ok(_) => {
-                    runs::wait_until_free(&state, &conversation_id, Duration::from_secs(20)).await
-                }
-                Err(error) => return internal_error(&user, error),
-            };
+        let freed = match runs::stop_runs(&state, &user.user_id, &conversation_id).await {
+            Ok(_) => runs::wait_until_free(&state, &conversation_id, Duration::from_secs(20)).await,
+            Err(error) => return internal_error(&user, error),
+        };
         if !freed {
             return refused(&user, StatusCode::CONFLICT, "conversation.run_in_progress");
         }
+    } else if active > 0 {
+        // The Selu is at work here: the message goes to the turn that is
+        // running, as what the person says meanwhile. A command is for the
+        // server and waits for the turn to end instead.
+        let said = runs::SaidNow {
+            text,
+            attachments,
+            client_message_id,
+            about_card: about_card.as_ref().map(AboutCard::of),
+        };
+        let outcome = if is_command {
+            if runs::wait_until_free(&state, &conversation_id, Duration::from_secs(20)).await {
+                Ok(runs::SaidMeanwhile::Free(said))
+            } else {
+                Ok(runs::SaidMeanwhile::Busy)
+            }
+        } else {
+            runs::say_meanwhile(
+                &state,
+                &user.user_id,
+                &conversation_id,
+                &pipe_id,
+                said,
+                Duration::from_secs(20),
+            )
+            .await
+        };
+        match outcome {
+            Ok(runs::SaidMeanwhile::Heard(run)) => {
+                // Answering a card is having opened it, wherever it was typed.
+                if let Some(card) = &about_card {
+                    if let Err(error) =
+                        card_service::set_state(&state, &user.user_id, &card.id, UserState::Opened)
+                            .await
+                    {
+                        tracing::warn!(card_id = %card.id, "Could not mark an answered card as opened: {error:?}");
+                    }
+                }
+                return Json(SendMessageResponse {
+                    run,
+                    meanwhile: true,
+                })
+                .into_response();
+            }
+            // What was under way ended first: the message starts a turn.
+            Ok(runs::SaidMeanwhile::Free(said)) => {
+                text = said.text;
+                attachments = said.attachments;
+                client_message_id = said.client_message_id;
+            }
+            Ok(runs::SaidMeanwhile::Busy) => {
+                return refused(&user, StatusCode::CONFLICT, "conversation.run_in_progress");
+            }
+            Err(error) => return internal_error(&user, error),
+        }
     }
 
-    let is_command = commands::is_command(&text);
     // A command is for the Selu itself, not about a card: it carries none.
-    let about_card = about_card.filter(|_| !is_command);
+    about_card = about_card.filter(|_| !is_command);
     let request = RunRequest {
         user_id: user.user_id.clone(),
         thread_id: conversation_id,
@@ -782,7 +878,7 @@ async fn send_message(
             text,
             attachments,
             location_context: None,
-            client_message_id: Some(request.client_message_id),
+            client_message_id: Some(client_message_id),
             skip_user_persist: false,
             extras: TurnExtras {
                 about_card: about_card.as_ref().map(AboutCard::of),
@@ -798,7 +894,7 @@ async fn send_message(
         Ok(run) => run,
         Err(error) => return internal_error(&user, error),
     };
-    let response = SendMessageResponse { run: run.record() };
+    let response = SendMessageResponse::started(run.record());
     // Answering a card is having opened it, wherever the answer was typed.
     if let Some(card) = &about_card {
         if let Err(error) =

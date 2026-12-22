@@ -89,6 +89,8 @@ pub struct AppState {
     pub connects: crate::services::connect::Sessions,
     /// The runs under way that can be told to stop.
     pub run_stops: crate::services::runs::RunStops,
+    /// The chat turns under way that take what the person writes meanwhile.
+    pub runs_listening: crate::services::runs::RunsListening,
     /// Voice conversations: where the voice services are, and which
     /// conversations are being spoken in.
     pub voice: crate::voice::VoiceRuntime,
@@ -136,6 +138,7 @@ impl AppState {
             looking: Default::default(),
             connects: Default::default(),
             run_stops: Default::default(),
+            runs_listening: Default::default(),
             voice: Default::default(),
         }
     }

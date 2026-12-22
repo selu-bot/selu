@@ -170,8 +170,9 @@ export function ConversationThreadView({ thread, language, timezone, supportsPho
       onAddPhotos={(files) => void thread.addPhotos(files)}
       onRemovePhoto={thread.removePhoto}
       onSend={thread.submit}
-      disabled={thread.sending || active}
-      busy={active}
+      disabled={thread.sending || thread.mustWait}
+      busy={thread.mustWait}
+      steering={active && !thread.mustWait}
       commands={commands}
       onTalk={canTalk ? () => void voice.controller?.start(thread.id!) : undefined}
       reply={thread.reply}

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT summary FROM activity_log\n                     WHERE user_id = ? AND run_id = ? AND kind = 'did' ORDER BY created_at",
+  "query": "SELECT summary FROM activity_log\n         WHERE user_id = ? AND run_id = ? AND kind = 'did' ORDER BY created_at",
   "describe": {
     "columns": [
       {
@@ -22,5 +22,5 @@
       false
     ]
   },
-  "hash": "647a71b54388221e9ad4f788f2b69248004e35065266ccc99b8950acc1bd7232"
+  "hash": "6a274d4258eaaab635b7edd8ad5059b7f7d31b2e7fd9b9fc1d06bf36d817c71e"
 }

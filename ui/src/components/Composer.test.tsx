@@ -115,3 +115,33 @@ describe('answering a card', () => {
     expect(backsOutOfReply({ key: 'Enter', defaultPrevented: false }, true)).toBe(false)
   })
 })
+
+describe('Composer while the Selu works', () => {
+  const draw = (props: { busy: boolean; steering?: boolean; disabled: boolean; value?: string }) => renderToStaticMarkup(createElement(Composer, {
+    value: props.value ?? '', disabled: props.disabled, busy: props.busy, steering: props.steering, commands: [], photos: [], supportsPhotoUploads: false,
+    onChange: vi.fn(), onAddPhotos: vi.fn(), onRemovePhoto: vi.fn(), onSend: vi.fn(),
+  }))
+
+  it('can be written in and sent from, and says where the message goes', () => {
+    for (const [language, placeholder, send] of [
+      ['en', 'Add something or change course while Selu works…', 'Send — Selu takes it in while working'],
+      ['de', 'Etwas ergänzen oder umlenken, während Selu arbeitet…', 'Senden – Selu nimmt es bei der Arbeit auf'],
+    ] as const) {
+      setLanguage(language)
+      const html = draw({ busy: false, steering: true, disabled: false, value: 'Not on Friday' })
+      expect(html).toContain(`placeholder="${placeholder}"`)
+      expect(html).toContain(`aria-label="${send}"`)
+      expect(html).not.toMatch(/<textarea[^>]*disabled/)
+      expect(html).not.toMatch(/class="send-button"[^>]*disabled/)
+    }
+    setLanguage('en')
+  })
+
+  it('waits for the reply with a server that takes nothing meanwhile', () => {
+    setLanguage('en')
+    const html = draw({ busy: true, disabled: true, value: 'Not on Friday' })
+    expect(html).toContain('placeholder="Selu is still working…"')
+    expect(html).toMatch(/<textarea[^>]*disabled/)
+    expect(html).toMatch(/class="send-button"[^>]*disabled/)
+  })
+})

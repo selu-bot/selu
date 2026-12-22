@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ApiError, api } from '../../api'
-import { aboutFields, arrivalAtTop, cardIsGone, cardSentWith, isSomethingToSee, keepOlder, NEAR_TOP_PX, offersGoOn, pageIsInFront, placeMessage, readBackUntil, withOlderPage } from './useConversationThread'
+import { aboutFields, arrivalAtTop, cardIsGone, cardSentWith, isSomethingToSee, keepOlder, NEAR_TOP_PX, offersGoOn, pageIsInFront, placeMessage, readBackUntil, refusedWhileWorking, whatSendingDoes, withOlderPage, withoutMessage } from './useConversationThread'
 
 describe('telling the server that a conversation is on screen', () => {
   it('is for what the phone would otherwise be notified of', () => {
@@ -224,5 +224,43 @@ describe('offering "go on"', () => {
     // A card that came by itself is not something said.
     expect(offersGoOn([{ role: 'assistant', paused: true }, { role: 'assistant', card_id: 'c1' }])).toBe(true)
     expect(offersGoOn([{ role: 'assistant', paused: true }, { role: 'user' }, { role: 'assistant', card_id: 'c1' }])).toBe(false)
+  })
+})
+
+describe('writing while the Selu works', () => {
+  const idle = { text: 'Hello', photos: 0, active: false, mustWait: false, sending: false }
+
+  it('sends: the message goes to the turn that is running', () => {
+    expect(whatSendingDoes(idle)).toBe('start')
+    expect(whatSendingDoes({ ...idle, active: true })).toBe('steer')
+    expect(whatSendingDoes({ ...idle, active: true, text: '', photos: 1 })).toBe('steer')
+  })
+
+  it('keeps a command for when the reply is there', () => {
+    expect(whatSendingDoes({ ...idle, active: true, text: '/model' })).toBe('command-later')
+    expect(whatSendingDoes({ ...idle, text: '/model' })).toBe('start')
+  })
+
+  it('sends nothing without words or a photo, twice at once, or to a server that takes nothing meanwhile', () => {
+    expect(whatSendingDoes({ ...idle, text: '  ' })).toBe('nothing')
+    expect(whatSendingDoes({ ...idle, active: true, sending: true })).toBe('nothing')
+    expect(whatSendingDoes({ ...idle, active: true, mustWait: true })).toBe('nothing')
+    // Once the reply is there, such a server takes the next message as ever.
+    expect(whatSendingDoes({ ...idle, mustWait: false })).toBe('start')
+  })
+
+  it('knows the answer of a server that takes no message while the Selu works', () => {
+    expect(refusedWhileWorking(new ApiError(409, 'conversation.run_in_progress'))).toBe(true)
+    expect(refusedWhileWorking(new ApiError(409, 'conversation.connection_gone'))).toBe(false)
+    expect(refusedWhileWorking(new ApiError(500, 'internal_error'))).toBe(false)
+    expect(refusedWhileWorking(new Error('offline'))).toBe(false)
+  })
+
+  it('takes the message that did not get there out of the conversation again', () => {
+    const message = (id: string) => ({ id, role: 'user' as const, content: id, created_at: '2031-03-04T09:30:00Z', compacted: false })
+    const before = { messages: [message('one'), message('two')] }
+    expect(withoutMessage(before, 'two')?.messages.map((each) => each.id)).toEqual(['one'])
+    expect(withoutMessage(before, 'three')?.messages).toHaveLength(2)
+    expect(withoutMessage(undefined, 'two')).toBeUndefined()
   })
 })

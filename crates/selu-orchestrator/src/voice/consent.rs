@@ -261,6 +261,86 @@ pub fn only_stops(recognised: &str) -> bool {
     })
 }
 
+/// Ways to write "leave it" that ask for nothing more, as whole messages.
+const LEAVING_IT: &[&str] = &[
+    "lass gut sein",
+    "lass es gut sein",
+    "lass es",
+    "lass es sein",
+    "lass das",
+    "lass mal",
+    "lass mal gut sein",
+    "lass stecken",
+    "hör auf",
+    "hoer auf",
+    "das reicht",
+    "reicht",
+    "schon gut",
+    "hat sich erledigt",
+    "nicht mehr nötig",
+    "egal",
+    "never mind",
+    "leave it",
+    "forget it",
+    "drop it",
+    "let it be",
+    "that's enough",
+    "enough",
+    "don't bother",
+];
+
+/// Small words people write around a stop.
+const WRITTEN_ASIDE: &[&str] = &[
+    "ach",
+    "na",
+    "naja",
+    "nee",
+    "ne",
+    "komm",
+    "jetzt",
+    "now",
+    "just",
+    "actually",
+    "eigentlich",
+    "doch",
+    "dann",
+    "then",
+    "well",
+    "nun",
+    "sorry",
+];
+
+/// Whether a message written while the Selu is at work asks for nothing
+/// but to end that work: a plain stop ("Stop.", "Stopp, bitte") or a way
+/// of saying leave it ("Lass gut sein.", "Never mind"). Anything that asks
+/// for more is for the Selu to read.
+pub fn ends_the_work(written: &str) -> bool {
+    let words = words(written);
+    if words.is_empty() || words.len() > MAX_WORDS {
+        return false;
+    }
+    let asks_nothing = |word: &str| {
+        STOPPING.contains(&word)
+            || PASSING.contains(&word)
+            || WITH_A_STOP.contains(&word)
+            || WRITTEN_ASIDE.contains(&word)
+    };
+    if words.iter().all(|word| asks_nothing(word))
+        && words.iter().any(|word| STOPPING.contains(&word.as_str()))
+    {
+        return true;
+    }
+    // The phrase itself, with nothing around it but politeness.
+    let padded = format!(" {} ", words.join(" "));
+    LEAVING_IT.iter().any(|phrase| {
+        let Some(at) = padded.find(&format!(" {phrase} ")) else {
+            return false;
+        };
+        let around = format!("{}{}", &padded[..at], &padded[at + phrase.len() + 1..]);
+        around.split_whitespace().all(asks_nothing)
+    })
+}
+
 /// Whether what the person said while the Selu was at work should stop
 /// that work: a word that says stop, or more than a passing sound of
 /// agreement ("mhm", "okay").
@@ -382,6 +462,45 @@ mod tests {
         }
         for said in ["Mhm.", "Okay.", "Ja, ja.", "Ah, gut.", ""] {
             assert!(!interrupts(said), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_written_stop_ends_the_work_and_anything_more_does_not() {
+        for written in [
+            "stop",
+            "Stop!",
+            "Stopp, bitte.",
+            "Halt",
+            "Abbrechen",
+            "ok stop",
+            "Lass gut sein.",
+            "Ach, lass gut sein",
+            "Lass es bitte",
+            "Hör auf.",
+            "Das reicht, danke",
+            "Never mind",
+            "never mind, thanks",
+            "Forget it.",
+            "Leave it",
+            "That’s enough",
+        ] {
+            assert!(ends_the_work(written), "{written}");
+        }
+        for written in [
+            "",
+            "👍",
+            "ok",
+            "Danke",
+            "Stop at the bakery on the way",
+            "Stop the timer",
+            "Lass gut sein und schau stattdessen nach dem Wetter",
+            "Lass es am Freitag stattfinden",
+            "Take the later train instead",
+            "Das reicht mir noch nicht",
+            "Don't stop",
+        ] {
+            assert!(!ends_the_work(written), "{written}");
         }
     }
 

@@ -9,7 +9,10 @@ import { PHOTO_ACCEPT, type SelectedPhoto } from '../shared/photoUploads'
 type ComposerProps = {
   value: string
   disabled: boolean
+  /** The Selu is working and nothing can be sent until it has answered. */
   busy: boolean
+  /** The Selu is working and what is sent now reaches it while it works. */
+  steering?: boolean
   commands: SlashCommand[]
   photos: SelectedPhoto[]
   supportsPhotoUploads: boolean
@@ -25,7 +28,7 @@ type ComposerProps = {
   onCancelReply?: () => void
 }
 
-export function Composer({ value, disabled, busy, commands, photos, supportsPhotoUploads, photoSelectionBusy = false, onChange, onAddPhotos, onRemovePhoto, onSend, onTalk, reply = null, onCancelReply }: ComposerProps) {
+export function Composer({ value, disabled, busy, steering = false, commands, photos, supportsPhotoUploads, photoSelectionBusy = false, onChange, onAddPhotos, onRemovePhoto, onSend, onTalk, reply = null, onCancelReply }: ComposerProps) {
   const field = useRef<HTMLTextAreaElement>(null)
   const name = useSeluIdentity().name
   const placeholder = t('placeholder').replace('{name}', name)
@@ -92,7 +95,7 @@ export function Composer({ value, disabled, busy, commands, photos, supportsPhot
         value={value}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={keyDown}
-        placeholder={busy ? t('waitForReply') : placeholder}
+        placeholder={busy ? t('waitForReply') : steering ? t('steerPlaceholder').replace('{name}', name) : placeholder}
         aria-label={placeholder}
         aria-autocomplete="list"
         aria-controls="command-menu"
@@ -102,7 +105,7 @@ export function Composer({ value, disabled, busy, commands, photos, supportsPhot
         disabled={disabled}
       />
       {onTalk && <button type="button" className="composer-tool is-voice" aria-label={t('startTalking')} title={t('startTalking')} disabled={disabled} onClick={onTalk}><AudioLines aria-hidden="true" /></button>}
-      <button className="send-button" disabled={disabled || !canSend} aria-label={t('send')}>
+      <button className="send-button" disabled={disabled || !canSend} aria-label={steering ? t('sendMeanwhile').replace('{name}', name) : t('send')} title={steering ? t('sendMeanwhile').replace('{name}', name) : undefined}>
         <ArrowUp />
       </button>
       <div className="composer-glow" aria-hidden="true" />

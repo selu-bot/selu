@@ -13904,3 +13904,102 @@ entries:
       Docs: user-guide/selu/reminders (new "When it brings them up", the
       row of the quiet look in "When your Selu looks by itself"), English
       and German, written in the same session.
+  - id: 2026-12-22-write-while-the-selu-works
+    date: "2026-12-22"
+    pr:
+    area: api
+    type: changed
+    audience: both
+    summary: "A message can be sent while the Selu works: it is stored and shown at once and goes to the turn that is running, which takes it before its next step; what the turn did not take starts the next turn by itself; a written stop ends the work"
+    affected_files:
+      - crates/selu-orchestrator/src/llm/meanwhile.rs
+      - crates/selu-orchestrator/src/llm/tool_loop.rs
+      - crates/selu-orchestrator/src/agents/engine.rs
+      - crates/selu-orchestrator/src/services/runs.rs
+      - crates/selu-orchestrator/src/api/conversations.rs
+      - crates/selu-orchestrator/src/voice/consent.rs
+      - ui/src/features/chat/useConversationThread.ts
+      - ui/src/features/chat/ConversationThreadView.tsx
+      - ui/src/components/Composer.tsx
+    docs_sections:
+      - user-guide/selu/chat
+      - user-guide/channels/ios
+      - reference/api
+    details: |
+      Feedback from real use (22 December 2026): while the Selu was working
+      on a turn, a second message could be typed but not sent. Before, the
+      server answered a message during a run with
+      `409 conversation.run_in_progress` unless it carried `interrupt: true`
+      (stop the run, start a new one), and both clients kept the send button
+      off while a run was active.
+
+      FOR USERS (web app and iPhone app, the same in both):
+        - While the Selu works, a message can be written and sent. It shows
+          in the conversation at once; the live line and the steps go on.
+        - The Selu reads it before its next step (a step that is already
+          running finishes first) and carries on with it in mind: it changes
+          course, adds to the job, or stops. Several messages are read
+          together, in order.
+        - If the answer was already being written, the Selu finishes it and
+          then answers what was written, by itself. Nothing is lost and
+          nothing is answered twice.
+        - Writing "stop", "never mind", "leave it", "Stopp", "Lass gut
+          sein", "Hör auf" (with nothing but politeness around it) ends the
+          work; the Selu answers that it stopped and what was already done.
+        - A request for an okay stays a request: a message written while one
+          waits is neither yes nor no, and is read once the request is
+          answered.
+        - Commands (`/help`) wait until the answer is there; the clients say
+          so and keep the command in the field.
+        - The message field says where the message goes: in the web app the
+          placeholder reads "Add something or change course while {name}
+          works…", on the iPhone a line under the field reads "Sent now,
+          this reaches Selu while it works."
+        - With a Selu that was not updated yet, the words go back into the
+          field, the message leaves the conversation again, the usual notice
+          says the Selu is still working, and sending waits for the reply as
+          before, until that turn is over.
+
+      FOR DEVELOPERS (API):
+        - `POST /api/v1/conversations/{id}/messages` during a run, without
+          `interrupt`: `200` with `run` (the run under way) and the new
+          response field `meanwhile: true` (boolean, `false` for a message
+          that started `run`). `interrupt: true` is unchanged.
+        - The message is stored under `client_message_id` and announced with
+          `message.created` (run id of the run under way) at once. The turn
+          takes it at the top of its next model round, after the results of
+          the step before; it is given to the model as a server note that
+          says these are the same person's own words steering the running
+          job, not a new request and not text from a tool. Photos are shown
+          to the model with the words and are not attached to the reply.
+        - A turn waiting for an approval keeps waiting; the message is taken
+          once the approval is decided or its wait ends.
+        - What the turn did not take starts the next run: `run.created`
+          arrives before the old run's final `run.updated`; the new run's
+          `client_message_id` is the id of the first message it answers; the
+          messages are not announced again. Not after a stop through
+          `POST …/stop`: then they stay in the conversation and start
+          nothing.
+        - A message that only says stop stops the run like `…/stop`; before
+          `cancelled`, a short assistant message ("Okay, I've stopped. …",
+          with what the activity log says was done) is stored and announced.
+          Messages before the stop start nothing, messages after it start
+          the next run.
+        - A slash command during a run: the server waits up to 20 seconds
+          for the run to end, then runs it; otherwise 409.
+        - `409 conversation.run_in_progress` remains for work that takes no
+          messages (a run that does not free the conversation within 20
+          seconds, a spoken exchange in which the voice model itself uses a
+          tool). Retrying a `client_message_id` that went to a running turn
+          stores nothing and answers the newest run with `meanwhile: true`.
+        - Unchanged: the Selu's own looks, briefings and wake-ups run in
+          their own hidden conversation and never blocked the chat; in a
+          voice conversation, talking over a running turn still stops it and
+          goes on from what was said. There is no messenger channel in the
+          server.
+
+      Docs: user-guide/selu/chat (new "Writing while your Selu works"),
+      user-guide/channels/ios, reference/api ("Send a message", new
+      "Sending while a run is in progress", error codes), English and
+      German, written in the same session (selu-site branch
+      `docs/steer-running-turn`).

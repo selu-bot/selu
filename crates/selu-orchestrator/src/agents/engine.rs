@@ -109,6 +109,11 @@ pub struct TurnParams {
 pub struct TurnExtras {
     /// Somebody may tell the turn to stop while it runs.
     pub stop: crate::llm::tool_loop::StopSignal,
+    /// Where what the person writes while the turn runs waits for it.
+    pub meanwhile: crate::llm::meanwhile::Meanwhile,
+    /// The messages this turn answers that are stored already: the person
+    /// sent them while the turn before was ending, and it did not take them.
+    pub unanswered: Vec<crate::llm::meanwhile::Said>,
     /// The model that answers instead of the main one (the voice model of a
     /// spoken conversation). `None`: the main model.
     pub model: Option<(String, String)>,
@@ -243,6 +248,38 @@ struct StoredInbound {
     inbound_artifact_ids: HashSet<String>,
     /// How long storing the user message took.
     persist_ms: u128,
+    /// The stored message, when one was stored.
+    stored: Option<StoredMessage>,
+}
+
+struct StoredMessage {
+    id: String,
+    created_at: String,
+    attachments: Vec<crate::agents::artifacts::ArtifactRef>,
+}
+
+/// What a message that comes in is stored with.
+struct Inbound<'a> {
+    pipe_id: &'a str,
+    user_id: &'a str,
+    thread_id: &'a str,
+    /// The message as it was written.
+    text: &'a str,
+    about_card: Option<&'a AboutCard>,
+    spoken: bool,
+}
+
+impl<'a> Inbound<'a> {
+    fn of(turn: &'a Turn) -> Self {
+        Self {
+            pipe_id: &turn.pipe_id,
+            user_id: &turn.user_id,
+            thread_id: &turn.thread_id,
+            text: &turn.user_text,
+            about_card: turn.extras.about_card.as_ref(),
+            spoken: turn.extras.spoken,
+        }
+    }
 }
 
 /// Run one turn end-to-end, in three phases:
@@ -337,7 +374,7 @@ async fn prepare(
 
     let inbound = store_inbound_message(
         state,
-        &turn,
+        Inbound::of(&turn),
         inbound_attachments,
         skip_user_persist,
         client_message_id,
@@ -425,14 +462,14 @@ async fn load_toolbox(
 /// message with stable references to them.
 async fn store_inbound_message(
     state: &AppState,
-    turn: &Turn,
+    inbound: Inbound<'_>,
     inbound_attachments: Vec<InboundAttachmentInput>,
     skip_user_persist: bool,
     client_message_id: Option<String>,
     tx: &LoopSender,
 ) -> Result<StoredInbound> {
-    let (pipe_id, user_id, thread_id) = (&turn.pipe_id, &turn.user_id, &turn.thread_id);
-    let effective_text = &turn.user_text;
+    let (pipe_id, user_id, thread_id) = (inbound.pipe_id, inbound.user_id, inbound.thread_id);
+    let effective_text = inbound.text;
 
     let before_artifacts =
         crate::agents::artifacts::list_thread_artifacts(&state.artifacts, user_id, thread_id, 256)
@@ -494,26 +531,32 @@ async fn store_inbound_message(
     // Skip for schedule-triggered turns — the prompt should not show as a
     // user bubble.
     let user_persist_start = Instant::now();
+    let mut stored = None;
     if !skip_user_persist {
         let msg_id = client_message_id.unwrap_or_else(|| Uuid::new_v4().to_string());
         let user_role = Role::User.to_string();
         let now_ms = chrono::Utc::now()
             .format("%Y-%m-%dT%H:%M:%S%.3f")
             .to_string();
-        let about = turn.extras.about_card.as_ref();
+        let about = inbound.about_card;
         let (about_card_id, about_card_title) = (
             about.map(|about| about.id.as_str()),
             about.map(|about| about.title.as_str()),
         );
         match sqlx::query!(
             "INSERT INTO messages (id, pipe_id, thread_id, role, content, created_at, spoken, about_card_id, about_card_title) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            msg_id, pipe_id, thread_id, user_role, effective_user_text, now_ms, turn.extras.spoken,
+            msg_id, pipe_id, thread_id, user_role, effective_user_text, now_ms, inbound.spoken,
             about_card_id, about_card_title
         )
         .execute(&state.db)
         .await
         {
             Ok(_) => {
+                stored = Some(StoredMessage {
+                    id: msg_id.clone(),
+                    created_at: now_ms.clone(),
+                    attachments: inbound_attachment_refs.clone(),
+                });
                 if !inbound_attachment_refs.is_empty() {
                     let attachment_json = serde_json::to_string(&inbound_attachment_refs)?;
                     sqlx::query!(
@@ -526,10 +569,10 @@ async fn store_inbound_message(
                     let _ = tx
                         .send(LoopEvent::UserMessagePersisted {
                             id: msg_id,
-                            content: effective_text.clone(),
+                            content: effective_text.to_string(),
                             created_at: now_ms,
                             attachments: inbound_attachment_refs.clone(),
-                            about_card: turn.extras.about_card.clone(),
+                            about_card: inbound.about_card.cloned(),
                         })
                         .await;
                 }
@@ -544,6 +587,64 @@ async fn store_inbound_message(
         multimodal_parts: multimodal_user_parts,
         artifacts_before: before_ids,
         inbound_artifact_ids: inbound_attachment_ids,
+        stored,
+    })
+}
+
+/// A message the person sent while a turn was running, once it is stored.
+pub struct StoredMeanwhile {
+    /// As the running turn is handed it.
+    pub said: crate::llm::meanwhile::Said,
+    pub created_at: String,
+    pub attachments: Vec<crate::agents::artifacts::ArtifactRef>,
+}
+
+/// Store a message the person sent while a turn of the conversation was
+/// running — the same way a turn stores the message it begins with, photos
+/// included — without starting anything. The caller hands it to that turn.
+pub async fn store_said_meanwhile(
+    state: &AppState,
+    pipe_id: &str,
+    user_id: &str,
+    thread_id: &str,
+    text: &str,
+    attachments: Vec<InboundAttachmentInput>,
+    message_id: String,
+    about_card: Option<&AboutCard>,
+) -> Result<StoredMeanwhile> {
+    let inbound = store_inbound_message(
+        state,
+        Inbound {
+            pipe_id,
+            user_id,
+            thread_id,
+            text,
+            about_card,
+            spoken: false,
+        },
+        attachments,
+        false,
+        Some(message_id),
+        &noop_sender(),
+    )
+    .await?;
+    let stored = inbound
+        .stored
+        .context("The message sent meanwhile could not be stored")?;
+    Ok(StoredMeanwhile {
+        said: crate::llm::meanwhile::Said {
+            id: stored.id,
+            text: inbound.text_for_model,
+            parts: inbound.multimodal_parts,
+            stops: false,
+            photo_ids: stored
+                .attachments
+                .iter()
+                .map(|photo| photo.artifact_id.clone())
+                .collect(),
+        },
+        created_at: stored.created_at,
+        attachments: stored.attachments,
     })
 }
 
@@ -644,7 +745,13 @@ async fn build_model_input(
     // so context::build won't find it in history.  Append it now so the LLM sees
     // the request and the conversation ends with a user message (required
     // by Bedrock / Converse API).
-    if skip_user_persist && !text_for_model.is_empty() {
+    if !turn.extras.unanswered.is_empty() {
+        // They are in the history, where they were sent; said again here,
+        // as what is still to be answered, with the photos that came along.
+        messages.push(crate::llm::meanwhile::unanswered_message(
+            &turn.extras.unanswered,
+        ));
+    } else if skip_user_persist && !text_for_model.is_empty() {
         messages.push(ChatMessage::user(text_for_model));
     }
     crate::llm::context_budget::trim_to_budget(&mut messages, provider.as_ref());
@@ -861,6 +968,7 @@ async fn run_loop(
         turn.enable_streaming,
         turn.user_language.clone(),
         turn.extras.stop.clone(),
+        turn.extras.meanwhile.clone(),
         pictures.unwrap_or_default(),
         move |tool_name| {
             if let Some((cap_id, bare_tool)) = tool_name.split_once("__") {
@@ -1769,12 +1877,17 @@ async fn persist(
     );
 
     let artifacts_scan_start = Instant::now();
+    // From here on the turn takes nothing the person writes. A photo they
+    // sent while it ran is theirs, not something the reply produced.
+    turn.extras.meanwhile.stop_listening().await;
+    let mut sent_by_the_person = turn.inbound_artifact_ids.clone();
+    sent_by_the_person.extend(turn.extras.meanwhile.photo_ids());
     let merged_attachments = store_new_artifacts(
         state,
         &turn.user_id,
         &turn.thread_id,
         &turn.artifacts_before,
-        &turn.inbound_artifact_ids,
+        &sent_by_the_person,
         reply_msg_id.as_deref(),
     )
     .await;

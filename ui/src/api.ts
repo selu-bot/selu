@@ -186,7 +186,7 @@ export const api = {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}),
   }),
   /** `aboutCardId`: the card the words are about; they are then sent as they were typed, with nothing naming the card. */
-  send: (id: string, text: string, clientMessageId: string, attachments: PhotoUpload[] = [], aboutCardId: string | null = null) => apiRequest<{ run: Run }>(
+  send: (id: string, text: string, clientMessageId: string, attachments: PhotoUpload[] = [], aboutCardId: string | null = null) => apiRequest<{ run: Run; /** The Selu was working: the message went to the turn that is running (`run`). */ meanwhile?: boolean }>(
     `/api/v1/conversations/${id}/messages`,
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, client_message_id: clientMessageId, ...(attachments.length ? { attachments } : {}), ...(aboutCardId ? { about_card_id: aboutCardId } : {}) }) },
   ),

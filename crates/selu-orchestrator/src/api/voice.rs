@@ -1130,7 +1130,8 @@ mod tests {
             panic!("the model was never asked");
         };
         thinking(1).await;
-        // A second message is refused while the first is being answered …
+        // A second message does not replace the first: the turn that is
+        // running is handed it, and the message is in the conversation.
         let (status, body) = send_json(
             &app,
             "POST",
@@ -1139,11 +1140,26 @@ mod tests {
             Some(send("Another.", false)),
         )
         .await;
-        assert_eq!(
-            (status, body["error"]["code"].as_str()),
-            (StatusCode::CONFLICT, Some("conversation.run_in_progress"))
-        );
-        // … unless it says that it replaces it.
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["meanwhile"], true);
+        assert_eq!(body["run"]["id"], first.as_str());
+        assert_eq!(body["run"]["status"], "running");
+        let (_, listed) = get_json(&app, &messages, &person).await;
+        let written: Vec<&str> = listed["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|message| message["content"].as_str().unwrap())
+            .collect();
+        assert_eq!(written, ["Write a long story.", "Another."]);
+        // Sent again by an app that did not hear the answer: still once.
+        let again = json!({ "text": "Another.", "client_message_id": listed["messages"][1]["id"] });
+        let (status, body) = send_json(&app, "POST", &messages, &person, Some(again)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["meanwhile"], true);
+        let (_, listed) = get_json(&app, &messages, &person).await;
+        assert_eq!(listed["messages"].as_array().unwrap().len(), 2);
+        // A message that says it replaces what is under way still does.
         let (status, second) = send_json(
             &app,
             "POST",

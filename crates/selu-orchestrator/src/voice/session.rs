@@ -2146,7 +2146,7 @@ impl Session {
                     stop: stop.clone(),
                     model,
                     spoken: true,
-                    about_card: None,
+                    ..TurnExtras::default()
                 },
                 ..RunInput::default()
             },
@@ -2259,31 +2259,9 @@ impl Session {
         match output {
             Ok(output) if output.stopped || run.stopping => {
                 // What was done before the stop is said: it happened.
-                let done = sqlx::query_scalar!(
-                    "SELECT summary FROM activity_log
-                     WHERE user_id = ? AND run_id = ? AND kind = 'did' ORDER BY created_at",
-                    self.who.user_id,
-                    run.run_id
-                )
-                .fetch_all(&self.state.db)
-                .await
-                .unwrap_or_default();
-                let line = if done.is_empty() {
-                    self.s(
-                        "Okay, I've stopped. Nothing had been done yet.",
-                        "Okay, ich habe aufgehört. Es war noch nichts erledigt.",
-                    )
-                    .to_string()
-                } else {
-                    format!(
-                        "{} {}",
-                        self.s(
-                            "Okay, I've stopped. This was already done:",
-                            "Okay, ich habe aufgehört. Das war schon erledigt:",
-                        ),
-                        done.join(" ")
-                    )
-                };
+                let line =
+                    runs::stopped_line(&self.state, &self.who.user_id, &run.run_id, &self.language)
+                        .await;
                 self.store_message("assistant", &line, true, None).await;
                 self.up(Up::Speak { text: line }).await;
                 // What the person said over it is where they go on from.

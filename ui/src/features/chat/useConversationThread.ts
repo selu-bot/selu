@@ -52,6 +52,9 @@ export function useConversationThread(selected: string | null) {
   const [streamDown, setStreamDown] = useState(false)
   const [failed, setFailed] = useState(false)
   const [justCompleted, setJustCompleted] = useState(false)
+  // The server here took no message while the Selu was working (an older
+  // one): from then on a message waits for the reply, as it always did.
+  const [waitsForReply, setWaitsForReply] = useState(false)
 
   const snapshot = useQuery({
     queryKey: ['conversation', selected],
@@ -120,6 +123,7 @@ export function useConversationThread(selected: string | null) {
   useEffect(() => {
     setFailed(false)
     setJustCompleted(false)
+    setWaitsForReply(false)
   }, [selected])
 
   useEffect(() => {
@@ -155,7 +159,8 @@ export function useConversationThread(selected: string | null) {
   }, [justCompleted])
 
   const send = useMutation({
-    mutationFn: ({ text, about, messageId, selectedPhotos }: { text: string; about: CardReply | null; messageId: string; selectedPhotos: SelectedPhoto[] }) => api.send(selected!, text, messageId, photoUploadPayload(selectedPhotos), cardSentWith(text, about)?.cardId ?? null),
+    // `meanwhile`: the Selu was working when it was sent — the message goes to the turn that is running.
+    mutationFn: ({ text, about, messageId, selectedPhotos }: { text: string; about: CardReply | null; messageId: string; selectedPhotos: SelectedPhoto[]; meanwhile: boolean }) => api.send(selected!, text, messageId, photoUploadPayload(selectedPhotos), cardSentWith(text, about)?.cardId ?? null),
     onMutate: ({ text, about, messageId, selectedPhotos }) => {
       cache.setQueryData<Snapshot>(['conversation', selected], (old) => old ? {
         ...old,
@@ -176,6 +181,18 @@ export function useConversationThread(selected: string | null) {
       setFailed(false)
     },
     onError: (error, variables) => {
+      // A server that takes no message while the Selu works: nothing went
+      // wrong. The words go back to the field, the message leaves the
+      // conversation again, and from here on sending waits for the reply.
+      if (variables.meanwhile && refusedWhileWorking(error)) {
+        cache.setQueryData<Snapshot>(['conversation', selected], (old) => withoutMessage(old, variables.messageId))
+        setDraft(variables.text)
+        setReply(variables.about)
+        setPhotos(variables.selectedPhotos)
+        setWaitsForReply(true)
+        notices.error(error)
+        return
+      }
       // It goes back as it was typed, with the card on the composer again —
       // unless the card itself is what is gone: then only the words.
       setDraft(variables.text)
@@ -233,13 +250,21 @@ export function useConversationThread(selected: string | null) {
   const canGoOn = !active && !send.isPending && paused !== null && !draft.trim() && photos.length === 0 && !reply
   const goOn = () => {
     if (!selected || !canGoOn) return
-    send.mutate({ text: t('goOn'), about: null, messageId: messageIdForSend(null), selectedPhotos: [] })
+    send.mutate({ text: t('goOn'), about: null, messageId: messageIdForSend(null), selectedPhotos: [], meanwhile: false })
   }
 
+  // While the Selu works a message can still be sent: it steers what is
+  // going on. Only a server that refused one makes sending wait — until
+  // that turn is over; the next one is tried again.
+  const mustWait = active && waitsForReply
+  useEffect(() => { if (!active) setWaitsForReply(false) }, [active])
   const submit = () => {
     const text = draft.trim()
-    if (!selected || (!text && photos.length === 0) || active || send.isPending) return
-    send.mutate({ text, about: reply, messageId: messageIdForSend(retryMessageId), selectedPhotos: photos })
+    if (!selected) return
+    const what = whatSendingDoes({ text, photos: photos.length, active, mustWait, sending: send.isPending })
+    if (what === 'command-later') notices.info(t('commandAfterReply'))
+    if (what !== 'start' && what !== 'steer') return
+    send.mutate({ text, about: reply, messageId: messageIdForSend(retryMessageId), selectedPhotos: photos, meanwhile: what === 'steer' })
   }
 
   return {
@@ -254,6 +279,8 @@ export function useConversationThread(selected: string | null) {
     loadOlderUntil,
     /** Selu is working on a reply. */
     active,
+    /** Selu is working and what is written has to wait for the reply (the server takes nothing meanwhile). */
+    mustWait,
     progress: selected ? progressItems[selected] ?? NOTHING : NOTHING,
     streamedParts: selected ? streamedParts[selected] ?? NOTHING : NOTHING,
     streamedText: selected ? streamedText[selected] ?? '' : '',
@@ -366,6 +393,30 @@ export function cardSentWith(text: string, about: CardReply | null): CardReply |
 /** How a message names the card it is about, as the server returns it. */
 export function aboutFields(about: CardReply | null): Pick<Message, 'about_card_id' | 'about_card_title'> {
   return { about_card_id: about?.cardId ?? null, about_card_title: about ? about.title.split(/\s+/).filter(Boolean).join(' ') : null }
+}
+
+/**
+ * What pressing send does right now. `start`: the message begins a turn.
+ * `steer`: the Selu is working, and the message goes to the turn that is
+ * running. `command-later`: a command is for the server, not for a running
+ * turn — it is said so and stays in the field. `nothing`: there is nothing
+ * to send, a message is on its way, or the server takes none until the
+ * reply is there.
+ */
+export function whatSendingDoes({ text, photos, active, mustWait, sending }: { text: string; photos: number; active: boolean; mustWait: boolean; sending: boolean }): 'start' | 'steer' | 'command-later' | 'nothing' {
+  if ((!text.trim() && photos === 0) || sending || mustWait) return 'nothing'
+  if (!active) return 'start'
+  return text.trim().startsWith('/') ? 'command-later' : 'steer'
+}
+
+/** The server took no message because the Selu is still at work: an older server, or work that takes none. */
+export function refusedWhileWorking(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409 && error.code === 'conversation.run_in_progress'
+}
+
+/** The conversation without a message that was shown before it was sent and did not get there. */
+export function withoutMessage<S extends Pick<Snapshot, 'messages'>>(snapshot: S | undefined, messageId: string): S | undefined {
+  return snapshot ? { ...snapshot, messages: snapshot.messages.filter((message) => message.id !== messageId) } : snapshot
 }
 
 /** The server refused a message because the card it was about is not there (any more). */
