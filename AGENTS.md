@@ -179,8 +179,11 @@ Any change touching these directories is potentially docs-relevant:
 - `src/proactive/` — What the Selu notices, when it speaks up, rules, learning
 - `src/providers/` — The skill contract: watches, listeners, concepts, the inbound door
 - `src/devices/`, `src/notifications/` — What phones send and receive
+- `src/activity/` — What the Selu did and why, undo, how long it is kept
 - `src/persona/` — The Selu's name, look and voice
+- `src/voice/` — Talking with the Selu out loud: voice conversations and their settings
 - `migrations/` — Schema changes that imply feature changes
+- `proto/` — The gRPC contract capability containers are built against
 - `.env.example` — Configuration changes
 - `agents/` — Agent package format (agent.yaml, agent.md)
 

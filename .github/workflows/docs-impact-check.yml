@@ -61,8 +61,11 @@ jobs:
             "crates/selu-orchestrator/src/providers/"
             "crates/selu-orchestrator/src/devices/"
             "crates/selu-orchestrator/src/notifications/"
+            "crates/selu-orchestrator/src/activity/"
             "crates/selu-orchestrator/src/persona/"
+            "crates/selu-orchestrator/src/voice/"
             "crates/selu-orchestrator/migrations/"
+            "crates/selu-orchestrator/proto/"
             ".env.example"
             "agents/"
           )
