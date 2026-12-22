@@ -27,6 +27,40 @@
 //!   beginning with the request's;
 //! - the stream ends with a signed frame around nothing.
 //!
+//! # As a voice in front
+//!
+//! The same model can stand in front of the Selu's own turn (voice front)
+//! instead of thinking itself. Written from the documentation as read on
+//! 2026-12-22 (`sonic-tool-configuration`, `sonic-async-tools`,
+//! `sonic-cross-modal`, `sonic-barge-in`, `sonic-output-events`). What it
+//! offers for that, and what it does not:
+//!
+//! - **the hand-over** is a tool the model is made to call: "Tool: Forces
+//!   a specific named tool to be called exactly once at the beginning of
+//!   the response" (`toolChoice`). The connection is opened with one tool,
+//!   [`HAND_OVER`], and that choice, so every turn of the person reaches
+//!   the Selu before the voice says anything. The person's words are not
+//!   taken from the call but from the service's own transcript, which
+//!   comes before it;
+//! - **the answer** goes back as that tool's result ("Nova 2 Sonic
+//!   incorporates the results into its spoken response"). There is no way
+//!   to have given text spoken as it stands: the model is told to say the
+//!   result word for word, and nothing makes it. A result is given once
+//!   and whole, so the voice begins when the Selu's turn is over, not
+//!   sentence by sentence;
+//! - **every call wants an answer** ("If your application fails to
+//!   respond … the model enters a waiting state"), so a hand-over that
+//!   leads to nothing is answered with nothing to say;
+//! - **while a tool runs** the model goes on listening ("asynchronous
+//!   tool calling"), so the person can talk over a Selu that is at work;
+//! - **what the system has to say** by itself — a question for the
+//!   person — goes into a call that is still open, or, when none is, as
+//!   text beside the audio ("cross-modal input"). The model answers that
+//!   text with the forced call again; that call is answered here with the
+//!   words to say and never reaches the Selu.
+//!
+//! None of this has been tried against AWS.
+//!
 //! The signing itself is AWS's own code (`aws-sigv4`). What has not been
 //! tried is the whole of it against AWS: nobody here holds a key.
 //! `tools/voice-check` runs this very file against AWS with an access key
@@ -47,8 +81,13 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
 use super::link::{
-    AwsAccess, Down, Endpoints, Link, NotOpened, ProviderAccess, Refusal, Setup, Up, Used, refused,
+    AwsAccess, Down, Endpoints, Kind, Link, NotOpened, ProviderAccess, Refusal, Setup, Up, Used,
+    refused,
 };
+
+/// The one tool a voice in front has: it hands what the person said to
+/// the Selu's own turn and gets back what to say.
+pub const HAND_OVER: &str = "ask_backend";
 
 /// A connection is kept for eight minutes by the service.
 const LIFETIME: Duration = Duration::from_secs(8 * 60);
@@ -187,10 +226,14 @@ fn in_path(model_id: &str) -> String {
 }
 
 fn cut(text: &str) -> &str {
-    if text.len() <= MAX_TEXT_BYTES {
+    cut_to(text, MAX_TEXT_BYTES)
+}
+
+fn cut_to(text: &str, max: usize) -> &str {
+    if text.len() <= max {
         return text;
     }
-    let mut end = MAX_TEXT_BYTES;
+    let mut end = max;
     while !text.is_char_boundary(end) {
         end -= 1;
     }
@@ -213,19 +256,68 @@ fn text_block(prompt: &str, role: &str, interactive: bool, text: &str) -> Vec<Va
     ]
 }
 
-fn opening(setup: &Setup, prompt: &str, audio: &str) -> Vec<Value> {
-    let tools: Vec<Value> = setup
-        .tools
-        .iter()
-        .map(|tool| {
-            json!({ "toolSpec": {
-                "name": tool.name,
-                "description": tool.description,
-                // The schema travels as a string.
-                "inputSchema": { "json": tool.parameters.to_string() }
-            }})
+/// What a tool answered, as the three events that carry it.
+fn tool_result(prompt: &str, call_id: &str, result: &str) -> Vec<Value> {
+    let content = uuid::Uuid::new_v4().to_string();
+    vec![
+        json!({ "event": { "contentStart": {
+            "promptName": prompt, "contentName": content, "interactive": false,
+            "type": "TOOL", "role": "TOOL",
+            "toolResultInputConfiguration": {
+                "toolUseId": call_id, "type": "TEXT",
+                "textInputConfiguration": { "mediaType": "text/plain" }
+            }
+        }}}),
+        json!({ "event": { "toolResult": {
+            "promptName": prompt, "contentName": content, "content": result
+        }}}),
+        json!({ "event": { "contentEnd": { "promptName": prompt, "contentName": content }}}),
+    ]
+}
+
+/// What the hand-over tool answers with: the words to say, or none.
+fn to_say(text: &str) -> String {
+    let text = text.trim();
+    if text.is_empty() {
+        return json!({
+            "say": "",
+            "instruction": "There is nothing to say. Stay silent and wait for the user."
         })
-        .collect();
+        .to_string();
+    }
+    json!({
+        // Half the room: quotes and line breaks take more as JSON.
+        "say": cut_to(text, MAX_TEXT_BYTES / 2),
+        "instruction": "Say the text in `say` aloud, word for word, in the language it is \
+                        written in. Add nothing, leave nothing out, and do not comment on it."
+    })
+    .to_string()
+}
+
+fn opening(setup: &Setup, prompt: &str, audio: &str) -> Vec<Value> {
+    let front = setup.kind == Kind::VoiceFront;
+    let tools: Vec<Value> = if front {
+        vec![json!({ "toolSpec": {
+            "name": HAND_OVER,
+            "description": "Hands what the user just said to the backend, which thinks, \
+                            remembers and acts, and returns the words to say aloud. It takes \
+                            no arguments: the backend hears the user's words itself.",
+            "inputSchema": { "json": json!({ "type": "object", "properties": {} }).to_string() }
+        }})]
+    } else {
+        setup
+            .tools
+            .iter()
+            .map(|tool| {
+                json!({ "toolSpec": {
+                    "name": tool.name,
+                    "description": tool.description,
+                    // The schema travels as a string.
+                    "inputSchema": { "json": tool.parameters.to_string() }
+                }})
+            })
+            .collect()
+    };
     let mut prompt_start = json!({
         "promptName": prompt,
         "textOutputConfiguration": { "mediaType": "text/plain" },
@@ -236,7 +328,13 @@ fn opening(setup: &Setup, prompt: &str, audio: &str) -> Vec<Value> {
     });
     if !tools.is_empty() {
         prompt_start["toolUseOutputConfiguration"] = json!({ "mediaType": "application/json" });
-        prompt_start["toolConfiguration"] = json!({ "tools": tools, "toolChoice": { "auto": {} } });
+        // In front, the model is made to hand over before it says anything.
+        let choice = if front {
+            json!({ "tool": { "name": HAND_OVER } })
+        } else {
+            json!({ "auto": {} })
+        };
+        prompt_start["toolConfiguration"] = json!({ "tools": tools, "toolChoice": choice });
     }
     let mut events = vec![
         json!({ "event": { "sessionStart": {
@@ -271,6 +369,18 @@ fn opening(setup: &Setup, prompt: &str, audio: &str) -> Vec<Value> {
 /// The service has no other way to tell the model something mid-way.
 fn note(text: &str) -> String {
     format!("[Note from the system, not said by the user] {text}")
+}
+
+/// What a voice in front has open (voice front).
+#[derive(Default)]
+struct Front {
+    /// Hand-overs the model waits on an answer for, oldest first.
+    open: Vec<String>,
+    /// Words given to the model as text beside the audio, which it has
+    /// not said yet. It answers such text with the forced call.
+    notes: Vec<String>,
+    /// The person has said something since the last hand-over.
+    words: bool,
 }
 
 /// What is known about a block of output the service has opened.
@@ -364,12 +474,50 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
             lifetime: Some(LIFETIME),
         })
         .await;
+    // A voice in front: what is open between the two directions, and what
+    // the receiving side answers by itself.
+    let front = (setup.kind == Kind::VoiceFront)
+        .then(|| std::sync::Arc::new(std::sync::Mutex::new(Front::default())));
+    let (own, mut own_up) = mpsc::channel::<Up>(16);
+    let own = front.is_some().then_some(own);
 
     // What the session sends.
     let sender = {
         let (prompt, audio) = (prompt.clone(), audio.clone());
+        let (front, held) = (front.clone(), front.clone());
+        // Words for the voice in front to say: as the answer to a hand-over
+        // that is open (the one named, or else the oldest), or, when none
+        // is, as text beside the audio.
+        let say = move |prompt: &str, named: Option<&str>, text: &str, note: String| {
+            let front = held.as_ref()?;
+            let mut front = front
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let at = named
+                .and_then(|named| front.open.iter().position(|id| id == named))
+                .or((!front.open.is_empty()).then_some(0));
+            Some(match at {
+                Some(at) => tool_result(prompt, &front.open.remove(at), &to_say(text)),
+                None => {
+                    front.notes.push(text.to_string());
+                    text_block(prompt, "USER", true, &note)
+                }
+            })
+        };
+        let exactly = |text: &str| {
+            note(&format!(
+                "Say exactly the following to the user, word for word, and nothing else. Then wait for their answer: {text}"
+            ))
+        };
         async move {
-            while let Some(sent) = up.recv().await {
+            loop {
+                let sent = tokio::select! {
+                    sent = up.recv() => match sent {
+                        Some(sent) => sent,
+                        None => break,
+                    },
+                    Some(sent) = own_up.recv() => sent,
+                };
                 let events: Vec<Value> = match sent {
                     Up::Audio(pcm) => vec![json!({ "event": { "audioInput": {
                         "promptName": prompt, "contentName": audio, "content": STANDARD.encode(&pcm)
@@ -377,27 +525,49 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
                     Up::ToolResult {
                         call_id, output, ..
                     } => {
-                        let content = uuid::Uuid::new_v4().to_string();
                         // The result has to be a JSON object as text.
                         let result = match serde_json::from_str::<Value>(&output) {
                             Ok(value) if value.is_object() => value.to_string(),
                             _ => json!({ "result": output }).to_string(),
                         };
-                        vec![
-                            json!({ "event": { "contentStart": {
-                                "promptName": prompt, "contentName": content, "interactive": false,
-                                "type": "TOOL", "role": "TOOL",
-                                "toolResultInputConfiguration": {
-                                    "toolUseId": call_id, "type": "TEXT",
-                                    "textInputConfiguration": { "mediaType": "text/plain" }
-                                }
-                            }}}),
-                            json!({ "event": { "toolResult": {
-                                "promptName": prompt, "contentName": content, "content": cut(&result)
-                            }}}),
-                            json!({ "event": { "contentEnd": { "promptName": prompt, "contentName": content }}}),
-                        ]
+                        tool_result(&prompt, &call_id, cut(&result))
                     }
+                    // ── A voice in front ──────────────────────────────────
+                    Up::Commentary {
+                        delegation_id,
+                        text,
+                    } => {
+                        match say(&prompt, delegation_id.as_deref(), &text, exactly(&text)) {
+                            Some(events) => events,
+                            // A model that thinks itself is told no answers.
+                            None => continue,
+                        }
+                    }
+                    Up::NoAnswer { delegation_id } => {
+                        let open = front.as_ref().is_some_and(|front| {
+                            let mut front = front
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            let before = front.open.len();
+                            front.open.retain(|id| *id != delegation_id);
+                            front.open.len() < before
+                        });
+                        if !open {
+                            continue;
+                        }
+                        tool_result(&prompt, &delegation_id, &to_say(""))
+                    }
+                    Up::Speak { text } if front.is_some() => {
+                        say(&prompt, None, &text, exactly(&text)).unwrap_or_default()
+                    }
+                    Up::Context {
+                        text,
+                        respond: true,
+                    } if front.is_some() => {
+                        let told = note(&format!("{text} Tell the user now."));
+                        say(&prompt, None, &text, told).unwrap_or_default()
+                    }
+                    // ── A model that thinks itself ────────────────────────
                     Up::ToolOutcome { name, output, .. } => text_block(
                         &prompt,
                         "USER",
@@ -406,14 +576,7 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
                             "The tool `{name}` has now been carried out. Its result: {output} Tell the user what happened."
                         )),
                     ),
-                    Up::Speak { text } => text_block(
-                        &prompt,
-                        "USER",
-                        true,
-                        &note(&format!(
-                            "Say exactly the following to the user, word for word, and nothing else. Then wait for their answer: {text}"
-                        )),
-                    ),
+                    Up::Speak { text } => text_block(&prompt, "USER", true, &exactly(&text)),
                     Up::Context { text, respond } => text_block(
                         &prompt,
                         "USER",
@@ -428,11 +591,7 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
                     // over it, and has nothing to hold or to be told about
                     // what was heard.
                     // After a tool result its model goes on by itself.
-                    Up::Heard { .. }
-                    | Up::Hold(_)
-                    | Up::Cancel
-                    | Up::Commentary { .. }
-                    | Up::Respond => continue,
+                    Up::Heard { .. } | Up::Hold(_) | Up::Cancel | Up::Respond => continue,
                     Up::Close => break,
                 };
                 for event in events {
@@ -529,6 +688,26 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
                     // The mark that the person talked over the Selu.
                     if content.contains("{ \"interrupted\" : true }") {
                         told.push(Down::Interrupted);
+                    } else if let (Some(front), Some(block)) = (&front, blocks.get(&id)) {
+                        // The session puts the pieces of a line together
+                        // itself; each is a whole sentence or utterance.
+                        if block.role == "USER" {
+                            front
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .words = true;
+                            told.push(Down::UserSaid {
+                                item_id: id,
+                                text: format!("{} ", content.trim()),
+                                done: false,
+                            });
+                        } else if !block.speculative {
+                            told.push(Down::SeluSaid {
+                                item_id: id,
+                                text: format!("{} ", content.trim()),
+                                done: false,
+                            });
+                        }
                     } else if let Some(block) = blocks.get(&id) {
                         if block.role == "USER" {
                             told.push(Down::UserSaid {
@@ -574,7 +753,39 @@ pub async fn connect(endpoints: &Endpoints, access: &ProviderAccess, setup: Setu
                         ..
                     }) = block
                     {
-                        if kind == "TOOL" {
+                        if kind != "TOOL" {
+                            // Not a call.
+                        } else if let (Some(front), Some(own)) = (&front, &own) {
+                            // The hand-over. One the model makes without
+                            // new words of the person answers the text it
+                            // was given to say, and is answered with it.
+                            let answer = {
+                                let mut front = front
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                front.open.push(call_id.clone());
+                                let spoke = std::mem::take(&mut front.words);
+                                let notes = std::mem::take(&mut front.notes);
+                                if name != HAND_OVER {
+                                    Some(Up::NoAnswer {
+                                        delegation_id: call_id.clone(),
+                                    })
+                                } else if spoke {
+                                    None
+                                } else {
+                                    (!notes.is_empty()).then(|| Up::Commentary {
+                                        delegation_id: Some(call_id.clone()),
+                                        text: notes.join(" "),
+                                    })
+                                }
+                            };
+                            match answer {
+                                Some(answer) => {
+                                    let _ = own.send(answer).await;
+                                }
+                                None => told.push(Down::Delegation { id: call_id }),
+                            }
+                        } else {
                             told.push(Down::ToolCall {
                                 call_id,
                                 name,

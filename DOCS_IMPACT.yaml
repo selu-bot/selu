@@ -13307,3 +13307,95 @@ entries:
       reference/api (the new endpoint, the two error codes, the
       snapshot's `has_older` and `limit`), user-guide/selu/chat and
       user-guide/channels/web-chat (scrolling up shows earlier messages).
+
+  - id: 2026-12-22-amazon-voice-in-front
+    date: 2026-12-22
+    pr:
+    area: voice
+    type: added
+    audience: both
+    summary: "\"A voice in front, Selu thinks as always\" can be Amazon Bedrock's Nova Sonic as well as OpenAI; OpenAI stays the one offered first and is unchanged"
+    affected_files:
+      - crates/selu-orchestrator/src/voice/nova_sonic.rs
+      - crates/selu-orchestrator/src/voice/session.rs
+      - crates/selu-orchestrator/src/voice/settings.rs
+      - crates/selu-orchestrator/src/voice/prompt.rs
+      - crates/selu-orchestrator/src/voice/link.rs
+      - crates/selu-orchestrator/src/voice/consent.rs
+      - tools/voice-check/check.mjs
+    docs_sections:
+      - user-guide/selu/talking
+      - user-guide/llm-providers/bedrock
+      - reference/voice-sessions
+    details: |
+      WHAT CAN BE CHOSEN. `GET /api/v1/voice/settings` now lists four
+      offerings instead of three. The new one:
+
+        kind `voice_front`, provider `bedrock` — models
+        `amazon.nova-2-5-sonic` (default), `amazon.nova-2-sonic-v1:0`;
+        voices as for Amazon's speech-to-speech voice (default `tiffany`;
+        made for German: `tina`, `lennart`); `needs_aws_access_key: true`,
+        `provider_ready: true`.
+
+      For `voice_front` OpenAI is listed first, so the settings sheet still
+      preselects OpenAI when OpenAI is connected. `PUT` with
+      `{"kind":"voice_front","provider_id":"bedrock"}` is no longer refused
+      with `voice.not_offered`; it needs the same AWS access key and region
+      as Amazon's other voice (`voice.aws_access_key_needed`,
+      `voice.aws_region_not_offered`) and uses the one already stored. The
+      "Model that thinks during a conversation" applies as with OpenAI.
+      Nothing changed in the web app's code or wording, and nothing for the
+      iPhone app or the session protocol (`kind` is `voice_front` as before).
+
+      HOW IT WORKS, and what is different from OpenAI's voice in front.
+      Amazon has no hand-over of its own. The connection is opened with one
+      tool (`ask_backend`) and Amazon's documented forced tool choice
+      ("Forces a specific named tool to be called exactly once at the
+      beginning of the response"), so the voice has to hand every turn to
+      the Selu before it says anything. The Selu's ordinary turn answers,
+      and the answer goes back as that tool's result, which the voice is
+      told to say word for word.
+      - Every turn is handed over, greetings and thanks too: this voice
+        answers no small talk by itself.
+      - The answer is given to the voice once, when the Selu's turn is
+        over, not sentence by sentence. The voice starts later than
+        OpenAI's on a long answer. The written answer appears as before.
+      - The voice is told to say the answer word for word. Amazon offers
+        no way to have given text spoken as it stands, so it can still
+        rephrase; the written answer is the one that counts (as with
+        OpenAI).
+      - Talking over the voice: Amazon's service reports it, so the voice
+        stops at once (OpenAI's voice in front only stops once the words
+        are understood).
+      - Talking over a Selu that is working stops the work as before. If
+        what was said also asks for something new ("No wait, I meant
+        Friday"), that is the next turn; a bare "Stop" is not.
+      - A question that needs the person's yes is said in its own words as
+        before; the yes is taken from the person's recognised words by the
+        server, never from the voice.
+      - A connection lasts eight minutes at Amazon and is renewed by
+        itself, as with Amazon's other voice.
+      - German: `tina` and `lennart` are made for it; `tiffany` and
+        `matthew` speak every language the model does.
+
+      WHAT IS SENT TO AWS in this mode: the microphone's sound, the Selu's
+      name and manner, the last 40 messages, the answers to say aloud and
+      the wording of questions. Nothing the Selu knows about the person,
+      no skills and nothing they answered, unless it is part of an answer
+      said aloud.
+
+      WHERE THIS STANDS. Built from Amazon's documentation as read on
+      2026-12-22 (Nova 2 user guide: sonic-tool-configuration,
+      sonic-async-tools, sonic-cross-modal, sonic-barge-in,
+      sonic-output-events) and run against a stand-in only. It has not
+      held a conversation with AWS. Not known until it has: whether the
+      forced call is repeated after its result, how faithfully the voice
+      keeps to the given words, and how long the pause before an answer
+      feels. `tools/voice-check/run --only selu --front` opens the model
+      as a voice in front against AWS with one spoken German sentence and
+      says whether the turn was handed over and what the voice then said.
+
+      Docs: user-guide/selu/talking (the table of ways, what can be
+      picked, Try it, "With a voice in front", talking over, what goes
+      where, where this stands) and user-guide/llm-providers/bedrock
+      (Bedrock as your Selu's voice), English and German.

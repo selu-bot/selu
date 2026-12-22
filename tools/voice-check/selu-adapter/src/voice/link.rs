@@ -22,6 +22,7 @@ pub struct ToolSpec {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     SpeechToSpeech,
+    VoiceFront,
 }
 
 /// One earlier message given to a new connection so it knows what was said.
@@ -88,6 +89,10 @@ pub enum Up {
     Commentary {
         delegation_id: Option<String>,
         text: String,
+    },
+    /// A hand-over that leads to nothing to say (voice front).
+    NoAnswer {
+        delegation_id: String,
     },
     /// How much of what the model said was really heard before the person
     /// talked over it.

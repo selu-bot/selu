@@ -102,6 +102,20 @@ impl Clock {
     }
 }
 
+/// What the stand-in for the Selu answers a hand-over with: nothing the
+/// model could say by itself.
+const FRONT_ANSWER: &str = "Das habe ich nachgesehen: Der Papagei heißt Kasimir und es ist genau sieben Minuten nach drei.";
+
+/// The short of what the server tells a voice in front
+/// (`voice::prompt::voice_front_by_tool`).
+const FRONT_SYSTEM: &str = "You are an assistant's voice. You listen and you speak; you do not think. \
+    Your own mind — the backend — is reached through the tool `ask_backend`, which is called for \
+    everything the user says. It takes no arguments. The tool returns a JSON object with the words \
+    to say in `say`. Say exactly those words, in their order, and nothing else: no introduction, no \
+    comment, nothing left out. When `say` is empty, say nothing at all. While the backend works, \
+    stay quiet. Never answer from your own knowledge. Speak German (Deutsch); never translate what \
+    you are given to say.";
+
 #[tokio::main]
 async fn main() {
     // The adapter's log, on standard error and without colours, for the
@@ -156,12 +170,25 @@ async fn adapter(run: &Run) -> anyhow::Result<()> {
             region: run.region.clone(),
         }),
     };
+    // `--front`: the model stands in front of a Selu that thinks, as in
+    // "A voice in front, Selu thinks as always". The adapter makes it call
+    // one tool for every turn; this program plays the Selu and answers
+    // each hand-over with a sentence the model cannot know.
+    let front = var("VC_FRONT").is_some();
     let setup = Setup {
-        kind: Kind::SpeechToSpeech,
+        kind: if front {
+            Kind::VoiceFront
+        } else {
+            Kind::SpeechToSpeech
+        },
         model_id: run.model.clone(),
         voice: run.voice.clone(),
         language: "de".into(),
-        instructions: run.system.clone(),
+        instructions: if front {
+            FRONT_SYSTEM.into()
+        } else {
+            run.system.clone()
+        },
         history: Vec::new(),
         tools: Vec::new(),
         safety_identifier: "voice-check".into(),
@@ -239,6 +266,21 @@ async fn adapter(run: &Run) -> anyhow::Result<()> {
                 tell(json!({ "type": "used",
                     "speech_in": used.input_audio_tokens, "text_in": used.input_text_tokens,
                     "speech_out": used.output_audio_tokens, "text_out": used.output_text_tokens }));
+            }
+            Down::Delegation { id } => {
+                clock.event();
+                tell(json!({ "type": "handed_over", "id": id, "answered_with": FRONT_ANSWER }));
+                let _ = link
+                    .up
+                    .send(Up::Commentary {
+                        delegation_id: Some(id),
+                        text: FRONT_ANSWER.into(),
+                    })
+                    .await;
+            }
+            Down::ToolCall { name, .. } => {
+                clock.event();
+                tell(json!({ "type": "tool_call", "name": name }));
             }
             Down::Closed { reason } => {
                 tell(json!({ "type": "closed", "reason": reason }));

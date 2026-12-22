@@ -40,6 +40,21 @@ Options: `--region` (default `us-east-1`), `--model` (default
 sdk-iam,signed`, `--handshake-only` (stop once connected, send no speech),
 `--out <directory>`.
 
+### As a voice in front
+
+```sh
+tools/voice-check/run --only selu --front
+```
+
+Opens the model the way Selu does for "A voice in front, Selu thinks as
+always": with one tool it is made to call for every turn, and told to say
+what that tool comes back with. The check plays the Selu and answers the
+hand-over with a sentence the model cannot know ("Der Papagei heißt
+Kasimir …"). The line `In front` says whether the turn was handed over;
+`It said` and the written answer show how closely the voice kept to the
+words it was given. This is the quickest way to see whether Amazon's voice
+can stand in front at all, before trying it in a real Selu.
+
 ## Credentials
 
 Read from the standard environment variables, or from

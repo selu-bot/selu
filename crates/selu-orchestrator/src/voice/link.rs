@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 
 use crate::llm::provider::ToolSpec;
 
-use super::settings::Kind;
+pub use super::settings::Kind;
 
 /// One earlier message given to a new connection so it knows what was said.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +78,13 @@ pub enum Up {
     Commentary {
         delegation_id: Option<String>,
         text: String,
+    },
+    /// A hand-over that leads to nothing to say (voice front): the voice
+    /// asked for the Selu without words of the person, or with words the
+    /// Selu already has. A service that waits for an answer to every
+    /// hand-over is given an empty one; the others have no use for it.
+    NoAnswer {
+        delegation_id: String,
     },
     /// How much of what the model said was really heard before the person
     /// talked over it.
@@ -459,6 +466,11 @@ async fn open(state: &crate::state::AppState, provider_id: &str, setup: Setup) -
         }
         (Kind::VoiceFront, super::settings::OPENAI) => {
             super::openai_live::connect(&endpoints, &access, setup).await
+        }
+        // The same connection as when it thinks itself, opened with one
+        // tool that hands every turn to the Selu.
+        (Kind::VoiceFront, super::settings::BEDROCK) => {
+            super::nova_sonic::connect(&endpoints, &access, setup).await
         }
         _ => Err(anyhow::anyhow!("this provider has no voice of this kind")),
     }

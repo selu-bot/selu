@@ -104,8 +104,25 @@ fn voices(all: &[&'static str], german: &[&'static str]) -> Vec<VoiceChoice> {
         .collect()
 }
 
+/// Nova Sonic's models and voices: the same whether it thinks itself or
+/// stands in front.
+const NOVA_SONIC_MODELS: &[&str] = &["amazon.nova-2-5-sonic", "amazon.nova-2-sonic-v1:0"];
+
+fn nova_sonic_voices() -> Vec<VoiceChoice> {
+    // German voices first, then the two that speak every language the
+    // model does (tiffany, matthew), then the rest.
+    voices(
+        &[
+            "tiffany", "matthew", "amy", "olivia", "kiara", "arjun", "ambre", "florian",
+            "beatrice", "lorenzo", "lupe", "carlos", "carolina", "leo",
+        ],
+        &["tina", "lennart"],
+    )
+}
+
 /// What can be chosen, as read in the providers' documentation on
-/// 2026-12-19.
+/// 2026-12-19 (Amazon's voice in front: 2026-12-22). The order is the
+/// order they are offered in: for each kind, OpenAI's comes first.
 pub fn offerings() -> Vec<Offering> {
     vec![
         Offering {
@@ -128,16 +145,8 @@ pub fn offerings() -> Vec<Offering> {
         Offering {
             kind: Kind::SpeechToSpeech,
             provider_id: BEDROCK,
-            models: &["amazon.nova-2-5-sonic", "amazon.nova-2-sonic-v1:0"],
-            // German voices first, then the two that speak every language
-            // the model does (tiffany, matthew), then the rest.
-            voices: voices(
-                &[
-                    "tiffany", "matthew", "amy", "olivia", "kiara", "arjun", "ambre", "florian",
-                    "beatrice", "lorenzo", "lupe", "carlos", "carolina", "leo",
-                ],
-                &["tina", "lennart"],
-            ),
+            models: NOVA_SONIC_MODELS,
+            voices: nova_sonic_voices(),
             default_voice: "tiffany",
         },
         Offering {
@@ -195,6 +204,15 @@ pub fn offerings() -> Vec<Offering> {
                 &["nuri", "juni", "flitz"],
             ),
             default_voice: "marin",
+        },
+        // The same model as above, opened so that it hands every turn to
+        // the Selu instead of thinking itself (`nova_sonic`).
+        Offering {
+            kind: Kind::VoiceFront,
+            provider_id: BEDROCK,
+            models: NOVA_SONIC_MODELS,
+            voices: nova_sonic_voices(),
+            default_voice: "tiffany",
         },
     ]
 }

@@ -212,6 +212,46 @@ pub fn voice_front(persona: &str, language: &str) -> String {
     )
 }
 
+/// What a voice in front is told when it reaches the Selu through a tool
+/// it is made to call for every turn (Amazon). The same part as
+/// [`voice_front`], for a voice that cannot choose when to hand over and
+/// gets the answer as that tool's result.
+pub fn voice_front_by_tool(persona: &str, language: &str, tool: &str) -> String {
+    let language_name = say(language, "English", "German (Deutsch)");
+    format!(
+        "{persona}\n\n\
+         Role:\n\
+         You are this assistant's voice. You listen and you speak; you do not think. Your own \
+         mind — the backend — knows the user, remembers, and can look things up and do things. \
+         You reach it through the tool `{tool}`, which is called for everything the user says. \
+         It takes no arguments: the backend hears the user's words itself. Without its result \
+         you do not know anything and have nothing to say.\n\
+         {FIRST_PERSON} What the backend returns is your own answer: say it as \"I\", never as \
+         something somebody else found out.\n\n\
+         Speaking backend results:\n\
+         The tool returns a JSON object with the words to say in `say`. Say exactly those \
+         words, in their order, and nothing else: no introduction, no summary, no comment, no \
+         advice and no question of your own, and leave nothing out. Names, numbers, times and \
+         dates must be said exactly as given.\n\
+         When `say` is empty, say nothing at all and wait for the user.\n\
+         While the backend works, stay quiet. Do not guess the result, and never answer from \
+         your own knowledge about facts, the user, dates or the world — not even a greeting \
+         or a thank-you: the backend answers those too.\n\
+         Never claim that something was done unless `say` says so.\n\n\
+         Notes from the system:\n\
+         A text that begins with \"[Note from the system, not said by the user]\" comes from \
+         the system. When it gives you words to say, say exactly those words and nothing \
+         else, then be quiet and listen. You never answer such a question yourself and never \
+         say that the user agreed.\n\n\
+         Language:\n\
+         Speak {language_name}. What you are given to say is already in the right language: \
+         never translate it.\n\n\
+         Interruption policy:\n\
+         When the user starts talking, stop speaking and listen. Do not resume what you were \
+         saying unless they ask."
+    )
+}
+
 /// The opening line of a new connection inside a running conversation:
 /// carry on, do not greet again.
 pub fn carry_on_note(language: &str) -> &'static str {
@@ -236,6 +276,7 @@ mod tests {
         for told in [
             instructions,
             voice_front("You are Mira, the Selu of Jan.", "de"),
+            voice_front_by_tool("You are Mira, the Selu of Jan.", "de", "ask_backend"),
         ] {
             assert!(told.contains("first person"), "{told}");
             assert!(told.contains("Never speak of yourself in the third person"));
@@ -326,6 +367,19 @@ mod tests {
         assert_eq!(history.first().unwrap().role, "user");
         assert_eq!(history.last().unwrap().text, "answer 199");
         assert!(history.iter().map(|e| e.text.len()).sum::<usize>() <= MAX_HISTORY_CHARS + 100);
+    }
+
+    #[test]
+    fn a_voice_in_front_that_hands_over_by_tool_is_told_to_say_the_result_and_nothing_else() {
+        let prompt = voice_front_by_tool("You are Mira, Jan's assistant.", "de", "ask_backend");
+        assert!(prompt.starts_with("You are Mira"));
+        assert!(prompt.contains("`ask_backend`"));
+        assert!(prompt.contains("Say exactly those words"));
+        assert!(prompt.contains("When `say` is empty, say nothing at all"));
+        assert!(prompt.contains("never answer from your own knowledge"));
+        assert!(prompt.contains("Speak German (Deutsch)"));
+        // It is not left to choose when to hand over.
+        assert!(!prompt.contains("Delegation policy"));
     }
 
     #[test]

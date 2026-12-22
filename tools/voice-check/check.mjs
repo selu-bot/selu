@@ -61,6 +61,7 @@ function options() {
     else if (name === '--out') chosen.out = path.resolve(value())
     else if (name === '--only') chosen.only = value().split(',').map((part) => part.trim())
     else if (name === '--handshake-only') chosen.handshakeOnly = true
+    else if (name === '--front') chosen.front = true
     // For selftest.mjs: a stand-in for AWS on this machine (signed attempts only).
     else if (name === '--endpoint') chosen.endpoint = value()
     else {
@@ -72,6 +73,8 @@ function options() {
   --only <list>         which attempts to run, comma separated:
                         ${ATTEMPTS.join(', ')} (default: all)
   --handshake-only      stop once connected; send no speech (costs next to nothing)
+  --front               attempt selu only: open the model as a voice in front, which has
+                        to hand every turn over and say the answer it is given
   --out <directory>     where the model's spoken answers are written (default tools/voice-check/out)
 
 Credentials: AWS_BEARER_TOKEN_BEDROCK; AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY
@@ -595,6 +598,7 @@ async function runRust(binary, mode, opts, env) {
       VC_PCM_IN: pcmIn,
       VC_TEXT: opts.handshakeOnly || made ? '' : SENTENCE,
       VC_PCM_OUT: pcmOut,
+      VC_FRONT: opts.front ? '1' : '',
       ...env,
     },
   })
@@ -671,6 +675,13 @@ async function seluAttempt(opts, binary, iam) {
     result.message = failed?.message ?? (safe(ran.stderr).trim().split('\n').pop() || 'the adapter ended without a word')
   }
   ran.heard.into(result, 'selu', opts.out)
+  if (opts.front && connected) {
+    // A voice in front: every turn has to be handed over, and what comes back is what is said.
+    const handed = ran.lines.filter((line) => line.type === 'handed_over')
+    result.front = handed.length
+      ? `handed over ${handed.length} time(s); given to say: "${handed[0].answered_with}" — compare with what the model said`
+      : 'the model did NOT hand the turn over: it answered by itself, or not at all'
+  }
   return result
 }
 
@@ -736,6 +747,7 @@ function show(result) {
   if (result.requestId) row('Request', result.requestId)
   if (result.adapterSays) row('Selu says', result.adapterSays)
   if (result.sentSpeech) row('Spoken', result.sentSpeech)
+  if (result.front) row('In front', result.front)
   if (result.userSaid) row('It heard', `"${result.userSaid}"`)
   if (result.modelSaid) row('It said', `"${result.modelSaid}"`)
   if (result.wav) row('Audio', `${result.wav} (${result.wavSeconds.toFixed(1)} s)`)

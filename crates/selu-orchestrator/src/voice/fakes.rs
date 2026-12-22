@@ -681,6 +681,14 @@ fn to_be_said(speaks: Speaks, event: &Value) -> Option<String> {
             _ => None,
         },
         Speaks::NovaSonic => {
+            // A voice in front says what its hand-over came back with.
+            if let Some(result) = event["event"]["toolResult"]["content"].as_str() {
+                let result: Value = serde_json::from_str(result).ok()?;
+                return result["say"]
+                    .as_str()
+                    .filter(|say| !say.is_empty())
+                    .map(str::to_string);
+            }
             let content = event["event"]["textInput"]["content"].as_str()?;
             Some(
                 content

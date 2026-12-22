@@ -209,6 +209,9 @@ struct FrontRun {
     run_id: String,
     delegation_id: Option<String>,
     chunker: SpeechChunker,
+    /// What there is to say of the answer so far, for a voice that is
+    /// given it whole.
+    whole: String,
     stop: StopSignal,
     /// What the person said while it ran.
     over: String,
@@ -259,6 +262,10 @@ struct Session {
     /// Voice front: the answer's final line has been sent; what the voice
     /// still reads of it is not sent as lines any more.
     front_final_sent: bool,
+    /// Voice front: the voice hands over through a tool it is made to call
+    /// for every turn (Amazon). The person's words are whole when it does,
+    /// every hand-over wants an answer, and the answer is given once.
+    front_by_tool: bool,
     speech_started: Option<Instant>,
     /// The service says when the person starts to speak.
     sees_speech: bool,
@@ -482,6 +489,8 @@ pub async fn run(
         sees_speech: settings.kind == Kind::SpeechToSpeech
             && settings.provider_id == settings::OPENAI,
         goes_on_by_itself: settings.provider_id == settings::BEDROCK,
+        front_by_tool: settings.kind == Kind::VoiceFront
+            && settings.provider_id == settings::BEDROCK,
         state: state.clone(),
         who,
         id,
@@ -640,7 +649,12 @@ async fn build_setup(
             while kept.first().is_some_and(|first| first.role != "user") {
                 kept.remove(0);
             }
-            (prompt::voice_front(&persona, language), kept, Vec::new())
+            let told = if settings.provider_id == settings::BEDROCK {
+                prompt::voice_front_by_tool(&persona, language, super::nova_sonic::HAND_OVER)
+            } else {
+                prompt::voice_front(&persona, language)
+            };
+            (told, kept, Vec::new())
         }
         _ => {
             let (selu, toolbox) = desk.prompt_sources();
@@ -1158,6 +1172,13 @@ impl Session {
             Down::UsedSoFar(used) => self.used_link = used,
             Down::Delegation { id } => {
                 self.active();
+                if self.front_by_tool && self.asking.is_some() {
+                    // This voice hands over the person's answer to a
+                    // question too. Their words are with the question
+                    // already; the hand-over stays open, and what is said
+                    // next is what it comes back with.
+                    return;
+                }
                 self.delegated = Some((id, Instant::now()));
                 self.set_state("thinking").await;
             }
@@ -1935,6 +1956,18 @@ impl Session {
                     _ => Vec::new(),
                 };
                 let delegation_id = self.run.as_ref().and_then(|run| run.delegation_id.clone());
+                if self.front_by_tool {
+                    // This voice is given the answer once, when it is whole.
+                    if let Some(run) = &mut self.run {
+                        for text in pieces {
+                            if !run.whole.is_empty() {
+                                run.whole.push(' ');
+                            }
+                            run.whole.push_str(&text);
+                        }
+                    }
+                    return;
+                }
                 for text in pieces {
                     self.up(Up::Commentary {
                         delegation_id: delegation_id.clone(),
@@ -2048,6 +2081,7 @@ impl Session {
         if text.is_empty() {
             // The voice asked for the Selu without recognised words, as it
             // does around a yes or a no. There is nothing to think about.
+            self.up(Up::NoAnswer { delegation_id }).await;
             return;
         }
         if !runs::wait_until_free(&self.state, &self.who.thread_id, Duration::ZERO).await {
@@ -2120,6 +2154,7 @@ impl Session {
             run_id: run.id.clone(),
             delegation_id: Some(delegation_id),
             chunker: SpeechChunker::new(&self.language),
+            whole: String::new(),
             stop,
             over: String::new(),
             stopping: false,
@@ -2178,6 +2213,11 @@ impl Session {
                 self.up(Up::Speak { text: line }).await;
                 // What the person said over it is where they go on from.
                 self.heard = std::mem::take(&mut run.over);
+                if self.front_by_tool && consent::only_stops(&self.heard) {
+                    // This voice hands every turn over, the stop too: it
+                    // has been answered just now and is no new request.
+                    self.heard.clear();
+                }
             }
             Ok(_) => {
                 // What the turn answered is the line that was said, as it
@@ -2196,7 +2236,20 @@ impl Session {
                     self.front_final_sent = true;
                 }
                 let rest = run.chunker.finish();
-                if !rest.text.trim().is_empty() {
+                if self.front_by_tool {
+                    // The whole answer at once, as what the hand-over
+                    // comes back with — or word that there is nothing.
+                    let whole = format!("{} {}", run.whole, rest.text).trim().to_string();
+                    if !whole.is_empty() {
+                        self.up(Up::Commentary {
+                            delegation_id,
+                            text: whole,
+                        })
+                        .await;
+                    } else if let Some(delegation_id) = delegation_id {
+                        self.up(Up::NoAnswer { delegation_id }).await;
+                    }
+                } else if !rest.text.trim().is_empty() {
                     self.up(Up::Commentary {
                         delegation_id,
                         text: rest.text,
@@ -2375,7 +2428,10 @@ impl Session {
             let quiet_for = self.last_words.map(|at| now.duration_since(at));
             // The request is taken once its last words have arrived.
             if let Some((_, at)) = &self.delegated {
-                if quiet_for.is_none_or(|quiet| quiet >= timing.words_pause)
+                // A voice that hands over by tool has the person's words
+                // whole by then; the others' may still be arriving.
+                if (self.front_by_tool && !self.heard.trim().is_empty())
+                    || quiet_for.is_none_or(|quiet| quiet >= timing.words_pause)
                     || now.duration_since(*at) >= timing.small_talk_pause
                 {
                     let delegation_id = self
@@ -2385,12 +2441,38 @@ impl Session {
                         .unwrap_or_default();
                     let text = std::mem::take(&mut self.heard);
                     if self.asking.is_some() {
-                        // Words around a question are its answer, not a request.
+                        // Words around a question are its answer, not a
+                        // request. A hand-over that came with them stays
+                        // open: what is said next answers it.
                         self.heard = text;
                     } else if self.run.is_some() {
-                        if !text.trim().is_empty() {
-                            self.next_request = Some((delegation_id, text));
+                        // With a voice that hands over by tool, what the
+                        // person said over the Selu's work came with this
+                        // hand-over. When it stopped the work and asks for
+                        // something new, that is the next request.
+                        let over = match &mut self.run {
+                            Some(run)
+                                if self.front_by_tool
+                                    && text.trim().is_empty()
+                                    && run.stopping
+                                    && !consent::only_stops(&run.over) =>
+                            {
+                                std::mem::take(&mut run.over)
+                            }
+                            _ => text,
+                        };
+                        if !over.trim().is_empty() {
+                            if let Some((earlier, _)) =
+                                self.next_request.replace((delegation_id, over))
+                            {
+                                self.up(Up::NoAnswer {
+                                    delegation_id: earlier,
+                                })
+                                .await;
+                            }
                             self.stop_run().await;
+                        } else {
+                            self.up(Up::NoAnswer { delegation_id }).await;
                         }
                     } else {
                         self.start_run(delegation_id, text).await;

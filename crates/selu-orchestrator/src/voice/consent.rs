@@ -241,6 +241,26 @@ const STOPPING: &[&str] = &[
     "nevermind",
 ];
 
+/// Sounds of agreement and of thinking that ask for nothing.
+const PASSING: &[&str] = &[
+    "mhm", "hm", "hmm", "ok", "okay", "ja", "yes", "yeah", "aha", "ah", "oh", "gut", "good",
+    "right", "genau", "danke", "thanks", "uh", "äh", "ähm", "um",
+];
+
+/// Words that go with a stop and ask for nothing more.
+const WITH_A_STOP: &[&str] = &[
+    "wait", "warte", "moment", "bitte", "please", "mal", "it", "that", "das", "es", "nein", "no",
+];
+
+/// Whether what the person said only stops the Selu ("Stop, wait."), and
+/// asks for nothing new that would have to be thought about.
+pub fn only_stops(recognised: &str) -> bool {
+    words(recognised).iter().all(|word| {
+        let word = word.as_str();
+        STOPPING.contains(&word) || PASSING.contains(&word) || WITH_A_STOP.contains(&word)
+    })
+}
+
 /// Whether what the person said while the Selu was at work should stop
 /// that work: a word that says stop, or more than a passing sound of
 /// agreement ("mhm", "okay").
@@ -249,10 +269,6 @@ pub fn interrupts(recognised: &str) -> bool {
     if words.iter().any(|word| STOPPING.contains(&word.as_str())) {
         return true;
     }
-    const PASSING: &[&str] = &[
-        "mhm", "hm", "hmm", "ok", "okay", "ja", "yes", "yeah", "aha", "ah", "oh", "gut", "good",
-        "right", "genau", "danke", "thanks", "uh", "äh", "ähm", "um",
-    ];
     words
         .iter()
         .filter(|word| !PASSING.contains(&word.as_str()))
@@ -366,6 +382,25 @@ mod tests {
         }
         for said in ["Mhm.", "Okay.", "Ja, ja.", "Ah, gut.", ""] {
             assert!(!interrupts(said), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_stop_that_asks_for_nothing_new_is_told_from_one_that_does() {
+        for said in [
+            "Stop.",
+            "Stop, wait.",
+            "Halt, vergiss es.",
+            "Stopp, warte mal bitte.",
+        ] {
+            assert!(only_stops(said), "{said}");
+        }
+        for said in [
+            "No wait, I meant Friday.",
+            "Stopp, schau lieber nach dem Wetter.",
+            "Lieber morgen früh.",
+        ] {
+            assert!(!only_stops(said), "{said}");
         }
     }
 }

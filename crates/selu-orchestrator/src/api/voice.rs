@@ -844,10 +844,33 @@ mod tests {
         let (status, view) = get_json(&app, "/api/v1/voice/settings", &admin).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(view["settings"]["kind"], "off");
-        assert_eq!(view["offerings"].as_array().unwrap().len(), 3);
+        let offerings = view["offerings"].as_array().unwrap();
+        assert_eq!(offerings.len(), 4);
+        // A voice in front can be OpenAI's or Amazon's; OpenAI's is the
+        // one offered first.
+        let in_front: Vec<&str> = offerings
+            .iter()
+            .filter(|offering| offering["kind"] == "voice_front")
+            .map(|offering| offering["provider_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(in_front, ["openai", "bedrock"]);
 
         let choose = |kind: &str, provider: &str| json!({ "kind": kind, "provider_id": provider, "model_id": "", "voice": "" });
-        // Bedrock has no voice in front.
+        // A service that has no voice.
+        let (status, body) = send_json(
+            &app,
+            "PUT",
+            "/api/v1/voice/settings",
+            &admin,
+            Some(choose("voice_front", "anthropic")),
+        )
+        .await;
+        assert_eq!(
+            (status, body["error"]["code"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("voice.not_offered"))
+        );
+        // Amazon's voice in front needs its own access key like Amazon's
+        // voice that thinks itself.
         let (status, body) = send_json(
             &app,
             "PUT",
@@ -858,7 +881,7 @@ mod tests {
         .await;
         assert_eq!(
             (status, body["error"]["code"].as_str()),
-            (StatusCode::BAD_REQUEST, Some("voice.not_offered"))
+            (StatusCode::BAD_REQUEST, Some("voice.aws_access_key_needed"))
         );
         // No key stored for the provider yet.
         let (status, body) = send_json(
@@ -972,6 +995,25 @@ mod tests {
         assert_eq!(view["settings"]["aws_access_key_set"], true);
         let (_, mode) = get_json(&app, "/api/v1/voice", &person).await;
         assert_eq!(mode["mode"], "speech_to_speech");
+
+        // With that key Amazon's voice can stand in front as well, and a
+        // model that thinks can be chosen beside it.
+        let (status, view) = send_json(
+            &app,
+            "PUT",
+            "/api/v1/voice/settings",
+            &admin,
+            Some(json!({ "kind": "voice_front", "provider_id": "bedrock",
+                         "thinking_provider_id": "bedrock", "thinking_model_id": "some-model" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{view}");
+        assert_eq!(view["settings"]["model_id"], "amazon.nova-2-5-sonic");
+        assert_eq!(view["settings"]["voice"], "tiffany");
+        assert_eq!(view["settings"]["thinking_model_id"], "some-model");
+        assert_eq!(view["ready"], true);
+        let (_, mode) = get_json(&app, "/api/v1/voice", &person).await;
+        assert_eq!(mode["mode"], "voice_front");
     }
 
     #[tokio::test]
