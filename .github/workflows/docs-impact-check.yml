@@ -5,7 +5,8 @@ on:
     branches: [main]
   push:
     branches: [main]
-    paths: ["DOCS_IMPACT.yaml"]
+    # The file, and this check itself: a change to the check is run on main too.
+    paths: ["DOCS_IMPACT.yaml", ".github/workflows/docs-impact-check.yml"]
 
 jobs:
   docs-impact-check:
@@ -18,10 +19,13 @@ jobs:
 
       # The file is written by hand; an entry at the wrong indentation breaks
       # it for every reader. `cargo test` holds the same (src/docs_impact.rs).
+      # A date is written as the entry format shows it, `date: 2026-03-03`,
+      # which YAML reads as a date and not as text, so the safe load is told
+      # that dates are allowed. A quoted date is text and passes as well.
       - name: DOCS_IMPACT.yaml is valid YAML
         run: |
-          ruby -ryaml -e '
-            file = YAML.load_file("DOCS_IMPACT.yaml")
+          ruby -ryaml -rdate -e '
+            file = YAML.safe_load(File.read("DOCS_IMPACT.yaml"), permitted_classes: [Date])
             entries = file["entries"]
             abort "DOCS_IMPACT.yaml has no list under entries:" unless entries.is_a?(Array)
             bad = entries.reject { |entry| entry.is_a?(Hash) && entry["id"] }
