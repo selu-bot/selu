@@ -628,6 +628,277 @@ async fn a_step_that_fails_or_is_given_up_connects_nothing() {
     assert!(linking.cards(&app, &anna).await.is_empty());
 }
 
+// ── What is written down when nothing was connected ─────────────────────────
+
+/// What was written down with this sentence, in order.
+fn noted(app: &TestApp, what: &str) -> Vec<Noted> {
+    app.state
+        .connects
+        .noted()
+        .into_iter()
+        .filter(|noted| noted.what == what)
+        .collect()
+}
+
+#[test]
+fn a_failed_steps_code_is_kept_only_when_it_can_be_nothing_a_person_typed() {
+    let code = |answer: Value| read_step(&answer, "en").unwrap().failure_code;
+    // Whatever word the skill chose passes as it is; none is known here.
+    assert_eq!(
+        code(json!({ "state": "failed", "reason_code": "passkey_required" })).as_deref(),
+        Some("passkey_required")
+    );
+    assert_eq!(
+        code(json!({ "state": "failed", "code": "a_word_nobody_here_knows_2" })).as_deref(),
+        Some("a_word_nobody_here_knows_2")
+    );
+    // `reason_code` first; a `code` that is no such word is not taken for it.
+    assert_eq!(
+        code(json!({ "state": "failed", "reason_code": "rate_limited", "code": "ABCD-EFGH" }))
+            .as_deref(),
+        Some("rate_limited")
+    );
+    // A number, a pairing code, a sentence, something long: not kept.
+    for typed in [
+        json!("4917012345678"),
+        json!("ABCD-EFGH"),
+        json!("abcd-efgh"),
+        json!("that number has no account"),
+        json!("Rate_limited"),
+        json!(""),
+        json!(429),
+        json!({ "en": "rate_limited" }),
+        json!("x".repeat(65)),
+    ] {
+        assert_eq!(
+            code(json!({ "state": "failed", "reason_code": typed.clone() })),
+            None,
+            "{typed}"
+        );
+    }
+    // Only a failed step has one: what a step shows is not a reason.
+    assert_eq!(
+        code(json!({ "state": "show", "code": "abcd", "reason_code": "rate_limited" })),
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_session_that_ends_without_connecting_is_written_down_with_why_and_nothing_typed() {
+    let app = test_app().await;
+    let linking = linking(&app).await;
+    let anna = person(&app, "anna", "de").await;
+    let fake = &linking.fixture.fake;
+    let skill_id = linking.fixture.skill_id.clone();
+    let capability = linking.manifest.id.clone();
+    let me = viewer(&anna, "de");
+    let number = "+49 170 5550123";
+
+    // The skill's own failure after the number was typed, shaped as the
+    // WhatsApp skill answers one: words per language, `retry`, and a code.
+    fake.respond_once(
+        &linking.tool,
+        json!({
+            "state": "input",
+            "fields": [{ "name": "phone", "type": "phone", "label": "Number" }],
+        }),
+    )
+    .await;
+    let first = start(&app.state, me, &skill_id, None).await.unwrap();
+    assert!(app.state.connects.noted().is_empty());
+    fake.respond_once(
+        &linking.tool,
+        json!({
+            "state": "failed",
+            "reason": {
+                "en": "WhatsApp says too many codes were asked for. Wait a while before trying again.",
+                "de": "WhatsApp meldet, dass zu viele Codes angefragt wurden. Warte eine Weile, bevor du es noch einmal versuchst.",
+            },
+            "retry": true,
+            "reason_code": "too_many_codes",
+        }),
+    )
+    .await;
+    let failed = submit(
+        &app.state,
+        me,
+        &skill_id,
+        &first.session,
+        json!({ "phone": number }).as_object().unwrap(),
+    )
+    .await
+    .unwrap();
+    // She reads the skill's sentence …
+    assert_eq!(
+        failed.step.text.as_deref(),
+        Some(
+            "WhatsApp meldet, dass zu viele Codes angefragt wurden. Warte eine Weile, bevor du es noch einmal versuchst."
+        )
+    );
+    // … and what is written down says which one it was, by its code.
+    assert_eq!(
+        noted(&app, SKILL_FAILED),
+        [Noted {
+            what: SKILL_FAILED,
+            capability: capability.clone(),
+            user_id: anna.clone(),
+            session: first.session.clone(),
+            at: "submit",
+            reason: "skill_failed",
+            code: "too_many_codes".into(),
+            retry: true,
+        }]
+    );
+    assert_eq!(
+        noted(&app, ENDED),
+        [Noted {
+            what: ENDED,
+            capability: capability.clone(),
+            user_id: anna.clone(),
+            session: first.session.clone(),
+            at: "input",
+            reason: "skill_failed",
+            code: "too_many_codes".into(),
+            retry: false,
+        }]
+    );
+
+    // A failure without a code, as the skill answers today, at the start.
+    fake.respond_once(
+        &linking.tool,
+        json!({ "state": "failed", "reason": { "en": "No.", "de": "Nein." }, "retry": false }),
+    )
+    .await;
+    start(&app.state, me, &skill_id, None).await.unwrap();
+    let said = noted(&app, SKILL_FAILED);
+    assert_eq!(
+        (said[1].at, said[1].code.as_str(), said[1].retry),
+        ("start", "none", false)
+    );
+    let ended = noted(&app, ENDED);
+    assert_eq!(
+        (ended[1].at, ended[1].reason, ended[1].code.as_str()),
+        ("start", "skill_failed", "none")
+    );
+
+    // A code is shown and she gives up.
+    fake.respond_once(
+        &linking.tool,
+        json!({ "state": "show", "code": "QRST-VWXY", "poll_after_s": 30 }),
+    )
+    .await;
+    fake.respond(&linking.tool, json!({ "state": "failed" }))
+        .await;
+    let shown = start(&app.state, me, &skill_id, None).await.unwrap();
+    cancel(&app.state, me, &skill_id, &shown.session)
+        .await
+        .unwrap();
+    let ended = noted(&app, ENDED);
+    assert_eq!(ended.len(), 3, "{ended:#?}");
+    assert_eq!(
+        (
+            ended[2].session.as_str(),
+            ended[2].at,
+            ended[2].reason,
+            ended[2].code.as_str()
+        ),
+        (
+            shown.session.as_str(),
+            "show",
+            "cancelled_by_person",
+            "none"
+        )
+    );
+    // The skill's answer to being told is not a failure of its own.
+    assert_eq!(noted(&app, SKILL_FAILED).len(), 2);
+
+    // A code is shown and she starts again: the one under way gives way.
+    fake.respond_once(
+        &linking.tool,
+        json!({ "state": "show", "code": "QRST-VWXY", "poll_after_s": 30 }),
+    )
+    .await;
+    let old = start(&app.state, me, &skill_id, None).await.unwrap();
+    fake.respond_once(&linking.tool, json!({ "state": "failed" }))
+        .await; // the old one's cancel
+    // The skill finds while it is asked that the code was refused.
+    fake.respond_once(
+        &linking.tool,
+        json!({ "state": "show", "code": "QRST-VWXY", "poll_after_s": 1 }),
+    )
+    .await;
+    fake.respond(
+        &linking.tool,
+        json!({ "state": "failed", "reason": "It was refused.", "code": "pair_failed" }),
+    )
+    .await;
+    let polled = start(&app.state, me, &skill_id, None).await.unwrap();
+    let ended = noted(&app, ENDED);
+    assert_eq!(
+        (ended[3].session.as_str(), ended[3].at, ended[3].reason),
+        (old.session.as_str(), "show", "replaced_by_new_attempt")
+    );
+    eventually("the poll's failure is written down", async || {
+        noted(&app, ENDED).len() == 5
+    })
+    .await;
+    let ended = noted(&app, ENDED);
+    assert_eq!(
+        (
+            ended[4].session.as_str(),
+            ended[4].at,
+            ended[4].reason,
+            ended[4].code.as_str()
+        ),
+        (
+            polled.session.as_str(),
+            "show",
+            "skill_failed",
+            "pair_failed"
+        )
+    );
+    assert_eq!(noted(&app, SKILL_FAILED)[2].at, "poll");
+
+    // The skill cannot be asked at all.
+    fake.fail_next(&linking.tool, 1).await;
+    let broken = start(&app.state, me, &skill_id, None).await.unwrap();
+    let ended = noted(&app, ENDED);
+    assert_eq!(ended.len(), 6, "{ended:#?}");
+    assert_eq!(
+        (
+            ended[5].session.as_str(),
+            ended[5].at,
+            ended[5].reason,
+            ended[5].code.as_str()
+        ),
+        (
+            broken.session.as_str(),
+            "start",
+            "call_failed",
+            "call_failed"
+        )
+    );
+
+    // Connecting writes no such line.
+    linking.connect(&app, &anna).await;
+    assert_eq!(noted(&app, ENDED).len(), 6);
+
+    // Nothing she typed or was shown, and none of the skill's sentences.
+    let all = format!("{:#?}", app.state.connects.noted());
+    for private in [
+        number,
+        "5550123",
+        "QRST",
+        "VWXY",
+        "zu viele Codes",
+        "too many codes",
+        "It was refused",
+        "Nein.",
+    ] {
+        assert!(!all.contains(private), "{private} is written down:\n{all}");
+    }
+}
+
 // ── A link that ends ─────────────────────────────────────────────────────────
 
 #[tokio::test]

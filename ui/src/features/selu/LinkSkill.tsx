@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useBlocker } from '@tanstack/react-router'
 import { AlertTriangle, Check, Clock, ExternalLink, Info, Link2 } from 'lucide-react'
 import { ApiError, api } from '../../api'
 import { defineTranslations, useLanguage, useTranslations } from '../../i18n'
@@ -7,7 +8,7 @@ import { formatInTimeZone } from '../../shared/dateTime'
 import { useNotices } from '../../notices'
 import { Button, ConfirmDialog, Field, Input, SecretField } from '../../shared/ui'
 import { ManagementSheet } from '../management/Management'
-import { MY_SKILLS_KEY, countdown, imageSource, inputFor, mySkillsApi, safeLink, secondsLeft, stepIsOver, stepMissing, stepValues, withSkill, type ConnectStep, type MySkill, type SkillLink } from './mySkillsApi'
+import { MY_SKILLS_KEY, countdown, imageSource, inputFor, lostByLeaving, mySkillsApi, safeLink, secondsLeft, stepIsOver, stepMissing, stepValues, withSkill, worstLoss, type ConnectStep, type LeavingLoses, type MySkill, type SkillLink } from './mySkillsApi'
 import { WATCHING_KEY } from './watchingApi'
 import './WhatICanDo.css'
 
@@ -42,6 +43,10 @@ const messages = defineTranslations(
     picture: 'Picture to scan with the other device',
     openPage: 'Open the page',
     sheetTitle: 'Connect',
+    leaveTitle: 'Leave now?',
+    leaveCode: 'The code stops working as soon as you leave, and nothing gets connected. If you still want to type it in, stay here until that is done.',
+    leaveShown: 'What is shown here stops working as soon as you leave, and nothing gets connected. If you still want to use it, stay here until that is done.',
+    leave: 'Leave', stay: 'Stay here',
     loadError: 'I couldn’t load this skill.', retry: 'Try again',
   },
   {
@@ -74,10 +79,62 @@ const messages = defineTranslations(
     picture: 'Bild zum Scannen mit dem anderen Gerät',
     openPage: 'Seite öffnen',
     sheetTitle: 'Verbinden',
+    leaveTitle: 'Jetzt gehen?',
+    leaveCode: 'Der Code funktioniert nicht mehr, sobald du gehst, und es wird nichts verbunden. Wenn du ihn noch eingeben möchtest, bleib hier, bis das erledigt ist.',
+    leaveShown: 'Was hier angezeigt wird, funktioniert nicht mehr, sobald du gehst, und es wird nichts verbunden. Wenn du es noch nutzen möchtest, bleib hier, bis das erledigt ist.',
+    leave: 'Gehen', stay: 'Hier bleiben',
     loadError: 'Ich konnte diesen Skill nicht laden.', retry: 'Erneut versuchen',
   },
 )
 type Copy = Record<keyof typeof messages.en, string>
+
+/** How the steps tell the sheet they are in what leaving would cost: `null` once nothing would be lost. */
+type Hold = (key: string, loses: LeavingLoses | null) => void
+const LeaveGuard = createContext<Hold | null>(null)
+
+/**
+ * For a sheet that holds a skill's steps. Leaving gives the attempt up, and
+ * a code that is shown stops working with it — so closing the sheet, going
+ * to another page or closing the tab asks first while something is shown.
+ * `close` goes where the sheet's own closing went, and `guard` goes around
+ * the sheet's content.
+ */
+export function useLeaveQuestion(onClose: () => void): { close: () => void; guard: (children: ReactNode) => ReactNode } {
+  const copy = useTranslations(messages)
+  const held = useRef(new Map<string, LeavingLoses>())
+  // What closing the sheet would lose, once it was asked for.
+  const [asking, setAsking] = useState<LeavingLoses | null>(null)
+  const hold = useCallback<Hold>((key, loses) => {
+    if (loses) held.current.set(key, loses)
+    else held.current.delete(key)
+  }, [])
+  const loses = () => worstLoss(held.current.values())
+  // Going to another page, back or forward; and, with the browser's own question, closing or reloading the tab.
+  const blocker = useBlocker({ shouldBlockFn: () => loses() !== null, enableBeforeUnload: () => loses() !== null, withResolver: true })
+  const blocked = blocker.status === 'blocked'
+  const lost = asking ?? (blocked ? loses() ?? 'shown' : null)
+  const close = () => {
+    // The question is on screen already: Escape there answers it, and is not a second wish to close.
+    if (lost !== null) return
+    const now = loses()
+    if (now) setAsking(now)
+    else onClose()
+  }
+  const stay = () => { setAsking(null); if (blocked) blocker.reset() }
+  // Leaving after all: the steps leave the page, and the skill hears that the attempt is given up.
+  const leave = () => {
+    setAsking(null)
+    held.current.clear()
+    if (blocked) blocker.proceed()
+    else onClose()
+  }
+  const guard = (children: ReactNode) => <LeaveGuard.Provider value={hold}>
+    {children}
+    <ConfirmDialog open={lost !== null} title={copy.leaveTitle} message={lost === 'shown' ? copy.leaveShown : copy.leaveCode}
+      confirmLabel={copy.leave} cancelLabel={copy.stay} destructive onCancel={stay} onConfirm={leave} />
+  </LeaveGuard.Provider>
+  return { close, guard }
+}
 
 /** The current time, ticking once a second while something counts down. */
 function useNow(ticking: boolean): number {
@@ -171,7 +228,16 @@ function LinkPanel({ skill, link, copy, startNow }: { skill: MySkill; link: Skil
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [following])
 
-  // Leaving half-way is giving up: the skill hears it.
+  // While something is shown, the sheet asks before it lets the person leave.
+  const hold = useContext(LeaveGuard), holdKey = useId()
+  const loses = lostByLeaving(step)
+  useEffect(() => {
+    hold?.(holdKey, loses)
+    return () => hold?.(holdKey, null)
+  }, [hold, holdKey, loses])
+
+  // Leaving half-way is giving up: the skill hears it. Where a code is
+  // shown the sheet has asked first.
   const open = useRef<ConnectStep | null>(null)
   open.current = step && !stepIsOver(step) ? step : null
   useEffect(() => () => {
@@ -287,9 +353,10 @@ export function LinkSkillSheet({ skillId, onClose }: { skillId: string | null; o
   const [shown, setShown] = useState<MySkill | null>(null)
   useEffect(() => { if (skill) setShown(skill) }, [skill])
   const current = skill ?? shown
-  return <ManagementSheet open={skillId !== null} title={current?.name ?? copy.sheetTitle} description={current?.status_line} closeLabel={copy.close} onClose={onClose}>
-    {current && skillId !== null
+  const leaving = useLeaveQuestion(onClose)
+  return <ManagementSheet open={skillId !== null} title={current?.name ?? copy.sheetTitle} description={current?.status_line} closeLabel={copy.close} onClose={leaving.close}>
+    {leaving.guard(current && skillId !== null
       ? <div className="can-do-form"><SkillLinks key={current.id} skill={current} startNow /></div>
-      : list.isError ? <p className="activity-note" role="status">{copy.loadError} <button type="button" className="activity-retry" onClick={() => void list.refetch()}>{copy.retry}</button></p> : null}
+      : list.isError ? <p className="activity-note" role="status">{copy.loadError} <button type="button" className="activity-retry" onClick={() => void list.refetch()}>{copy.retry}</button></p> : null)}
   </ManagementSheet>
 }

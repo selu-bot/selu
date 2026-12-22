@@ -119,6 +119,10 @@ pub struct Step {
     pub account: Option<String>,
     /// `failed`: whether starting again can help.
     pub can_retry: bool,
+    /// `failed`: the skill's own stable word for why, for the log only. It
+    /// is passed through as the skill gave it and never shown.
+    #[serde(skip)]
+    failure_code: Option<String>,
     #[serde(skip)]
     poll_after: Duration,
 }
@@ -141,9 +145,30 @@ impl Step {
             can_refresh: false,
             account: None,
             can_retry,
+            failure_code: None,
             poll_after: Duration::from_secs(2),
         }
     }
+}
+
+/// The skill's stable word for why a step failed: `reason_code`, or `code`
+/// (which a failed step has no other use for). Only a word that can be
+/// nothing a person typed is kept — it starts with a lowercase letter and
+/// holds lowercase letters, digits and `_`, 64 at most — so a number, a
+/// pairing code or a sentence never reaches the log. Which words there are
+/// is the skill's business: none is known here.
+fn failure_code(answer: &Value) -> Option<String> {
+    ["reason_code", "code"]
+        .into_iter()
+        .filter_map(|key| answer.get(key).and_then(Value::as_str))
+        .find(|code| {
+            code.len() <= 64
+                && code.starts_with(|c: char| c.is_ascii_lowercase())
+                && code
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        })
+        .map(str::to_string)
 }
 
 /// A step as a client reads it: which session it belongs to and a number
@@ -295,6 +320,7 @@ pub fn read_step(answer: &Value, language: &str) -> Result<Step, &'static str> {
         account: say("account", MAX_ACCOUNT_CHARS).filter(|_| state == "done"),
         can_retry: state == "failed"
             && answer.get("retry").and_then(Value::as_bool).unwrap_or(true),
+        failure_code: failure_code(answer).filter(|_| state == "failed"),
         poll_after: Duration::from_secs(
             answer
                 .get("poll_after_s")
@@ -310,8 +336,14 @@ pub fn read_step(answer: &Value, language: &str) -> Result<Step, &'static str> {
 enum Command {
     Submit(Map<String, Value>),
     Refresh,
-    Cancel,
+    /// Give the attempt up; the word says why, for the log.
+    Cancel(&'static str),
 }
+
+/// Why a session is given up without the skill having said so.
+const BY_PERSON: &str = "cancelled_by_person";
+const BY_NEW_ATTEMPT: &str = "replaced_by_new_attempt";
+const BY_DISCONNECT: &str = "link_ended";
 
 struct Session {
     id: String,
@@ -326,6 +358,9 @@ struct Session {
 #[derive(Clone, Default)]
 pub struct Sessions {
     open: Arc<Mutex<HashMap<String, Arc<Session>>>>,
+    /// What was written down, for the tests to read.
+    #[cfg(test)]
+    noted: Arc<Mutex<Vec<Noted>>>,
 }
 
 impl Sessions {
@@ -359,6 +394,11 @@ impl Sessions {
             .filter(|session| session.user_id == user_id && session.capability_id == capability_id)
             .cloned()
             .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn noted(&self) -> Vec<Noted> {
+        self.noted.lock().expect("connect notes").clone()
     }
 
     #[cfg(test)]
@@ -429,6 +469,117 @@ fn did_not_work(language: &str) -> Step {
         ),
         true,
     )
+}
+
+/// One thing written down about a connect session: that it ended without
+/// connecting, or that the skill answered a step with a failure of its own.
+/// It holds what the log line holds and nothing else — never anything the
+/// person typed or was shown: no number, no code, no sentence.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Noted {
+    /// The log line's sentence.
+    pub what: &'static str,
+    pub capability: String,
+    pub user_id: String,
+    pub session: String,
+    /// `ENDED`: the state the session was in (`start` before the first
+    /// step). `SKILL_FAILED`: the action the skill answered.
+    pub at: &'static str,
+    /// `ENDED`: a stable word for why.
+    pub reason: &'static str,
+    /// The skill's own code, or the word for a call that failed; `none`
+    /// where there is neither.
+    pub code: String,
+    /// `SKILL_FAILED`: whether the skill said that trying again can help.
+    pub retry: bool,
+}
+
+pub(crate) const ENDED: &str = "A connect session ended without connecting";
+pub(crate) const SKILL_FAILED: &str = "A skill answered a connect step with a failure";
+
+impl Noted {
+    /// A session ended without connecting.
+    fn ended(target: &Target, was: &'static str, reason: &'static str, code: Option<&str>) -> Self {
+        Noted {
+            what: ENDED,
+            capability: target.manifest.id.clone(),
+            user_id: target.user_id.clone(),
+            session: target.session.clone(),
+            at: was,
+            reason,
+            code: code.unwrap_or("none").to_string(),
+            retry: false,
+        }
+    }
+
+    /// The skill answered a step with a failure of its own. Its code is
+    /// what tells which of its sentences the person saw.
+    fn skill_failed(target: &Target, action: &'static str, step: &Step) -> Self {
+        Noted {
+            what: SKILL_FAILED,
+            capability: target.manifest.id.clone(),
+            user_id: target.user_id.clone(),
+            session: target.session.clone(),
+            at: action,
+            reason: "skill_failed",
+            code: step.failure_code.as_deref().unwrap_or("none").to_string(),
+            retry: step.can_retry,
+        }
+    }
+
+    fn write(&self) {
+        if self.what == ENDED {
+            tracing::info!(
+                capability = %self.capability,
+                user_id = %self.user_id,
+                session = %self.session,
+                state = self.at,
+                reason = self.reason,
+                code = %self.code,
+                "A connect session ended without connecting"
+            );
+        } else {
+            tracing::info!(
+                capability = %self.capability,
+                user_id = %self.user_id,
+                session = %self.session,
+                action = self.at,
+                code = %self.code,
+                retry = self.retry,
+                "A skill answered a connect step with a failure"
+            );
+        }
+    }
+}
+
+/// Write one thing down about a connect session.
+fn note(state: &AppState, noted: Noted) {
+    noted.write();
+    #[cfg(test)]
+    state
+        .connects
+        .noted
+        .lock()
+        .expect("connect notes")
+        .push(noted);
+    #[cfg(not(test))]
+    let _ = state;
+}
+
+/// A step the skill answered with a failure of its own ends the session:
+/// both are written down.
+fn note_skill_failure(
+    state: &AppState,
+    target: &Target,
+    was: &'static str,
+    action: &'static str,
+    step: &Step,
+) {
+    note(state, Noted::skill_failed(target, action, step));
+    note(
+        state,
+        Noted::ended(target, was, "skill_failed", step.failure_code.as_deref()),
+    );
 }
 
 /// Call the connect tool once. `Err` is a stable word for the log.
@@ -541,7 +692,7 @@ pub async fn start(
     for old in sessions.of(viewer.user_id, &manifest.id) {
         // The skill hears that the old one is over before the new one
         // starts.
-        let _ = old.commands.send(Command::Cancel).await;
+        let _ = old.commands.send(Command::Cancel(BY_NEW_ATTEMPT)).await;
         let mut view = old.view.subscribe();
         let _ = tokio::time::timeout(MAX_WAIT, view.wait_for(|view| view.step.is_over())).await;
         sessions.remove(&old.id);
@@ -561,9 +712,18 @@ pub async fn start(
             connected(state, &target, step.account.as_deref()).await?;
             step
         }
-        Ok(step) => step,
+        Ok(step) => {
+            if step.state == "failed" {
+                note_skill_failure(state, &target, "start", "start", &step);
+            }
+            step
+        }
         Err(code) => {
             tracing::warn!(capability = %target.manifest.id, code, "A connect step could not be started");
+            note(
+                state,
+                Noted::ended(&target, "start", "call_failed", Some(code)),
+            );
             // The skill may have begun something before its answer was
             // lost or turned out unusable: it is told to let go of it.
             let _ = ask(state, &target, "cancel", None, CLEANUP_TIMEOUT).await;
@@ -621,11 +781,18 @@ async fn drive(
         // While something is shown core asks by itself whether the other
         // side has done its part; while the person is asked it waits.
         let waits = step.state == "show";
-        let asked = tokio::select! {
+        // The state the session is in, for what is written down if it ends.
+        let was = step.state;
+        let (action, asked) = tokio::select! {
             command = inbox.recv() => match command {
-                Some(Command::Submit(values)) => next_step(&state, &target, "submit", Some(values)).await,
-                Some(Command::Refresh) => next_step(&state, &target, "refresh", None).await,
-                Some(Command::Cancel) | None => {
+                Some(Command::Submit(values)) => ("submit", next_step(&state, &target, "submit", Some(values)).await),
+                Some(Command::Refresh) => ("refresh", next_step(&state, &target, "refresh", None).await),
+                cancelled @ (Some(Command::Cancel(_)) | None) => {
+                    let why = match cancelled {
+                        Some(Command::Cancel(why)) => why,
+                        _ => "session_dropped",
+                    };
+                    note(&state, Noted::ended(&target, was, why, None));
                     let _ = ask(&state, &target, "cancel", None, CLEANUP_TIMEOUT).await;
                     show(&session, Step::failed(
                         say(&target.language, "Stopped. Nothing was connected.", "Abgebrochen. Es wurde nichts verbunden."),
@@ -636,18 +803,19 @@ async fn drive(
             },
             _ = tokio::time::sleep(step.poll_after), if waits => {
                 match next_step(&state, &target, "poll", None).await {
-                    Ok(step) => Ok(step),
+                    Ok(step) => ("poll", Ok(step)),
                     // One poll that did not get through is not the end.
                     Err(code) => {
                         strikes += 1;
                         if strikes < POLL_STRIKES {
                             continue;
                         }
-                        Err(code)
+                        ("poll", Err(code))
                     }
                 }
             },
             _ = tokio::time::sleep_until(deadline) => {
+                note(&state, Noted::ended(&target, was, "expired", None));
                 let _ = ask(&state, &target, "cancel", None, CLEANUP_TIMEOUT).await;
                 show(&session, Step::failed(
                     say(
@@ -666,14 +834,22 @@ async fn drive(
                 if step.state == "done" {
                     if let Err(error) = connected(&state, &target, step.account.as_deref()).await {
                         tracing::error!(capability = %target.manifest.id, "A finished connect step could not be written down: {error:#}");
+                        note(&state, Noted::ended(&target, was, "not_written_down", None));
                         show(&session, did_not_work(&target.language));
                         break;
                     }
+                }
+                if step.state == "failed" {
+                    note_skill_failure(&state, &target, was, action, &step);
                 }
                 show(&session, step);
             }
             Err(code) => {
                 tracing::warn!(capability = %target.manifest.id, code, "A connect step ended because the skill could not be asked");
+                note(
+                    &state,
+                    Noted::ended(&target, was, "call_failed", Some(code)),
+                );
                 let _ = ask(&state, &target, "cancel", None, CLEANUP_TIMEOUT).await;
                 show(&session, did_not_work(&target.language));
             }
@@ -854,7 +1030,10 @@ pub async fn cancel(
         let now = session.view.borrow().clone();
         return Ok(now);
     }
-    command(state, viewer, skill_id, session_id, |_| Ok(Command::Cancel)).await
+    command(state, viewer, skill_id, session_id, |_| {
+        Ok(Command::Cancel(BY_PERSON))
+    })
+    .await
 }
 
 // ── Ending a link ────────────────────────────────────────────────────────────
@@ -874,7 +1053,7 @@ pub async fn end(
 ) {
     let db = &state.db;
     for session in state.connects.of(user_id, &manifest.id) {
-        let _ = session.commands.send(Command::Cancel).await;
+        let _ = session.commands.send(Command::Cancel(BY_DISCONNECT)).await;
     }
     let linked = connection::get(db, user_id, &manifest.id)
         .await
@@ -963,7 +1142,7 @@ pub async fn undo_links_of(state: &AppState, skill_id: &str) {
         .unwrap_or_default();
         for user_id in linked {
             for session in state.connects.of(&user_id, &manifest.id) {
-                let _ = session.commands.send(Command::Cancel).await;
+                let _ = session.commands.send(Command::Cancel(BY_DISCONNECT)).await;
             }
             let target = Target {
                 session: String::new(),

@@ -92,6 +92,24 @@ export const mySkillsApi = {
 }
 
 /** Whether a step is the end of connecting, one way or the other. */
+/**
+ * What leaving now would cost: while a step shows something to use on the
+ * other side, giving the attempt up makes it stop working. `code` when it
+ * is a code to type in, `shown` for anything else, `null` when nothing is
+ * lost (nothing asked for yet, or the steps are over).
+ */
+export type LeavingLoses = 'code' | 'shown'
+export function lostByLeaving(step: Pick<ConnectStep, 'state' | 'code'> | null | undefined): LeavingLoses | null {
+  if (!step || step.state !== 'show') return null
+  return step.code?.trim() ? 'code' : 'shown'
+}
+/** What a sheet with several things under way would lose: a code before anything else. */
+export function worstLoss(losses: Iterable<LeavingLoses>): LeavingLoses | null {
+  let worst: LeavingLoses | null = null
+  for (const loss of losses) { if (loss === 'code') return 'code'; worst = loss }
+  return worst
+}
+
 export const stepIsOver = (step: Pick<ConnectStep, 'state'>) => step.state === 'done' || step.state === 'failed'
 
 /** How a step's field is typed: the input's type and the keyboard a phone shows for it. */

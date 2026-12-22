@@ -9250,7 +9250,7 @@ entries:
   - id: 2026-12-18-who-has-which-skill
     date: 2026-12-18
     pr:
-    area: skills
+    area: capabilities
     type: added
     audience: both
     summary: "An administrator decides who has which skill: for everyone, or only for chosen people"
@@ -13484,3 +13484,81 @@ entries:
       the two services, the line while the Selu works, what goes where,
       where this stands) and user-guide/llm-providers/bedrock, English and
       German, on the branch `docs/amazon-voice-in-front` of selu-site.
+
+  - id: 2026-12-22-connect-step-ends-are-logged
+    date: 2026-12-22
+    pr:
+    area: capabilities
+    type: changed
+    audience: both
+    summary: "A connect step that ends without connecting is logged with why, a skill can name its failure with `reason_code`, and the web app asks before a shown code is given up by leaving"
+    affected_files:
+      - crates/selu-orchestrator/src/services/connect.rs
+      - ui/src/features/selu/LinkSkill.tsx
+      - ui/src/features/selu/WhatICanDo.tsx
+      - ui/src/features/selu/mySkillsApi.ts
+    docs_sections:
+      - user-guide/skills/connecting-a-skill
+      - developer-guide/capabilities/connect-step
+    details: |
+      Why: on 22 December 2026 a person tried twice to link WhatsApp by
+      pairing code and WhatsApp refused the code on the phone. Neither the
+      server's log nor the skill's said what had ended either attempt, and
+      in the web app closing the sheet gave the attempt up — and with it the
+      code — without a word.
+
+      FOR PEOPLE, in the web app only (the iPhone app is unchanged):
+        - While a step shows a code (or anything else to use on the other
+          side: a picture to scan, a page to open), leaving asks first.
+          Closing the sheet with the X, Escape or a click beside it, going
+          to another page, and going back or forward bring up a question:
+          "Leave now?" / "Jetzt gehen?" — "The code stops working as soon as
+          you leave, and nothing gets connected. If you still want to type
+          it in, stay here until that is done." — with "Stay here" / "Hier
+          bleiben" and "Leave" / "Gehen". Where no code but something else
+          is shown, the sentence says "What is shown here stops working …".
+        - Closing or reloading the browser tab brings up the browser's own
+          question, whose wording Selu cannot set.
+        - "Cancel" on the step stops without asking, as before. So does
+          leaving while a step only asks for something to type, and after
+          the steps are over.
+        - After "Leave" the attempt is given up as it always was: the skill
+          is told, and nothing is connected.
+        - Both sheets that hold a skill's steps ask: the skill's sheet under
+          "What I can do" (also opened from "What I watch") and the sheet a
+          "needs to be linked again" card opens.
+
+      FOR SKILL DEVELOPERS:
+        - A `failed` step may carry `reason_code`: the skill's own stable
+          word for why. It is never shown and only written to the log. Core
+          knows and maps no codes; whatever the skill sends passes through,
+          if it starts with a lowercase letter and holds only lowercase
+          letters, digits and `_`, 64 characters at most. Anything else is
+          dropped (logged as `none`), so that no number, pairing code or
+          sentence reaches the log. `code` on a failed step is read the same
+          way when there is no usable `reason_code`.
+
+      FOR WHOEVER RUNS THE SERVER, two new info lines, without anything the
+      person typed or was shown and without the skill's sentences:
+        - `A connect session ended without connecting capability=… user_id=…
+          session=… state=… reason=… code=…` — `state` is `start`, `input`
+          or `show`; `reason` is `skill_failed`, `call_failed`,
+          `cancelled_by_person`, `replaced_by_new_attempt`, `link_ended`,
+          `expired`, `not_written_down` or `session_dropped`; `code` is the
+          skill's `reason_code` (with `skill_failed`), core's fixed word for
+          a failed call (with `call_failed`), else `none`.
+        - `A skill answered a connect step with a failure capability=…
+          user_id=… session=… action=… code=… retry=…` — for every `failed`
+          step a skill answers, with the action it answered (`start`,
+          `submit`, `refresh`, `poll`).
+      The two warning lines that existed ("could not be started", "ended
+      because the skill could not be asked") are still written.
+
+      Not logged: requests the API refuses before a session exists or acts
+      (404, 409, 422).
+
+      Docs: user-guide/skills/connecting-a-skill ("Cancel stops at any
+      point…", "The code on my phone isn't accepted.") and
+      developer-guide/capabilities/connect-step (`failed`, "What the log
+      says"), English and German, on the local branch
+      `docs/connect-ends-log` of selu-site.

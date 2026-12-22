@@ -9,7 +9,7 @@ import { useNotices } from '../../notices'
 import { Button, ConfirmDialog, Field, Input, SecretField, StatusBadge } from '../../shared/ui'
 import { ManagementSection, ManagementSheet } from '../management/Management'
 import { MY_SKILLS_KEY, checkTone, fieldKey, inOrder, mySkillsApi, showsInput, statusTone, stillMissing, valuesToSend, withSkill, type MySkill, type SkillCheck, type SkillField } from './mySkillsApi'
-import { SkillLinks } from './LinkSkill'
+import { SkillLinks, useLeaveQuestion } from './LinkSkill'
 import { WATCHING_KEY } from './watchingApi'
 import '../management/final-management.css'
 import './WhatICanDo.css'
@@ -123,10 +123,12 @@ export function ConnectSkillSheet({ skillId, onClose }: { skillId: string | null
   const [shown, setShown] = useState<MySkill | null>(null)
   useEffect(() => { if (skill) setShown(skill) }, [skill])
   const current = skill ?? shown
-  return <ManagementSheet open={skillId !== null} title={current?.name ?? copy.title} description={current?.status_line} closeLabel={copy.close} onClose={onClose}>
-    {current && skillId !== null
-      ? <ConnectForm key={current.id} skill={current} copy={copy} onClose={onClose} />
-      : list.isError ? <p className="activity-note" role="status">{copy.loadError} <button type="button" className="activity-retry" onClick={() => void list.refetch()}>{copy.retry}</button></p> : null}
+  // While a skill's own steps show a code, closing asks first.
+  const leaving = useLeaveQuestion(onClose)
+  return <ManagementSheet open={skillId !== null} title={current?.name ?? copy.title} description={current?.status_line} closeLabel={copy.close} onClose={leaving.close}>
+    {leaving.guard(current && skillId !== null
+      ? <ConnectForm key={current.id} skill={current} copy={copy} onClose={leaving.close} />
+      : list.isError ? <p className="activity-note" role="status">{copy.loadError} <button type="button" className="activity-retry" onClick={() => void list.refetch()}>{copy.retry}</button></p> : null)}
   </ManagementSheet>
 }
 

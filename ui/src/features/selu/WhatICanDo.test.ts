@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { checkTone, countdown, fieldKey, imageSource, inOrder, inputFor, needingYou, safeLink, secondsLeft, showsInput, statusTone, stepIsOver, stepMissing, stepValues, stillMissing, valuesToSend, withSkill, type MySkill, type SkillField, type StepField } from './mySkillsApi'
+import { checkTone, countdown, fieldKey, imageSource, inOrder, inputFor, lostByLeaving, needingYou, safeLink, secondsLeft, showsInput, statusTone, stepIsOver, stepMissing, stepValues, stillMissing, valuesToSend, withSkill, worstLoss, type MySkill, type SkillField, type StepField } from './mySkillsApi'
 import { connectableSkill, rowConnects, type WatchGroup, type WatchItem } from './watchingApi'
 
 const field = (name: string, extra: Partial<SkillField> = {}): SkillField => ({ capability_id: 'lists', name, label: name, hint: null, required: true, secret: true, is_set: false, set_at: null, ...extra })
@@ -79,6 +79,33 @@ describe('Connect in What I watch', () => {
     expect(rowConnects(connectable, row('tool_failed'))).toBeNull()
     expect(rowConnects(connectable, row(null))).toBeNull()
     expect(rowConnects(group({ id: 'lists', status: 'waiting' }), row('not_set_up'))).toBeNull()
+  })
+})
+
+describe('leaving while a skill leads through its steps', () => {
+  it('costs the code while one is shown, so the sheet asks first', () => {
+    expect(lostByLeaving({ state: 'show', code: 'ABCD-EFGH' })).toBe('code')
+    // Something else to use on the other side: a picture to scan, a page to open.
+    expect(lostByLeaving({ state: 'show', code: null })).toBe('shown')
+    expect(lostByLeaving({ state: 'show', code: '  ' })).toBe('shown')
+    expect(lostByLeaving({ state: 'show' })).toBe('shown')
+  })
+
+  it('costs nothing before anything is shown and once the steps are over', () => {
+    expect(lostByLeaving(null)).toBeNull()
+    expect(lostByLeaving(undefined)).toBeNull()
+    expect(lostByLeaving({ state: 'input' })).toBeNull()
+    expect(lostByLeaving({ state: 'done' })).toBeNull()
+    // A code a failed step still carries is of no use any more.
+    expect(lostByLeaving({ state: 'failed', code: 'ABCD-EFGH' })).toBeNull()
+    expect(lostByLeaving({ state: 'something-new' })).toBeNull()
+  })
+
+  it('asks about the code first when several things are under way', () => {
+    expect(worstLoss([])).toBeNull()
+    expect(worstLoss(['shown'])).toBe('shown')
+    expect(worstLoss(['shown', 'code', 'shown'])).toBe('code')
+    expect(worstLoss(new Map([['a', 'shown' as const]]).values())).toBe('shown')
   })
 })
 
