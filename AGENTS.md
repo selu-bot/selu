@@ -249,6 +249,16 @@ Valid `docs_sections` values map to the docs site structure:
 
 CI will block the PR if docs-relevant files changed but neither `DOCS_IMPACT.yaml` was updated nor the `docs-impact: none` label was added. That check is all CI does: nothing reads the entries and nothing opens a docs PR. `DOCS_IMPACT.yaml` is the checklist of what the docs have to say; the pages named under `docs_sections` are written by hand in `selu-site/docs/` (English and German) in the same session as the change.
 
+### 6. The app and Selu stay compatible
+
+Since 23 December 2026 the iPhone app is in the App Store (1.0.0) and Selu has a stable release (`v1.0.0`, branch `release/v1.0.x`). People update the app and their Selu at different times, and neither side knows when the other follows: a phone can run an app that is months older than the server, and a new app can meet a server that was never updated. From now on every change has to work across those combinations. This is not optional.
+
+- **The API only grows.** Under `/api/v1`, do not remove or rename a route, a field or an error code, do not change a field's type or meaning, and do not make an optional input required. Add new routes, new fields and new optional inputs whose default keeps the old behaviour. The same holds for stream events, push payloads and the messages of a voice conversation.
+- **An older app keeps working against a newer server.** What it sends is still accepted, and what it gets back is still something it can read. Before you add a new value to something the app decodes (a card kind, a message role, a status), check what the released app does with a value it does not know. If it would fail, older apps get a value they know.
+- **Released versions are the reference, not `main`.** Check against the app's release branches in `selu-ios` (`release/v1.0.x`, `release/v1.1.x`). The server stores each device's `app_version` (`devices/registry.rs`), so it can know which app it is talking to.
+- **If compatibility cannot be kept, the person is told to update.** A break is allowed only when the side that is too old shows a clear, translated message that says what to update (the app in the App Store, or their Selu). Never a silent failure, an empty screen or a raw error. No such mechanism exists yet (no minimum app version, no "please update" answer). It has to be built and released on both sides *before* the first breaking change, because an app can only show a message it already knows. Until it is released, breaking changes are not possible.
+- The web UI ships with the server and is always in step with it. This rule is about the iPhone app and anything else that talks to `/api/v1` from outside.
+
 ---
 
 ## Checklist — before you consider a change complete
@@ -262,3 +272,4 @@ CI will block the PR if docs-relevant files changed but neither `DOCS_IMPACT.yam
 7. If you changed any `sqlx::query!` / `sqlx::query_as!` call or migration, did you run `cargo sqlx prepare --workspace` and verify the `.sqlx/` directory is staged? (The pre-commit hook does this automatically, but always run it explicitly too — do not rely on the hook alone.)
 8. If there are compile warnings -> fix them! We want to have a clean as debt free as possible codebase.
 9. Does this change affect user-facing behavior or developer-facing APIs? If yes, add an entry to `DOCS_IMPACT.yaml` **and write the docs in `selu-site` in the same session** — no workflow does it. If not, add the `docs-impact: none` label to the PR. CI enforces the entry or the label — PRs that touch docs-relevant paths without either will fail.
+10. Does every released version of the iPhone app still work with this change (principle 6)? If not, is the person told to update?

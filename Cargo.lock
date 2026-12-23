@@ -2963,7 +2963,7 @@ dependencies = [
 
 [[package]]
 name = "selu-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "serde",
@@ -2975,7 +2975,7 @@ dependencies = [
 
 [[package]]
 name = "selu-orchestrator"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -3031,7 +3031,7 @@ dependencies = [
 
 [[package]]
 name = "selu-updater"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "axum",
