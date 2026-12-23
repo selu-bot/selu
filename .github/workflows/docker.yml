@@ -62,7 +62,8 @@ jobs:
             echo "channel=stable" >> "$GITHUB_OUTPUT"
             echo "channel_tag=${VERSION}" >> "$GITHUB_OUTPUT"
             echo "### Stable release build: \`${VERSION}\` + \`stable\` + \`latest\`" >> "$GITHUB_STEP_SUMMARY"
-          elif [[ "${{ github.ref_name }}" =~ ^release/v?([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+          elif [[ "${{ github.ref_name }}" =~ ^release/v?([0-9]+\.[0-9]+\.([0-9]+|x))$ ]]; then
+            # A release line (`release/v1.0.x`, where hotfixes go) or one version (`release/v0.1.0`).
             VERSION="${BASH_REMATCH[1]}"
             echo "tags=${IMAGE}:${VERSION}-dev" >> "$GITHUB_OUTPUT"
             echo "channel=${VERSION}-dev" >> "$GITHUB_OUTPUT"
@@ -267,6 +268,12 @@ jobs:
           set -euo pipefail
           if [[ -z "${GH_TOKEN:-}" ]]; then
             echo "SELU_SITE_WORKFLOW_TOKEN is not set. Skipping release metadata sync dispatch."
+            exit 0
+          fi
+
+          # A release/* branch whose name gives no channel has nothing to publish.
+          if [[ -z "${CHANNEL}" || -z "${CHANNEL_TAG}" ]]; then
+            echo "No release channel for '${{ github.ref_name }}'. Skipping release metadata sync dispatch."
             exit 0
           fi
 
