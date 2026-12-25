@@ -14004,81 +14004,81 @@ entries:
       German, written in the same session (selu-site branch
       `docs/steer-running-turn`).
 
-- id: 2026-12-25-files-from-skills-in-the-chat
-  date: 2026-12-25
-  pr:
-  area: agents
-  type: changed
-  audience: both
-  summary: "A picture or file a skill returns is shown in the chat and can be passed to another skill; a tool's data is never the reply; a question on a card says what will happen"
-  affected_files:
-    - crates/selu-orchestrator/src/agents/artifacts.rs
-    - crates/selu-orchestrator/src/agents/engine.rs
-    - crates/selu-orchestrator/src/agents/context.rs
-    - crates/selu-orchestrator/src/api/artifacts.rs
-    - crates/selu-orchestrator/src/capabilities/grpc.rs
-    - crates/selu-orchestrator/src/llm/tool_loop.rs
-    - crates/selu-orchestrator/src/services/approvals.rs
-    - ui/src/components/ConversationMessage.tsx
-  docs_sections:
-    - developer-guide/capabilities/artifacts
-    - user-guide/selu/chat
-    - user-guide/selu/approvals
-    - user-guide/channels/ios
-  details: |
-    From real use on 25 December 2026: asked for pictures of something on
-    the web, the Selu made a PDF; the reply in the chat was the document
-    tool's raw JSON result, the PDF itself was shown nowhere, and a card
-    above the composer asked "May I do this?" without saying what.
+  - id: 2026-12-25-files-from-skills-in-the-chat
+    date: "2026-12-25"
+    pr:
+    area: agents
+    type: changed
+    audience: both
+    summary: "A picture or file a skill returns is shown in the chat and can be passed to another skill; a tool's data is never the reply; a question on a card says what will happen"
+    affected_files:
+      - crates/selu-orchestrator/src/agents/artifacts.rs
+      - crates/selu-orchestrator/src/agents/engine.rs
+      - crates/selu-orchestrator/src/agents/context.rs
+      - crates/selu-orchestrator/src/api/artifacts.rs
+      - crates/selu-orchestrator/src/capabilities/grpc.rs
+      - crates/selu-orchestrator/src/llm/tool_loop.rs
+      - crates/selu-orchestrator/src/services/approvals.rs
+      - ui/src/components/ConversationMessage.tsx
+    docs_sections:
+      - developer-guide/capabilities/artifacts
+      - user-guide/selu/chat
+      - user-guide/selu/approvals
+      - user-guide/channels/ios
+    details: |
+      From real use on 25 December 2026: asked for pictures of something on
+      the web, the Selu made a PDF; the reply in the chat was the document
+      tool's raw JSON result, the PDF itself was shown nowhere, and a card
+      above the composer asked "May I do this?" without saying what.
 
-    For people:
-      - A file a skill hands over appears with the reply: a picture as a
-        picture (web and every released app), any other file as a line
-        with name and size. In the web app the line saves the file. The
-        iPhone app shows such a line from the version after 1.1 on; 1.0
-        and 1.1 show pictures only, the file is named in the reply's text.
-      - A reply is always words. When a tool that ends the turn
-        (`terminal_on_success`) answers with a JSON object, the reply is
-        the object's `message`/`text`/`summary`/`reply`, or "Generated
-        files:" with the file names; the JSON is kept as the tool's result.
-      - A question on a card says what will happen in the card's title
-        (the sentence of the call, several joined with " · ", at most 160
-        characters); "May I do this?" is the card's text. Notifications
-        carry the same title and text. A question names the files the call
-        takes along: "… (File: cake.jpg)".
-      - A file in a conversation can be passed on by any skill that takes
-        files; the skill that sends still asks first.
+      For people:
+        - A file a skill hands over appears with the reply: a picture as a
+          picture (web and every released app), any other file as a line
+          with name and size. In the web app the line saves the file. The
+          iPhone app shows such a line from the version after 1.1 on; 1.0
+          and 1.1 show pictures only, the file is named in the reply's text.
+        - A reply is always words. When a tool that ends the turn
+          (`terminal_on_success`) answers with a JSON object, the reply is
+          the object's `message`/`text`/`summary`/`reply`, or "Generated
+          files:" with the file names; the JSON is kept as the tool's result.
+        - A question on a card says what will happen in the card's title
+          (the sentence of the call, several joined with " · ", at most 160
+          characters); "May I do this?" is the card's text. Notifications
+          carry the same title and text. A question names the files the call
+          takes along: "… (File: cake.jpg)".
+        - A file in a conversation can be passed on by any skill that takes
+          files; the skill that sends still asks first.
 
-    For skill developers:
-      - Skill to conversation is unchanged in shape: `artifact` or
-        `artifacts` with `capability_artifact_id`, `filename`,
-        `mime_type`. New: further fields of an entry are kept beside
-        `artifact_id`, `filename`, `mime_type`, `size_bytes` in what the
-        model reads. At most 12 files per result (more come back with
-        `not_handed_over`), at most 40 MB per file (refused while it is
-        fetched).
-      - The type is taken from the content for pictures: declared
-        `image/*` or `application/octet-stream` with JPEG, PNG, GIF, WebP
-        or HEIC bytes is kept as that kind; declared `image/*` with other
-        bytes is kept as `application/octet-stream`. File names keep their
-        last path part only.
-      - In memory a conversation holds 60 files / 200 MB for six hours,
-        the oldest make room. A file that was on a reply is kept on disk
-        with the conversation; `attachments: [{artifact_id}]` finds it
-        there, also after a restart.
-      - `GET /api/v1/artifacts/{id}`: same route and body. New headers:
-        `Content-Disposition` (inline for real pictures, attachment
-        otherwise), `Content-Security-Policy: default-src 'none'; sandbox`.
-        What a browser could run is served as `application/octet-stream`.
-      - A file that is not the person's or is gone: the call fails with a
-        sentence for the model ("is not available … get the file again").
-      - A call that needs an okay in a run nobody watches, without
-        `_approval_message`, skill wording or a draft, is sent back to the
-        model for that sentence and asks nothing.
-      - The model's instructions have a section "Pictures and files".
+      For skill developers:
+        - Skill to conversation is unchanged in shape: `artifact` or
+          `artifacts` with `capability_artifact_id`, `filename`,
+          `mime_type`. New: further fields of an entry are kept beside
+          `artifact_id`, `filename`, `mime_type`, `size_bytes` in what the
+          model reads. At most 12 files per result (more come back with
+          `not_handed_over`), at most 40 MB per file (refused while it is
+          fetched).
+        - The type is taken from the content for pictures: declared
+          `image/*` or `application/octet-stream` with JPEG, PNG, GIF, WebP
+          or HEIC bytes is kept as that kind; declared `image/*` with other
+          bytes is kept as `application/octet-stream`. File names keep their
+          last path part only.
+        - In memory a conversation holds 60 files / 200 MB for six hours,
+          the oldest make room. A file that was on a reply is kept on disk
+          with the conversation; `attachments: [{artifact_id}]` finds it
+          there, also after a restart.
+        - `GET /api/v1/artifacts/{id}`: same route and body. New headers:
+          `Content-Disposition` (inline for real pictures, attachment
+          otherwise), `Content-Security-Policy: default-src 'none'; sandbox`.
+          What a browser could run is served as `application/octet-stream`.
+        - A file that is not the person's or is gone: the call fails with a
+          sentence for the model ("is not available … get the file again").
+        - A call that needs an okay in a run nobody watches, without
+          `_approval_message`, skill wording or a draft, is sent back to the
+          model for that sentence and asks nothing.
+        - The model's instructions have a section "Pictures and files".
 
-    No change to the shape of `/api/v1`: messages carry `attachments` with
-    the same four fields as before; cards keep their fields.
+      No change to the shape of `/api/v1`: messages carry `attachments` with
+      the same four fields as before; cards keep their fields.
 
-    Docs: selu-site branch `docs/files-from-skills`, English and German,
-    written in the same session.
+      Docs: selu-site branch `docs/files-from-skills`, English and German,
+      written in the same session.
