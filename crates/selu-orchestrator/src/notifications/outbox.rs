@@ -1658,7 +1658,8 @@ pub(crate) mod tests {
         assert_eq!(body["payload"]["aps"]["category"], "SELU_APPROVAL");
         assert_eq!(body["interruption_level"], the_question_goes_out);
         assert!(!fake.accepted.lock().await[0].raw.contains("Anna"));
-        assert_eq!(sealed["body"], "Send the offer to Anna");
+        assert_eq!(sealed["title"], "Send the offer to Anna");
+        assert_eq!(sealed["body"], "May I do this?");
         assert_eq!(sealed["card"]["kind"], "approval");
         let actions = format!("/api/v1/cards/{}/actions", asks.id);
         assert_eq!(

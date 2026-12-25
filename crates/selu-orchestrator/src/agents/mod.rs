@@ -19,6 +19,8 @@ pub mod noticed;
 mod open_points_tests;
 pub mod personality;
 pub mod profile;
+#[cfg(test)]
+mod skill_file_tests;
 pub mod storage;
 pub mod thread;
 pub mod told;

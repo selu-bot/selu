@@ -1,4 +1,4 @@
-import { AudioLines, Check, ChevronDown, Copy, Reply, ShieldCheck, ThumbsDown, ThumbsUp } from 'lucide-react'
+import { AudioLines, Check, ChevronDown, Copy, Download, FileText, Reply, ShieldCheck, ThumbsDown, ThumbsUp } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -48,12 +48,13 @@ export function ConversationMessage({ message, entering = false, feedback, langu
   // What the Selu did on the way is told by the steps line (`StepLines`), never as a message.
   if (message.role === 'system' || isStepMessage(message)) return null
   const photos = displayablePhotos(message.attachments)
+  const files = displayableFiles(message.attachments)
   // What the person said about a card names the card in a line of its own.
   const said = saidAndAbout(message)
   const content = said.text
   const hasText = Boolean(content.trim())
-  if (!hasText && !said.about && photos.length === 0) return null
-  return <article className={`message-row is-${message.role}${photos.length ? ' has-attachments' : ''}${entering ? ' is-entering' : ''}`}>
+  if (!hasText && !said.about && photos.length === 0 && files.length === 0) return null
+  return <article className={`message-row is-${message.role}${photos.length || files.length ? ' has-attachments' : ''}${entering ? ' is-entering' : ''}`}>
     {message.role === 'assistant' && <div className="message-avatar"><BrandMark compact /></div>}
     <div className="message-content">
       <div className="message-meta">
@@ -62,6 +63,7 @@ export function ConversationMessage({ message, entering = false, feedback, langu
         {message.spoken && <AudioLines className="spoken-mark" role="img" aria-label={t('spoken')} />}
       </div>
       <PhotoAttachments photos={photos} />
+      <FileAttachments files={files} />
       {(hasText || said.about) && <div className="message-surface">
         {said.about && (onShowAbout
           ? <button type="button" className="message-about is-link" aria-label={t('saidAbout').replace('{title}', said.about)} title={t('showAboutCard')} onClick={onShowAbout}><Reply aria-hidden="true" /><span>{said.about}</span></button>
@@ -110,6 +112,41 @@ function PhotoAttachments({ photos }: { photos: DisplayablePhoto[] }) {
         : <span className="message-photo" key={`preview-${photo.filename}-${index}`}>{image}</span>
     })}
   </div>
+}
+
+type DisplayableFile = MessageAttachment & { src: string }
+
+/**
+ * Files on a message that are not pictures the chat shows in place (a PDF a
+ * skill made, an attachment of a mail): each is a line to open or save it.
+ * Only files the server keeps have an address; it serves them as downloads.
+ */
+function displayableFiles(attachments: Message['attachments']): DisplayableFile[] {
+  if (!Array.isArray(attachments)) return []
+  return attachments
+    .filter((attachment) => attachment.artifact_id && attachment.filename && !PHOTO_MIME_TYPES.has(attachment.mime_type))
+    .map((attachment) => ({ ...attachment, src: appPath(`/api/v1/artifacts/${encodeURIComponent(attachment.artifact_id!)}`) }))
+}
+
+export function fileSize(bytes: number | undefined) {
+  if (!bytes || bytes < 0) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function FileAttachments({ files }: { files: DisplayableFile[] }) {
+  if (!files.length) return null
+  return <ul className="message-files" aria-label={t('fileAttachments')}>
+    {files.map((file, index) => <li key={`${file.artifact_id}-${index}`}>
+      <a className="message-file" href={file.src} download={file.filename} aria-label={`${t('openFile')}: ${file.filename}`}>
+        <FileText aria-hidden="true" />
+        <span className="message-file-name">{file.filename}</span>
+        <small>{fileSize(file.size_bytes)}</small>
+        <Download aria-hidden="true" />
+      </a>
+    </li>)}
+  </ul>
 }
 
 export function StreamingMessage({ parts, text }: { parts: string[], text: string }) {

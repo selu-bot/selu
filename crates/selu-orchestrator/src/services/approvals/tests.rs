@@ -117,6 +117,72 @@ async fn a_look_that_wants_to_act(level: &str) -> (TestApp, Fixture, String) {
     (app, fixture, tool)
 }
 
+/// The card says what will happen, in its title: that is all the app shows
+/// of it above the composer. A call that does not say what it wants to do
+/// never becomes a question; it goes back to the model for that sentence.
+#[tokio::test]
+async fn a_question_on_a_card_says_what_will_happen() {
+    let app = test_app().await;
+    let fixture = install_diary(&app, json!([])).await;
+    let change = format!("{}__change_entry", fixture.capability_id);
+    fixture
+        .fake
+        .respond("change_entry", json!({ "ok": true }))
+        .await;
+    set_independence(&app, "balanced").await;
+    something_was_reported(&app, &fixture).await;
+    let entry = json!({ "key": "e1", "what": "Dentist at ten" });
+    app.model.push_tool_call(&change, entry.clone()).await;
+    let mut worded = entry.clone();
+    worded["_approval_message"] = json!("Den Zahnarzt-Termin auf zehn Uhr legen");
+    app.model.push_tool_call(&change, worded).await;
+    app.model
+        .push(LlmResponse::Text("I have asked.".into()))
+        .await;
+    run_for_user(&app.state, &app.user_id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // The first call asked nothing and ran nothing; the model was told why.
+    let calls = app.model.calls().await;
+    let told = calls[1].text();
+    assert!(told.contains("_approval_message"), "{told}");
+    assert!(
+        told.contains("Nothing was asked and nothing was done"),
+        "{told}"
+    );
+    assert!(fixture.fake.calls_of("change_entry").await.is_empty());
+    let waiting = pending(&app).await;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].summary, "Den Zahnarzt-Termin auf zehn Uhr legen");
+
+    let (title, body): (String, String) =
+        sqlx::query_as("SELECT title, body_md FROM cards WHERE kind = 'approval'")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert_eq!(title, "Den Zahnarzt-Termin auf zehn Uhr legen");
+    assert_eq!(body, crate::i18n::t("en", "approval.card_title"));
+}
+
+#[test]
+fn a_cards_title_is_what_its_questions_want_to_do() {
+    assert_eq!(
+        card_title(&["Send the list to Anna"]).unwrap(),
+        "Send the list to Anna"
+    );
+    assert_eq!(
+        card_title(&["Add milk", " Add eggs "]).unwrap(),
+        "Add milk · Add eggs"
+    );
+    assert_eq!(card_title(&["", " "]), None);
+    let long = "x".repeat(400);
+    let cut = card_title(&[long.as_str()]).unwrap();
+    assert_eq!(cut.chars().count(), 160);
+    assert!(cut.ends_with('…'));
+}
+
 async fn cards(app: &TestApp) -> Vec<(String, String, String, String)> {
     sqlx::query_as("SELECT id, kind, status, actions_json FROM cards ORDER BY created_at, id")
         .fetch_all(&app.state.db)

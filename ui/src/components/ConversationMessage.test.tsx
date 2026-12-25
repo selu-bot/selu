@@ -66,7 +66,28 @@ describe('ConversationMessage photos', () => {
     expect(captioned).not.toContain('artifact_id')
   })
 
-  it('keeps text rendering and ignores non-photo or arbitrary preview sources', () => {
+  it('shows a file that is no picture as a line to save it, never as a picture', () => {
+    const html = render({
+      role: 'assistant',
+      content: 'Here is the list.',
+      attachments: [
+        { artifact_id: 'doc/1', filename: 'snacks.pdf', mime_type: 'application/pdf', size_bytes: 521358 },
+        { artifact_id: 'svg', filename: 'drawing.svg', mime_type: 'application/octet-stream', size_bytes: 300 },
+        { artifact_id: 'photo', filename: 'cake.jpg', mime_type: 'image/jpeg', size_bytes: 42 },
+        { filename: 'nowhere.pdf', mime_type: 'application/pdf', size_bytes: 10 },
+      ],
+    })
+    expect(html).toContain('class="message-file" href="/selu/api/v1/artifacts/doc%2F1" download="snacks.pdf"')
+    expect(html).toContain('509 KB')
+    expect(html).toContain('download="drawing.svg"')
+    expect(html).not.toContain('src="/selu/api/v1/artifacts/svg"')
+    expect(html).toContain('src="/selu/api/v1/artifacts/photo"')
+    expect(html).not.toContain('nowhere.pdf')
+    // A reply that is only a file is still a message.
+    expect(render({ role: 'assistant', content: '', attachments: [{ artifact_id: 'd', filename: 'a.pdf', mime_type: 'application/pdf', size_bytes: 1 }] })).toContain('a.pdf')
+  })
+
+  it('keeps text rendering and ignores arbitrary preview sources', () => {
     const html = render({
       content: 'A safe caption',
       attachments: [
@@ -78,7 +99,8 @@ describe('ConversationMessage photos', () => {
     expect(html).toContain('message-surface')
     expect(html).toContain('A safe caption')
     expect(html).not.toContain('example.invalid')
-    expect(html).not.toContain('/api/v1/artifacts/document')
+    expect(html).toContain('href="/selu/api/v1/artifacts/document" download="notes.pdf"')
+    expect(html).not.toContain('src="/selu/api/v1/artifacts/document"')
   })
 })
 

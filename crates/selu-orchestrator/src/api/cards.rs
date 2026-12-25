@@ -580,7 +580,10 @@ mod tests {
         assert_eq!(body["id"], asks.id.as_str());
         assert_eq!(body["kind"], "approval");
         assert_eq!(body["status"], "pending");
-        assert_eq!(body["body_md"], "Send the offer to Anna");
+        // The title says what will happen: it is all the app shows of the
+        // card above the composer. The question is the line under it.
+        assert_eq!(body["title"], "Send the offer to Anna");
+        assert_eq!(body["body_md"], "May I do this?");
         assert_eq!(
             body["actions"],
             json!([

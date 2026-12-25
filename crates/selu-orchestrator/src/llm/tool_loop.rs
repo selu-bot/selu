@@ -983,15 +983,13 @@ pub async fn run_loop_with_pictures(
                     ToolDispatchResult::DoneAndReturn(result) => {
                         info!(tool = %call.name, "Tool call completed (terminal)");
                         // The call is in the history: so is a result.
-                        messages.push(ChatMessage::tool_result(
-                            &call.id,
-                            terminal_result_note(&result),
-                        ));
+                        let (kept, said) = terminal_result(&result, &status_language);
+                        messages.push(ChatMessage::tool_result(&call.id, kept));
                         let _ = tx
                             .send(LoopEvent::ToolMessage(messages.last().unwrap().clone()))
                             .await;
                         if terminal_reply.is_none() {
-                            terminal_reply = Some(result);
+                            terminal_reply = Some(said);
                         }
                     }
 
@@ -1125,12 +1123,13 @@ pub async fn run_loop_with_pictures(
                         tool = %call.name,
                         "Tool call completed after async approval (terminal)"
                     );
-                    messages.push(ChatMessage::tool_result(&call.id, terminal_result_note(&r)));
+                    let (kept, said) = terminal_result(&r, &status_language);
+                    messages.push(ChatMessage::tool_result(&call.id, kept));
                     let _ = tx
                         .send(LoopEvent::ToolMessage(messages.last().unwrap().clone()))
                         .await;
                     if terminal_reply.is_none() {
-                        terminal_reply = Some(r);
+                        terminal_reply = Some(said);
                     }
                 }
                 Ok(ToolDispatchResult::Failed(said)) => {
@@ -1320,15 +1319,58 @@ async fn wrap_up(
     text
 }
 
-/// What is kept as the result of a call whose answer ended the loop and
-/// went to the user as the reply. The answer itself is stored as that
-/// reply; a call without any result would make the history unusable.
-fn terminal_result_note(result: &str) -> &'static str {
-    if result.trim().is_empty() {
-        "Done."
-    } else {
-        "Done. What it answered was given to the user as the reply that follows."
-    }
+/// A call whose answer ends the loop: what is kept as its result, and what
+/// goes to the person as the reply.
+///
+/// Words are the reply as they are. A result that is data (a skill that
+/// made a file answers with JSON) is never shown to the person as it is:
+/// the reply is the sentence the result carries, or the names of the files
+/// it handed over, and the result itself is kept as the call's result, so
+/// that a later turn still finds the files' ids there.
+fn terminal_result(result: &str, language: &str) -> (String, String) {
+    let note = |said: &str| {
+        if said.trim().is_empty() {
+            "Done.".to_string()
+        } else {
+            "Done. What it answered was given to the user as the reply that follows.".to_string()
+        }
+    };
+    let Ok(serde_json::Value::Object(data)) = serde_json::from_str::<serde_json::Value>(result)
+    else {
+        return (note(result), result.to_string());
+    };
+    let words = ["message", "text", "summary", "reply"]
+        .iter()
+        .filter_map(|key| data.get(*key).and_then(|v| v.as_str()))
+        .map(str::trim)
+        .find(|text| !text.is_empty());
+    let files: Vec<&str> = data
+        .get("artifact")
+        .into_iter()
+        .chain(
+            data.get("artifacts")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten(),
+        )
+        .filter(|file| file.get("artifact_id").is_some())
+        .filter_map(|file| file.get("filename").and_then(|v| v.as_str()))
+        .collect();
+    let said = match (words, files.is_empty()) {
+        (Some(words), _) => words.to_string(),
+        (None, false) => format!(
+            "{}\n{}",
+            crate::i18n::t(language, "artifact.generated_files"),
+            files
+                .iter()
+                .map(|name| format!("- {name}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ),
+        // Data nobody can name: as before, rather than nothing.
+        (None, true) => return (note(result), result.to_string()),
+    };
+    (result.to_string(), said)
 }
 
 const STREAM_CHUNK_TIMEOUT_SECS: u64 = 45;
@@ -1338,7 +1380,7 @@ pub const DENIED_RESULT: &str = "The user denied this action. Do NOT retry it. \
 
 /// How the result of a call begins whose arguments did not fit the tool:
 /// the model's slip, made again at once.
-const INVALID_ARGUMENTS: &str = "Tool argument validation failed for ";
+pub(crate) const INVALID_ARGUMENTS: &str = "Tool argument validation failed for ";
 
 /// Whether this tool result is a step that did not work, as the person
 /// sees it (`messages.failed`): the call was made and went wrong, was
@@ -1539,6 +1581,32 @@ fn validate_value_against_schema(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_tools_data_is_never_the_reply() {
+        use super::terminal_result;
+        // A skill that made a file answers with data: the person reads the
+        // file's name, the history keeps the data with the file's id.
+        let made = r#"{"artifact":{"artifact_id":"a-1","filename":"snacks.pdf","mime_type":"application/pdf","size_bytes":9},"meta":{"images_added":6},"ok":true}"#;
+        let (kept, said) = terminal_result(made, "de");
+        assert_eq!(said, "Erstellte Dateien:\n- snacks.pdf");
+        assert_eq!(kept, made);
+        assert!(!said.contains('{') && !said.contains("artifact"));
+        let (_, said) = terminal_result(
+            r#"{"artifacts":[{"artifact_id":"a","filename":"one.jpg"},{"artifact_id":"b","filename":"two.jpg"}]}"#,
+            "en",
+        );
+        assert_eq!(said, "Generated files:\n- one.jpg\n- two.jpg");
+        // A sentence the result carries is the reply.
+        let (kept, said) = terminal_result(r#"{"ok":true,"message":" The list is saved. "}"#, "en");
+        assert_eq!(said, "The list is saved.");
+        assert!(kept.contains("\"ok\":true"));
+        // Words stay words.
+        let (kept, said) = terminal_result("Here you are.", "en");
+        assert_eq!(said, "Here you are.");
+        assert!(kept.starts_with("Done. What it answered"));
+        assert_eq!(terminal_result("", "en").0, "Done.");
+    }
+
     #[test]
     fn a_step_that_did_not_work_is_told_from_a_no_and_from_a_slip() {
         // What went wrong, was blocked or could not be made did not work.

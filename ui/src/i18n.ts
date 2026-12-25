@@ -4,7 +4,7 @@ export const translations = {
   en: {
     backToConversations: 'Back to conversations', chat: 'Chat', closeNavigation: 'Close navigation',
     collapseNavigation: 'Collapse navigation', conversationOptions: 'Conversation options',
-    conversations: 'Conversations', copied: 'Copied', copy: 'Copy', addPhotos: 'Add photos', selectedPhotos: 'Selected photos', removePhoto: 'Remove photo', photosNotAdded: 'Those photos couldn’t be added', photoAttachments: 'Photos', openPhoto: 'Open photo',
+    conversations: 'Conversations', copied: 'Copied', copy: 'Copy', addPhotos: 'Add photos', selectedPhotos: 'Selected photos', removePhoto: 'Remove photo', photosNotAdded: 'Those photos couldn’t be added', photoAttachments: 'Photos', openPhoto: 'Open photo', fileAttachments: 'Files', openFile: 'Save file',
     darkMode: 'Dark mode', expandNavigation: 'Expand navigation', feedback: 'Feedback',
     goOn: 'Go on', goOnHint: 'Continue from where I stopped', jumpToLatest: 'Jump to latest', loadingOlderMessages: 'Loading earlier messages…', olderMessagesNotLoaded: 'Earlier messages couldn’t be loaded', lightMode: 'Light mode', live: 'Live',
     loading: 'Loading', mainNavigation: 'Main navigation', manage: 'Manage', memory: 'About you', 
@@ -73,7 +73,7 @@ export const translations = {
   de: {
     backToConversations: 'Zurück zu Unterhaltungen', chat: 'Chat', closeNavigation: 'Navigation schließen',
     collapseNavigation: 'Navigation einklappen', conversationOptions: 'Optionen der Unterhaltung',
-    conversations: 'Unterhaltungen', copied: 'Kopiert', copy: 'Kopieren', addPhotos: 'Fotos hinzufügen', selectedPhotos: 'Ausgewählte Fotos', removePhoto: 'Foto entfernen', photosNotAdded: 'Diese Fotos konnten nicht hinzugefügt werden', photoAttachments: 'Fotos', openPhoto: 'Foto öffnen',
+    conversations: 'Unterhaltungen', copied: 'Kopiert', copy: 'Kopieren', addPhotos: 'Fotos hinzufügen', selectedPhotos: 'Ausgewählte Fotos', removePhoto: 'Foto entfernen', photosNotAdded: 'Diese Fotos konnten nicht hinzugefügt werden', photoAttachments: 'Fotos', openPhoto: 'Foto öffnen', fileAttachments: 'Dateien', openFile: 'Datei sichern',
     darkMode: 'Dunkler Modus', expandNavigation: 'Navigation ausklappen', feedback: 'Feedback',
     goOn: 'Mach weiter', goOnHint: 'Dort weitermachen, wo ich aufgehört habe', jumpToLatest: 'Zum neuesten Beitrag', loadingOlderMessages: 'Frühere Nachrichten werden geladen…', olderMessagesNotLoaded: 'Frühere Nachrichten konnten nicht geladen werden', lightMode: 'Heller Modus', live: 'Live',
     loading: 'Wird geladen', mainNavigation: 'Hauptnavigation', manage: 'Verwalten', memory: 'Über dich', 

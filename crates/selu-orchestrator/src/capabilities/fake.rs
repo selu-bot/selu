@@ -74,6 +74,11 @@ impl FakeCapability {
     }
 
     /// A file the skill hands over under `id` from now on.
+    /// A file the fake holds: one it was told to hold, or one handed to it.
+    pub async fn file(&self, id: &str) -> Option<Vec<u8>> {
+        self.script.lock().await.files.get(id).cloned()
+    }
+
     pub async fn hold_file(&self, id: &str, data: Vec<u8>) {
         self.script.lock().await.files.insert(id.to_string(), data);
     }
@@ -314,9 +319,21 @@ impl Capability for FakeCapability {
 
     async fn upload_input_artifact(
         &self,
-        _request: Request<Streaming<UploadInputArtifactChunk>>,
+        request: Request<Streaming<UploadInputArtifactChunk>>,
     ) -> Result<Response<UploadInputArtifactResponse>, Status> {
-        Err(Status::unimplemented("the fake takes no files"))
+        use futures::StreamExt;
+        let mut stream = request.into_inner();
+        let mut data = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            data.extend_from_slice(&chunk?.data);
+        }
+        let mut script = self.script.lock().await;
+        let id = format!("in-{}", script.files.len() + 1);
+        script.files.insert(id.clone(), data);
+        Ok(Response::new(UploadInputArtifactResponse {
+            capability_artifact_id: id,
+            ..Default::default()
+        }))
     }
 
     type DownloadOutputArtifactStream =

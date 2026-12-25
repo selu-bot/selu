@@ -1638,6 +1638,7 @@ async fn dispatch_tool(
                 let prepared_args =
                     crate::agents::artifacts::prepare_attachment_artifacts_for_capability(
                         &artifacts,
+                        &db,
                         &user,
                         &thread,
                         &args,
@@ -2363,9 +2364,23 @@ where
         localization::localized_approval_message(owner, capability_id, tool_name, user_language)
     });
 
+    // The call says in its own words what it wants to do, or its skill
+    // worded it. A question nobody follows is read on a card that shows
+    // this sentence and nothing else.
+    let worded = approval_message.is_some();
+    // A file that goes along is named in the question: the person allows
+    // this file, not "a file".
+    let files = attached_file_names(state, user_id, args).await;
+    let approval_message =
+        approval_message.map(|message| with_files(message, &files, user_language));
+
     // The action in the words the user is shown for it.
     let summary = approval_message.clone().unwrap_or_else(|| {
-        crate::i18n::t_with_tool(user_language, "approval.action", &localized_tool_label)
+        with_files(
+            crate::i18n::t_with_tool(user_language, "approval.action", &localized_tool_label),
+            &files,
+            user_language,
+        )
     });
     // The same for the record: what was to be done, and what was done — as
     // the call itself says, as its skill worded it, or the tool's name
@@ -2539,6 +2554,27 @@ where
                 )
             };
             Ok(ToolDispatchResult::Blocked(msg))
+        }
+
+        // Nobody follows this run, so the question will be a card that
+        // holds one sentence. A call that does not say what it wants to do
+        // would be asked as "Action: <tool>": it goes back to the model
+        // for that sentence instead of in front of the person. A call
+        // with a text to send is read on the card as that text.
+        Some(ToolPolicy::Ask)
+            if !worded
+                && asking.notes.draft.is_none()
+                && matches!(channel, ChannelKind::NonInteractive) =>
+        {
+            info!(tool = %namespaced_name, "A call that needs an okay said nothing about itself and was sent back");
+            Ok(ToolDispatchResult::Done(format!(
+                "{}'{namespaced_name}': this call needs the person's okay, and it does not say what it \
+                 will do. Nothing was asked and nothing was done. Make the same call again with \
+                 `_approval_message`: one short plain sentence in the person's language that says \
+                 what will happen and with what (which page, which recipient, which file), so the \
+                 person can decide from that sentence alone.",
+                crate::llm::tool_loop::INVALID_ARGUMENTS
+            )))
         }
 
         Some(ToolPolicy::Ask) => {
@@ -3147,6 +3183,58 @@ fn extract_approval_message(args: &serde_json::Value, lang: &str) -> Option<Stri
         return None;
     }
     Some(truncate_for_approval(trimmed))
+}
+
+/// The names of the conversation files a call takes along (`attachments`
+/// with an `artifact_id`), for the question about it. A file that is no
+/// longer there is not named; the call itself then says so.
+async fn attached_file_names(
+    state: &AppState,
+    user_id: &str,
+    args: &serde_json::Value,
+) -> Vec<String> {
+    let Some(attachments) = args.get("attachments").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for attachment in attachments.iter().take(8) {
+        let Some(id) = attachment.get("artifact_id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let name = match crate::agents::artifacts::get_for_user(&state.artifacts, id, user_id).await
+        {
+            Some(file) => Some(file.filename),
+            None => sqlx::query_scalar::<_, String>(
+                "SELECT filename FROM thread_artifacts WHERE id = ? AND user_id = ?",
+            )
+            .bind(id)
+            .bind(user_id)
+            .fetch_optional(&state.db)
+            .await
+            .unwrap_or(None),
+        };
+        if let Some(name) = name {
+            names.push(name.chars().take(60).collect());
+        }
+    }
+    names
+}
+
+/// A question with the files it is about: "… (File: cake.jpg)".
+fn with_files(question: String, files: &[String], language: &str) -> String {
+    if files.is_empty() || files.iter().all(|name| question.contains(name.as_str())) {
+        return question;
+    }
+    let key = if files.len() == 1 {
+        "approval.with_file"
+    } else {
+        "approval.with_files"
+    };
+    format!(
+        "{question} ({}: {})",
+        crate::i18n::t(language, key),
+        files.join(", ")
+    )
 }
 
 fn truncate_for_approval(text: &str) -> String {
@@ -3848,6 +3936,26 @@ mod tests {
         assert!(stripped.get("_approval_message").is_none());
         assert!(stripped.get("_approval_message_i18n").is_none());
         assert_eq!(stripped.get("itemNames").unwrap(), &json!(["A"]));
+    }
+
+    #[test]
+    fn a_question_names_the_files_it_is_about() {
+        let one = vec!["cake.jpg".to_string()];
+        assert_eq!(
+            with_files("Send the picture to Anna".into(), &one, "en"),
+            "Send the picture to Anna (File: cake.jpg)"
+        );
+        let two = vec!["a.jpg".to_string(), "b.pdf".to_string()];
+        assert_eq!(
+            with_files("Aktion: Datei senden".into(), &two, "de"),
+            "Aktion: Datei senden (Dateien: a.jpg, b.pdf)"
+        );
+        // Named already, or nothing to name: as it was.
+        assert_eq!(
+            with_files("Send cake.jpg to Anna".into(), &one, "en"),
+            "Send cake.jpg to Anna"
+        );
+        assert_eq!(with_files("Add milk".into(), &[], "en"), "Add milk");
     }
 
     #[test]

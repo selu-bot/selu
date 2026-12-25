@@ -398,6 +398,14 @@ impl CapabilityGrpcClient {
                     chunk.error
                 ));
             }
+            // A file larger than a skill may hand over is given up while
+            // it arrives, not after it has been held whole.
+            if out.len() + chunk.data.len() > crate::agents::artifacts::MAX_ARTIFACT_BYTES {
+                return Err(anyhow!(
+                    "The file is larger than a skill may hand over ({} MB at most)",
+                    crate::agents::artifacts::MAX_ARTIFACT_BYTES / (1024 * 1024)
+                ));
+            }
             out.extend_from_slice(&chunk.data);
             if chunk.done {
                 break;
