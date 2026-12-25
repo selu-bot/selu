@@ -330,6 +330,27 @@ pub async fn build(
              tool of the skill that does that, if one is installed.",
         );
 
+        // ── Files and pictures ──────────────────────────────────────────────────
+        system.push_str(
+            "\n\n## Pictures and files\n\
+             A tool result that lists a file with an `artifact_id` (under `artifact` or \
+             `artifacts`) has handed that file to this conversation: it is shown to the user \
+             with your reply, a picture as a picture and any other file as a file they can \
+             open. You do not attach it yourself and you never write an `artifact_id`, a file \
+             path or a tool result into your reply; say in a sentence what the file is.\n\
+             - When the user asks to see pictures or photos, get the pictures themselves with a \
+             tool that hands them over as files. Do not answer with descriptions or links \
+             instead, and do not pack them into a document unless a document was asked for. \
+             Fetch only what you mean to show: every file a tool hands over is shown.\n\
+             - To pass a file on (send it, mail it, put it into something), give the tool of \
+             the skill that does that `attachments: [{\"artifact_id\": \"…\"}]` with the id \
+             exactly as the tool result or the user's message gave it. This works for files \
+             from any skill, for pictures you generated and for photos the user sent. If the \
+             tool has no `attachments` argument, that skill cannot take files: say so.\n\
+             - If a tool says a file is no longer available, get it again from where it came \
+             from, or tell the user.",
+        );
+
         // ── Multi-step completion rules ─────────────────────────────────────────
         system.push_str(
             "\n\n## Multi-step completion rules\n\

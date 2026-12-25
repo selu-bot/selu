@@ -532,13 +532,29 @@ pub async fn card_for_run(
             .collect::<Vec<_>>()
             .join("\n"),
     };
+    // The title is what every client shows of a question, and the only
+    // thing the app shows where the card is kept above the composer: it
+    // says what will happen. The question itself ("May I do this?") is the
+    // line under it.
+    let question = t(if waiting.len() == 1 {
+        "approval.card_title"
+    } else {
+        "approval.card_title_several"
+    });
+    let title = card_title(
+        &waiting
+            .iter()
+            .map(|a| a.summary.as_str())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap_or_else(|| question.clone());
+    let body_md = match (waiting.len(), &draft) {
+        (1, None) if title != question => question,
+        _ => body_md,
+    };
     let proposal = Proposal {
         kind: "approval".to_string(),
-        title: t(if waiting.len() == 1 {
-            "approval.card_title"
-        } else {
-            "approval.card_title_several"
-        }),
+        title,
         body_md,
         why: t("approval.card_why"),
         topic_key: format!("approval:{run_id}"),
@@ -575,6 +591,28 @@ pub async fn card_for_run(
     approvals::attach_card(db, &ids, &card.id).await?;
     outbox::announce(state, user_id, &card, Decision::Ask).await;
     Ok(Some(card))
+}
+
+/// What the questions of a card want to do, as its title: the one
+/// sentence, or several joined, cut where a title ends.
+fn card_title(summaries: &[&str]) -> Option<String> {
+    let said: Vec<&str> = summaries
+        .iter()
+        .map(|summary| summary.trim())
+        .filter(|summary| !summary.is_empty())
+        .collect();
+    if said.is_empty() {
+        return None;
+    }
+    let joined = said.join(" · ");
+    Some(if joined.chars().count() > 160 {
+        format!(
+            "{}…",
+            joined.chars().take(159).collect::<String>().trim_end()
+        )
+    } else {
+        joined
+    })
 }
 
 // ── Running out ──────────────────────────────────────────────────────────────

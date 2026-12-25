@@ -37,6 +37,8 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
         // ── English ──────────────────────────────────────────────────────
         let mut en = HashMap::new();
         en.insert("approval.action", "Action: {tool}");
+        en.insert("approval.with_file", "File");
+        en.insert("approval.with_files", "Files");
         en.insert(
             "learning.rule_title",
             "Shall I stop telling you about {what}?",
@@ -327,6 +329,8 @@ static TRANSLATIONS: LazyLock<HashMap<&'static str, HashMap<&'static str, &'stat
         // ── German ───────────────────────────────────────────────────────
         let mut de = HashMap::new();
         de.insert("approval.action", "Aktion: {tool}");
+        de.insert("approval.with_file", "Datei");
+        de.insert("approval.with_files", "Dateien");
         de.insert(
             "learning.rule_title",
             "Soll ich dir nichts mehr zu „{what}“ sagen?",
