@@ -130,19 +130,10 @@ pub async fn load_installed(
 
     for agent_id in rows.into_iter().flatten() {
         let agent_dir = dir.join(&agent_id);
-        match load_one(&agent_dir).await {
-            Ok(mut agent) => {
-                // The DB ID (= marketplace ID) is authoritative.  Override the
-                // YAML id so the in-memory map is keyed consistently with the
-                // DB and filesystem.
-                if agent.id != agent_id {
-                    tracing::warn!(
-                        db_id = %agent_id,
-                        yaml_id = %agent.id,
-                        "agent.yaml id differs from DB id — using DB id"
-                    );
-                    agent.id = agent_id.clone();
-                }
+        // The DB ID (= marketplace ID) is authoritative, and the skill's
+        // capabilities come under the keys this Selu gave them.
+        match crate::agents::capability_keys::load(db, &agent_id, &agent_dir).await {
+            Ok(agent) => {
                 tracing::info!(agent = %agent.id, "Loaded installed agent");
                 agents.insert(agent.id.clone(), agent);
             }
@@ -159,10 +150,10 @@ pub async fn load_installed(
     Ok(agents)
 }
 
-/// Load a single agent definition from a directory.
-///
-/// Public so that the marketplace installer can use it after extracting an
-/// agent archive.
+/// Read a skill package from a directory as it is written: its capabilities
+/// are under the names the package gives them. Everything that acts on an
+/// installed skill wants them under their keys instead and loads the package
+/// with `capability_keys::load`.
 pub async fn load_one(dir: &Path) -> Result<SkillDefinition> {
     load_one_with_mode(dir, false).await
 }

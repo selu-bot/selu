@@ -580,7 +580,8 @@ impl CapabilityRunner {
             format!("HTTPS_PROXY={}", proxy_url),
             format!("http_proxy={}", proxy_url),
             format!("https_proxy={}", proxy_url),
-            format!("SELU_CAPABILITY_ID={}", manifest.id),
+            // Its own package's name for the capability, not this Selu's key.
+            format!("SELU_CAPABILITY_ID={}", manifest.declared_id()),
         ];
         if let Some(scope) = scope_id {
             env_vars.push(format!("SELU_SESSION_ID={}", scope));

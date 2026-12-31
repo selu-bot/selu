@@ -9271,8 +9271,6 @@ entries:
       - ui/src/features/skills/SkillsPage.tsx
       - ui/src/features/people/PeoplePage.tsx
     docs_sections:
-      - user-guide/skills/who-has-which-skill
-      - user-guide/skills/installing-skills
       - user-guide/skills/overview
       - user-guide/selu/what-i-watch
       - user-guide/selu/activity
@@ -14186,3 +14184,111 @@ entries:
       Docs: selu-site branch `docs/pdf-uploads`, English and German, written
       in the same session. Not merged: the pages must name the Selu and app
       version that first carry this, and no such version exists yet.
+
+  - id: 2026-12-31-two-skills-one-capability-name
+    date: "2026-12-31"
+    pr:
+    area: capabilities
+    type: changed
+    audience: both
+    summary: "Two installed skills may call their capability the same and give their tools the same names: each keeps its own settings, permissions, watches and containers; a capability can be renamed with `formerly` without anyone setting it up again; an automatic skill update that needs the administrator is no longer applied by itself"
+    affected_files:
+      - crates/selu-orchestrator/migrations/0145_skill_capabilities.sql
+      - crates/selu-orchestrator/src/agents/capability_keys.rs
+      - crates/selu-orchestrator/src/agents/loader.rs
+      - crates/selu-orchestrator/src/agents/marketplace.rs
+      - crates/selu-orchestrator/src/agents/access.rs
+      - crates/selu-orchestrator/src/agents/context.rs
+      - crates/selu-orchestrator/src/agents/engine.rs
+      - crates/selu-orchestrator/src/agents/localization.rs
+      - crates/selu-orchestrator/src/capabilities/manifest.rs
+      - crates/selu-orchestrator/src/capabilities/runner.rs
+      - crates/selu-orchestrator/src/main.rs
+    docs_sections:
+      - reference/manifest-yaml-schema
+      - developer-guide/capabilities/manifest-yaml
+      - developer-guide/publishing/versioning
+      - user-guide/skills/overview
+      - user-guide/skills/installing-skills
+    details: |
+      Two faults met on 31 December 2026, on a Selu with one mail skill
+      connected and a second one, built from the same code, installed.
+
+      1. Automatic skill updates (Selu up to 1.1.0): a new version with one
+      more tool was installed by itself, found no permission for the new
+      tool, and the whole skill was taken out of use for everyone ("Needs
+      set-up") until an administrator finished the set-up. Nothing said so.
+      Now an update nobody asked for just now (the background check every
+      12 hours, and "Check for updates") is only applied when the skill is
+      in use afterwards as before. A version that would leave it waiting
+      (a tool without a permission, a new set-up step, a capability renamed
+      without `formerly`) is put aside: the installed version keeps running,
+      the skill shows "Update ready", and "Update now" leads through the
+      set-up as before. Updating by hand is unchanged.
+
+      2. What went wrong (Selu up to 1.1.0): everything a capability stores was
+      kept under the `id` its manifest gives it: what people entered, the
+      permissions of its tools, the link to an account, what the Selu
+      watches through it (`skill:<id>`), its containers, and the tool names
+      the model sees (`<id>__<tool>`). Two installed skills with the same
+      capability `id` therefore shared all of it. The model got the tools of
+      one of them only, a watch could be run against the other skill ("this
+      needs to be set up again"), and a person who had connected one skill
+      was told that the other one had been taken away from them.
+
+      Now:
+        - Every capability of every installed skill has a key of its own,
+          stored in the new table `skill_capabilities` (skill, the name the
+          package uses, key). The skill that was installed first keeps the
+          plain name as its key; a skill installed later whose name is taken
+          gets `<name>-2`, `<name>-3`, … A key never changes afterwards,
+          also not when the other skill is removed.
+        - Everything above is kept under the key. The model sees
+          `<key>__<tool>`; where a package's own texts (agent.md, prompt.md
+          and their translations) say `<name>__<tool>`, the Selu reads them
+          with the key. The container still gets the name its package uses
+          (`capability_id` in the gRPC request, `SELU_CAPABILITY_ID`).
+        - For skill developers: the manifest's `id` no longer has to be
+          unique across all installed skills. It is still what the tools are
+          called by on a Selu where no other skill has the name, so a name
+          of one's own stays the right choice.
+        - New optional manifest field `formerly: [<old id>, …]`. A package
+          that renames its capability lists the old name there; the
+          capability keeps its key, so settings, permissions and watches
+          stay as they are and nobody sets anything up again. Without
+          `formerly` a renamed capability is a new one and what was stored
+          under the old name is removed with it (as before). A Selu up to
+          1.1.0 ignores the field: there a rename still switches the skill
+          off until an administrator sets it up again and each person enters
+          their details again; a Selu with this change that is started
+          afterwards gives the capability back what was entered, and puts
+          the skill back in use when nothing is missing.
+        - Removing or updating a skill touches only its own keys: the
+          containers, settings and permissions of another skill with the
+          same capability name stay.
+        - Existing installations: at the first start after the update each
+          skill gets its keys in the order the skills were installed, and
+          where two shared a name, what was stored is told apart once: a
+          field only one of them asks for goes to that one; a field both ask
+          for goes with the person's other fields (someone who filled in
+          both skills keeps it for both); tool permissions that applied to
+          both are kept for both; the link to an account, the watches (with
+          how far they had read), trusted recipients and waiting questions
+          go with the skill the person uses. Nobody has to set anything up
+          again. A skill's own encrypted store is not moved.
+        - What the Selu says about a skill that is not among a person's
+          skills: only when that person entered something for this very
+          skill. An administrator is told where to give it to themselves
+          (System, Skills, "Who has this skill") instead of being told that
+          only the administrator can; and the sentence says that everything
+          the other tools can do still works.
+
+      API: nothing removed or renamed. `capability_id` in `/api/v1`
+      responses is the key (equal to the manifest's `id` unless another
+      installed skill had the name first); released iPhone apps and the web
+      app treat it as an opaque value.
+
+      Docs: selu-site branch `docs/two-skills-one-capability-name`, English
+      and German, written in the same session. Not merged: the pages name
+      the Selu version that first carries this (1.1.1), which is not
+      published yet.

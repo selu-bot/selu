@@ -7,7 +7,20 @@ use tokio::fs;
 /// Parsed capability manifest (capability.yaml inside agent's capabilities/ dir)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CapabilityManifest {
+    /// What everything of this capability is stored under. Read from a
+    /// package it is the package's own name for the capability; once the
+    /// skill is loaded it is the key this Selu gave it, which no other
+    /// skill has (`agents::capability_keys`).
     pub id: String,
+    /// The package's own name for the capability, when `id` is its key.
+    /// Empty for a manifest as it was read from the package.
+    #[serde(skip)]
+    pub declared_id: String,
+    /// The names this capability had in earlier versions of its package.
+    /// A capability that is renamed keeps what people set up for it when
+    /// its manifest says what it was called before.
+    #[serde(default)]
+    pub formerly: Vec<String>,
     pub class: CapabilityClass,
     pub image: String,
     #[serde(default)]
@@ -567,6 +580,16 @@ pub async fn load_from_dir(dir: &Path) -> Result<CapabilityManifest> {
 }
 
 impl CapabilityManifest {
+    /// The package's own name for this capability: what its translations
+    /// and its manifest on disk call it.
+    pub fn declared_id(&self) -> &str {
+        if self.declared_id.is_empty() {
+            &self.id
+        } else {
+            &self.declared_id
+        }
+    }
+
     /// Returns `true` when this capability opts into cross-conversation container sharing.
     pub fn is_shared(&self) -> bool {
         self.sharing

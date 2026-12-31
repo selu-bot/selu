@@ -475,6 +475,16 @@ async fn load_toolbox(
     toolbox.taken = crate::agents::access::taken_from(state, &access, user_id, &user_language)
         .await
         .context("Could not read which skills were taken from this person")?;
+    if !toolbox.taken.is_empty() {
+        toolbox.person_is_admin = sqlx::query_scalar!(
+            r#"SELECT is_admin as "is_admin!: i64" FROM users WHERE id = ?"#,
+            user_id
+        )
+        .fetch_optional(&state.db)
+        .await
+        .context("Could not read whether this person is an administrator")?
+        .is_some_and(|is_admin| is_admin != 0);
+    }
     Ok((selu, Arc::new(toolbox), user_language))
 }
 

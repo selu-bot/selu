@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT 1 as \"one!: i64\" FROM skills\n                   WHERE id = ? AND is_bundled = 0 AND setup_complete = 0",
+  "describe": {
+    "columns": [
+      {
+        "name": "one!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a1f3ce05444c4e6f03c7c06928f1b81b8c43f817f4c44f9aa0258263f83cb80e"
+}

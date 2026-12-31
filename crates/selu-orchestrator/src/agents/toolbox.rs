@@ -27,14 +27,20 @@ pub struct Toolbox {
     /// The names of skills this person used and no longer has. They bring
     /// nothing to the turn; the Selu is only told that they are gone.
     pub taken: Vec<String>,
+    /// Whether the person is an administrator of this Selu: one who can
+    /// give themselves a skill, and is told so instead of being sent to
+    /// "the person who looks after this Selu".
+    pub person_is_admin: bool,
 }
 
 impl Toolbox {
     /// Collect the capabilities of everything in the skills map.
     ///
-    /// Capability ids are one namespace. If two packages declare the same id,
-    /// the first one in id order keeps it and the other one's capability is
-    /// left out, with a warning.
+    /// A loaded skill has its capabilities under keys no other skill has
+    /// (`agents::capability_keys`), also when two packages call theirs by
+    /// the same name. Should two ever arrive under one key all the same,
+    /// the first skill in id order keeps it and the other one's capability
+    /// is left out, with a warning: nothing is ever handed to the wrong one.
     pub fn assemble(installed: &SkillMap) -> Self {
         let mut packages: Vec<&Arc<SkillDefinition>> = installed.values().collect();
         packages.sort_by(|a, b| a.id.cmp(&b.id));

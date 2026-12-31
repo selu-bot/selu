@@ -14,6 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use tracing::{info, warn};
 
+use crate::agents::capability_keys;
 use crate::agents::loader::{self, SkillDefinition};
 use crate::capabilities::CapabilityEngine;
 use crate::capabilities::discovery::{
@@ -733,12 +734,13 @@ pub async fn install_agent(
             docker_storage,
             &revision_id,
             None,
+            db,
         )
         .await
     }
     .await;
-    let agent_def = match prepared {
-        Ok(definition) => definition,
+    let (agent_def, keys) = match prepared {
+        Ok(prepared) => prepared,
         Err(error) => {
             docker_storage.mark_revision_failed(&revision_id).await?;
             let _ = tokio::fs::remove_dir_all(&staging_dir).await;
@@ -766,6 +768,7 @@ pub async fn install_agent(
         )
         .execute(&mut *tx)
         .await?;
+        capability_keys::store(&mut tx, &entry.id, &keys).await?;
         let current_path = agent_dir.to_string_lossy().to_string();
         let changed = sqlx::query!(
             "UPDATE agent_package_revisions
@@ -840,17 +843,9 @@ pub async fn complete_setup(
 ) -> Result<()> {
     validate_agent_id(agent_id)?;
     let agent_dir = Path::new(installed_dir).join(agent_id);
-    let mut agent_def = loader::load_one(&agent_dir).await?;
-
-    // The DB/marketplace ID is authoritative — override YAML id if it differs.
-    if agent_def.id != agent_id {
-        warn!(
-            agent = %agent_id,
-            yaml_id = %agent_def.id,
-            "agent.yaml id differs from DB id — using DB id"
-        );
-        agent_def.id = agent_id.to_owned();
-    }
+    // The DB/marketplace ID is authoritative, and the capabilities come
+    // under their keys.
+    let agent_def = capability_keys::load(db, agent_id, &agent_dir).await?;
 
     let changed = sqlx::query!(
         "UPDATE skills SET setup_complete = 1 WHERE id = ?",
@@ -900,37 +895,6 @@ pub fn is_newer_version(installed: &str, marketplace: &str) -> bool {
     }
 }
 
-/// Update an already-installed agent to a newer marketplace version.
-///
-/// The replacement package and images are fully staged before activation. The
-/// current directory is renamed into the retained revision area, the staged
-/// directory is renamed into place, and the DB revision switch is committed as
-/// one transaction. Any activation failure restores the old directory. The
-/// prior package and exact image IDs remain protected for 30 days.
-pub async fn update_agent(
-    entry: &MarketplaceEntry,
-    installed_dir: &str,
-    db: &SqlitePool,
-    agents: &Arc<ArcSwap<SkillMap>>,
-    docker: &bollard::Docker,
-    capabilities: &CapabilityEngine,
-    cred_store: &CredentialStore,
-    docker_storage: &DockerStorage,
-) -> Result<SkillDefinition> {
-    update_agent_with_progress(
-        entry,
-        installed_dir,
-        db,
-        agents,
-        docker,
-        capabilities,
-        cred_store,
-        docker_storage,
-        None,
-    )
-    .await
-}
-
 pub async fn update_agent_with_progress(
     entry: &MarketplaceEntry,
     installed_dir: &str,
@@ -942,6 +906,67 @@ pub async fn update_agent_with_progress(
     docker_storage: &DockerStorage,
     progress_tx: Option<tokio::sync::mpsc::UnboundedSender<PullProgress>>,
 ) -> Result<SkillDefinition> {
+    apply_update(
+        entry,
+        installed_dir,
+        db,
+        agents,
+        docker,
+        capabilities,
+        cred_store,
+        docker_storage,
+        progress_tx,
+        false,
+    )
+    .await?
+    .ok_or_else(|| anyhow::anyhow!("The update of '{}' was not applied", entry.id))
+}
+
+/// Would this package, put in the place of the installed one, leave the
+/// skill waiting for its administrator: a tool nobody has allowed or blocked
+/// yet, or a setting that has to be entered? When that cannot be told, yes.
+pub async fn update_asks_for_the_administrator(
+    db: &SqlitePool,
+    cred_store: &CredentialStore,
+    skill_id: &str,
+    staged: &SkillDefinition,
+) -> bool {
+    match agent_requires_setup(db, cred_store, skill_id, staged).await {
+        Ok(asks) => asks,
+        Err(error) => {
+            warn!(agent = %skill_id, %error, "Could not tell whether an update needs its administrator; it is not applied by itself");
+            true
+        }
+    }
+}
+
+/// Put a new package in the place of an installed skill's.
+///
+/// The replacement package and images are fully staged before activation. The
+/// current directory is renamed into the retained revision area, the staged
+/// directory is renamed into place, and the DB revision switch is committed as
+/// one transaction. Any activation failure restores the old directory. The
+/// prior package and exact image IDs remain protected for 30 days.
+///
+/// `unattended` is an update nobody asked for just now (the automatic one).
+/// It is only applied when the skill is in use afterwards as it was before:
+/// a package that would leave it waiting for its administrator is put aside,
+/// the skill goes on with the package it has, and `None` is returned. The
+/// update stays available, and applying it by hand leads through what it
+/// needs.
+#[allow(clippy::too_many_arguments)]
+async fn apply_update(
+    entry: &MarketplaceEntry,
+    installed_dir: &str,
+    db: &SqlitePool,
+    agents: &Arc<ArcSwap<SkillMap>>,
+    docker: &bollard::Docker,
+    capabilities: &CapabilityEngine,
+    cred_store: &CredentialStore,
+    docker_storage: &DockerStorage,
+    progress_tx: Option<tokio::sync::mpsc::UnboundedSender<PullProgress>>,
+    unattended: bool,
+) -> Result<Option<SkillDefinition>> {
     validate_agent_id(&entry.id)?;
     let agent_dir = Path::new(installed_dir).join(&entry.id);
     if !agent_dir.exists() {
@@ -967,13 +992,13 @@ pub async fn update_agent_with_progress(
         .current_revision_id(&entry.id)
         .await?
         .ok_or_else(|| anyhow::anyhow!("The installed agent image registry is not ready"))?;
-    let old_definition = loader::load_one(&agent_dir)
+    loader::load_one(&agent_dir)
         .await
         .with_context(|| format!("Installed agent '{}' could not be read", entry.id))?;
-    let old_cap_ids: Vec<String> = old_definition
-        .capability_manifests
-        .keys()
-        .cloned()
+    // Only this skill's own containers are stopped for the switch.
+    let old_cap_ids: Vec<String> = capability_keys::of_skill(db, &entry.id)
+        .await?
+        .into_values()
         .collect();
 
     info!(agent = %entry.id, from_url = %entry.archive_url, version = %entry.version, "Staging agent update");
@@ -998,18 +1023,30 @@ pub async fn update_agent_with_progress(
             docker_storage,
             &revision_id,
             progress_tx.as_ref(),
+            db,
         )
         .await
     }
     .await;
-    let agent_def = match prepared {
-        Ok(definition) => definition,
+    let (agent_def, keys) = match prepared {
+        Ok(prepared) => prepared,
         Err(error) => {
             docker_storage.mark_revision_failed(&revision_id).await?;
             let _ = tokio::fs::remove_dir_all(&staging_dir).await;
             return Err(error);
         }
     };
+
+    // Nobody is there to answer. An update is never what takes a skill out
+    // of use: until 1.1.0 a new version with one more tool switched the
+    // whole skill off, for everyone, until an administrator happened to
+    // look at it.
+    if unattended && update_asks_for_the_administrator(db, cred_store, &entry.id, &agent_def).await
+    {
+        docker_storage.mark_revision_failed(&revision_id).await?;
+        let _ = tokio::fs::remove_dir_all(&staging_dir).await;
+        return Ok(None);
+    }
 
     let paths = activation_paths(installed_dir, &entry.id, &old_revision_id, &revision_id).await?;
     let canonical_staging = tokio::fs::canonicalize(&staging_dir)
@@ -1112,6 +1149,9 @@ pub async fn update_agent_with_progress(
         )
         .execute(&mut *tx)
         .await?;
+        // The skill holds the keys of the new package from here on; a
+        // capability that is gone takes what was stored for it with it.
+        capability_keys::store(&mut tx, &entry.id, &keys).await?;
         let journal_deleted = sqlx::query(
             "DELETE FROM agent_package_activation_journal
              WHERE agent_id = ? AND old_revision_id = ? AND new_revision_id = ?",
@@ -1202,7 +1242,7 @@ pub async fn update_agent_with_progress(
     agents.store(Arc::new(new));
 
     info!(agent = %entry.id, version = %entry.version, setup_complete, "Agent updated");
-    Ok(agent_def)
+    Ok(Some(agent_def))
 }
 
 async fn prepare_agent_revision(
@@ -1214,7 +1254,8 @@ async fn prepare_agent_revision(
     docker_storage: &DockerStorage,
     revision_id: &str,
     progress_tx: Option<&tokio::sync::mpsc::UnboundedSender<PullProgress>>,
-) -> Result<SkillDefinition> {
+    db: &SqlitePool,
+) -> Result<(SkillDefinition, capability_keys::Plan)> {
     let mut agent_def = loader::load_one_strict(agent_dir)
         .await
         .with_context(|| format!("Failed to load staged agent from {}", agent_dir.display()))?;
@@ -1222,6 +1263,16 @@ async fn prepare_agent_revision(
         warn!(agent = %entry.id, yaml_id = %agent_def.id, "agent.yaml id differs from marketplace id — using marketplace id");
         agent_def.id = entry.id.clone();
     }
+    // The package's capabilities come under the keys they will have once it
+    // is active, before anything of it runs: a staged container is never
+    // handed what is stored under a name another skill has.
+    let keys = capability_keys::plan(
+        db,
+        &entry.id,
+        &capability_keys::Declared::of(&agent_def.capability_manifests),
+    )
+    .await?;
+    capability_keys::apply(&mut agent_def, &keys.keys);
 
     let manifest_images = agent_def
         .capability_manifests
@@ -1258,7 +1309,7 @@ async fn prepare_agent_revision(
         .await
         .context("Failed to validate staged dynamic capabilities")?;
 
-    Ok(agent_def)
+    Ok((agent_def, keys))
 }
 
 fn validate_capability_image_sets(
@@ -1359,9 +1410,15 @@ pub async fn agent_requires_setup(
     Ok(false)
 }
 
+/// Versions the automatic update put aside since Selu started, by skill.
+static PUT_ASIDE: std::sync::LazyLock<std::sync::Mutex<HashSet<(String, String)>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
+
 /// Perform auto-update for all agents that have `auto_update = 1`.
 ///
-/// Called periodically from the background task. Returns the number of agents updated.
+/// Called periodically from the background task. Returns the number of agents
+/// updated. A version that would leave its skill waiting for the
+/// administrator is not applied: see [`apply_update`].
 pub async fn auto_update_agents(
     marketplace_url: &str,
     installed_dir: &str,
@@ -1406,9 +1463,20 @@ pub async fn auto_update_agents(
             continue;
         }
 
+        // A version that was put aside because it needs the administrator
+        // is not fetched again every time: it waits to be applied by hand.
+        let waiting = (agent_id.clone(), entry.version.clone());
+        if PUT_ASIDE
+            .lock()
+            .map(|put_aside| put_aside.contains(&waiting))
+            .unwrap_or(false)
+        {
+            continue;
+        }
+
         info!(agent = %agent_id, from = %installed_version, to = %entry.version, "Auto-updating agent");
 
-        match update_agent(
+        match apply_update(
             entry,
             installed_dir,
             db,
@@ -1417,12 +1485,20 @@ pub async fn auto_update_agents(
             capabilities,
             cred_store,
             docker_storage,
+            None,
+            true,
         )
         .await
         {
-            Ok(_) => {
+            Ok(Some(_)) => {
                 updated += 1;
                 info!(agent = %agent_id, version = %entry.version, "Auto-update completed");
+            }
+            Ok(None) => {
+                info!(agent = %agent_id, installed = %installed_version, version = %entry.version, "An update needs the administrator and was not applied by itself; the skill goes on as it is");
+                if let Ok(mut put_aside) = PUT_ASIDE.lock() {
+                    put_aside.insert(waiting);
+                }
             }
             Err(e) => {
                 // Log but don't fail the whole batch
@@ -1432,49 +1508,6 @@ pub async fn auto_update_agents(
     }
 
     Ok(updated)
-}
-
-async fn capability_ids_used_by_other_agents(
-    installed_dir: &str,
-    db: &SqlitePool,
-    agents: &Arc<ArcSwap<SkillMap>>,
-    excluded_agent_id: &str,
-) -> Result<HashSet<String>> {
-    let rows: Vec<(String, i64)> = sqlx::query!(
-        r#"SELECT id AS "id!", is_bundled FROM skills WHERE id <> ?"#,
-        excluded_agent_id
-    )
-    .fetch_all(db)
-    .await?
-    .into_iter()
-    .map(|row| (row.id, row.is_bundled))
-    .collect();
-    let active = agents.load_full();
-    let mut capability_ids = HashSet::new();
-    for (agent_id, is_bundled) in rows {
-        validate_agent_id(&agent_id)
-            .with_context(|| format!("Installed agent '{}' has an unsafe database id", agent_id))?;
-        if is_bundled == 1 {
-            let definition = active.get(&agent_id).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Cannot prove credential ownership because bundled agent '{}' is not loaded",
-                    agent_id
-                )
-            })?;
-            capability_ids.extend(definition.capability_manifests.keys().cloned());
-            continue;
-        }
-
-        let path = Path::new(installed_dir).join(&agent_id);
-        let definition = loader::load_one_strict(&path).await.with_context(|| {
-            format!(
-                "Cannot prove credential ownership because installed agent '{}' is unreadable",
-                agent_id
-            )
-        })?;
-        capability_ids.extend(definition.capability_manifests.keys().cloned());
-    }
-    Ok(capability_ids)
 }
 
 /// Uninstall an agent by moving its package to a retained tombstone first, then
@@ -1531,23 +1564,21 @@ pub async fn uninstall_agent(
     };
     let active_definition = agents.load().get(agent_id).cloned();
     let disk_definition = if active_definition.is_none() {
-        loader::load_one(package_source)
+        capability_keys::load(db, agent_id, package_source)
             .await
             .ok()
-            .map(|mut definition| {
-                definition.id = agent_id.to_string();
-                Arc::new(definition)
-            })
+            .map(Arc::new)
     } else {
         None
     };
     let definition_for_restore = active_definition.or(disk_definition);
-    let cap_ids: Vec<String> = definition_for_restore
-        .as_ref()
-        .map(|definition| definition.capability_manifests.keys().cloned().collect())
-        .unwrap_or_default();
-    let capabilities_used_elsewhere =
-        capability_ids_used_by_other_agents(installed_dir, db, agents, agent_id).await?;
+    // What is stopped and removed is what is stored under this skill's own
+    // keys, which no other skill has: a skill whose package calls its
+    // capability by the same name is not touched.
+    let cap_ids: Vec<String> = capability_keys::of_skill(db, agent_id)
+        .await?
+        .into_values()
+        .collect();
 
     let network_rows = sqlx::query(
         "SELECT user_id, capability_id FROM user_network_access_policies WHERE agent_id = ?
@@ -1610,33 +1641,9 @@ pub async fn uninstall_agent(
                 .with_context(|| format!("Failed to execute uninstall statement: {statement}"))?;
         }
 
-        for cap_id in &cap_ids {
-            if capabilities_used_elsewhere.contains(cap_id) {
-                continue;
-            }
-            // Whatever is keyed by the capability goes with its last skill:
-            // tool policies, credentials and the network log.
-            for statement in [
-                "DELETE FROM tool_policies WHERE capability_id = ?",
-                "DELETE FROM global_tool_policies WHERE capability_id = ?",
-                "DELETE FROM system_credentials WHERE capability_id = ?",
-                "DELETE FROM user_credentials WHERE capability_id = ?",
-                "DELETE FROM egress_log WHERE capability_id = ?",
-                // Every person's private store of it is removed by the
-                // reaper's next round; nothing can use one from here on.
-                "UPDATE skill_stores SET status = 'wiping' WHERE capability_id = ?",
-                "DELETE FROM skill_connections WHERE capability_id = ?",
-                "DELETE FROM recipient_trust WHERE capability_id = ?",
-            ] {
-                sqlx::query(statement)
-                    .bind(cap_id)
-                    .execute(&mut *tx)
-                    .await
-                    .with_context(|| {
-                        format!("Failed to execute uninstall statement: {statement}")
-                    })?;
-            }
-        }
+        // Whatever is keyed by one of its capabilities goes with the skill:
+        // tool policies, credentials, the network log.
+        capability_keys::release_all(&mut tx, agent_id).await?;
 
         let deleted = sqlx::query!("DELETE FROM skills WHERE id = ?", agent_id)
             .execute(&mut *tx)

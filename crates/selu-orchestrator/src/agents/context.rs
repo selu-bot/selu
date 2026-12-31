@@ -164,18 +164,41 @@ fn skills_prompt(selu: &SkillDefinition, toolbox: &Toolbox, user_language: &str)
         sections.push_str(&section);
     }
     if !toolbox.taken.is_empty() {
-        out.push_str(
-            "\n\n# Skills this person no longer has\n\
-             The person who looks after this Selu took these skills away from this person: ",
-        );
-        out.push_str(&toolbox.taken.join(", "));
-        out.push_str(
-            ". You have none of their tools. If the person asks for something that needed \
-             one of them, or something you were asked to do later needs one, say plainly that \
-             this skill is no longer part of their Selu and that only the person who looks \
-             after this Selu can give it back. Do not try to do it another way and do not \
-             pretend it was done.",
-        );
+        out.push_str("\n\n# Skills this person no longer has\n");
+        if toolbox.person_is_admin {
+            // An administrator is not sent to "the person who looks after
+            // this Selu": that is them, and they may not have been the one
+            // who chose.
+            out.push_str(
+                "These skills are installed on this Selu and this person used them, but \
+                 they are not among the people the skills are for right now: ",
+            );
+            out.push_str(&toolbox.taken.join(", "));
+            out.push_str(
+                ". You have none of their tools. This person is an administrator of this \
+                 Selu. If they ask for something that needed one of these skills, or \
+                 something you were asked to do later needs one, say plainly that this skill \
+                 is not part of their Selu at the moment, and that they can give it to \
+                 themselves in the web app under System, Skills: open the skill and add \
+                 themselves under \"Who has this skill\". Do not say that someone took it \
+                 away from them. Only these skills are affected: everything your other tools \
+                 can do, you still do. Do not try to do it another way and do not pretend it \
+                 was done.",
+            );
+        } else {
+            out.push_str(
+                "The person who looks after this Selu took these skills away from this person: ",
+            );
+            out.push_str(&toolbox.taken.join(", "));
+            out.push_str(
+                ". You have none of their tools. If the person asks for something that needed \
+                 one of them, or something you were asked to do later needs one, say plainly that \
+                 this skill is no longer part of their Selu and that only the person who looks \
+                 after this Selu can give it back. Only these skills are affected: everything \
+                 your other tools can do, you still do. Do not try to do it another way and do \
+                 not pretend it was done.",
+            );
+        }
     }
     if !sections.is_empty() {
         out.push_str(

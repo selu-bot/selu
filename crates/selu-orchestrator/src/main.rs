@@ -101,6 +101,14 @@ async fn main() -> Result<()> {
         );
     }
 
+    // ── Every capability of every installed skill has its own key ─────────────
+    // Before anything is loaded: skills from before there were keys get
+    // theirs here, and two that shared a capability's name are told apart.
+    let enc_key = parse_key(&cfg.encryption_key)?;
+    let cred_store = CredentialStore::new(db.clone(), enc_key);
+    let given = agents::capability_keys::settle(&db, &cfg.installed_agents_dir).await?;
+    agents::capability_keys::resume(&db, &cred_store, &cfg.installed_agents_dir, &given).await;
+
     // ── Load installed skills from DB + filesystem ────────────────────────────
     let mut agent_defs = agents::loader::load_installed(&db, &cfg.installed_agents_dir).await?;
 
@@ -112,10 +120,6 @@ async fn main() -> Result<()> {
         "Loaded {} skill package(s) (including the assistant's own)",
         agent_defs.len()
     );
-
-    // ── Credential store ──────────────────────────────────────────────────────
-    let enc_key = parse_key(&cfg.encryption_key)?;
-    let cred_store = CredentialStore::new(db.clone(), enc_key);
 
     // ── Capability subsystem ──────────────────────────────────────────────────
     let egress_registry = egress_proxy::new_registry();
