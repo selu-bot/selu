@@ -287,10 +287,20 @@ impl DockerStorage {
                     passed_manifest.id
                 )
             })?;
-        crate::agents::capability_keys::apply_to_manifest(
-            &mut active_manifest,
-            &passed_manifest.id,
-        );
+        // With all the skill's keys: its notes may name a tool of another of
+        // its capabilities. A capability that has no stored key is compared
+        // under the one it was loaded with.
+        let mut keys = crate::agents::capability_keys::of_skill(&self.db, agent_id).await?;
+        keys.entry(active_manifest.id.clone())
+            .or_insert_with(|| passed_manifest.id.clone());
+        if !crate::agents::capability_keys::apply_to_manifest(&mut active_manifest, &keys)
+            || active_manifest.id != passed_manifest.id
+        {
+            return Err(anyhow!(
+                "Capability '{}' is not part of the current agent revision",
+                passed_manifest.id
+            ));
+        }
         if !manifest_matches_current_revision(passed_manifest, &active_manifest)? {
             return Err(anyhow!(
                 "Capability '{}' changed while the invocation was waiting; retry with the current agent revision",

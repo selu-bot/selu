@@ -22,6 +22,16 @@ CREATE TABLE skill_capabilities (
     declared_id TEXT NOT NULL,
     -- What everything of this capability is stored under.
     key         TEXT NOT NULL UNIQUE,
+    -- 0 until core has looked whether something of this capability is still
+    -- stored under a name from before it had this key (a name it shared with
+    -- another skill, or one it had before a rename) and has moved it here.
+    -- A capability that gets its key with a new package has nothing there.
+    settled     INTEGER NOT NULL DEFAULT 0,
+    -- 1 while the installed package has no capability of this name any
+    -- more. What is stored under the key is kept, for nobody else, until the
+    -- skill is removed: an update never deletes what people entered, and a
+    -- later package can say that a capability is this one (`formerly`).
+    retired     INTEGER NOT NULL DEFAULT 0,
     created_at  TEXT NOT NULL DEFAULT (datetime('now')),
     PRIMARY KEY (skill_id, declared_id)
 );

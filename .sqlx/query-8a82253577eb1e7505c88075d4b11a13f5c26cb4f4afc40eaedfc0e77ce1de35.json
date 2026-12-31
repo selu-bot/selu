@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT declared_id, key FROM skill_capabilities WHERE skill_id = ? AND retired = 0",
+  "describe": {
+    "columns": [
+      {
+        "name": "declared_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "skill_capabilities",
+            "name": "declared_id"
+          }
+        }
+      },
+      {
+        "name": "key",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "skill_capabilities",
+            "name": "key"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "8a82253577eb1e7505c88075d4b11a13f5c26cb4f4afc40eaedfc0e77ce1de35"
+}

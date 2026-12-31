@@ -120,11 +120,13 @@ pub async fn load_installed(
 ) -> Result<HashMap<String, SkillDefinition>> {
     let mut agents = HashMap::new();
 
-    let rows =
-        sqlx::query_scalar!("SELECT id FROM skills WHERE setup_complete = 1 AND is_bundled = 0")
-            .fetch_all(db)
-            .await
-            .context("Failed to query installed skills")?;
+    let rows = sqlx::query_scalar!(
+        "SELECT id FROM skills WHERE setup_complete = 1 AND is_bundled = 0
+             ORDER BY installed_at, rowid"
+    )
+    .fetch_all(db)
+    .await
+    .context("Failed to query installed skills")?;
 
     let dir = Path::new(installed_dir);
 

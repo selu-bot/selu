@@ -1149,8 +1149,9 @@ async fn apply_update(
         )
         .execute(&mut *tx)
         .await?;
-        // The skill holds the keys of the new package from here on; a
-        // capability that is gone takes what was stored for it with it.
+        // The skill holds the keys of the new package from here on; the
+        // key of a capability that is gone is set aside with what was
+        // stored for it, until the skill is removed.
         capability_keys::store(&mut tx, &entry.id, &keys).await?;
         let journal_deleted = sqlx::query(
             "DELETE FROM agent_package_activation_journal
@@ -1575,10 +1576,7 @@ pub async fn uninstall_agent(
     // What is stopped and removed is what is stored under this skill's own
     // keys, which no other skill has: a skill whose package calls its
     // capability by the same name is not touched.
-    let cap_ids: Vec<String> = capability_keys::of_skill(db, agent_id)
-        .await?
-        .into_values()
-        .collect();
+    let cap_ids: Vec<String> = capability_keys::every_key_of(db, agent_id).await?;
 
     let network_rows = sqlx::query(
         "SELECT user_id, capability_id FROM user_network_access_policies WHERE agent_id = ?

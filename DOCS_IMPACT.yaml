@@ -14256,8 +14256,15 @@ entries:
           that renames its capability lists the old name there; the
           capability keeps its key, so settings, permissions and watches
           stay as they are and nobody sets anything up again. Without
-          `formerly` a renamed capability is a new one and what was stored
-          under the old name is removed with it (as before). A Selu up to
+          `formerly` a renamed capability is a new one that starts empty
+          (permissions, what people entered). What was stored under the old
+          name is no longer deleted by the update: it is set aside, used by
+          nobody, and goes when the skill is removed; a later version that
+          has the old capability again, or names it in `formerly` for a
+          capability that is new in that version, gets it back. (A
+          capability that already ran under its new name without `formerly`
+          keeps what it has since then; adding `formerly` afterwards does
+          not merge the two.) A Selu up to
           1.1.0 ignores the field: there a rename still switches the skill
           off until an administrator sets it up again and each person enters
           their details again; a Selu with this change that is started
@@ -14271,7 +14278,9 @@ entries:
           where two shared a name, what was stored is told apart once: a
           field only one of them asks for goes to that one; a field both ask
           for goes with the person's other fields (someone who filled in
-          both skills keeps it for both); tool permissions that applied to
+          both skills keeps it for both, and where nothing tells the two
+          apart each skill has it — a field is never taken from the skill
+          that could read it before); tool permissions that applied to
           both are kept for both; the link to an account, the watches (with
           how far they had read), trusted recipients and waiting questions
           go with the skill the person uses. Nobody has to set anything up
