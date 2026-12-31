@@ -106,7 +106,18 @@ async fn main() -> Result<()> {
     // theirs here, and two that shared a capability's name are told apart.
     let enc_key = parse_key(&cfg.encryption_key)?;
     let cred_store = CredentialStore::new(db.clone(), enc_key);
-    let given = agents::capability_keys::settle(&db, &cfg.installed_agents_dir).await?;
+    // Selu starts either way. If this fails, nothing was changed: each skill
+    // gets its keys while it is loaded, and what two skills had stored under
+    // one name stays with the one that is loaded first.
+    let given = match agents::capability_keys::settle(&db, &cfg.installed_agents_dir).await {
+        Ok(given) => given,
+        Err(error) => {
+            tracing::error!(
+                "Could not give the installed skills their capability keys before loading them: {error:#}"
+            );
+            Vec::new()
+        }
+    };
     agents::capability_keys::resume(&db, &cred_store, &cfg.installed_agents_dir, &given).await;
 
     // ── Load installed skills from DB + filesystem ────────────────────────────
