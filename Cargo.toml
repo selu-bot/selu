@@ -100,6 +100,19 @@ aws-smithy-runtime-api = "1"
 bytes = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 
+# PDF: reading (pages, text, bookmarks, locks) and drawing a page as a picture.
+# Both are pure Rust, so the image needs no system packages for them.
+pdf_oxide = { version = "0.3.82", default-features = false, features = ["legacy-crypto"] }
+hayro = "0.10"
+
 # Cron expression parsing and scheduling
 cron = "0.17"
 chrono-tz = "0.10"
+
+# What Selu depends on is built with light optimisation in debug and test
+# builds too. With the PDF crates, an unoptimised build is past what the
+# macOS linker can index for unwinding (a warning on every build), and
+# reading a long PDF in a test takes many times longer. Selu's own crates
+# and release builds are not touched by this.
+[profile.dev.package."*"]
+opt-level = 1

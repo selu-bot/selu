@@ -517,6 +517,7 @@ async fn a_photo_sent_meanwhile_is_shown_to_the_turn_and_is_not_what_it_made() {
             filename: "plant.png".into(),
             mime_type: "image/png".into(),
             data: one_pixel(),
+            kept: None,
         }],
     )
     .await;

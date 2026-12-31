@@ -153,6 +153,10 @@ pub fn builtin_risk(tool_name: &str) -> Option<Risk> {
         | BUILTIN_UPDATE_PERSONA
         | BUILTIN_IMAGE_GENERATE
         | BUILTIN_IMAGE_EDIT
+        | BUILTIN_DOCUMENT_READ
+        | BUILTIN_DOCUMENT_SEARCH
+        | BUILTIN_DOCUMENT_VIEW
+        | BUILTIN_DOCUMENT_OUTLINE
         | BUILTIN_SUPPRESS_REPLY => Some(Risk::Own),
         // Posted where everybody can read it.
         BUILTIN_SUBMIT_FEEDBACK => Some(Risk::External),
@@ -296,6 +300,14 @@ pub async fn get_effective_policy(
             // Image tools: if the admin configured an image model (the only way these
             // tools appear in the spec), default to Allow rather than blocking silently.
             BUILTIN_IMAGE_GENERATE | BUILTIN_IMAGE_EDIT => {
+                return Ok(Some(ToolPolicy::Allow));
+            }
+            // Reading a PDF of the person's own conversation changes
+            // nothing and leaves the machine with nothing.
+            BUILTIN_DOCUMENT_READ
+            | BUILTIN_DOCUMENT_SEARCH
+            | BUILTIN_DOCUMENT_VIEW
+            | BUILTIN_DOCUMENT_OUTLINE => {
                 return Ok(Some(ToolPolicy::Allow));
             }
             // Feedback: default to Ask — user must confirm before public posting.
@@ -529,6 +541,13 @@ pub const BUILTIN_MEMORY_SEARCH: &str = "memory_search";
 /// Tool name for the memory_list built-in (BM25 long-term memory).
 pub const BUILTIN_MEMORY_LIST: &str = "memory_list";
 
+/// Tool names for reading a PDF of the person's own conversations
+/// (see `documents::tools`).
+pub const BUILTIN_DOCUMENT_READ: &str = "document_read";
+pub const BUILTIN_DOCUMENT_SEARCH: &str = "document_search";
+pub const BUILTIN_DOCUMENT_VIEW: &str = "document_view";
+pub const BUILTIN_DOCUMENT_OUTLINE: &str = "document_outline";
+
 /// Tool name for the image_generate built-in (image generation).
 pub const BUILTIN_IMAGE_GENERATE: &str = "image_generate";
 
@@ -747,6 +766,10 @@ mod tests {
             BUILTIN_UPDATE_PERSONA,
             BUILTIN_IMAGE_GENERATE,
             BUILTIN_IMAGE_EDIT,
+            BUILTIN_DOCUMENT_READ,
+            BUILTIN_DOCUMENT_SEARCH,
+            BUILTIN_DOCUMENT_VIEW,
+            BUILTIN_DOCUMENT_OUTLINE,
             BUILTIN_SUPPRESS_REPLY,
         ] {
             assert_eq!(builtin_risk(own), Some(Risk::Own), "{own}");

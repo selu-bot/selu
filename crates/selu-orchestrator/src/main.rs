@@ -12,6 +12,7 @@ mod config;
 mod devices;
 #[cfg(test)]
 mod docs_impact;
+mod documents;
 mod i18n;
 mod llm;
 mod notifications;
@@ -244,6 +245,23 @@ async fn main() -> Result<()> {
             interval.tick().await;
             if let Err(e) = capabilities::cleanup_expired_workspaces(&ttl_state).await {
                 tracing::error!("Workspace TTL cleanup error: {e}");
+            }
+        }
+    });
+
+    // Files that were put into a conversation and never sent: looked for
+    // every hour, let go of after a day.
+    let unsent_state = state.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
+        loop {
+            interval.tick().await;
+            match api::files::forget_unsent(&unsent_state, api::files::UNSENT_FILE_HOURS).await {
+                Ok(0) => {}
+                Ok(count) => tracing::info!(count, "Files that were never sent were let go of"),
+                Err(error) => {
+                    tracing::warn!("Could not look for files that were never sent: {error:#}")
+                }
             }
         }
     });

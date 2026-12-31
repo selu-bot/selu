@@ -1,10 +1,12 @@
-import { ArrowUp, AudioLines, CornerDownLeft, ImagePlus, LockKeyhole, Reply, Slash, X } from 'lucide-react'
+import { ArrowUp, AudioLines, CornerDownLeft, FileText, ImagePlus, LockKeyhole, Paperclip, Reply, Slash, X } from 'lucide-react'
 import { FormEvent, KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { SlashCommand } from '../api'
 import { t } from '../i18n'
 import { useSeluIdentity } from './SeluIdentity'
 import type { CardReply } from '../shared/cardQuote'
 import { PHOTO_ACCEPT, type SelectedPhoto } from '../shared/photoUploads'
+import { FILE_ACCEPT, fileStatus, filesUnderWay, type SelectedFile } from '../shared/fileUploads'
+import { useFileDrop } from '../shared/useFileDrop'
 
 type ComposerProps = {
   value: string
@@ -16,10 +18,16 @@ type ComposerProps = {
   commands: SlashCommand[]
   photos: SelectedPhoto[]
   supportsPhotoUploads: boolean
+  /** PDFs on the message: on their way to the server, or there. */
+  files?: SelectedFile[]
+  /** This Selu takes PDFs: they can be chosen, dropped onto the page and pasted. */
+  supportsFileUploads?: boolean
   photoSelectionBusy?: boolean
   onChange: (value: string) => void
+  /** What was chosen, dropped or pasted: photos, and PDFs where this Selu takes them. */
   onAddPhotos: (files: File[]) => void
   onRemovePhoto: (id: string) => void
+  onRemoveFile?: (id: string) => void
   onSend: () => void
   /** Start a voice conversation here. Only given when this Selu holds voice conversations itself: without it there is no voice control at all. */
   onTalk?: () => void
@@ -28,7 +36,7 @@ type ComposerProps = {
   onCancelReply?: () => void
 }
 
-export function Composer({ value, disabled, busy, steering = false, commands, photos, supportsPhotoUploads, photoSelectionBusy = false, onChange, onAddPhotos, onRemovePhoto, onSend, onTalk, reply = null, onCancelReply }: ComposerProps) {
+export function Composer({ value, disabled, busy, steering = false, commands, photos, supportsPhotoUploads, files = NO_FILES, supportsFileUploads = false, photoSelectionBusy = false, onChange, onAddPhotos, onRemovePhoto, onRemoveFile, onSend, onTalk, reply = null, onCancelReply }: ComposerProps) {
   const field = useRef<HTMLTextAreaElement>(null)
   const name = useSeluIdentity().name
   const placeholder = t('placeholder').replace('{name}', name)
@@ -47,13 +55,18 @@ export function Composer({ value, disabled, busy, steering = false, commands, ph
   const hinted = argumentHint(commands, value)
   useEffect(() => { setHighlight(0); setDismissed(false) }, [value])
 
+  // A message waits for a file that is still on its way.
+  const canSend = Boolean(value.trim() || photos.length || files.length) && !filesUnderWay(files)
+  const takesFiles = supportsPhotoUploads || supportsFileUploads
+  const dragging = useFileDrop(onAddPhotos, takesFiles && !disabled)
+
   const choose = (command: SlashCommand) => {
     onChange(command.command)
     field.current?.focus()
   }
   const submit = (event?: FormEvent) => {
     event?.preventDefault()
-    if (!disabled && (value.trim() || photos.length > 0)) onSend()
+    if (!disabled && canSend) onSend()
   }
   const keyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (suggestions.length) {
@@ -70,15 +83,17 @@ export function Composer({ value, disabled, busy, steering = false, commands, ph
   // The way out of answering a card. The field keeps the keyboard.
   const cancelReply = () => { onCancelReply?.(); field.current?.focus() }
   const menuOpen = suggestions.length > 0
-  const canSend = Boolean(value.trim() || photos.length)
 
   return <div className="composer-wrap" onKeyDown={(event) => { if (backsOutOfReply(event, reply !== null)) { event.preventDefault(); cancelReply() } }}>
     {reply && <ReplyBar reply={reply} name={name} onClose={cancelReply} />}
     <form className="composer" onSubmit={submit}>
+      {dragging && <div className="file-drop-hint" role="status">{supportsFileUploads ? t('dropFilesHere') : t('dropPhotosHere')}</div>}
       <PhotoPreviewStrip photos={photos} disabled={disabled} onRemove={onRemovePhoto} />
-      {supportsPhotoUploads && <PhotoPickerButton
+      <FileChipStrip files={files} disabled={disabled} onRemove={(id) => onRemoveFile?.(id)} />
+      {takesFiles && <PhotoPickerButton
         className="composer-tool photo-picker-button"
         disabled={disabled || photoSelectionBusy}
+        withFiles={supportsFileUploads}
         onSelect={onAddPhotos}
       />}
       {commands.length > 0 && <button
@@ -95,6 +110,11 @@ export function Composer({ value, disabled, busy, steering = false, commands, ph
         value={value}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={keyDown}
+        onPaste={(event) => {
+          // A picture or a PDF that was copied: it joins the message. Text is pasted as ever.
+          const pasted = Array.from(event.clipboardData?.files ?? [])
+          if (pasted.length && takesFiles) { event.preventDefault(); onAddPhotos(pasted) }
+        }}
         placeholder={busy ? t('waitForReply') : steering ? t('steerPlaceholder').replace('{name}', name) : placeholder}
         aria-label={placeholder}
         aria-autocomplete="list"
@@ -163,14 +183,18 @@ export function ReplyBar({ reply, name, onClose }: { reply: CardReply; name: str
   </div>
 }
 
-export function PhotoPickerButton({ className, disabled, onSelect }: { className: string; disabled: boolean; onSelect: (files: File[]) => void }) {
+const NO_FILES: SelectedFile[] = []
+
+/** The button that opens the file chooser: for photos, and for PDFs too where `withFiles`. */
+export function PhotoPickerButton({ className, disabled, withFiles = false, onSelect }: { className: string; disabled: boolean; withFiles?: boolean; onSelect: (files: File[]) => void }) {
   const input = useRef<HTMLInputElement>(null)
+  const label = withFiles ? t('addPhotosOrFiles') : t('addPhotos')
   return <>
     <input
       ref={input}
       className="photo-input"
       type="file"
-      accept={PHOTO_ACCEPT}
+      accept={withFiles ? FILE_ACCEPT : PHOTO_ACCEPT}
       multiple
       disabled={disabled}
       onChange={(event) => {
@@ -182,12 +206,38 @@ export function PhotoPickerButton({ className, disabled, onSelect }: { className
     <button
       type="button"
       className={className}
-      aria-label={t('addPhotos')}
-      title={t('addPhotos')}
+      aria-label={label}
+      title={label}
       disabled={disabled}
       onClick={() => input.current?.click()}
-    ><ImagePlus /></button>
+    >{withFiles ? <Paperclip /> : <ImagePlus />}</button>
   </>
+}
+
+/** The PDFs on a message that is being written: name, pages and size, or how far the file is. */
+export function FileChipStrip({ files, disabled, onRemove }: { files: SelectedFile[]; disabled: boolean; onRemove: (id: string) => void }) {
+  if (!files.length) return null
+  return <ul className="file-chip-strip" aria-label={t('selectedFiles')}>
+    {files.map((file) => {
+      const underWay = file.progress !== null
+      return <li className={`file-chip${underWay ? ' is-uploading' : ''}`} key={file.id}>
+        <FileText aria-hidden="true" />
+        <span className="file-chip-words">
+          <span className="file-chip-name" title={file.filename}>{file.filename}</span>
+          <small role={underWay ? 'status' : undefined}>{fileStatus(file)}</small>
+        </span>
+        {underWay && <progress className="file-chip-progress" max={1} value={file.progress ?? 0} aria-label={`${t('fileUploadProgress')}: ${file.filename}`} />}
+        <button
+          type="button"
+          className="file-chip-remove"
+          aria-label={`${t('removeFile')}: ${file.filename}`}
+          title={t('removeFile')}
+          disabled={disabled}
+          onClick={() => onRemove(file.id)}
+        ><X aria-hidden="true" /></button>
+      </li>
+    })}
+  </ul>
 }
 
 export function PhotoPreviewStrip({ photos, disabled, onRemove }: { photos: SelectedPhoto[]; disabled: boolean; onRemove: (id: string) => void }) {

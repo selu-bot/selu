@@ -292,6 +292,16 @@ pub async fn set_tool_pictures(db: &SqlitePool, choice: &str) -> Result<(), Serv
         .map_err(ServiceError::operation)
 }
 
+/// Choose how a PDF reaches the main model: `auto`, `text` or `tools`.
+pub async fn set_documents(db: &SqlitePool, choice: &str) -> Result<(), ServiceError> {
+    let reading = crate::documents::reading::Reading::parse(choice.trim()).ok_or(
+        ServiceError::Validation("documents must be auto, text or tools"),
+    )?;
+    crate::documents::reading::set_reading(db, reading)
+        .await
+        .map_err(ServiceError::operation)
+}
+
 /// Choose the model for small helper jobs (titles, fact extraction, …).
 /// Both values empty clears the choice: helper jobs use the main model again.
 pub async fn set_default_utility_model(

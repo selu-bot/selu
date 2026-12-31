@@ -103,6 +103,12 @@ struct AgentsResponse {
     tool_pictures: &'static str,
     /// What that comes to with the main model chosen right now.
     tool_pictures_shown: bool,
+    /// How a PDF reaches the main model: `auto`, `text` or `tools` (see
+    /// `documents::reading`).
+    documents: &'static str,
+    /// Whether, with the main model chosen right now and `auto`, a short
+    /// PDF goes to the model as the file it is.
+    documents_as_file: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -365,6 +371,9 @@ struct DefaultsRequest {
     /// `auto`, `on` or `off`: whether pictures from skills are given to the
     /// main model.
     tool_pictures: Option<String>,
+    /// `auto`, `text` or `tools`: how a PDF reaches the main model.
+    #[serde(default)]
+    documents: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -558,7 +567,12 @@ async fn list(admin: ApiAdmin, State(state): State<AppState>) -> Response {
         .flatten();
     let default_utility = model::get_utility_default(&state.db).await.ok().flatten();
     let tool_pictures = model::get_tool_pictures(&state.db).await;
+    let documents = crate::documents::reading::get_reading(&state.db).await;
     Json(AgentsResponse {
+        documents: documents.as_str(),
+        documents_as_file: default.as_ref().is_some_and(|selection| {
+            crate::documents::reading::takes_pdf(&selection.provider_id, &selection.model_id)
+        }),
         tool_pictures: tool_pictures.as_str(),
         tool_pictures_shown: default.as_ref().is_some_and(|selection| {
             tool_pictures.shows_to(&selection.provider_id, &selection.model_id)
@@ -1365,6 +1379,11 @@ async fn set_defaults(
             return ApiError(error).into_response();
         }
     }
+    if let Some(choice) = request.documents {
+        if let Err(error) = agent_service::set_documents(&state.db, &choice).await {
+            return ApiError(error).into_response();
+        }
+    }
     match (request.image_provider_id, request.image_model_id) {
         (Some(provider_id), Some(model_id)) => operation_response(
             agent_service::set_default_image_model(&state.db, &provider_id, &model_id).await,
@@ -2019,6 +2038,7 @@ mod tests {
             utility_provider_id: None,
             utility_model_id: None,
             tool_pictures: Some(choice.to_string()),
+            documents: None,
         };
         assert_eq!(model::get_tool_pictures(&app.state.db).await, Showing::Auto);
 
@@ -2057,6 +2077,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn defaults_choose_how_documents_reach_the_model() {
+        use crate::documents::reading::{Reading, get_reading};
+        let app = crate::proactive::test_support::test_app().await;
+        let admin = || {
+            ApiAdmin(crate::api::auth::ApiPrincipal(
+                crate::services::auth::SessionUser {
+                    user_id: app.user_id.clone(),
+                    username: "admin".into(),
+                    display_name: "Admin".into(),
+                    is_admin: true,
+                    language: "en".into(),
+                    timezone: "UTC".into(),
+                },
+            ))
+        };
+        let request = |choice: &str| DefaultsRequest {
+            provider_id: None,
+            model_id: None,
+            temperature: None,
+            image_provider_id: None,
+            image_model_id: None,
+            utility_provider_id: None,
+            utility_model_id: None,
+            tool_pictures: None,
+            documents: Some(choice.to_string()),
+        };
+        assert_eq!(get_reading(&app.state.db).await, Reading::Auto);
+        for (choice, stored) in [
+            ("tools", Reading::Tools),
+            ("text", Reading::Text),
+            ("auto", Reading::Auto),
+        ] {
+            let response =
+                set_defaults(admin(), State(app.state.clone()), Json(request(choice))).await;
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+            assert_eq!(get_reading(&app.state.db).await, stored);
+        }
+        let response =
+            set_defaults(admin(), State(app.state.clone()), Json(request("native"))).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(get_reading(&app.state.db).await, Reading::Auto);
+        // A client from before says nothing about documents and changes nothing.
+        let old: DefaultsRequest = serde_json::from_str(r#"{"tool_pictures":"auto"}"#).unwrap();
+        assert!(old.documents.is_none());
+    }
+
+    #[tokio::test]
     async fn defaults_set_and_clear_the_utility_model() {
         let app = crate::proactive::test_support::test_app().await;
         let admin = || {
@@ -2080,6 +2147,7 @@ mod tests {
             utility_provider_id: provider.map(str::to_string),
             utility_model_id: model.map(str::to_string),
             tool_pictures: None,
+            documents: None,
         };
 
         assert!(

@@ -5,7 +5,7 @@ import { ArrowUp, Bookmark, ChevronRight, Clock3, Menu, MessageCircle, Search, S
 import { api, type Conversation, type Message, type PhotoUpload, type Snapshot } from '../../api'
 import { BrandMark } from '../../components/BrandMark'
 import { SaveTopicDialog } from '../../components/ConversationActions'
-import { PhotoPickerButton, PhotoPreviewStrip } from '../../components/Composer'
+import { FileChipStrip, PhotoPickerButton, PhotoPreviewStrip } from '../../components/Composer'
 import { defineTranslations, getLanguage, t, useLanguage, useTranslations } from '../../i18n'
 import { useNotices, useQueryErrorNotice } from '../../notices'
 import { createClientId } from '../../shared/clientId'
@@ -13,6 +13,9 @@ import { dateKeyInTimeZone, formatInTimeZone } from '../../shared/dateTime'
 import { dedupeConversations, removeConversation, replaceConversation, type ConversationPages } from '../../shared/conversations'
 import { photoUploadPayload, preparePhotoFiles, type SelectedPhoto } from '../../shared/photoUploads'
 import { failedSendQueryKey, type RetryableSend } from '../../shared/sendRetry'
+import { FileSelectionError, fileIds, fileLimits, optimisticFiles, sortChosen, type SelectedFile } from '../../shared/fileUploads'
+import { useFileDrafts } from '../../shared/useFileDrafts'
+import { useFileDrop } from '../../shared/useFileDrop'
 import { navigateWithTransition } from '../../shared/transitions'
 import { SeluIdentityProvider } from '../../components/SeluIdentity'
 import { useAppChrome } from '../shell/useAppChrome'
@@ -53,6 +56,17 @@ type StartConversationDependencies = {
   optimisticAttachments?: Message['attachments']
   create: () => Promise<Conversation>
   send: (id: string, text: string, messageId: string, attachments?: PhotoUpload[]) => Promise<unknown>
+  /**
+   * PDFs that go with the message. They need the conversation first, so
+   * they are sent to it before anything is shown; what comes back is how
+   * the message names and shows them. A file that cannot be taken ends it
+   * here: the person stays where they are, and `discard` lets go of the
+   * conversation nobody saw.
+   */
+  uploadFiles?: (conversationId: string) => Promise<SelectedFile[]>
+  sendWithFiles?: (id: string, text: string, messageId: string, attachments: PhotoUpload[], fileIds: string[]) => Promise<unknown>
+  discard?: (conversationId: string) => Promise<unknown>
+  onSendErrorWithFiles?: (conversation: Conversation, messageId: string, files: SelectedFile[]) => void
   showOptimistically: (conversation: Conversation, message: Message) => void
   navigate: (conversationId: string) => void | Promise<void>
   onSendError?: (conversation: Conversation, messageId: string) => void
@@ -62,23 +76,37 @@ type StartConversationDependencies = {
 export async function startHomeConversation(input: StartConversationDependencies) {
   const messageId = input.messageId?.() ?? createClientId()
   const conversation = await input.create()
+  let files: SelectedFile[] = []
+  if (input.uploadFiles) {
+    try {
+      files = await input.uploadFiles(conversation.id)
+    } catch (error) {
+      await input.discard?.(conversation.id).catch(() => undefined)
+      throw error
+    }
+  }
+  const ids = fileIds(files)
   const message: Message = {
     id: messageId,
     role: 'user',
     content: input.text,
     created_at: new Date().toISOString(),
     compacted: false,
-    attachments: input.optimisticAttachments,
+    attachments: files.length ? [...(input.optimisticAttachments ?? []), ...optimisticFiles(files)] : input.optimisticAttachments,
   }
   input.showOptimistically(conversation, message)
-  const sendResult = input.send(conversation.id, input.text, message.id, input.attachments ?? []).then(
+  const sending = ids.length && input.sendWithFiles
+    ? input.sendWithFiles(conversation.id, input.text, message.id, input.attachments ?? [], ids)
+    : input.send(conversation.id, input.text, message.id, input.attachments ?? [])
+  const sendResult = sending.then(
     () => ({ ok: true as const }),
     (error: unknown) => ({ ok: false as const, error }),
   )
   await input.navigate(conversation.id)
   const result = await sendResult
   if (!result.ok) {
-    input.onSendError?.(conversation, messageId)
+    if (files.length && input.onSendErrorWithFiles) input.onSendErrorWithFiles(conversation, messageId, files)
+    else input.onSendError?.(conversation, messageId)
     throw result.error
   }
   return conversation
@@ -108,6 +136,10 @@ export function TodayPage() {
   })
   useQueryErrorNotice(conversations.error)
   const timezone = session.data?.timezone ?? 'UTC'
+  // There is no conversation yet: PDFs wait here and go to it when the message starts one.
+  const takesFiles = session.data?.supports_file_uploads === true
+  const fileDrafts = useFileDrafts(null, fileLimits(session.data))
+  const files = fileDrafts.files
   const items = useMemo(
     () => filterConversations(dedupeConversations(conversations.data?.pages.flatMap((page) => page.conversations) ?? []), search),
     [conversations.data, search],
@@ -126,6 +158,15 @@ export function TodayPage() {
       optimisticAttachments: selectedPhotos.map(({ filename, mime_type, preview_url, size_bytes }) => ({ filename, mime_type, preview_url, size_bytes })),
       create: api.createConversation,
       send: api.send,
+      ...(files.length ? {
+        uploadFiles: fileDrafts.sendWaiting,
+        sendWithFiles: (id: string, words: string, messageId: string, attachments: PhotoUpload[], ids: string[]) => api.send(id, words, messageId, attachments, null, ids),
+        discard: api.deleteConversation,
+        onSendErrorWithFiles: (conversation: Conversation, messageId: string, sent: SelectedFile[]) => {
+          const retry: RetryableSend = { text, messageId, photos: selectedPhotos, files: sent }
+          cache.setQueryData(failedSendQueryKey(conversation.id), retry)
+        },
+      } : {}),
       // Keep the provisional conversation out of list caches. Chat still gets
       // the immediate optimistic message while send acceptance is pending.
       showOptimistically: (conversation, message) => {
@@ -142,6 +183,7 @@ export function TodayPage() {
     onSuccess: () => {
       setDraft('')
       setPhotos([])
+      fileDrafts.clear()
       void cache.invalidateQueries({ queryKey: ALL_KEY })
     },
     onError: (error) => notices.error(error, t('messageNotSent')),
@@ -174,10 +216,14 @@ export function TodayPage() {
     },
     onError: (error) => notices.error(error),
   })
-  const addPhotos = async (files: File[]) => {
+  const addPhotos = async (chosen: File[]) => {
+    const { photos: pictures, pdfs, others } = sortChosen(chosen)
+    if (others.length || (pdfs.length && !takesFiles)) notices.error(new FileSelectionError('conversation.file_unsupported'), t('filesNotAdded'))
+    if (takesFiles) fileDrafts.add(pdfs)
+    if (!pictures.length) return
     setPhotoSelectionBusy(true)
     try {
-      const prepared = await preparePhotoFiles(files, photos)
+      const prepared = await preparePhotoFiles(pictures, photos)
       setPhotos((current) => [...current, ...prepared])
     } catch (error) {
       notices.error(error, t('photosNotAdded'))
@@ -188,8 +234,10 @@ export function TodayPage() {
   const submit = (event: FormEvent) => {
     event.preventDefault()
     const text = draft.trim()
-    if ((text || photos.length > 0) && !start.isPending) start.mutate({ text, selectedPhotos: photos })
+    if ((text || photos.length > 0 || files.length > 0) && !start.isPending) start.mutate({ text, selectedPhotos: photos })
   }
+  const takesPhotos = session.data?.supports_photo_uploads === true
+  const dragging = useFileDrop((dropped) => void addPhotos(dropped), (takesPhotos || takesFiles) && !start.isPending)
   const name = session.data?.display_name?.trim().split(/\s+/)[0]
 
   const askPlaceholder = t('homePlaceholder').replace('{name}', persona.data?.name?.trim() || 'Selu')
@@ -249,19 +297,22 @@ export function TodayPage() {
       </div>
       <footer className="home-quick-compose" aria-label={askPlaceholder}>
         <form className="home-composer" onSubmit={submit}>
+          {dragging && <div className="file-drop-hint" role="status">{takesFiles ? t('dropFilesHere') : t('dropPhotosHere')}</div>}
           <PhotoPreviewStrip photos={photos} disabled={start.isPending} onRemove={(id) => setPhotos((current) => current.filter((photo) => photo.id !== id))} />
+          <FileChipStrip files={files} disabled={start.isPending} onRemove={fileDrafts.remove} />
           <div className="home-composer-tools">
             <Sparkles aria-hidden="true" />
-            {session.data?.supports_photo_uploads === true && <PhotoPickerButton
+            {(takesPhotos || takesFiles) && <PhotoPickerButton
               className="home-photo-picker"
               disabled={start.isPending || photoSelectionBusy}
+              withFiles={takesFiles}
               onSelect={(files) => void addPhotos(files)}
             />}
           </div>
           <textarea rows={1} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
             if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit() }
           }} placeholder={askPlaceholder} aria-label={askPlaceholder} disabled={start.isPending} />
-          <button className="home-send-button" disabled={(!draft.trim() && photos.length === 0) || start.isPending} aria-label={t('send')}><ArrowUp /></button>
+          <button className="home-send-button" disabled={(!draft.trim() && photos.length === 0 && files.length === 0) || start.isPending} aria-label={t('send')}><ArrowUp /></button>
         </form>
         <span className="home-composer-hint">{t('homeComposerHint')}</span>
       </footer>

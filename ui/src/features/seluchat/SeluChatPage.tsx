@@ -332,6 +332,7 @@ export function SeluChatPage({ cardId, answering = false }: { cardId: string | n
           language={language}
           timezone={timezone}
           supportsPhotoUploads={session.data?.supports_photo_uploads === true}
+          supportsFileUploads={session.data?.supports_file_uploads === true}
           commands={commands.data?.commands ?? []}
           intro={isEmpty && <div className="selu-chat-welcome">
             <h2>{copy.welcomeTitle.replace('{name}', name)}</h2>

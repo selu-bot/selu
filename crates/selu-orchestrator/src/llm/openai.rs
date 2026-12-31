@@ -247,6 +247,15 @@ fn messages_to_openai(messages: &[ChatMessage]) -> Vec<Value> {
                                 }));
                             }
 
+                            // No file goes to these servers: Selu reads
+                            // a PDF itself for them (see `documents`).
+                            if let Some(document) = p.document.as_ref() {
+                                return Some(json!({
+                                    "type": "text",
+                                    "text": super::provider::document_left_out(document)
+                                }));
+                            }
+
                             p.image_url.as_ref().map(|url| {
                                 json!({
                                     "type": "image_url",

@@ -58,7 +58,14 @@ fn message_tokens(msg: &ChatMessage) -> usize {
                 // vision encoder, not the base64 length.  Use a fixed 1000-token
                 // estimate per image (close to reality for most providers).
                 let img_tok = if p.image_base64.is_some() { 1_000 } else { 0 };
-                text_tok + img_tok
+                // A PDF given whole: the service reads every page as text
+                // and as a picture, about 3 000 tokens a page together.
+                let doc_tok = p
+                    .document
+                    .as_ref()
+                    .map(|document| document.pages.max(1) as usize * 3_000)
+                    .unwrap_or(0);
+                text_tok + img_tok + doc_tok
             })
             .sum(),
     };

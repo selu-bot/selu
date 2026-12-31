@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { ApiError, api, type ConversationEvent, type Message, type MessagePage, type Run, type Snapshot, type TurnRating } from '../../api'
+import { ApiError, api, type ConversationEvent, type Message, type MessagePage, type Run, type Session, type Snapshot, type TurnRating } from '../../api'
 import { t } from '../../i18n'
 import { useNotices } from '../../notices'
 import { removeConversation, type ConversationPages } from '../../shared/conversations'
 import { photoUploadPayload, preparePhotoFiles, type SelectedPhoto } from '../../shared/photoUploads'
+import { FileSelectionError, fileIds, fileLimits, filesUnderWay, optimisticFiles, sortChosen, type SelectedFile } from '../../shared/fileUploads'
+import { useFileDrafts } from '../../shared/useFileDrafts'
 import type { CardReply } from '../../shared/cardQuote'
 import { failedSendQueryKey, messageIdForSend, type RetryableSend } from '../../shared/sendRetry'
 import { isToolCallPlaceholder } from './stepFolding'
@@ -39,6 +41,11 @@ export function useConversationThread(selected: string | null) {
   const notices = useNotices()
   const [draft, setDraft] = useState('')
   const [photos, setPhotos] = useState<SelectedPhoto[]>([])
+  // PDFs go to the conversation as soon as they are chosen; the message names them.
+  const session = useQuery<Session>({ queryKey: ['session'], queryFn: api.session, staleTime: Infinity }).data
+  const takesFiles = session?.supports_file_uploads === true
+  const fileDrafts = useFileDrafts(selected, fileLimits(session))
+  const files = fileDrafts.files
   const [retryMessageId, setRetryMessageId] = useState<string | null>(null)
   // The card being answered: what is sent next is about it.
   const [reply, setReply] = useState<CardReply | null>(null)
@@ -116,6 +123,7 @@ export function useConversationThread(selected: string | null) {
     if (!selected || !failedSend.data) return
     setDraft(failedSend.data.text)
     setPhotos(failedSend.data.photos)
+    fileDrafts.restore(failedSend.data.files ?? [])
     setRetryMessageId(failedSend.data.messageId)
     cache.setQueryData(failedSendQueryKey(selected), null)
   }, [cache, failedSend.data, selected])
@@ -160,8 +168,8 @@ export function useConversationThread(selected: string | null) {
 
   const send = useMutation({
     // `meanwhile`: the Selu was working when it was sent — the message goes to the turn that is running.
-    mutationFn: ({ text, about, messageId, selectedPhotos }: { text: string; about: CardReply | null; messageId: string; selectedPhotos: SelectedPhoto[]; meanwhile: boolean }) => api.send(selected!, text, messageId, photoUploadPayload(selectedPhotos), cardSentWith(text, about)?.cardId ?? null),
-    onMutate: ({ text, about, messageId, selectedPhotos }) => {
+    mutationFn: ({ text, about, messageId, selectedPhotos, selectedFiles }: { text: string; about: CardReply | null; messageId: string; selectedPhotos: SelectedPhoto[]; selectedFiles: SelectedFile[]; meanwhile: boolean }) => api.send(selected!, text, messageId, photoUploadPayload(selectedPhotos), cardSentWith(text, about)?.cardId ?? null, fileIds(selectedFiles)),
+    onMutate: ({ text, about, messageId, selectedPhotos, selectedFiles }) => {
       cache.setQueryData<Snapshot>(['conversation', selected], (old) => old ? {
         ...old,
         messages: old.messages.some((message) => message.id === messageId) ? old.messages : [...old.messages, {
@@ -171,11 +179,12 @@ export function useConversationThread(selected: string | null) {
           created_at: new Date().toISOString(),
           compacted: false,
           ...aboutFields(cardSentWith(text, about)),
-          attachments: selectedPhotos.map(({ filename, mime_type, preview_url, size_bytes }) => ({ filename, mime_type, preview_url, size_bytes })),
+          attachments: [...selectedPhotos.map(({ filename, mime_type, preview_url, size_bytes }) => ({ filename, mime_type, preview_url, size_bytes })), ...optimisticFiles(selectedFiles)],
         }],
       } : old)
       setDraft('')
       setPhotos([])
+      fileDrafts.clear()
       setRetryMessageId(null)
       setReply(null)
       setFailed(false)
@@ -189,6 +198,7 @@ export function useConversationThread(selected: string | null) {
         setDraft(variables.text)
         setReply(variables.about)
         setPhotos(variables.selectedPhotos)
+        fileDrafts.restore(variables.selectedFiles)
         setWaitsForReply(true)
         notices.error(error)
         return
@@ -199,6 +209,8 @@ export function useConversationThread(selected: string | null) {
       setReply(cardIsGone(error) ? null : variables.about)
       if (cardIsGone(error)) void cache.invalidateQueries({ queryKey: ['cards'] })
       setPhotos(variables.selectedPhotos)
+      // A file that is no longer there cannot be sent again: only the others come back.
+      fileDrafts.restore(fileIsGone(error) ? [] : variables.selectedFiles)
       setRetryMessageId(variables.messageId)
       setFailed(true)
       notices.error(error, t('messageNotSent'))
@@ -232,10 +244,16 @@ export function useConversationThread(selected: string | null) {
   const visibleMessages = useMemo(() => shown.messages.filter((message) => !message.compacted), [shown.messages])
   const latestReplyId = active ? null : [...visibleMessages].reverse().find((message) => message.role === 'assistant' && !isToolCallPlaceholder(message))?.id ?? null
 
-  const addPhotos = async (files: File[]) => {
+  // What was chosen, dropped or pasted: photos go into the message, PDFs to
+  // the conversation. Anything else is not taken, and that is said.
+  const addPhotos = async (chosen: File[]) => {
+    const { photos: pictures, pdfs, others } = sortChosen(chosen)
+    if (others.length || (pdfs.length && !takesFiles)) notices.error(new FileSelectionError('conversation.file_unsupported'), t('filesNotAdded'))
+    if (takesFiles) { setRetryMessageId(null); fileDrafts.add(pdfs) }
+    if (!pictures.length) return
     setPhotoSelectionBusy(true)
     try {
-      const prepared = await preparePhotoFiles(files, photos)
+      const prepared = await preparePhotoFiles(pictures, photos)
       setRetryMessageId(null)
       setPhotos((current) => [...current, ...prepared])
     } catch (error) {
@@ -247,10 +265,10 @@ export function useConversationThread(selected: string | null) {
   // The newest message is a reply that says the work had to stop before it
   // was done: "go on" is offered as a button, and is an ordinary message.
   const paused = pausedReply(visibleMessages)
-  const canGoOn = !active && !send.isPending && paused !== null && !draft.trim() && photos.length === 0 && !reply
+  const canGoOn = !active && !send.isPending && paused !== null && !draft.trim() && photos.length === 0 && files.length === 0 && !reply
   const goOn = () => {
     if (!selected || !canGoOn) return
-    send.mutate({ text: t('goOn'), about: null, messageId: messageIdForSend(null), selectedPhotos: [], meanwhile: false })
+    send.mutate({ text: t('goOn'), about: null, messageId: messageIdForSend(null), selectedPhotos: [], selectedFiles: [], meanwhile: false })
   }
 
   // While the Selu works a message can still be sent: it steers what is
@@ -261,10 +279,12 @@ export function useConversationThread(selected: string | null) {
   const submit = () => {
     const text = draft.trim()
     if (!selected) return
-    const what = whatSendingDoes({ text, photos: photos.length, active, mustWait, sending: send.isPending })
+    // A file still on its way: the message waits for it.
+    if (filesUnderWay(files)) return
+    const what = whatSendingDoes({ text, photos: photos.length + files.length, active, mustWait, sending: send.isPending })
     if (what === 'command-later') notices.info(t('commandAfterReply'))
     if (what !== 'start' && what !== 'steer') return
-    send.mutate({ text, about: reply, messageId: messageIdForSend(retryMessageId), selectedPhotos: photos, meanwhile: what === 'steer' })
+    send.mutate({ text, about: reply, messageId: messageIdForSend(retryMessageId), selectedPhotos: photos, selectedFiles: files, meanwhile: what === 'steer' })
   }
 
   return {
@@ -289,6 +309,8 @@ export function useConversationThread(selected: string | null) {
     justCompleted,
     draft,
     photos,
+    /** PDFs on the message: on their way to the server, or there. */
+    files,
     photoSelectionBusy,
     sending: send.isPending,
     changeDraft: (value: string) => { setDraft(value); setRetryMessageId(null) },
@@ -297,6 +319,7 @@ export function useConversationThread(selected: string | null) {
     /** Start answering a card, or another one instead; `null` backs out. */
     answer: (card: CardReply | null) => { setReply(card); setRetryMessageId(null) },
     removePhoto: (id: string) => { setRetryMessageId(null); setPhotos((current) => current.filter((photo) => photo.id !== id)) },
+    removeFile: (id: string) => { setRetryMessageId(null); fileDrafts.remove(id) },
     submit,
     /** The Selu stopped before it was done and nothing else is being written: "go on" can be said with one tap. */
     canGoOn,
@@ -407,6 +430,11 @@ export function whatSendingDoes({ text, photos, active, mustWait, sending }: { t
   if ((!text.trim() && photos === 0) || sending || mustWait) return 'nothing'
   if (!active) return 'start'
   return text.trim().startsWith('/') ? 'command-later' : 'steer'
+}
+
+/** The message named a file the conversation no longer has. */
+export function fileIsGone(error: unknown): boolean {
+  return error instanceof ApiError && error.code === 'conversation.file_not_found'
 }
 
 /** The server took no message because the Selu is still at work: an older server, or work that takes none. */

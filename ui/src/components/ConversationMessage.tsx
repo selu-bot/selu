@@ -6,6 +6,7 @@ import type { Approval, Message, MessageAttachment, TurnRating } from '../api'
 import { ApprovalDraftView, changedDraft, draftProblem } from './ApprovalDraft'
 import { t } from '../i18n'
 import { splitCardQuote } from '../shared/cardQuote'
+import { fileDetails } from '../shared/fileUploads'
 import { formatInTimeZone } from '../shared/dateTime'
 import { appPath } from '../shared/paths'
 import { isStepMessage } from '../features/chat/stepFolding'
@@ -128,13 +129,6 @@ function displayableFiles(attachments: Message['attachments']): DisplayableFile[
     .map((attachment) => ({ ...attachment, src: appPath(`/api/v1/artifacts/${encodeURIComponent(attachment.artifact_id!)}`) }))
 }
 
-export function fileSize(bytes: number | undefined) {
-  if (!bytes || bytes < 0) return ''
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
-
 function FileAttachments({ files }: { files: DisplayableFile[] }) {
   if (!files.length) return null
   return <ul className="message-files" aria-label={t('fileAttachments')}>
@@ -142,7 +136,7 @@ function FileAttachments({ files }: { files: DisplayableFile[] }) {
       <a className="message-file" href={file.src} download={file.filename} aria-label={`${t('openFile')}: ${file.filename}`}>
         <FileText aria-hidden="true" />
         <span className="message-file-name">{file.filename}</span>
-        <small>{fileSize(file.size_bytes)}</small>
+        <small>{fileDetails(file)}</small>
         <Download aria-hidden="true" />
       </a>
     </li>)}

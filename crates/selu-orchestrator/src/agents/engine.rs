@@ -28,10 +28,11 @@ use crate::llm::tool_loop::{
 };
 use crate::permissions::approvals;
 use crate::permissions::tool_policy::{
-    self, BUILTIN_CAPABILITY_ID, BUILTIN_IMAGE_EDIT, BUILTIN_IMAGE_GENERATE, BUILTIN_MEMORY_FORGET,
-    BUILTIN_MEMORY_LIST, BUILTIN_MEMORY_REMEMBER, BUILTIN_MEMORY_SEARCH, BUILTIN_STORE_DELETE,
-    BUILTIN_STORE_GET, BUILTIN_STORE_LIST, BUILTIN_STORE_SET, BUILTIN_SUBMIT_FEEDBACK,
-    BUILTIN_UPDATE_PERSONA, ToolPolicy,
+    self, BUILTIN_CAPABILITY_ID, BUILTIN_DOCUMENT_OUTLINE, BUILTIN_DOCUMENT_READ,
+    BUILTIN_DOCUMENT_SEARCH, BUILTIN_DOCUMENT_VIEW, BUILTIN_IMAGE_EDIT, BUILTIN_IMAGE_GENERATE,
+    BUILTIN_MEMORY_FORGET, BUILTIN_MEMORY_LIST, BUILTIN_MEMORY_REMEMBER, BUILTIN_MEMORY_SEARCH,
+    BUILTIN_STORE_DELETE, BUILTIN_STORE_GET, BUILTIN_STORE_LIST, BUILTIN_STORE_SET,
+    BUILTIN_SUBMIT_FEEDBACK, BUILTIN_UPDATE_PERSONA, ToolPolicy,
 };
 use crate::state::AppState;
 
@@ -194,6 +195,22 @@ pub struct InboundAttachmentInput {
     pub filename: String,
     pub mime_type: String,
     pub data: Vec<u8>,
+    /// Set for a file that is in the conversation's store already (a PDF
+    /// the person uploaded before sending the message): it is taken from
+    /// there, and `data` is empty.
+    pub kept: Option<crate::agents::artifacts::ArtifactRef>,
+}
+
+impl InboundAttachmentInput {
+    /// A file the conversation keeps already.
+    pub fn kept(file: crate::agents::artifacts::ArtifactRef) -> Self {
+        Self {
+            filename: file.filename.clone(),
+            mime_type: file.mime_type.clone(),
+            data: Vec::new(),
+            kept: Some(file),
+        }
+    }
 }
 
 /// What a prepared turn knows about itself. The loop and the persist phase
@@ -244,6 +261,8 @@ struct StoredInbound {
     /// The text the model sees: the user's text plus notes on attachments.
     text_for_model: String,
     multimodal_parts: Option<Vec<ContentPart>>,
+    /// The files that came with the message, as the conversation keeps them.
+    attachments: Vec<crate::agents::artifacts::ArtifactRef>,
     artifacts_before: HashSet<String>,
     inbound_artifact_ids: HashSet<String>,
     /// How long storing the user message took.
@@ -390,6 +409,7 @@ async fn prepare(
         &mut turn,
         &inbound.text_for_model,
         inbound.multimodal_parts,
+        &inbound.attachments,
         skip_user_persist,
         location_context.as_deref(),
         run_id,
@@ -483,6 +503,10 @@ async fn store_inbound_message(
     // then persist the user message with stable artifact references.
     let mut inbound_attachment_refs = Vec::new();
     for attachment in inbound_attachments {
+        if let Some(kept) = attachment.kept {
+            inbound_attachment_refs.push(kept);
+            continue;
+        }
         match crate::agents::artifacts::store_inbound_attachment(
             &state.artifacts,
             user_id,
@@ -585,6 +609,7 @@ async fn store_inbound_message(
         persist_ms: user_persist_start.elapsed().as_millis(),
         text_for_model: effective_user_text,
         multimodal_parts: multimodal_user_parts,
+        attachments: inbound_attachment_refs,
         artifacts_before: before_ids,
         inbound_artifact_ids: inbound_attachment_ids,
         stored,
@@ -656,6 +681,7 @@ async fn build_model_input(
     turn: &mut Turn,
     text_for_model: &str,
     multimodal_parts: Option<Vec<ContentPart>>,
+    files: &[crate::agents::artifacts::ArtifactRef],
     skip_user_persist: bool,
     location_context: Option<&str>,
     run_id: Option<String>,
@@ -716,7 +742,7 @@ async fn build_model_input(
             .run(run_id.or_else(|| turn.proactive.as_ref().map(|run| run.run_id.clone())))
             .thread(Some(turn.thread_id.clone())),
         );
-        Ok::<_, anyhow::Error>((start.elapsed().as_millis(), provider, resolved.temperature))
+        Ok::<_, anyhow::Error>((start.elapsed().as_millis(), provider, resolved))
     };
 
     // Run context build and provider load in parallel
@@ -726,7 +752,31 @@ async fn build_model_input(
         let (ms, result) = context_result;
         (ms, result?)
     };
-    let (provider_ms, provider, temperature) = provider_result?;
+    let (provider_ms, provider, resolved) = provider_result?;
+    let temperature = resolved.temperature;
+    // A document that came with the message goes to this turn's model the
+    // way that suits both: the file, its text, or an overview to read from.
+    let mut multimodal_parts = multimodal_parts;
+    if !is_proactive {
+        let (document_parts, read_content) = crate::documents::reading::parts_for_message(
+            &state.db,
+            &state.artifacts,
+            &turn.user_id,
+            files,
+            &resolved.provider_id,
+            &resolved.model_id,
+        )
+        .await;
+        if !document_parts.is_empty() {
+            multimodal_parts
+                .get_or_insert_with(|| vec![ContentPart::text(text_for_model)])
+                .extend(document_parts);
+        }
+        if read_content {
+            // What a document says is not the person's own word.
+            turn.trail.read_source_content(&state.db).await;
+        }
+    }
     if turn.extras.spoken {
         // Behind the stable prompt, so the cached part stays the same.
         let at = messages
@@ -821,6 +871,9 @@ async fn offered_tool_specs(
             tool_specs.push(crate::agents::image_tools::generate_tool_spec());
             tool_specs.push(crate::agents::image_tools::edit_tool_spec());
         }
+        // Reading a PDF of the conversation: one the person sent, or one
+        // a skill found or made during this very request.
+        tool_specs.extend(crate::documents::tools::tool_specs());
     }
     // Every run, chat or proactive, can plan a look and keep what is pending,
     // and can keep a note about what it saw in a source.
@@ -1529,6 +1582,57 @@ async fn dispatch_tool(
                         }
                         _ => unreachable!(),
                     }
+                })
+            },
+        )
+        .await;
+        return result;
+    }
+
+    // ── Built-in tools: reading a document ─────────────────
+    if let Some(builtin_document_name) = match name.as_str() {
+        crate::documents::tools::READ => Some(BUILTIN_DOCUMENT_READ),
+        crate::documents::tools::SEARCH => Some(BUILTIN_DOCUMENT_SEARCH),
+        crate::documents::tools::VIEW => Some(BUILTIN_DOCUMENT_VIEW),
+        crate::documents::tools::OUTLINE => Some(BUILTIN_DOCUMENT_OUTLINE),
+        _ => None,
+    } {
+        let result = check_policy_and_dispatch(
+            &state,
+            &user,
+            &selu,
+            &preferred_language,
+            BUILTIN_CAPABILITY_ID,
+            builtin_document_name,
+            &name,
+            &args,
+            &channel,
+            None,
+            approved,
+            false,
+            &asking,
+            || {
+                let db = state.db.clone();
+                let artifact_store = state.artifacts.clone();
+                let user = user.clone();
+                let args = invoke_args.clone();
+                let tool = name.clone();
+                let pictures = pictures.clone();
+                let trail = trail.clone();
+                Box::pin(async move {
+                    let result = crate::documents::tools::dispatch(
+                        &db,
+                        &artifact_store,
+                        pictures.as_ref(),
+                        &user,
+                        &tool,
+                        &args,
+                    )
+                    .await?;
+                    // What a document says came from outside, like what a
+                    // skill's tool returns: not the person's own word.
+                    trail.read_source_content(&db).await;
+                    Ok(result)
                 })
             },
         )
@@ -3364,24 +3468,42 @@ fn normalize_user_text_for_inbound_attachments(
         return raw_text.to_string();
     }
 
+    // The first sentence and the heading below are how the apps find what
+    // to leave out of the bubble, the released ones too: they stay as they
+    // are, whatever kind of file came.
     let mut out = String::new();
     let trimmed = raw_text.trim();
-    if trimmed.is_empty() {
+    let only_pictures = attachments
+        .iter()
+        .all(|file| file.mime_type.starts_with("image/"));
+    if !trimmed.is_empty() {
+        out.push_str(trimmed);
+    } else if only_pictures {
         out.push_str(
             "User sent image attachment(s) without accompanying text. \
 Interpret what is visible and respond helpfully. \
 If you infer a date/event from the image, ask whether the user wants it added to the calendar.",
         );
     } else {
-        out.push_str(trimmed);
+        out.push_str(
+            "User sent image attachment(s) without accompanying text. \
+What came is a file (see below), not only pictures, and no words with it: say in a sentence or two \
+what it is, and ask what they would like done with it.",
+        );
     }
 
     out.push_str("\n\nAttached image artifacts:\n");
     for r in attachments {
         out.push_str(&format!(
-            "- artifact_id: {} | filename: {} | mime_type: {} | size_bytes: {}\n",
+            "- artifact_id: {} | filename: {} | mime_type: {} | size_bytes: {}",
             r.artifact_id, r.filename, r.mime_type, r.size_bytes
         ));
+        if let Some(pages) = r.page_count {
+            out.push_str(&format!(
+                " | pages: {pages} (a document: read it with document_read, document_search, document_view)"
+            ));
+        }
+        out.push('\n');
     }
     out.trim_end().to_string()
 }

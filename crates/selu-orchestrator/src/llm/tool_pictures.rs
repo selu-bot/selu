@@ -137,7 +137,7 @@ pub struct PictureShelf(Arc<Mutex<Shelf>>);
 
 impl PictureShelf {
     /// Put a picture down, unless the request has had its share.
-    fn put(&self, picture: ToolPicture) -> bool {
+    pub fn put(&self, picture: ToolPicture) -> bool {
         let mut shelf = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if shelf.in_turn >= PER_TURN {
             return false;

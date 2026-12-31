@@ -16,6 +16,8 @@ type ThreadViewProps = {
   language: string
   timezone: string
   supportsPhotoUploads: boolean
+  /** This Selu takes PDFs with a message. */
+  supportsFileUploads?: boolean
   commands: SlashCommand[]
   /** Shown above the first message. */
   intro?: ReactNode
@@ -42,7 +44,7 @@ type ThreadViewProps = {
 }
 
 /** The messages of a conversation, what is happening right now, and the composer. */
-export function ConversationThreadView({ thread, language, timezone, supportsPhotoUploads, commands, intro, renderMessage, places, renderFold, foldsOpen, showCard, pinApproval = false, pinned, focusComposerKey, openAtId, readOnlyNote }: ThreadViewProps) {
+export function ConversationThreadView({ thread, language, timezone, supportsPhotoUploads, supportsFileUploads = false, commands, intro, renderMessage, places, renderFold, foldsOpen, showCard, pinApproval = false, pinned, focusComposerKey, openAtId, readOnlyNote }: ThreadViewProps) {
   const viewport = useRef<HTMLDivElement>(null)
   const openedAt = useRef<string | null>(null)
   const [showJump, setShowJump] = useState(false)
@@ -165,6 +167,9 @@ export function ConversationThreadView({ thread, language, timezone, supportsPho
       value={thread.draft}
       photos={thread.photos}
       supportsPhotoUploads={supportsPhotoUploads}
+      files={thread.files}
+      supportsFileUploads={supportsFileUploads}
+      onRemoveFile={thread.removeFile}
       photoSelectionBusy={thread.photoSelectionBusy}
       onChange={thread.changeDraft}
       onAddPhotos={(files) => void thread.addPhotos(files)}

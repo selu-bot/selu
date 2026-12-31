@@ -1234,6 +1234,7 @@ mod tests {
                 filename: "garden.jpg".into(),
                 mime_type: "image/jpeg".into(),
                 size_bytes: 4,
+                page_count: None,
             }],
             Some(crate::agents::engine::AboutCard {
                 id: "card-1".into(),

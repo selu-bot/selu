@@ -89,6 +89,8 @@ aws-credential-types = { workspace = true }
 aws-smithy-runtime-api = { workspace = true }
 bytes = { workspace = true }
 image = { workspace = true }
+pdf_oxide = { workspace = true }
+hayro = { workspace = true }
 
 # Lock-free atomic pointer swap
 arc-swap = { workspace = true }

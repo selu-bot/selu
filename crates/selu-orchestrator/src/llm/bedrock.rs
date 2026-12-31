@@ -311,6 +311,13 @@ fn converse_messages(messages: &[ChatMessage]) -> Vec<Value> {
                                     }
                                 }));
                             }
+                            // No file goes to Bedrock: Selu reads a PDF
+                            // itself for it (see `documents`).
+                            if let Some(document) = p.document.as_ref() {
+                                return Some(
+                                    json!({"text": super::provider::document_left_out(document)}),
+                                );
+                            }
                             p.image_url
                                 .as_ref()
                                 .map(|url| json!({"text": format!("Image URL: {}", url)}))

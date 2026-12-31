@@ -22,6 +22,8 @@ export type MessageAttachment = {
   mime_type: string
   size_bytes: number
   preview_url?: string
+  /** How many pages a PDF has, when the server has read it. */
+  page_count?: number | null
 }
 
 export type Message = {
@@ -57,8 +59,10 @@ export type ConversationPage = { conversations: Conversation[]; next_cursor?: st
 export const CONVERSATION_PAGE_SIZE = 40
 
 export type Run = { id: string; client_message_id: string; status: string; created_at: string; started_at: string | null; completed_at: string | null }
-export type Session = { display_name: string; is_admin: boolean; language: string; timezone: string; supports_photo_uploads?: boolean }
+export type Session = { display_name: string; is_admin: boolean; language: string; timezone: string; supports_photo_uploads?: boolean; /** PDFs can be put into a conversation and sent with a message. */ supports_file_uploads?: boolean; max_file_bytes?: number; max_files_per_message?: number }
 export type PhotoUpload = { filename: string; mime_type: string; data_base64: string }
+/** A file the server took into a conversation: a message names it by `artifact_id`. */
+export type UploadedFile = { artifact_id: string; filename: string; mime_type: string; size_bytes: number; page_count?: number | null }
 export type AuthUser = { user_id?: string; display_name?: string; username?: string; is_admin?: boolean; language?: string }
 export type AuthState = { status: 'setup_required' | 'anonymous' | 'authenticated'; user?: AuthUser }
 export type LoginInput = { username: string; password: string }
@@ -151,6 +155,40 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
   return response.status === 204 ? undefined as T : response.json() as Promise<T>
 }
 
+/** The upload was given up by the person: nothing to tell them. */
+export class UploadAborted extends Error {}
+
+/**
+ * Sends a file as the body of a request and tells how far it is. `fetch`
+ * cannot say how much has left, so this one request uses XMLHttpRequest;
+ * failures are the same `ApiError` every other request gives.
+ */
+export function uploadRequest<T>(path: string, file: Blob, onProgress?: (fraction: number) => void): { done: Promise<T>; abort: () => void } {
+  const request = new XMLHttpRequest()
+  const done = new Promise<T>((resolve, reject) => {
+    request.open('POST', appPath(path))
+    request.withCredentials = true
+    request.responseType = 'text'
+    request.setRequestHeader('Accept', 'application/json')
+    request.setRequestHeader('Content-Type', file.type || 'application/octet-stream')
+    request.upload.onprogress = (event) => { if (event.lengthComputable && event.total > 0) onProgress?.(event.loaded / event.total) }
+    request.upload.onload = () => onProgress?.(1)
+    request.onload = () => {
+      let body: unknown
+      try { body = JSON.parse(request.responseText) } catch { body = undefined }
+      if (request.status >= 200 && request.status < 300 && body !== undefined) return resolve(body as T)
+      if (request.status === 401) { reject(new ApiError(401, 'session.expired')); return }
+      const { code, explanation } = readFailure(body)
+      reject(new ApiError(request.status, code, explanation))
+    }
+    // The same kind of failure `fetch` gives when nothing can be reached.
+    request.onerror = () => reject(new TypeError('The file could not be sent'))
+    request.onabort = () => reject(new UploadAborted())
+    request.send(file)
+  })
+  return { done, abort: () => request.abort() }
+}
+
 export const api = {
   authState: () => apiRequest<AuthState>('/api/v1/auth/state'),
   login: (input: LoginInput) => apiRequest<AuthState>('/api/v1/auth/login', {
@@ -186,10 +224,19 @@ export const api = {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}),
   }),
   /** `aboutCardId`: the card the words are about; they are then sent as they were typed, with nothing naming the card. */
-  send: (id: string, text: string, clientMessageId: string, attachments: PhotoUpload[] = [], aboutCardId: string | null = null) => apiRequest<{ run: Run; /** The Selu was working: the message went to the turn that is running (`run`). */ meanwhile?: boolean }>(
+  send: (id: string, text: string, clientMessageId: string, attachments: PhotoUpload[] = [], aboutCardId: string | null = null, fileIds: string[] = []) => apiRequest<{ run: Run; /** The Selu was working: the message went to the turn that is running (`run`). */ meanwhile?: boolean }>(
     `/api/v1/conversations/${id}/messages`,
-    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, client_message_id: clientMessageId, ...(attachments.length ? { attachments } : {}), ...(aboutCardId ? { about_card_id: aboutCardId } : {}) }) },
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, client_message_id: clientMessageId, ...(attachments.length ? { attachments } : {}), ...(fileIds.length ? { file_ids: fileIds } : {}), ...(aboutCardId ? { about_card_id: aboutCardId } : {}) }) },
   ),
+  /**
+   * Puts a file into a conversation, ahead of the message that sends it.
+   * `onProgress` hears how much of it has left, 0 to 1; `abort` gives up.
+   */
+  uploadFile: (id: string, file: File, onProgress?: (fraction: number) => void) => uploadRequest<{ file: UploadedFile }>(
+    `/api/v1/conversations/${id}/files?filename=${encodeURIComponent(file.name || 'document.pdf')}`, file, onProgress,
+  ),
+  /** Takes back a file that was put into a conversation and not sent. */
+  removeFile: (id: string, artifactId: string) => apiRequest<void>(`/api/v1/conversations/${id}/files/${encodeURIComponent(artifactId)}`, { method: 'DELETE' }),
   /** `draft`: with a yes, the text as the person wants it sent instead of the one that was drafted. */
   decideApproval: (id: string, approved: boolean, draft?: string) => apiRequest<void>(`/api/v1/approvals/${id}/decision`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ approved, via: 'web', ...(approved && draft !== undefined ? { draft } : {}) }),

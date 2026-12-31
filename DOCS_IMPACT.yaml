@@ -14082,3 +14082,107 @@ entries:
 
       Docs: selu-site branch `docs/files-from-skills`, English and German,
       written in the same session.
+
+  - id: 2026-12-31-pdf-uploads
+    date: "2026-12-31"
+    pr:
+    area: api
+    type: added
+    audience: both
+    summary: "A PDF can be added to a message in the web app and the iPhone app; Selu reads it, long ones piece by piece, and can pass it to a skill"
+    affected_files:
+      - crates/selu-orchestrator/migrations/0144_documents.sql
+      - crates/selu-orchestrator/src/api/files.rs
+      - crates/selu-orchestrator/src/api/conversations.rs
+      - crates/selu-orchestrator/src/api/agents.rs
+      - crates/selu-orchestrator/src/documents/pdf.rs
+      - crates/selu-orchestrator/src/documents/store.rs
+      - crates/selu-orchestrator/src/documents/reading.rs
+      - crates/selu-orchestrator/src/documents/tools.rs
+      - crates/selu-orchestrator/src/agents/engine.rs
+      - crates/selu-orchestrator/src/agents/context.rs
+      - crates/selu-orchestrator/src/llm/anthropic.rs
+      - crates/selu-orchestrator/src/permissions/tool_policy.rs
+      - ui/src/components/Composer.tsx
+      - ui/src/shared/fileUploads.ts
+      - ui/src/features/connections/ModelsSection.tsx
+    docs_sections:
+      - user-guide/selu/chat
+      - user-guide/channels/web-chat
+      - user-guide/channels/ios
+      - user-guide/llm-providers
+      - user-guide/llm-providers/image-handling
+      - developer-guide/built-in-tools
+      - developer-guide/capabilities/artifacts
+      - reference/api
+    details: |
+      For people:
+        - In the web app the button beside the message field takes photos
+          and PDFs; a PDF can also be dropped anywhere on the page or
+          pasted. It goes to Selu at once: the message field shows the
+          file with its name, how far the upload is, then pages and size,
+          and a button to remove it. The sent message shows the file as a
+          line with name, pages and size; a click saves it. On Today the
+          file waits and is sent when the message starts the conversation.
+        - Limits: PDFs only, 40 MB per file, 2,000 pages, 5 files per
+          message. A PDF that opens only with a password, a damaged one,
+          one that is too large or too long, and a file that is not a PDF
+          are refused when they are added, with a sentence that says why
+          and what to do (English and German).
+        - A PDF that is only protected against copying or printing is read.
+        - A scan (pages that are pictures) is read by looking at its pages,
+          which needs a main model that can look at pictures. Selu has no
+          text recognition of its own.
+        - Under AI services, main model, More options: "PDFs you send" with
+          Automatic (default), As text, Piece by piece.
+        - The iPhone app: choose a PDF from Files in the chat, share a PDF
+          to Selu from another app; see selu-ios.
+
+      How a PDF reaches the model (documents/reading.rs):
+        - As the file itself: only with the main model at Anthropic direct
+          (Claude 3.5 or newer), up to 30 pages and 20 MB, setting
+          Automatic. The model sees text, pictures and tables.
+        - As text in the message: when the text is at most 100,000
+          characters and at least one page has text.
+        - As an overview (pages, bookmarks or how pages begin) with the
+          tools below: everything longer, every scan on other services,
+          and always with "Piece by piece".
+        - Later turns carry only the file's line; the model reads from the
+          kept text with the tools. This survives a restart.
+
+      For developers:
+        - New built-in tools in chat turns: `document_read` (pages
+          `from_page`..`to_page`, at most 30 pages or 60,000 characters a
+          call, `next_page`), `document_search` (words, names, numbers;
+          best pages first, 8 by default, 20 at most), `document_view`
+          (up to 4 pages a call as pictures, when the model sees pictures),
+          `document_outline` (bookmarks). They take the `artifact_id` of
+          any PDF in the person's conversations, also one a skill made.
+          Allowed by default like the other tools of Selu itself.
+        - An uploaded PDF is an artifact like any other: a skill tool gets
+          it through `attachments: [{artifact_id}]`.
+        - API, all additive:
+          `POST /api/v1/conversations/{id}/files?filename=…` with the file
+          as the body → `201 {"file": {artifact_id, filename, mime_type,
+          size_bytes, page_count}}`;
+          `DELETE /api/v1/conversations/{id}/files/{artifact_id}` → 204
+          (409 `conversation.file_in_use` once a message carries it);
+          a file that is put there and never sent is let go of after a
+          day;
+          `file_ids` (up to 5) on `POST …/messages`; `page_count` on a
+          message's attachment when it is a PDF; session:
+          `supports_file_uploads`, `max_file_bytes`,
+          `max_files_per_message`; `documents` (`auto`, `text`, `tools`)
+          and `documents_as_file` on the model defaults; error codes
+          `conversation.file_too_large` (413), `file_unsupported` (415),
+          `file_locked`, `file_unreadable`, `file_too_many_pages` (422),
+          `file_not_found`, `too_many_files`, `file_command` (400).
+        - The stored text of a message with files keeps the lines released
+          apps cut off ("Attached image artifacts:"); a PDF's line ends
+          with `| pages: N`.
+        - Released iPhone apps: 1.0.x does not show a PDF on a message (it
+          shows pictures only); 1.1.x shows it as a file line that opens.
+
+      Docs: selu-site branch `docs/pdf-uploads`, English and German, written
+      in the same session. Not merged: the pages must name the Selu and app
+      version that first carry this, and no such version exists yet.

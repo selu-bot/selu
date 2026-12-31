@@ -16,6 +16,9 @@ pub mod conversations;
 pub mod decisions;
 pub mod destinations;
 pub mod devices;
+#[cfg(test)]
+mod file_upload_tests;
+pub mod files;
 pub mod home;
 pub mod instance;
 pub mod jobs;

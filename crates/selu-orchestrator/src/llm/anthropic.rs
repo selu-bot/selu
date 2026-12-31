@@ -50,6 +50,30 @@ fn cache_marker() -> Value {
     json!({"type": "ephemeral"})
 }
 
+/// A request may carry four cache markers; the system prompt and the tools
+/// use three. Of the files in a request only the last keeps its marker:
+/// everything up to it, the earlier files included, is then one cached
+/// prefix.
+fn keep_one_document_marker(messages: &mut [Value]) {
+    let mut kept = false;
+    for message in messages.iter_mut().rev() {
+        let Some(blocks) = message.get_mut("content").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for block in blocks.iter_mut().rev() {
+            if block["type"] != "document" {
+                continue;
+            }
+            if kept {
+                if let Some(object) = block.as_object_mut() {
+                    object.remove("cache_control");
+                }
+            }
+            kept = true;
+        }
+    }
+}
+
 /// The system prompt as text blocks: the stable messages first, in their
 /// order, then the ones that change every turn. Cache markers go on the first
 /// stable block (the base prompt) and on the last stable block (profile and
@@ -242,6 +266,24 @@ fn build_request(
                                     }));
                                 }
 
+                                // A PDF as the file it is: the service
+                                // reads each page as text and as a picture.
+                                // Marked for the cache, so the steps of a
+                                // request and the next question pay for it
+                                // once.
+                                if let Some(document) = p.document.as_ref() {
+                                    return Some(json!({
+                                        "type": "document",
+                                        "source": {
+                                            "type": "base64",
+                                            "media_type": "application/pdf",
+                                            "data": document.data_base64
+                                        },
+                                        "title": document.filename,
+                                        "cache_control": cache_marker()
+                                    }));
+                                }
+
                                 p.image_url
                                     .as_ref()
                                     .map(|url| json!({"type": "text", "text": url}))
@@ -255,7 +297,10 @@ fn build_request(
 
             i += 1;
         }
-        super::pairing::merge_same_role(result, |text| json!({"type": "text", "text": text}))
+        let mut merged =
+            super::pairing::merge_same_role(result, |text| json!({"type": "text", "text": text}));
+        keep_one_document_marker(&mut merged);
+        merged
     };
 
     let mut tools_json: Vec<Value> = tools
@@ -534,6 +579,48 @@ pub(crate) mod wire_check {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pdf_goes_as_a_document_block_and_only_the_last_one_is_marked_for_the_cache() {
+        use crate::llm::provider::{ContentPart, MessageContent};
+        let with_files = |names: &[&str]| ChatMessage {
+            content: MessageContent::Parts(
+                std::iter::once(ContentPart::text("What does it say?"))
+                    .chain(
+                        names
+                            .iter()
+                            .map(|name| ContentPart::pdf("JVBERi0=", *name, 3)),
+                    )
+                    .collect(),
+            ),
+            ..ChatMessage::user("")
+        };
+        let messages = vec![
+            ChatMessage::system("You are a Selu."),
+            with_files(&["a.pdf"]),
+            ChatMessage::assistant("It says hello."),
+            with_files(&["b.pdf", "c.pdf"]),
+        ];
+        let request = build_request(&messages, &[], "claude-sonnet-5-5", 0.7, false);
+        let sent = request["messages"].as_array().unwrap();
+        let documents = sent
+            .iter()
+            .flat_map(|message| message["content"].as_array().cloned().unwrap_or_default())
+            .filter(|block| block["type"] == "document")
+            .count();
+        assert_eq!(documents, 3);
+        let first = &sent[0]["content"][1];
+        assert_eq!(first["type"], "document");
+        assert_eq!(first["source"]["type"], "base64");
+        assert_eq!(first["source"]["media_type"], "application/pdf");
+        assert_eq!(first["source"]["data"], "JVBERi0=");
+        assert_eq!(first["title"], "a.pdf");
+        assert!(first.get("cache_control").is_none());
+        assert!(sent[2]["content"][1].get("cache_control").is_none());
+        assert_eq!(sent[2]["content"][2]["cache_control"]["type"], "ephemeral");
+        // System prompt, and this one file: never more than four in all.
+        assert!(request.to_string().matches("cache_control").count() <= 4);
+    }
 
     #[test]
     fn a_picture_from_a_tool_follows_the_tool_result_in_the_same_user_message() {

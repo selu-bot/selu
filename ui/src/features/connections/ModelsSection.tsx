@@ -5,7 +5,7 @@ import { defineTranslations, useTranslations } from '../../i18n'
 import { useNotices, useQueryErrorNotice } from '../../notices'
 import { Button, Field, Input, Select, StatusBadge } from '../../shared/ui'
 import { ManagementLoading, ManagementSection, ManagementSheet, OverviewCard, OverviewGrid } from '../management/Management'
-import { connectionsApi, type ModelDefaults, type ModelSelection, type ToolPictures } from './api'
+import { connectionsApi, type DocumentReading, type ModelDefaults, type ModelSelection, type ToolPictures } from './api'
 import { serviceName } from './serviceName'
 import { canSaveModel, isChosen, isValidCreativity, modelDefaultsInput, type ModelSlot } from './usage'
 
@@ -45,6 +45,13 @@ const messages = defineTranslations({
   picturesOff: 'Never: text only',
   picturesShown: 'With the model chosen now, Selu looks at pictures.',
   picturesNotShown: 'With the model chosen now, Selu works with text only.',
+  documents: 'PDFs you send',
+  documentsHint: 'How Selu reads a PDF you add to a message. Long PDFs are always read piece by piece, so they never cost more than the pages Selu needs.',
+  documentsAuto: 'Automatic: the best way for the model',
+  documentsText: 'As text: short PDFs are read as their text',
+  documentsTools: 'Piece by piece: Selu looks up only the pages it needs',
+  documentsAsFile: 'With the model chosen now, Selu gets a short PDF as it is, with its pictures and tables.',
+  documentsAsText: 'With the model chosen now, Selu reads the text of a short PDF and looks at single pages when it has to.',
   utilityHint: 'Leave this on “Same as the main model” if you do not want a second model. A small model here keeps the cost of background thinking low.',
   save: 'Save',
   cancel: 'Cancel',
@@ -87,6 +94,13 @@ const messages = defineTranslations({
   picturesOff: 'Nie: nur Text',
   picturesShown: 'Mit dem jetzt gewählten Modell sieht sich Selu Bilder an.',
   picturesNotShown: 'Mit dem jetzt gewählten Modell arbeitet Selu nur mit Text.',
+  documents: 'PDFs, die du sendest',
+  documentsHint: 'Wie Selu ein PDF liest, das du einer Nachricht hinzufügst. Lange PDFs werden immer Stück für Stück gelesen und kosten so nie mehr als die Seiten, die Selu braucht.',
+  documentsAuto: 'Automatisch: so, wie es für das Modell am besten ist',
+  documentsText: 'Als Text: kurze PDFs werden als ihr Text gelesen',
+  documentsTools: 'Stück für Stück: Selu schlägt nur die Seiten nach, die es braucht',
+  documentsAsFile: 'Mit dem jetzt gewählten Modell bekommt Selu ein kurzes PDF so, wie es ist, mit Bildern und Tabellen.',
+  documentsAsText: 'Mit dem jetzt gewählten Modell liest Selu den Text eines kurzen PDFs und sieht sich einzelne Seiten an, wenn es nötig ist.',
   utilityHint: 'Lass hier „Wie das Hauptmodell“ stehen, wenn du kein zweites Modell möchtest. Ein kleines Modell hält die Kosten für das Denken im Hintergrund niedrig.',
   save: 'Speichern',
   cancel: 'Abbrechen',
@@ -133,16 +147,16 @@ export function ModelsSection() {
 
 function ModelSheet({ slot, defaults, copy, onClose, onSaved }: { slot: ModelSlot | null; defaults: ModelDefaults; copy: Copy; onClose: () => void; onSaved: () => Promise<void> }) {
   const notices = useNotices()
-  const [service, setService] = useState(''), [model, setModel] = useState(''), [creativity, setCreativity] = useState('0.7'), [pictures, setPictures] = useState<ToolPictures>('auto'), [error, setError] = useState('')
+  const [service, setService] = useState(''), [model, setModel] = useState(''), [creativity, setCreativity] = useState('0.7'), [pictures, setPictures] = useState<ToolPictures>('auto'), [documents, setDocuments] = useState<DocumentReading>('auto'), [error, setError] = useState('')
   useEffect(() => {
     if (!slot) return
     const current = selectionOf(defaults, slot)
-    setService(current.provider_id); setModel(current.model_id); setCreativity(String(defaults.default_model.temperature ?? 0.7)); setPictures(defaults.tool_pictures ?? 'auto'); setError('')
+    setService(current.provider_id); setModel(current.model_id); setCreativity(String(defaults.default_model.temperature ?? 0.7)); setPictures(defaults.tool_pictures ?? 'auto'); setDocuments(defaults.documents ?? 'auto'); setError('')
     // Only when the sheet opens: saving reloads `defaults`, which must not reset what is being edited.
   }, [slot])
   const models = useQuery({ queryKey: ['provider-models', service], queryFn: () => connectionsApi.models(service), enabled: Boolean(slot && service), retry: false, staleTime: 60_000 })
   const save = useMutation({
-    mutationFn: async () => { await connectionsApi.setModelDefaults(modelDefaultsInput(slot!, service, model, Number(creativity), defaults.tool_pictures ? pictures : undefined)); await onSaved() },
+    mutationFn: async () => { await connectionsApi.setModelDefaults(modelDefaultsInput(slot!, service, model, Number(creativity), defaults.tool_pictures ? pictures : undefined, defaults.documents ? documents : undefined)); await onSaved() },
     onSuccess: () => notices.success(copy.saved),
     onError: (problem) => notices.error(problem, copy.saveError),
   })
@@ -189,6 +203,13 @@ function ModelSheet({ slot, defaults, copy, onClose, onSaved }: { slot: ModelSlo
             <option value="auto">{copy.picturesAuto}</option>
             <option value="on">{copy.picturesOn}</option>
             <option value="off">{copy.picturesOff}</option>
+          </Select>
+        </Field></div>}
+        {defaults.documents && <div><Field label={copy.documents} hint={`${copy.documentsHint} ${documents === 'auto' && defaults.documents === 'auto' ? (defaults.documents_as_file ? copy.documentsAsFile : copy.documentsAsText) : ''}`.trim()}>
+          <Select value={documents} onChange={(event) => setDocuments(event.target.value as DocumentReading)}>
+            <option value="auto">{copy.documentsAuto}</option>
+            <option value="text">{copy.documentsText}</option>
+            <option value="tools">{copy.documentsTools}</option>
           </Select>
         </Field></div>}
       </details>}

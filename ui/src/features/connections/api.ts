@@ -24,13 +24,19 @@ export type ModelDefaults = {
   tool_pictures?: ToolPictures
   /** What that comes to with the main model chosen now. */
   tool_pictures_shown?: boolean
+  /** How a PDF from the person reaches the main model. Absent on a Selu from before PDFs. */
+  documents?: DocumentReading
+  /** With the main model chosen now, a short PDF is given to the model as the file it is. */
+  documents_as_file?: boolean
 }
+export type DocumentReading = 'auto' | 'text' | 'tools'
 export type ToolPictures = 'auto' | 'on' | 'off'
 export type ModelDefaultsInput = {
   provider_id?: string; model_id?: string; temperature?: number
   image_provider_id?: string; image_model_id?: string
   utility_provider_id?: string; utility_model_id?: string
   tool_pictures?: ToolPictures
+  documents?: DocumentReading
 }
 
 /** Requests and tokens added up. `input_tokens` already includes the cached parts. */

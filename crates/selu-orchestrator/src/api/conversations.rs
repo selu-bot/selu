@@ -7,7 +7,7 @@ use axum::{
     extract::{DefaultBodyLimit, Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response, Sse},
-    routing::{get, post},
+    routing::{delete as delete_route, get, post},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures::stream;
@@ -45,6 +45,16 @@ pub fn router() -> Router<AppState> {
             "/api/v1/conversations/{conversation_id}/messages",
             get(messages).merge(post(send_message).layer(DefaultBodyLimit::max(18 * 1024 * 1024))),
         )
+        // A file comes as the request's own body, up to the size the
+        // conversation's file store takes; the handler reads no further.
+        .route(
+            "/api/v1/conversations/{conversation_id}/files",
+            post(crate::api::files::upload),
+        )
+        .route(
+            "/api/v1/conversations/{conversation_id}/files/{artifact_id}",
+            delete_route(crate::api::files::remove),
+        )
         .route(
             "/api/v1/conversations/{conversation_id}/feedback",
             post(rate_latest_turn),
@@ -70,6 +80,13 @@ struct SessionResponse {
     language: String,
     timezone: String,
     supports_photo_uploads: bool,
+    /// This Selu takes PDFs: `POST …/conversations/{id}/files`, then
+    /// `file_ids` on the message. A Selu from before says nothing here.
+    supports_file_uploads: bool,
+    /// The largest file it takes, in bytes.
+    max_file_bytes: usize,
+    /// How many files one message may carry.
+    max_files_per_message: usize,
 }
 
 async fn session(user: ApiPrincipal) -> Json<SessionResponse> {
@@ -79,6 +96,9 @@ async fn session(user: ApiPrincipal) -> Json<SessionResponse> {
         language: user.language.clone(),
         timezone: user.timezone.clone(),
         supports_photo_uploads: true,
+        supports_file_uploads: true,
+        max_file_bytes: crate::agents::artifacts::MAX_ARTIFACT_BYTES,
+        max_files_per_message: crate::api::files::MAX_FILES_PER_MESSAGE,
     })
 }
 
@@ -272,12 +292,34 @@ async fn delete(
         Ok(artifacts) => artifacts,
         Err(error) => return internal_error(&user, error),
     };
-    if !artifacts.is_empty() {
+    // What was read of the conversation's documents goes with it: of the
+    // files kept on disk, and of those a skill made that are only in memory.
+    let mut documents: Vec<String> = artifacts
+        .iter()
+        .map(|artifact| artifact.artifact_id.clone())
+        .collect();
+    {
         let mut store = state.artifacts.write().await;
         for artifact in &artifacts {
             store.remove(&artifact.artifact_id);
         }
+        let in_memory: Vec<String> = store
+            .iter()
+            .filter(|(_, file)| file.user_id == user.user_id && file.thread_id == conversation_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &in_memory {
+            store.remove(id);
+        }
+        documents.extend(in_memory);
     }
+    if let Err(error) = crate::documents::store::forget(&state.db, &documents).await {
+        tracing::warn!("Could not forget the documents of a deleted conversation: {error:#}");
+    }
+    let _ = sqlx::query("DELETE FROM unsent_files WHERE thread_id = ?")
+        .bind(&conversation_id)
+        .execute(&state.db)
+        .await;
     for artifact in &artifacts {
         match tokio::fs::remove_file(&artifact.file_path).await {
             Ok(()) => {}
@@ -577,6 +619,10 @@ struct SendMessageRequest {
     client_message_id: String,
     #[serde(default)]
     attachments: Vec<PhotoUpload>,
+    /// Files put into the conversation before (`POST …/files`), by the
+    /// `artifact_id` that answer gave. They go with this message.
+    #[serde(default)]
+    file_ids: Vec<String>,
     /// The Selu is still answering the message before: stop that and take
     /// this one instead of refusing it.
     #[serde(default)]
@@ -641,6 +687,7 @@ fn decode_photos(photos: Vec<PhotoUpload>) -> Result<Vec<InboundAttachmentInput>
                 },
                 mime_type: photo.mime_type,
                 data,
+                kept: None,
             })
         })
         .collect()
@@ -651,7 +698,11 @@ fn validate_photo_command(
     attachments: &[InboundAttachmentInput],
 ) -> Result<(), &'static str> {
     if !attachments.is_empty() && commands::is_command(text) {
-        return Err("conversation.photo_command");
+        return Err(if attachments.iter().any(|file| file.kept.is_some()) {
+            "conversation.file_command"
+        } else {
+            "conversation.photo_command"
+        });
     }
     Ok(())
 }
@@ -686,7 +737,7 @@ async fn send_message(
     Json(request): Json<SendMessageRequest>,
 ) -> Response {
     let text = request.text.trim().to_owned();
-    if (text.is_empty() && request.attachments.is_empty())
+    if (text.is_empty() && request.attachments.is_empty() && request.file_ids.is_empty())
         || Uuid::parse_str(&request.client_message_id).is_err()
     {
         return refused(
@@ -756,12 +807,38 @@ async fn send_message(
             Err(error) => internal_error(&user, error),
         };
     }
-    let attachments = match decode_photos(request.attachments) {
+    let mut attachments = match decode_photos(request.attachments) {
         Ok(attachments) => attachments,
         Err(code) => {
             return refused(&user, StatusCode::BAD_REQUEST, code);
         }
     };
+    // Files that were put into this conversation before. Each must be one
+    // of this person's, here: an id that is unknown, someone else's or of
+    // another conversation is refused, never dropped quietly.
+    let mut file_ids = request.file_ids;
+    file_ids.dedup();
+    if file_ids.len() > crate::api::files::MAX_FILES_PER_MESSAGE {
+        return refused(
+            &user,
+            StatusCode::BAD_REQUEST,
+            "conversation.too_many_files",
+        );
+    }
+    for file_id in &file_ids {
+        match crate::api::files::kept_file(&state, &user.user_id, &conversation_id, file_id.trim())
+            .await
+        {
+            Some(file) => attachments.push(InboundAttachmentInput::kept(file)),
+            None => {
+                return refused(
+                    &user,
+                    StatusCode::BAD_REQUEST,
+                    "conversation.file_not_found",
+                );
+            }
+        }
+    }
     // Commands don't accept images; never silently discard a photo.
     if let Err(code) = validate_photo_command(&text, &attachments) {
         return refused(&user, StatusCode::BAD_REQUEST, code);
@@ -1315,6 +1392,42 @@ fn error_message(language: &str, code: &str) -> &'static str {
             "A photo could not be read. Use a JPEG, PNG, GIF or WebP picture.",
             "Ein Foto konnte nicht gelesen werden. Nimm ein Bild als JPEG, PNG, GIF oder WebP.",
         ),
+        "conversation.file_too_large" => (
+            "This file is too large. A file can be up to 40 MB.",
+            "Diese Datei ist zu groß. Eine Datei darf bis zu 40 MB haben.",
+        ),
+        "conversation.file_unsupported" => (
+            "This file is not a PDF. For now, PDFs are the files your Selu can read.",
+            "Diese Datei ist kein PDF. Im Moment kann dein Selu PDFs lesen, andere Dateien noch nicht.",
+        ),
+        "conversation.file_locked" => (
+            "This PDF is protected with a password, so your Selu can't open it. Save a copy without the password and send that.",
+            "Dieses PDF ist mit einem Passwort geschützt, deshalb kann dein Selu es nicht öffnen. Speichere eine Kopie ohne Passwort und schick die.",
+        ),
+        "conversation.file_unreadable" => (
+            "This PDF could not be opened. It may be damaged. Try another copy of it.",
+            "Dieses PDF ließ sich nicht öffnen. Vielleicht ist es beschädigt. Versuch es mit einer anderen Kopie.",
+        ),
+        "conversation.file_too_many_pages" => (
+            "This PDF has more than 2,000 pages. Send the part you need as a smaller file.",
+            "Dieses PDF hat mehr als 2.000 Seiten. Schick den Teil, den du brauchst, als kleinere Datei.",
+        ),
+        "conversation.file_not_found" => (
+            "A file of this message is no longer there. Add it again and send once more.",
+            "Eine Datei dieser Nachricht ist nicht mehr da. Füg sie noch einmal hinzu und schick die Nachricht erneut.",
+        ),
+        "conversation.file_in_use" => (
+            "This file belongs to a message that was sent, so it stays with the conversation.",
+            "Diese Datei gehört zu einer gesendeten Nachricht und bleibt deshalb bei der Unterhaltung.",
+        ),
+        "conversation.too_many_files" => (
+            "That is too many files for one message. Send up to five at a time.",
+            "Das sind zu viele Dateien für eine Nachricht. Schick bis zu fünf auf einmal.",
+        ),
+        "conversation.file_command" => (
+            "Files can't be sent together with a command. Send them separately.",
+            "Dateien können nicht zusammen mit einem Befehl geschickt werden. Schick sie einzeln.",
+        ),
         "conversation.photo_command" => (
             "Photos can't be sent together with a command. Send them separately.",
             "Fotos können nicht zusammen mit einem Befehl geschickt werden. Schick sie einzeln.",
@@ -1357,15 +1470,15 @@ fn error_message(language: &str, code: &str) -> &'static str {
 }
 
 /// The shared `/api/v1` error envelope, `{"error": {"code", "message"}}`.
-fn refused(user: &ApiPrincipal, status: StatusCode, code: &'static str) -> Response {
+pub(super) fn refused(user: &ApiPrincipal, status: StatusCode, code: &'static str) -> Response {
     json_error(status, code, error_message(&user.language, code))
 }
 
-fn not_found(user: &ApiPrincipal) -> Response {
+pub(super) fn not_found(user: &ApiPrincipal) -> Response {
     refused(user, StatusCode::NOT_FOUND, "conversation.not_found")
 }
 
-fn internal_error(user: &ApiPrincipal, error: anyhow::Error) -> Response {
+pub(super) fn internal_error(user: &ApiPrincipal, error: anyhow::Error) -> Response {
     tracing::error!(error = %error, "Conversation API request failed");
     refused(
         user,

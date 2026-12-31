@@ -133,6 +133,7 @@ export function ChatPage({ conversationId }: { conversationId: string | null }) 
           language={language}
           timezone={session.data?.timezone ?? 'UTC'}
           supportsPhotoUploads={session.data?.supports_photo_uploads === true}
+          supportsFileUploads={session.data?.supports_file_uploads === true}
           commands={commands.data?.commands ?? []}
           readOnlyNote={isReadOnly(conversation?.channel_kind) ? copy.connectionGone : null}
         />

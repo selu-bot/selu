@@ -131,6 +131,27 @@ pub struct ContentPart {
     pub media_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_url: Option<String>,
+    /// A PDF, whole, for a service that reads PDFs itself (`part_type`
+    /// "document"). Only put into a request for such a service; every
+    /// other adapter says in words that a file was left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<DocumentPart>,
+}
+
+/// A file given to the model as it is.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocumentPart {
+    pub data_base64: String,
+    pub filename: String,
+    pub pages: u32,
+}
+
+/// What stands in place of a file an adapter cannot pass on.
+pub fn document_left_out(document: &DocumentPart) -> String {
+    format!(
+        "[The file \"{}\" ({} pages) is not shown here. Read it with the document tools.]",
+        document.filename, document.pages
+    )
 }
 
 impl ContentPart {
@@ -141,6 +162,23 @@ impl ContentPart {
             image_base64: None,
             media_type: None,
             image_url: None,
+            document: None,
+        }
+    }
+
+    /// A PDF as the file it is.
+    pub fn pdf(data_base64: impl Into<String>, filename: impl Into<String>, pages: u32) -> Self {
+        Self {
+            part_type: "document".to_string(),
+            text: None,
+            image_base64: None,
+            media_type: Some("application/pdf".to_string()),
+            image_url: None,
+            document: Some(DocumentPart {
+                data_base64: data_base64.into(),
+                filename: filename.into(),
+                pages,
+            }),
         }
     }
 
@@ -151,6 +189,7 @@ impl ContentPart {
             image_base64: Some(image_base64.into()),
             media_type: Some(media_type.into()),
             image_url: None,
+            document: None,
         }
     }
 }

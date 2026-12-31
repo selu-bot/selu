@@ -132,6 +132,10 @@ pub struct ArtifactRef {
     pub filename: String,
     pub mime_type: String,
     pub size_bytes: usize,
+    /// How many pages a document has, once Selu has read it (a PDF the
+    /// person sent). Left out for everything else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_count: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -169,6 +173,7 @@ pub async fn list_thread_artifacts(
             filename: a.filename,
             mime_type: a.mime_type,
             size_bytes: a.data.len(),
+            page_count: None,
         })
         .collect()
 }
@@ -531,6 +536,7 @@ pub async fn store_inbound_attachment(
         filename: filename.to_string(),
         mime_type: mime_type.to_string(),
         size_bytes,
+        page_count: None,
     })
 }
 
@@ -666,6 +672,66 @@ async fn get_authorized(
         }),
         _ => Err(not_available(artifact_id)),
     }
+}
+
+/// A file of this person's conversations, from memory or from where the
+/// conversation keeps it. `None` when there is none, or it is someone
+/// else's.
+pub async fn find_for_user(
+    store: &ArtifactStore,
+    db: &sqlx::SqlitePool,
+    artifact_id: &str,
+    user_id: &str,
+) -> Option<StoredArtifact> {
+    get_authorized(store, db, artifact_id, user_id).await.ok()
+}
+
+/// Keep one file of a conversation on disk right away (a file the person
+/// uploaded: it must be there when the message that carries it is sent,
+/// however long that takes).
+pub async fn persist_now(
+    db: &sqlx::SqlitePool,
+    store: &ArtifactStore,
+    database_url: &str,
+    thread_id: &str,
+    user_id: &str,
+    artifact: &ArtifactRef,
+) -> Result<()> {
+    let stored = get_for_user(store, &artifact.artifact_id, user_id)
+        .await
+        .ok_or_else(|| anyhow!("The file is no longer in memory"))?;
+    persist_one_for_thread(db, database_url, thread_id, &artifact.artifact_id, &stored).await
+}
+
+/// Take a file out of memory and off the disk (one the person chose and
+/// then removed before sending). Only the owner's own file goes.
+pub async fn discard(
+    db: &sqlx::SqlitePool,
+    store: &ArtifactStore,
+    artifact_id: &str,
+    user_id: &str,
+) -> Result<()> {
+    {
+        let mut lock = store.write().await;
+        if lock.get(artifact_id).is_some_and(|a| a.user_id == user_id) {
+            lock.remove(artifact_id);
+        }
+    }
+    let path: Option<String> =
+        sqlx::query_scalar("SELECT file_path FROM thread_artifacts WHERE id = ? AND user_id = ?")
+            .bind(artifact_id)
+            .bind(user_id)
+            .fetch_optional(db)
+            .await?;
+    if let Some(path) = path {
+        sqlx::query("DELETE FROM thread_artifacts WHERE id = ? AND user_id = ?")
+            .bind(artifact_id)
+            .bind(user_id)
+            .execute(db)
+            .await?;
+        let _ = tokio::fs::remove_file(path).await;
+    }
+    Ok(())
 }
 
 async fn cleanup_expired_force(store: &ArtifactStore) {
