@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE skill_capabilities SET declared_id = ?, retired = 0\n                 WHERE skill_id = ? AND key = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "7edf69df468912dc8487b209f4790df298d7b22df98d480277e07c5dfd8c4687"
+}

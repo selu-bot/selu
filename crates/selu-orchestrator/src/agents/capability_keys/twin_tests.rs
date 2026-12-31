@@ -567,6 +567,114 @@ async fn a_selu_where_two_skills_shared_a_name_comes_out_right_without_anyone_se
 }
 
 #[tokio::test]
+async fn keys_that_were_given_while_the_skills_were_loaded_are_still_told_apart_on_the_next_start()
+{
+    // A start on which the skills could not be given their keys in one go
+    // (the step failed and changed nothing) loads them one by one, and each
+    // gets its key then. Nothing stored has been told apart yet.
+    let (db, store, root, _scratch) = database().await;
+    let north_dir = write_package(&root, &NORTH_TWIN).await;
+    let south_dir = write_package(&root, &SOUTH_TWIN).await;
+    installed(&db, &NORTH_TWIN, 30).await;
+    installed(&db, &SOUTH_TWIN, 0).await;
+    store_under_one_name(&db, &store).await;
+    let loaded = loader::load_installed(&db, &root.display().to_string())
+        .await
+        .unwrap();
+    assert_eq!(loaded.len(), 2);
+    assert!(north_dir.exists() && south_dir.exists());
+    assert_eq!(of_skill(&db, NORTH).await.unwrap()[NAME], NAME);
+    let south = of_skill(&db, SOUTH).await.unwrap()[NAME].clone();
+    assert_eq!(
+        south, "letters-2",
+        "the skill that was installed first has the name, also when they are loaded one by one"
+    );
+    assert_eq!(
+        fields(&db, "colleague", NAME).await,
+        ["ADDRESS", "HOST", "SECRET"]
+    );
+    assert!(fields(&db, "colleague", &south).await.is_empty());
+
+    // The next start still knows that it has not looked, and does.
+    let splits = settle(&db, &root.display().to_string()).await.unwrap();
+    assert_eq!(splits.len(), 1);
+    assert_eq!(splits[0].skill_id, SOUTH);
+    assert_eq!(
+        fields(&db, "colleague", &south).await,
+        ["ADDRESS", "HOST", "SECRET"]
+    );
+    assert!(fields(&db, "colleague", NAME).await.is_empty());
+    assert_eq!(fields(&db, "jan", NAME).await, ["ADDRESS", "APP_KEY"]);
+    assert_eq!(
+        settings(&db, &south).await,
+        pairs(&[("probe", "allow"), ("read", "allow"), ("send", "ask")])
+    );
+
+    // And only once.
+    assert!(
+        settle(&db, &root.display().to_string())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn the_notes_of_one_capability_name_the_tools_of_another_as_the_model_sees_them() {
+    // The south twin has a second capability whose notes send the model to a
+    // tool of the first, whose name is taken by the north twin.
+    let (db, _store, root, _scratch) = database().await;
+    write_package(&root, &NORTH_TWIN).await;
+    let dir = write_package(&root, &SOUTH_TWIN).await;
+    let more = dir.join("capabilities").join("more");
+    tokio::fs::create_dir_all(&more).await.unwrap();
+    tokio::fs::write(
+        more.join("manifest.yaml"),
+        "id: ledgers\nclass: tool\nimage: fixture/ledgers:1\ntools:\n  - name: sum\n    description: \"Adds up what letters__read found\"\n    recommended_policy: allow\n    input_schema:\n      type: object\n      properties: {}\n",
+    )
+    .await
+    .unwrap();
+    tokio::fs::write(
+        more.join("prompt.md"),
+        "Read with letters__read, then add up with ledgers__sum.",
+    )
+    .await
+    .unwrap();
+    installed(&db, &NORTH_TWIN, 30).await;
+    installed(&db, &SOUTH_TWIN, 0).await;
+    settle(&db, &root.display().to_string()).await.unwrap();
+
+    let loaded = load(&db, SOUTH, &dir).await.unwrap();
+    let ledgers = &loaded.capability_manifests["ledgers"];
+    assert_eq!(
+        ledgers.prompt,
+        "Read with letters-2__read, then add up with ledgers__sum."
+    );
+    assert_eq!(
+        ledgers.tools[0].description,
+        "Adds up what letters-2__read found"
+    );
+
+    // Read from the package again, on its own, the capability is the same
+    // as the loaded one: this is what a tool call is checked against.
+    let keys = of_skill(&db, SOUTH).await.unwrap();
+    let mut again = crate::capabilities::manifest::load_from_dir(&more)
+        .await
+        .unwrap();
+    assert!(apply_to_manifest(&mut again, &keys));
+    assert_eq!(again.id, "ledgers");
+    assert_eq!(again.prompt, ledgers.prompt);
+    assert_eq!(again.tools[0].description, ledgers.tools[0].description);
+
+    // A capability the skill has no key for is left as it is.
+    let mut stranger = crate::capabilities::manifest::load_from_dir(&more)
+        .await
+        .unwrap();
+    assert!(!apply_to_manifest(&mut stranger, &Keys::new()));
+    assert_eq!(stranger.id, "ledgers");
+}
+
+#[tokio::test]
 async fn the_skill_that_was_installed_first_keeps_the_name_whichever_it_is() {
     let (db, store, root, _scratch) = database().await;
     write_package(&root, &NORTH_TWIN).await;
@@ -952,7 +1060,7 @@ async fn removing_one_twin_leaves_everything_of_the_other() {
         .await
         .unwrap();
     assert_eq!(next.keys[NAME], south);
-    assert!(next.released.is_empty());
+    assert!(next.retired.is_empty());
 
     // A skill that comes now with the plain name gets it, and starts empty.
     let dir = write_package(&root, &NORTH_TWIN).await;
@@ -977,7 +1085,7 @@ async fn updating_one_twin_leaves_everything_of_the_other() {
         .await
         .unwrap();
     assert_eq!(next.keys[SOUTH_RENAMED.capability], south);
-    assert!(next.released.is_empty());
+    assert!(next.retired.is_empty());
     let mut tx = db.begin().await.unwrap();
     super::store(&mut tx, SOUTH, &next).await.unwrap();
     tx.commit().await.unwrap();
@@ -1004,8 +1112,10 @@ async fn updating_one_twin_leaves_everything_of_the_other() {
         manifest.prompt
     );
 
-    // A package without the capability gives its key up, with what was
-    // stored under it — and nothing of the north twin's.
+    // A package without the capability, and without a word on what became
+    // of it, deletes nothing: the key stays the skill's, set aside with what
+    // people entered, and is nobody's to use — and nothing of the north
+    // twin's is touched.
     const SOUTH_OTHER: Twin = Twin {
         capability: "ledgers",
         formerly: &[],
@@ -1017,12 +1127,79 @@ async fn updating_one_twin_leaves_everything_of_the_other() {
         .await
         .unwrap();
     assert_eq!(next.keys["ledgers"], "ledgers");
-    assert_eq!(next.released, [south.clone()]);
+    assert_eq!(next.retired, [south.clone()]);
     let mut tx = db.begin().await.unwrap();
     super::store(&mut tx, SOUTH, &next).await.unwrap();
     tx.commit().await.unwrap();
+    assert_eq!(
+        of_skill(&db, SOUTH).await.unwrap(),
+        Keys::from([("ledgers".to_string(), "ledgers".to_string())])
+    );
+    assert_eq!(
+        fields(&db, "colleague", &south).await,
+        ["ADDRESS", "SECRET"],
+        "an update never deletes what people entered"
+    );
+    assert_eq!(
+        settings(&db, &south).await,
+        pairs(&[("read", "allow"), ("send", "ask")])
+    );
+    assert_eq!(fields(&db, "jan", &north).await, ["ADDRESS", "APP_KEY"]);
+    assert_eq!(
+        settings(&db, &north).await,
+        pairs(&[("read", "allow"), ("send", "ask")])
+    );
+    let loaded = load(&db, SOUTH, &dir).await.unwrap();
+    assert_eq!(
+        loaded.capability_manifests.keys().collect::<Vec<_>>(),
+        ["ledgers"]
+    );
+    // Nobody else can get the key that is set aside.
+    let dir_north = root.join(NORTH);
+    let package = loader::load_one(&dir_north).await.unwrap();
+    let theirs = plan(
+        &db,
+        "a-third-skill",
+        &Declared::of(&package.capability_manifests),
+    )
+    .await
+    .unwrap();
+    assert_ne!(theirs.keys[NAME], south);
+    assert_ne!(theirs.keys[NAME], north);
+
+    // The next package has the capability again (its author took the
+    // rename back): it is under its old key, with everything as it was.
+    let dir = write_package(&root, &SOUTH_RENAMED).await;
+    let package = loader::load_one(&dir).await.unwrap();
+    let next = plan(&db, SOUTH, &Declared::of(&package.capability_manifests))
+        .await
+        .unwrap();
+    assert_eq!(next.keys[SOUTH_RENAMED.capability], south);
+    assert_eq!(next.retired, ["ledgers"]);
+    let mut tx = db.begin().await.unwrap();
+    super::store(&mut tx, SOUTH, &next).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        of_skill(&db, SOUTH).await.unwrap(),
+        Keys::from([(SOUTH_RENAMED.capability.to_string(), south.clone())])
+    );
+    assert_eq!(
+        fields(&db, "colleague", &south).await,
+        ["ADDRESS", "SECRET"]
+    );
+
+    // Removed, the skill takes every key with it, also the one set aside.
+    let mut held = every_key_of(&db, SOUTH).await.unwrap();
+    held.sort();
+    assert_eq!(held, ["ledgers".to_string(), south.clone()]);
+    let mut tx = db.begin().await.unwrap();
+    let mut gone = release_all(&mut tx, SOUTH).await.unwrap();
+    tx.commit().await.unwrap();
+    gone.sort();
+    assert_eq!(gone, held);
     assert!(fields(&db, "colleague", &south).await.is_empty());
     assert!(settings(&db, &south).await.is_empty());
+    assert!(every_key_of(&db, SOUTH).await.unwrap().is_empty());
     assert_eq!(fields(&db, "jan", &north).await, ["ADDRESS", "APP_KEY"]);
     assert_eq!(
         settings(&db, &north).await,

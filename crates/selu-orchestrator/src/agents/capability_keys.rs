@@ -67,18 +67,40 @@ impl Declared {
 pub struct Plan {
     /// Every capability the package declares, with its key.
     pub keys: Keys,
-    /// Keys the skill held for capabilities the package no longer has. What
-    /// is stored under them goes when the plan is stored.
-    pub released: Vec<String>,
+    /// Keys the skill holds for capabilities the package no longer has. They
+    /// stay the skill's, with what is stored under them, until it is removed.
+    pub retired: Vec<String>,
 }
 
-/// The keys a skill holds.
+/// The keys of the capabilities a skill's installed package has.
 pub async fn of_skill(db: &SqlitePool, skill_id: &str) -> Result<Keys> {
     let mut conn = db.acquire().await?;
     keys_in(&mut conn, skill_id).await
 }
 
+/// Every key a skill holds, also for capabilities its package no longer
+/// has: what goes with the skill when it is removed.
+pub async fn every_key_of(db: &SqlitePool, skill_id: &str) -> Result<Vec<String>> {
+    let mut conn = db.acquire().await?;
+    Ok(held_in(&mut conn, skill_id).await?.into_values().collect())
+}
+
 async fn keys_in(conn: &mut SqliteConnection, skill_id: &str) -> Result<Keys> {
+    let rows = sqlx::query!(
+        "SELECT declared_id, key FROM skill_capabilities WHERE skill_id = ? AND retired = 0",
+        skill_id
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .context("Could not read the capability keys of a skill")?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.declared_id, row.key))
+        .collect())
+}
+
+/// Every key a skill holds, by the name the capability has or had.
+async fn held_in(conn: &mut SqliteConnection, skill_id: &str) -> Result<Keys> {
     let rows = sqlx::query!(
         "SELECT declared_id, key FROM skill_capabilities WHERE skill_id = ?",
         skill_id
@@ -172,12 +194,12 @@ fn plan_with(held: &Keys, taken: &HashSet<String>, declared: &[Declared]) -> Pla
     }
 
     let kept: HashSet<&String> = plan.keys.values().collect();
-    plan.released = held
+    plan.retired = held
         .values()
         .filter(|key| !kept.contains(key))
         .cloned()
         .collect();
-    plan.released.sort();
+    plan.retired.sort();
     plan
 }
 
@@ -185,34 +207,68 @@ fn plan_with(held: &Keys, taken: &HashSet<String>, declared: &[Declared]) -> Pla
 /// package that is still being checked, new or to replace the installed one.
 pub async fn plan(db: &SqlitePool, skill_id: &str, declared: &[Declared]) -> Result<Plan> {
     let mut conn = db.acquire().await?;
-    let held = keys_in(&mut conn, skill_id).await?;
+    let held = held_in(&mut conn, skill_id).await?;
     let taken = taken_by_others(&mut conn, skill_id).await?;
     Ok(plan_with(&held, &taken, declared))
 }
 
-/// Store a plan: the skill holds exactly these keys from here on. What was
-/// stored under a key it gave up is removed.
+/// Store a plan for the package a skill has from here on: its capabilities
+/// have these keys. A key the skill held for a capability the package no
+/// longer has stays the skill's, set aside with everything stored under it:
+/// replacing a package never deletes what people entered.
 pub async fn store(conn: &mut SqliteConnection, skill_id: &str, plan: &Plan) -> Result<()> {
-    sqlx::query!(
-        "DELETE FROM skill_capabilities WHERE skill_id = ?",
-        skill_id
-    )
-    .execute(&mut *conn)
-    .await
-    .context("Could not replace the capability keys of a skill")?;
-    for (declared_id, key) in &plan.keys {
+    // A key that comes with a new package has nothing from before to look for.
+    write(conn, skill_id, plan, true).await?;
+    for key in &plan.retired {
         sqlx::query!(
-            "INSERT INTO skill_capabilities (skill_id, declared_id, key) VALUES (?, ?, ?)",
+            "UPDATE skill_capabilities SET retired = 1 WHERE skill_id = ? AND key = ?",
             skill_id,
-            declared_id,
             key
         )
         .execute(&mut *conn)
         .await
-        .with_context(|| format!("Could not store the capability key '{key}'"))?;
+        .with_context(|| format!("Could not set the capability key '{key}' aside"))?;
     }
-    for key in &plan.released {
-        forget_stored(conn, key).await?;
+    Ok(())
+}
+
+/// Write the keys of a plan. A key the skill holds already keeps what is
+/// known about it and gets the name the capability has now; a key that is
+/// new is written as settled or not.
+async fn write(
+    conn: &mut SqliteConnection,
+    skill_id: &str,
+    plan: &Plan,
+    new_are_settled: bool,
+) -> Result<()> {
+    // A name in the plan either has the row of that name already, or no row
+    // of the skill has it: the names are what the keys are held by.
+    let held: HashSet<String> = held_in(conn, skill_id).await?.into_values().collect();
+    for (declared_id, key) in &plan.keys {
+        if held.contains(key) {
+            sqlx::query!(
+                "UPDATE skill_capabilities SET declared_id = ?, retired = 0
+                 WHERE skill_id = ? AND key = ?",
+                declared_id,
+                skill_id,
+                key
+            )
+            .execute(&mut *conn)
+            .await
+            .with_context(|| format!("Could not keep the capability key '{key}'"))?;
+        } else {
+            sqlx::query!(
+                "INSERT INTO skill_capabilities (skill_id, declared_id, key, settled, retired)
+                 VALUES (?, ?, ?, ?, 0)",
+                skill_id,
+                declared_id,
+                key,
+                new_are_settled
+            )
+            .execute(&mut *conn)
+            .await
+            .with_context(|| format!("Could not store the capability key '{key}'"))?;
+        }
     }
     Ok(())
 }
@@ -253,6 +309,8 @@ async fn forget_stored(conn: &mut SqliteConnection, key: &str) -> Result<()> {
         "DELETE FROM user_credentials WHERE capability_id = ?",
         "DELETE FROM egress_log WHERE capability_id = ?",
         "UPDATE skill_stores SET status = 'wiping' WHERE capability_id = ?",
+        // A question that still waits is not answered for whoever has the key next.
+        "UPDATE approvals SET status = 'expired' WHERE capability_id = ? AND status = 'pending'",
         "DELETE FROM skill_connections WHERE capability_id = ?",
         "DELETE FROM recipient_trust WHERE capability_id = ?",
         "DELETE FROM trust_offers WHERE capability_id = ?",
@@ -280,30 +338,18 @@ async fn ensure_in(
     skill_id: &str,
     declared: &[Declared],
 ) -> Result<Keys> {
-    let mut keys = keys_in(conn, skill_id).await?;
+    let keys = keys_in(conn, skill_id).await?;
     if declared.iter().all(|d| keys.contains_key(&d.id)) {
         return Ok(keys);
     }
-    let mut taken = taken_by_others(conn, skill_id).await?;
-    taken.extend(keys.values().cloned());
-    for capability in declared {
-        if keys.contains_key(&capability.id) {
-            continue;
-        }
-        let key = free_key(&capability.id, &taken);
-        sqlx::query!(
-            "INSERT INTO skill_capabilities (skill_id, declared_id, key) VALUES (?, ?, ?)",
-            skill_id,
-            capability.id,
-            key
-        )
-        .execute(&mut *conn)
-        .await
-        .with_context(|| format!("Could not store the capability key '{key}'"))?;
-        taken.insert(key.clone());
-        keys.insert(capability.id.clone(), key);
-    }
-    Ok(keys)
+    // A capability without a key is one from before there were keys (or one
+    // whose skill could not be read when Selu started): whether something
+    // of it is stored under an older name is still to be looked at.
+    let held = held_in(conn, skill_id).await?;
+    let taken = taken_by_others(conn, skill_id).await?;
+    let plan = plan_with(&held, &taken, declared);
+    write(conn, skill_id, &plan, false).await?;
+    keys_in(conn, skill_id).await
 }
 
 /// Whether a character can be part of a capability's name.
@@ -351,18 +397,40 @@ fn retarget(text: &str, renamed: &[(&str, &str)]) -> String {
     out
 }
 
-/// Put one manifest under its key.
-pub fn apply_to_manifest(manifest: &mut CapabilityManifest, key: &str) {
+/// The names a skill's capabilities have in its package that are not their
+/// keys, each with its key: what the package's own texts have to be read
+/// with. The longest name first: of two that begin alike, the whole one.
+fn renamed(keys: &Keys) -> Vec<(&str, &str)> {
+    let mut renamed: Vec<(&str, &str)> = keys
+        .iter()
+        .filter(|(declared, key)| declared != key)
+        .map(|(declared, key)| (declared.as_str(), key.as_str()))
+        .collect();
+    renamed.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then(a.0.cmp(b.0)));
+    renamed
+}
+
+/// Put one manifest of a skill under its key, reading what it says about
+/// tools (its usage notes, its tools' descriptions) with the keys of all
+/// the skill's capabilities: one capability's notes may name a tool of
+/// another. `false` when the capability has no key; the manifest is then
+/// left as it is.
+pub fn apply_to_manifest(manifest: &mut CapabilityManifest, keys: &Keys) -> bool {
     let declared = manifest.declared_id().to_string();
-    if declared != key {
-        let renamed = [(declared.as_str(), key)];
-        manifest.prompt = retarget(&manifest.prompt, &renamed);
-        for prompt in manifest.localized_prompts.values_mut() {
-            *prompt = retarget(prompt, &renamed);
-        }
+    let Some(key) = keys.get(&declared) else {
+        return false;
+    };
+    let renamed = renamed(keys);
+    manifest.prompt = retarget(&manifest.prompt, &renamed);
+    for prompt in manifest.localized_prompts.values_mut() {
+        *prompt = retarget(prompt, &renamed);
+    }
+    for tool in &mut manifest.tools {
+        tool.description = retarget(&tool.description, &renamed);
     }
     manifest.declared_id = declared;
-    manifest.id = key.to_string();
+    manifest.id = key.clone();
+    true
 }
 
 /// Put a package's capabilities under their keys: the manifests, the tool
@@ -370,45 +438,42 @@ pub fn apply_to_manifest(manifest: &mut CapabilityManifest, key: &str) {
 /// store what the administrator enters. A capability without a key is left
 /// out: nothing may be stored under a name that can be another skill's.
 pub fn apply(skill: &mut SkillDefinition, keys: &Keys) {
-    let renamed: Vec<(&str, &str)> = {
-        let mut renamed: Vec<(&str, &str)> = keys
-            .iter()
-            .filter(|(declared, key)| declared != key)
-            .map(|(declared, key)| (declared.as_str(), key.as_str()))
-            .collect();
-        // The longest name first: of two names that begin alike, the whole one.
-        renamed.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then(a.0.cmp(b.0)));
-        renamed
-    };
-
     let manifests = std::mem::take(&mut skill.capability_manifests);
     for (_, mut manifest) in manifests {
-        let declared = manifest.declared_id().to_string();
-        let Some(key) = keys.get(&declared) else {
+        if !apply_to_manifest(&mut manifest, keys) {
             warn!(
                 skill = %skill.id,
-                capability = %declared,
+                capability = %manifest.declared_id(),
                 "A capability has no key and is left out"
             );
             continue;
-        };
-        manifest.declared_id = declared;
-        manifest.id = key.clone();
-        manifest.prompt = retarget(&manifest.prompt, &renamed);
-        for prompt in manifest.localized_prompts.values_mut() {
-            *prompt = retarget(prompt, &renamed);
         }
-        skill.capability_manifests.insert(key.clone(), manifest);
+        skill
+            .capability_manifests
+            .insert(manifest.id.clone(), manifest);
     }
 
+    let renamed = renamed(keys);
     skill.system_prompt = retarget(&skill.system_prompt, &renamed);
     for prompt in skill.localized_system_prompts.values_mut() {
         *prompt = retarget(prompt, &renamed);
     }
     for step in &mut skill.install_steps {
-        if let Some(target) = &mut step.store_as {
-            if let Some(key) = keys.get(&target.capability_id) {
-                target.capability_id = key.clone();
+        let Some(target) = &mut step.store_as else {
+            continue;
+        };
+        match keys.get(&target.capability_id) {
+            Some(key) => target.capability_id = key.clone(),
+            None => {
+                // A name the package has no capability for can be another
+                // skill's key: what is entered there is stored nowhere.
+                warn!(
+                    skill = %skill.id,
+                    step = %step.id,
+                    capability = %target.capability_id,
+                    "A set-up step names a capability the package does not have; what is entered for it is not stored"
+                );
+                step.store_as = None;
             }
         }
     }
@@ -494,7 +559,7 @@ async fn settle_in(db: &mut SqliteConnection, installed_dir: &str) -> Result<Vec
 
     // First every skill gets its keys, so that it is known who has which
     // name before anything stored is told apart.
-    let mut packages: Vec<(String, SkillDefinition, Keys)> = Vec::new();
+    let mut packages: Vec<(String, SkillDefinition)> = Vec::new();
     for skill_id in skills {
         let dir = Path::new(installed_dir).join(&skill_id);
         let package = match loader::load_one(&dir).await {
@@ -504,21 +569,33 @@ async fn settle_in(db: &mut SqliteConnection, installed_dir: &str) -> Result<Vec
                 continue;
             }
         };
-        let held = keys_in(db, &skill_id).await?;
         ensure_in(db, &skill_id, &Declared::of(&package.capability_manifests)).await?;
-        packages.push((skill_id, package, held));
+        packages.push((skill_id, package));
     }
 
+    // Then every capability that has not been looked at yet: is something of
+    // it still stored under a name from before it had its key?
     let mut splits = Vec::new();
-    for (skill_id, package, held) in &packages {
+    for (skill_id, package) in &packages {
         let keys = keys_in(db, skill_id).await?;
+        let unsettled: HashSet<String> = sqlx::query_scalar!(
+            "SELECT key FROM skill_capabilities
+             WHERE skill_id = ? AND settled = 0 AND retired = 0",
+            skill_id
+        )
+        .fetch_all(&mut *db)
+        .await?
+        .into_iter()
+        .collect();
         let declared = Declared::of(&package.capability_manifests);
         let names: HashSet<&str> = declared.iter().map(|d| d.id.as_str()).collect();
         for capability in &declared {
-            if held.contains_key(&capability.id) {
+            let Some(key) = keys.get(&capability.id) else {
+                continue;
+            };
+            if !unsettled.contains(key) {
                 continue;
             }
-            let key = &keys[&capability.id];
             let mine = &package.capability_manifests[&capability.id];
             // Where things of this capability can be: under its own name
             // when that is not its key, and under a name it had before.
@@ -531,28 +608,36 @@ async fn settle_in(db: &mut SqliteConnection, installed_dir: &str) -> Result<Vec
                     places.push(former);
                 }
             }
+            let mut looked_at_all = true;
             for from in places {
                 // What core keeps under its own name is never a skill's.
                 if from == BUILTIN_CAPABILITY_ID {
                     continue;
                 }
                 let keeper = holder_of(db, from).await?;
-                let theirs = keeper.as_ref().and_then(|keeper| {
-                    packages
-                        .iter()
-                        .find(|(id, _, _)| id == keeper)
-                        .and_then(|(_, package, _)| {
-                            package
-                                .capability_manifests
-                                .values()
-                                .find(|manifest| manifest.declared_id() == from)
-                        })
-                });
-                if keeper.is_some() && theirs.is_none() {
-                    // The skill that has the name cannot be read, or has it
-                    // for a capability it calls something else: nothing can
-                    // be told apart, so nothing is touched.
+                if keeper.as_deref() == Some(skill_id.as_str()) {
+                    // Another capability of this very skill has the name.
                     continue;
+                }
+                // The capability the name is the key of, in its skill's package.
+                let mut theirs = None;
+                if let Some(keeper) = &keeper {
+                    let their_name = keys_in(db, keeper)
+                        .await?
+                        .into_iter()
+                        .find(|(_, their_key)| their_key == from)
+                        .map(|(name, _)| name);
+                    theirs = packages
+                        .iter()
+                        .find(|(id, _)| id == keeper)
+                        .zip(their_name)
+                        .and_then(|((_, package), name)| package.capability_manifests.get(&name));
+                    if theirs.is_none() {
+                        // The skill that has the name cannot be read: nothing
+                        // can be told apart now. The next start looks again.
+                        looked_at_all = false;
+                        continue;
+                    }
                 }
                 let split =
                     split_stored(db, skill_id, keeper.as_deref(), mine, theirs, from, key).await?;
@@ -569,6 +654,15 @@ async fn settle_in(db: &mut SqliteConnection, installed_dir: &str) -> Result<Vec
                     "A skill was given what is its own of what was stored under a shared or former name"
                 );
                 splits.push(split);
+            }
+            if looked_at_all {
+                sqlx::query!(
+                    "UPDATE skill_capabilities SET settled = 1 WHERE skill_id = ? AND key = ?",
+                    skill_id,
+                    key
+                )
+                .execute(&mut *db)
+                .await?;
             }
         }
     }
@@ -648,17 +742,88 @@ async fn holder_of(db: &mut SqliteConnection, key: &str) -> Result<Option<String
     )
 }
 
-/// The names of what a capability asks for, per scope.
+/// The names of what a capability asks for, per scope: all of them, or
+/// only what it cannot do without.
 fn credential_names(
     manifest: Option<&CapabilityManifest>,
     scope: CredentialScope,
+    only_required: bool,
 ) -> HashSet<&str> {
     manifest
         .into_iter()
         .flat_map(|manifest| &manifest.credentials)
         .filter(|credential| credential.scope == scope)
+        .filter(|credential| !only_required || credential.required)
         .map(|credential| credential.name.as_str())
         .collect()
+}
+
+/// Whose a set of fields stored under one name is: this skill's, the
+/// skill's that keeps the name, or both's.
+///
+/// A skill's they are when a field is among them that only it asks for, or
+/// when everything it cannot do without is there. Both can be true (the
+/// person filled in both skills, or nothing tells the two apart): then
+/// neither loses a field both ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Whose {
+    mine: bool,
+    theirs: bool,
+}
+
+/// What happens to one stored field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Goes {
+    Stays,
+    Moves,
+    ToBoth,
+}
+
+impl Whose {
+    /// Nobody else has the name.
+    const MINE: Whose = Whose {
+        mine: true,
+        theirs: false,
+    };
+
+    fn of(
+        stored: &[String],
+        my: &HashSet<&str>,
+        my_needs: &HashSet<&str>,
+        their: &HashSet<&str>,
+        their_needs: &HashSet<&str>,
+    ) -> Whose {
+        let has = |name: &&str| stored.iter().any(|stored| stored == name);
+        let side = |own: &HashSet<&str>, needs: &HashSet<&str>, other: &HashSet<&str>| {
+            let only_its = own.iter().any(|name| has(name) && !other.contains(name));
+            let complete = own.iter().any(has) && needs.iter().all(has);
+            only_its || complete
+        };
+        Whose {
+            mine: side(my, my_needs, their),
+            theirs: side(their, their_needs, my),
+        }
+    }
+
+    fn of_field(
+        self,
+        name: &str,
+        someone_keeps_the_name: bool,
+        my: &HashSet<&str>,
+        their: &HashSet<&str>,
+    ) -> Goes {
+        if !someone_keeps_the_name {
+            return Goes::Moves;
+        }
+        if !my.contains(name) || !self.mine {
+            return Goes::Stays;
+        }
+        if their.contains(name) && self.theirs {
+            Goes::ToBoth
+        } else {
+            Goes::Moves
+        }
+    }
 }
 
 /// Move rows to another capability key. A row that is there already stays
@@ -771,10 +936,11 @@ async fn move_of_people(
 ///
 /// * What only this skill asks for (a field the other one does not have) is
 ///   this skill's: it moves.
-/// * A field both ask for cannot be told apart by its name. For a person who
-///   entered something only this skill asks for, and nothing only the other
-///   one asks for, it is this skill's and moves; for a person who entered
-///   both, each skill gets it. For everyone else it stays where it is.
+/// * A field both ask for cannot be told apart by its name, so it goes by
+///   the person's other fields ([`Whose`]): to this skill when the person
+///   entered something only it asks for, or everything it needs; and it
+///   stays with the other skill by the same measure. When both are so,
+///   each has it: nobody loses a field both could read before.
 /// * Tool settings applied to both skills, so this skill gets a copy of
 ///   each one that is about a tool it has; a tool only it has moves.
 /// * What is stored per skill already (tools found at runtime, a person's
@@ -806,8 +972,10 @@ async fn split_stored(
     };
 
     // ── What people entered ────────────────────────────────────────────────
-    let my_user = credential_names(Some(mine), CredentialScope::User);
-    let their_user = credential_names(theirs, CredentialScope::User);
+    let my_user = credential_names(Some(mine), CredentialScope::User, false);
+    let their_user = credential_names(theirs, CredentialScope::User, false);
+    let my_user_needs = credential_names(Some(mine), CredentialScope::User, true);
+    let their_user_needs = credential_names(theirs, CredentialScope::User, true);
     let rows = sqlx::query(
         "SELECT user_id, credential_name FROM user_credentials WHERE capability_id = ?",
     )
@@ -825,80 +993,84 @@ async fn split_stored(
     let mut only_here: Vec<&str> = Vec::new();
     let mut in_both: Vec<&str> = Vec::new();
     for (user_id, names) in &entered {
-        let is_mine = |name: &str| keeper.is_none() || my_user.contains(name);
-        let only_mine = names
-            .iter()
-            .any(|n| is_mine(n) && !their_user.contains(n.as_str()));
-        if !only_mine {
-            continue;
-        }
-        let only_theirs = names
-            .iter()
-            .any(|n| their_user.contains(n.as_str()) && !my_user.contains(n.as_str()));
-        if only_theirs {
-            in_both.push(user_id);
+        let whose = if keeper.is_some() {
+            Whose::of(
+                names,
+                &my_user,
+                &my_user_needs,
+                &their_user,
+                &their_user_needs,
+            )
         } else {
+            Whose::MINE
+        };
+        if whose.mine && whose.theirs {
+            in_both.push(user_id);
+        } else if whose.mine {
             only_here.push(user_id);
         }
         for credential in names {
-            if !is_mine(credential) {
-                continue;
-            }
-            let shared = their_user.contains(credential.as_str());
-            if shared && only_theirs {
-                split.credentials_copied += sqlx::query(
-                    "INSERT OR IGNORE INTO user_credentials
-                        (id, user_id, capability_id, credential_name, encrypted_value,
-                         expires_at, created_at)
-                     SELECT lower(hex(randomblob(16))), user_id, ?, credential_name,
-                            encrypted_value, expires_at, created_at
-                     FROM user_credentials
-                     WHERE user_id = ? AND capability_id = ? AND credential_name = ?",
-                )
-                .bind(key)
-                .bind(user_id)
-                .bind(from)
-                .bind(credential)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected();
-            } else {
-                split.credentials_moved += move_rows(
-                    &mut *tx,
-                    "user_credentials",
-                    "AND user_id = ?3 AND credential_name = ?4",
-                    from,
-                    key,
-                    &[user_id, credential],
-                )
-                .await?;
+            match whose.of_field(credential, keeper.is_some(), &my_user, &their_user) {
+                Goes::Stays => {}
+                Goes::ToBoth => {
+                    split.credentials_copied += sqlx::query(
+                        "INSERT OR IGNORE INTO user_credentials
+                            (id, user_id, capability_id, credential_name, encrypted_value,
+                             expires_at, created_at)
+                         SELECT lower(hex(randomblob(16))), user_id, ?, credential_name,
+                                encrypted_value, expires_at, created_at
+                         FROM user_credentials
+                         WHERE user_id = ? AND capability_id = ? AND credential_name = ?",
+                    )
+                    .bind(key)
+                    .bind(user_id)
+                    .bind(from)
+                    .bind(credential)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected();
+                }
+                Goes::Moves => {
+                    split.credentials_moved += move_rows(
+                        &mut *tx,
+                        "user_credentials",
+                        "AND user_id = ?3 AND credential_name = ?4",
+                        from,
+                        key,
+                        &[user_id, credential],
+                    )
+                    .await?;
+                }
             }
         }
     }
 
     // ── What the administrator entered for everyone ────────────────────────
-    let my_system = credential_names(Some(mine), CredentialScope::System);
-    let their_system = credential_names(theirs, CredentialScope::System);
+    let my_system = credential_names(Some(mine), CredentialScope::System, false);
+    let their_system = credential_names(theirs, CredentialScope::System, false);
+    let my_system_needs = credential_names(Some(mine), CredentialScope::System, true);
+    let their_system_needs = credential_names(theirs, CredentialScope::System, true);
     let stored: Vec<String> = sqlx::query_scalar(
         "SELECT credential_name FROM system_credentials WHERE capability_id = ?",
     )
     .bind(from)
     .fetch_all(&mut *tx)
     .await?;
-    let is_mine = |name: &str| keeper.is_none() || my_system.contains(name);
-    let only_mine = stored
-        .iter()
-        .any(|n| is_mine(n) && !their_system.contains(n.as_str()));
-    let only_theirs = stored
-        .iter()
-        .any(|n| their_system.contains(n.as_str()) && !my_system.contains(n.as_str()));
-    if only_mine {
-        for credential in &stored {
-            if !is_mine(credential) {
-                continue;
-            }
-            let shared = their_system.contains(credential.as_str());
-            if shared && only_theirs {
+    let whose = if keeper.is_some() {
+        Whose::of(
+            &stored,
+            &my_system,
+            &my_system_needs,
+            &their_system,
+            &their_system_needs,
+        )
+    } else {
+        Whose::MINE
+    };
+    for credential in &stored {
+        match whose.of_field(credential, keeper.is_some(), &my_system, &their_system) {
+            Goes::Stays => {}
+            Goes::ToBoth => {
                 split.credentials_copied += sqlx::query(
                     "INSERT OR IGNORE INTO system_credentials
                         (id, capability_id, credential_name, encrypted_value, created_at)
@@ -912,7 +1084,8 @@ async fn split_stored(
                 .execute(&mut *tx)
                 .await?
                 .rows_affected();
-            } else {
+            }
+            Goes::Moves => {
                 split.credentials_moved += move_rows(
                     &mut *tx,
                     "system_credentials",
@@ -1064,7 +1237,7 @@ mod tests {
             &declared(&["inbox", "notes"]),
         );
         assert_eq!(plan.keys, keys(&[("inbox", "inbox-2"), ("notes", "notes")]));
-        assert!(plan.released.is_empty());
+        assert!(plan.retired.is_empty());
 
         let plan = plan_with(
             &Keys::new(),
@@ -1084,7 +1257,7 @@ mod tests {
             &declared(&["inbox"]),
         );
         assert_eq!(plan.keys, keys(&[("inbox", "inbox-2")]));
-        assert!(plan.released.is_empty());
+        assert!(plan.retired.is_empty());
     }
 
     #[test]
@@ -1095,7 +1268,7 @@ mod tests {
             &[renamed("inbox-post", &["letters", "inbox"])],
         );
         assert_eq!(plan.keys, keys(&[("inbox-post", "inbox-2")]));
-        assert!(plan.released.is_empty(), "nothing stored is given up");
+        assert!(plan.retired.is_empty(), "nothing is set aside");
 
         // A name the package still uses is not a former one, and one key
         // is never two capabilities'.
@@ -1130,18 +1303,110 @@ mod tests {
             keys(&[("inbox-post", "inbox"), ("inbox-more", "inbox-more")]),
             "the first one that says so has it"
         );
-        assert!(plan.released.is_empty());
+        assert!(plan.retired.is_empty());
     }
 
     #[test]
-    fn a_capability_that_is_gone_gives_up_its_key_and_a_new_one_gets_its_own() {
+    fn the_key_of_a_capability_that_is_gone_is_set_aside_and_a_new_one_gets_its_own() {
         let plan = plan_with(
             &keys(&[("inbox", "inbox"), ("notes", "notes")]),
             &taken(&[]),
             &declared(&["mail", "notes"]),
         );
         assert_eq!(plan.keys, keys(&[("mail", "mail"), ("notes", "notes")]));
-        assert_eq!(plan.released, ["inbox"]);
+        assert_eq!(plan.retired, ["inbox"]);
+
+        // The skill still holds it: a package that has the capability again
+        // has it under the same key, and one that says a new capability is
+        // the old one gets it too.
+        let held = keys(&[("inbox", "inbox-2"), ("notes", "notes")]);
+        let plan = plan_with(&held, &taken(&["inbox"]), &declared(&["inbox", "notes"]));
+        assert_eq!(plan.keys["inbox"], "inbox-2");
+        assert!(plan.retired.is_empty());
+        let plan = plan_with(
+            &held,
+            &taken(&["inbox"]),
+            &[renamed("post", &["inbox"]), renamed("notes", &[])],
+        );
+        assert_eq!(plan.keys["post"], "inbox-2");
+        assert!(plan.retired.is_empty());
+    }
+
+    fn names<'a>(names: &[&'a str]) -> HashSet<&'a str> {
+        names.iter().copied().collect()
+    }
+
+    fn stored(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn a_field_both_skills_ask_for_goes_by_the_persons_other_fields() {
+        // This skill asks for ADDRESS, SECRET (both needed) and HOST; the one
+        // that keeps the name for ADDRESS and APP_KEY (both needed).
+        let my = names(&["ADDRESS", "SECRET", "HOST"]);
+        let my_needs = names(&["ADDRESS", "SECRET"]);
+        let their = names(&["ADDRESS", "APP_KEY"]);
+        let their_needs = names(&["ADDRESS", "APP_KEY"]);
+        let whose =
+            |fields: &[&str]| Whose::of(&stored(fields), &my, &my_needs, &their, &their_needs);
+
+        // Entered for the other skill only: everything stays.
+        let other = whose(&["ADDRESS", "APP_KEY"]);
+        assert_eq!((other.mine, other.theirs), (false, true));
+        assert_eq!(other.of_field("ADDRESS", true, &my, &their), Goes::Stays);
+        assert_eq!(other.of_field("APP_KEY", true, &my, &their), Goes::Stays);
+
+        // Entered for this skill only: everything moves.
+        let this = whose(&["ADDRESS", "SECRET"]);
+        assert_eq!((this.mine, this.theirs), (true, false));
+        assert_eq!(this.of_field("ADDRESS", true, &my, &their), Goes::Moves);
+        assert_eq!(this.of_field("SECRET", true, &my, &their), Goes::Moves);
+
+        // Entered for both: the shared field is each one's.
+        let both = whose(&["ADDRESS", "SECRET", "APP_KEY"]);
+        assert_eq!((both.mine, both.theirs), (true, true));
+        assert_eq!(both.of_field("ADDRESS", true, &my, &their), Goes::ToBoth);
+        assert_eq!(both.of_field("SECRET", true, &my, &their), Goes::Moves);
+        assert_eq!(both.of_field("APP_KEY", true, &my, &their), Goes::Stays);
+
+        // Only the shared field: nothing says whose it is, and it is not
+        // enough for either, so it stays where it was read from before.
+        let neither = whose(&["ADDRESS"]);
+        assert_eq!((neither.mine, neither.theirs), (false, false));
+        assert_eq!(neither.of_field("ADDRESS", true, &my, &their), Goes::Stays);
+
+        // With no skill left that has the name, everything is this skill's.
+        assert_eq!(
+            Whose::MINE.of_field("ADDRESS", false, &my, &their),
+            Goes::Moves
+        );
+    }
+
+    #[test]
+    fn fields_that_fit_both_skills_are_not_taken_from_the_one_that_had_them() {
+        // This skill asks for a part of what the other one asks for: what a
+        // person entered for the other one is complete for this one too.
+        // Nothing tells the two apart, so the other one keeps its fields and
+        // this one gets a copy — never a move.
+        let my = names(&["ADDRESS", "SECRET"]);
+        let their = names(&["ADDRESS", "SECRET", "HOST"]);
+        let whose = Whose::of(
+            &stored(&["ADDRESS", "SECRET", "HOST"]),
+            &my,
+            &my,
+            &their,
+            &their,
+        );
+        assert_eq!((whose.mine, whose.theirs), (true, true));
+        assert_eq!(whose.of_field("ADDRESS", true, &my, &their), Goes::ToBoth);
+        assert_eq!(whose.of_field("SECRET", true, &my, &their), Goes::ToBoth);
+        assert_eq!(whose.of_field("HOST", true, &my, &their), Goes::Stays);
+
+        // The very same fields in both skills: each has them afterwards.
+        let whose = Whose::of(&stored(&["ADDRESS", "SECRET"]), &my, &my, &my, &my);
+        assert_eq!((whose.mine, whose.theirs), (true, true));
+        assert_eq!(whose.of_field("SECRET", true, &my, &my), Goes::ToBoth);
     }
 
     #[test]
