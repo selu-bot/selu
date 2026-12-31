@@ -1201,14 +1201,17 @@ impl CapabilityEngine {
                 )
                 .await?
         };
-        let client = match CapabilityGrpcClient::connect(&running.grpc_addr, cap_id).await {
-            Ok(client) => client,
-            Err(error) => {
-                // Not left running where nobody would ever find it.
-                self.runner.stop(&running).await;
-                return Err(error);
-            }
-        };
+        // The container is told the name its own package gives the
+        // capability, as it always was: the key is this Selu's business.
+        let client =
+            match CapabilityGrpcClient::connect(&running.grpc_addr, manifest.declared_id()).await {
+                Ok(client) => client,
+                Err(error) => {
+                    // Not left running where nobody would ever find it.
+                    self.runner.stop(&running).await;
+                    return Err(error);
+                }
+            };
 
         self.active.write().await.insert(
             key.to_string(),
@@ -1826,6 +1829,8 @@ mod tests {
 
     fn env_manifest(cap_id: &str, filesystem: FilesystemPolicy) -> CapabilityManifest {
         CapabilityManifest {
+            declared_id: String::new(),
+            formerly: Vec::new(),
             id: cap_id.to_string(),
             class: CapabilityClass::Environment,
             image: "test:latest".to_string(),

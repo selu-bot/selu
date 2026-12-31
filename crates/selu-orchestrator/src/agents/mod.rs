@@ -1,6 +1,7 @@
 pub mod access;
 pub mod artifacts;
 pub mod bundled;
+pub mod capability_keys;
 pub mod context;
 pub mod engine;
 pub mod failed_call;

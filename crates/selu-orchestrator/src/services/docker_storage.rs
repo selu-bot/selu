@@ -275,16 +275,23 @@ impl DockerStorage {
                     "Failed to revalidate capability manifests for current revision '{revision_id}'"
                 )
             })?;
-        let active_manifest = active_manifests
-            .iter()
-            .find(|manifest| manifest.id == passed_manifest.id)
+        // The package calls the capability by its own name; what is passed
+        // is under the key this Selu gave it. The package's manifest is put
+        // under the same key before the two are compared.
+        let mut active_manifest = active_manifests
+            .into_iter()
+            .find(|manifest| manifest.id == passed_manifest.declared_id())
             .ok_or_else(|| {
                 anyhow!(
                     "Capability '{}' is not part of the current agent revision",
                     passed_manifest.id
                 )
             })?;
-        if !manifest_matches_current_revision(passed_manifest, active_manifest)? {
+        crate::agents::capability_keys::apply_to_manifest(
+            &mut active_manifest,
+            &passed_manifest.id,
+        );
+        if !manifest_matches_current_revision(passed_manifest, &active_manifest)? {
             return Err(anyhow!(
                 "Capability '{}' changed while the invocation was waiting; retry with the current agent revision",
                 passed_manifest.id

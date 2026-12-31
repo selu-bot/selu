@@ -16,6 +16,7 @@ bring-shopping
 coding-github
 iserv
 pim-icloud
+pim-mail
 polymarket
 polymarket-trading
 schulessen

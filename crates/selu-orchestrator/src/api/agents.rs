@@ -952,7 +952,7 @@ async fn setup(
     State(state): State<AppState>,
 ) -> Response {
     let path = std::path::Path::new(&state.config.installed_agents_dir).join(&agent_id);
-    let definition = match crate::agents::loader::load_one(&path).await {
+    let definition = match crate::agents::capability_keys::load(&state.db, &agent_id, &path).await {
         Ok(definition) => definition,
         Err(load_error) => {
             tracing::warn!(error = %load_error, agent_id, "Failed to load agent setup");
@@ -1247,7 +1247,7 @@ async fn test_setup_step(
     Json(request): Json<SetupTestRequest>,
 ) -> Response {
     let path = std::path::Path::new(&state.config.installed_agents_dir).join(&agent_id);
-    let definition = match crate::agents::loader::load_one(&path).await {
+    let definition = match crate::agents::capability_keys::load(&state.db, &agent_id, &path).await {
         Ok(definition) => definition,
         Err(_) => {
             return error(

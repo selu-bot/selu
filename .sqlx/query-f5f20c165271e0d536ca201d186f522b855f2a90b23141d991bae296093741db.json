@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM skill_capabilities WHERE skill_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "f5f20c165271e0d536ca201d186f522b855f2a90b23141d991bae296093741db"
+}

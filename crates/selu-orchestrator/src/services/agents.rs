@@ -138,7 +138,7 @@ pub async fn complete_setup(
     state.skills.store(std::sync::Arc::new(inactive));
 
     let path = std::path::Path::new(&state.config.installed_agents_dir).join(agent_id);
-    let definition = crate::agents::loader::load_one(&path)
+    let definition = crate::agents::capability_keys::load(&state.db, agent_id, &path)
         .await
         .map_err(|_| ServiceError::SetupNotFound)?;
 

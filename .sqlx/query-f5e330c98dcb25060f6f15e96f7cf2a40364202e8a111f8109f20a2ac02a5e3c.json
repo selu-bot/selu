@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT declared_id, key FROM skill_capabilities WHERE skill_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "declared_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "skill_capabilities",
+            "name": "declared_id"
+          }
+        }
+      },
+      {
+        "name": "key",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "skill_capabilities",
+            "name": "key"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "f5e330c98dcb25060f6f15e96f7cf2a40364202e8a111f8109f20a2ac02a5e3c"
+}

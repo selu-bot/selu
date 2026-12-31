@@ -627,7 +627,7 @@ pub async fn definition(state: &AppState, skill_id: &str) -> Option<Arc<SkillDef
         return Some(skill);
     }
     let path = std::path::Path::new(&state.config.installed_agents_dir).join(skill_id);
-    crate::agents::loader::load_one(&path)
+    crate::agents::capability_keys::load(&state.db, skill_id, &path)
         .await
         .ok()
         .map(Arc::new)

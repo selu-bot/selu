@@ -300,6 +300,14 @@ fn find_approval_tool<'a>(
 }
 
 impl SkillDefinition {
+    /// The name a capability has in this skill's package — which is what
+    /// its translations are written for — given the key it is stored under.
+    pub fn declared_capability<'a>(&'a self, key: &'a str) -> &'a str {
+        self.capability_manifests
+            .get(key)
+            .map_or(key, |manifest| manifest.declared_id())
+    }
+
     pub fn localized_name(&self, requested: &str) -> String {
         first_non_empty(&[
             find_locale_bundle(self, requested).and_then(|bundle| bundle.agent.name.as_ref()),
@@ -353,6 +361,7 @@ pub fn localized_tool_display_name(
     fallback: &str,
     requested: &str,
 ) -> String {
+    let capability_id = agent.declared_capability(capability_id);
     let approval_label = find_locale_bundle(agent, requested)
         .and_then(|bundle| find_approval_tool(&bundle.approval.tools, capability_id, tool_name))
         .and_then(|tool| tool.label.as_ref());
@@ -373,6 +382,7 @@ pub fn localized_tool_description(
     fallback: &str,
     requested: &str,
 ) -> String {
+    let capability_id = agent.declared_capability(capability_id);
     first_non_empty(&[find_locale_bundle(agent, requested)
         .and_then(|bundle| find_by_key(&bundle.capabilities, capability_id))
         .and_then(|cap| find_by_key(&cap.tools, tool_name))
@@ -387,6 +397,7 @@ pub fn localized_credential_description(
     fallback: &str,
     requested: &str,
 ) -> String {
+    let capability_id = agent.declared_capability(capability_id);
     first_non_empty(&[find_locale_bundle(agent, requested)
         .and_then(|bundle| find_by_key(&bundle.capabilities, capability_id))
         .and_then(|cap| find_by_key(&cap.credentials, credential_name))
@@ -403,6 +414,7 @@ pub fn localized_credential_label(
     fallback: &str,
     requested: &str,
 ) -> String {
+    let capability_id = agent.declared_capability(capability_id);
     first_non_empty(&[find_locale_bundle(agent, requested)
         .and_then(|bundle| find_by_key(&bundle.capabilities, capability_id))
         .and_then(|cap| find_by_key(&cap.credentials, credential_name))
@@ -426,6 +438,7 @@ pub fn localized_approval_message(
     tool_name: &str,
     requested: &str,
 ) -> Option<String> {
+    let capability_id = agent.declared_capability(capability_id);
     first_non_empty(&[find_locale_bundle(agent, requested)
         .and_then(|bundle| find_approval_tool(&bundle.approval.tools, capability_id, tool_name))
         .and_then(|tool| tool.message.as_ref())])
@@ -439,6 +452,7 @@ pub fn localized_done_message(
     tool_name: &str,
     requested: &str,
 ) -> Option<String> {
+    let capability_id = agent.declared_capability(capability_id);
     first_non_empty(&[find_locale_bundle(agent, requested)
         .and_then(|bundle| find_approval_tool(&bundle.approval.tools, capability_id, tool_name))
         .and_then(|tool| tool.done.as_ref())])

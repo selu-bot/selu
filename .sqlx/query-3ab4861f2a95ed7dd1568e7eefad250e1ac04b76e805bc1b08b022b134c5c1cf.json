@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT skill_id FROM skill_capabilities WHERE key = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "skill_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "skill_capabilities",
+            "name": "skill_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3ab4861f2a95ed7dd1568e7eefad250e1ac04b76e805bc1b08b022b134c5c1cf"
+}
