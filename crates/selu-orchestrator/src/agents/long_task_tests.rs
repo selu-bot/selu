@@ -459,10 +459,29 @@ async fn paused_work_in_the_selu_chat_is_not_folded_into_its_summary() {
     // Sixty-two messages are far over the budget, and stay word for word.
     assert_eq!(fold().await, 0);
 
-    // Continued and finished, the conversation is folded as always.
+    // Continued and finished, the conversation is folded as always: by
+    // this call, or by the fold the turn itself started in the background,
+    // whichever of the two gets there first.
     app.model.push(LlmResponse::Text("All done.".into())).await;
     assert!(!turn(&app, &at, "Go on").await.paused);
-    assert!(fold().await > 0);
+    let mut folded = fold().await > 0;
+    for _ in 0..200 {
+        if folded {
+            break;
+        }
+        folded = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT summary_through FROM threads WHERE id = ?",
+        )
+        .bind(&at.1)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap()
+        .is_some();
+        if !folded {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+    assert!(folded);
 }
 
 // ── More when it goes well, an early end when it goes in circles ─────────────
